@@ -413,7 +413,20 @@ Defaults are intentionally conservative for a local operator service:
 | MCP resource read | 10 MiB | 25 MiB |
 
 Bytes, not a file count, bound a Stash. Set `max_live_files_per_principal` or
-`max_live_files_per_instance` only if you want a count limit as well.
+`max_live_files_per_instance` only if you want a count limit as well. Each stored
+file also counts as 8 KiB against both quotas, for its metadata and the rest of
+its last disk block, so many tiny files cannot outgrow them. `stash.stats` shows
+the files' own bytes only.
+
+A save must also leave free space on the volume that holds the Stash, whatever
+the quotas still allow: 5 GiB or a tenth of the volume, whichever is smaller.
+`min_free_disk_bytes` sets another amount, and 0 turns the check off. Bytes that
+running uploads have reserved count as used. A save that would leave less is
+refused with `quota_exceeded` before anything is written, and says that the disk
+is almost full. Reads and deletes keep working. A volume that does not report its
+size is bounded by the quotas alone.
+
+The janitor removes the records of revoked grants after 30 days.
 
 The runtime also bounds concurrent uploads per principal (2) and instance (8),
 instance downloads/disk reads (16), MCP resource reads (4), and database blocking

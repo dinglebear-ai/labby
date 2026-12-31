@@ -2151,6 +2151,11 @@ pub struct FileStashPreferences {
     pub max_live_files_per_principal: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_live_files_per_instance: Option<u32>,
+    /// Free space a save must leave on the Stash's volume, whatever the quotas
+    /// still allow. Unset means 5 GiB or a tenth of the volume, whichever is
+    /// smaller; 0 turns the check off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_bytes: Option<u64>,
     #[serde(default = "default_stash_page_size")]
     pub page_size: u16,
     #[serde(default = "default_stash_query_bytes")]
@@ -2200,6 +2205,7 @@ impl Default for FileStashPreferences {
             instance_quota_bytes: default_stash_instance_bytes(),
             max_live_files_per_principal: None,
             max_live_files_per_instance: None,
+            min_free_disk_bytes: None,
             page_size: default_stash_page_size(),
             max_query_bytes: default_stash_query_bytes(),
             max_header_bytes: default_stash_header_bytes(),
@@ -5338,6 +5344,7 @@ assets_dir = "/tmp/labby"
         // Bytes bound a Stash; a count does only when someone asks for one.
         assert_eq!(config.file_stash.max_live_files_per_principal, None);
         assert_eq!(config.file_stash.max_live_files_per_instance, None);
+        assert_eq!(config.file_stash.min_free_disk_bytes, None);
         assert_eq!(config.file_stash.queue_capacity, 64);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_principal, 2);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_instance, 8);

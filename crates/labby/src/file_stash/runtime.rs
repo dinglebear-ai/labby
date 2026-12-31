@@ -408,6 +408,7 @@ fn map_store_error(error: FileStashStoreError) -> FileStashBlockedReason {
         FileStashStoreError::Busy
         | FileStashStoreError::Unavailable
         | FileStashStoreError::QuotaExceeded
+        | FileStashStoreError::DiskLow
         | FileStashStoreError::Conflict
         | FileStashStoreError::NotFound => FileStashBlockedReason::Unavailable,
     }

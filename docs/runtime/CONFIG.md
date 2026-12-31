@@ -856,7 +856,7 @@ an operator cannot accidentally create an incomplete backup.
 
 The remaining keys are bounded resource controls: `max_file_bytes`,
 `principal_quota_bytes`, `instance_quota_bytes`,
-`max_live_files_per_principal`, `max_live_files_per_instance`, `page_size`, `max_query_bytes`,
+`max_live_files_per_principal`, `max_live_files_per_instance`, `min_free_disk_bytes`, `page_size`, `max_query_bytes`,
 `max_header_bytes`, `grant_recipients_page_size`, `max_mcp_read_bytes`,
 `queue_capacity`, `database_deadline_ms`, upload/download/MCP concurrency
 limits, upload and download idle/total deadlines, pending-upload TTL, and janitor batch/backoff/interval

@@ -1,4 +1,7 @@
-use super::store::{FileStashStore, FileStashStoreError, PendingRecovery, UploadReservation};
+use super::store::{
+    DiskReserve, FILE_OVERHEAD_BYTES, FileStashStore, FileStashStoreError, PendingRecovery,
+    UploadLimits, UploadReservation,
+};
 use crate::config::FileStashPreferences;
 use std::{
     collections::{HashMap, HashSet},
@@ -149,16 +152,23 @@ impl BlobStore {
             .saturating_add(i64::try_from(self.limits.pending_ttl_seconds).unwrap_or(i64::MAX));
         let reservation = self
             .store
-            .reserve_upload_with_instance_limit(
+            .reserve_upload_within(
                 owner_id,
                 display_name,
                 collision_key,
                 declared_bytes,
                 expires_at,
-                self.limits.principal_quota_bytes,
-                self.limits.instance_quota_bytes,
-                self.limits.max_live_files_per_principal,
-                self.limits.max_live_files_per_instance,
+                UploadLimits {
+                    principal_quota: self.limits.principal_quota_bytes,
+                    instance_quota: self.limits.instance_quota_bytes,
+                    file_overhead: FILE_OVERHEAD_BYTES,
+                    max_live_files: self.limits.max_live_files_per_principal,
+                    max_instance_live_files: self.limits.max_live_files_per_instance,
+                    disk: Some(DiskReserve {
+                        directory: Arc::clone(&self.blobs),
+                        keep_free: self.limits.min_free_disk_bytes,
+                    }),
+                },
             )
             .await?;
         self.active_uploads
@@ -1303,8 +1313,9 @@ mod tests {
     fn preferences() -> FileStashPreferences {
         FileStashPreferences {
             max_file_bytes: 16,
-            principal_quota_bytes: 16,
-            instance_quota_bytes: 32,
+            // Room for one largest file beside a few others.
+            principal_quota_bytes: 16 + 4 * FILE_OVERHEAD_BYTES,
+            instance_quota_bytes: 32 + 4 * FILE_OVERHEAD_BYTES,
             upload_idle_seconds: 1,
             upload_total_seconds: 2,
             janitor_interval_seconds: 3_600,
@@ -1617,6 +1628,27 @@ mod tests {
         ));
         held.push(blobs.open_blob(&other, &id, 1, false).await.unwrap());
         assert_eq!(held.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_nearly_full_volume_refuses_a_save_before_anything_is_written() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut limits = preferences();
+        limits.min_free_disk_bytes = Some(u64::MAX);
+        let runtime =
+            super::super::FileStashRuntime::initialize_with_preferences(root(&temp), limits).await;
+        let blobs = runtime.blob_store().await.unwrap();
+        let owner = super::super::PrincipalId::for_test("owner");
+        assert!(matches!(
+            blobs.reserve(&owner, "a".into(), "a".into(), 1).await,
+            Err(FileStashStoreError::DiskLow)
+        ));
+        let usage = runtime.store().await.unwrap().usage("owner".into()).await;
+        assert_eq!(usage.unwrap(), StashUsage::default());
+        assert_eq!(
+            std::fs::read_dir(root(&temp).join("tmp")).unwrap().count(),
+            0
+        );
     }
 
     #[tokio::test]

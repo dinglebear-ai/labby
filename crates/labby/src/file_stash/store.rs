@@ -25,6 +25,8 @@ pub(crate) enum FileStashStoreError {
     Busy,
     #[error("File Stash quota is exhausted")]
     QuotaExceeded,
+    #[error("File Stash volume is almost full")]
+    DiskLow,
     #[error("File Stash name already exists")]
     Conflict,
     #[error("File Stash object was not found")]
@@ -46,6 +48,63 @@ pub(crate) enum FileStashStoreError {
 /// A file that is stored, committed, and not past its own expiry. An expired
 /// file is gone for every caller at once; the janitor reclaims it later.
 const LIVE: &str = "ready=1 AND (expires_at IS NULL OR expires_at>unixepoch())";
+
+/// What storing any file takes besides its bytes: its metadata and indexes, and
+/// the rest of its last disk block. Charged so that small files cannot take
+/// more of the volume than the quotas say.
+pub(super) const FILE_OVERHEAD_BYTES: u64 = 8 * 1024;
+/// Revoked grants are only a record, so they are not kept for good.
+const REVOKED_GRANT_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+/// What a reservation must stay within.
+#[derive(Clone)]
+pub(crate) struct UploadLimits {
+    pub(super) principal_quota: u64,
+    pub(super) instance_quota: u64,
+    pub(super) file_overhead: u64,
+    pub(super) max_live_files: Option<u32>,
+    pub(super) max_instance_live_files: Option<u32>,
+    pub(super) disk: Option<DiskReserve>,
+}
+
+/// Free space that a save must leave on the volume that holds the Stash.
+#[derive(Clone)]
+pub(crate) struct DiskReserve {
+    pub(super) directory: Arc<std::fs::File>,
+    /// `None` is the default: 5 GiB or a tenth of the volume, whichever is
+    /// smaller, so that a small volume can still be used.
+    pub(super) keep_free: Option<u64>,
+}
+
+impl DiskReserve {
+    const DEFAULT_KEEP_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+    /// Bytes the Stash may still promise, or `None` when the volume does not
+    /// say, as some network file systems do; then only the quotas apply.
+    fn spendable(&self) -> Result<Option<u64>> {
+        if self.keep_free == Some(0) {
+            return Ok(None);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let space = crate::storage_health::space_at(&self.directory)
+                .map_err(|_| FileStashStoreError::Unavailable)?;
+            Ok(space.map(|space| self.spendable_of(space.available_bytes, space.total_bytes)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = &self.directory;
+            Ok(None)
+        }
+    }
+
+    fn spendable_of(&self, available: u64, total: u64) -> u64 {
+        let keep = self
+            .keep_free
+            .unwrap_or_else(|| Self::DEFAULT_KEEP_FREE_BYTES.min(total / 10));
+        available.saturating_sub(keep)
+    }
+}
 
 /// What an upload stores beside its bytes.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -448,46 +507,64 @@ impl FileStashStore {
         self.reader_admission.close();
     }
 
-    pub(crate) async fn reserve_upload_with_instance_limit(
+    pub(crate) async fn reserve_upload_within(
         &self,
         owner: String,
         display_name: String,
         collision_key: String,
         declared_bytes: u64,
         expires_at: i64,
-        principal_quota: u64,
-        instance_quota: u64,
-        max_live_files: Option<u32>,
-        max_instance_live_files: Option<u32>,
+        limits: UploadLimits,
     ) -> Result<UploadReservation> {
         let upload_id = ulid::Ulid::new().to_string();
         self.with_connection(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(FileStashStoreError::sqlite)?;
-            let (principal_committed, principal_reserved, live_files, pending_files): (i64, i64, i64, i64) = tx
-                .query_row(
-                    "SELECT committed_bytes,reserved_bytes,live_files,pending_files FROM stash_usage WHERE owner_principal_id=?1 UNION ALL SELECT 0,0,0,0 LIMIT 1",
-                    [&owner],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )
-                .map_err(FileStashStoreError::sqlite)?;
-            let (instance_used, instance_live_files): (i64, i64) = tx
-                .query_row(
-                    "SELECT committed_bytes+reserved_bytes,live_files+pending_files FROM stash_instance_usage WHERE singleton=1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+            let usage = |sql: &str, params: &[&dyn rusqlite::ToSql]| {
+                // The schema keeps every counter at zero or more.
+                let count = |row: &rusqlite::Row<'_>, column| {
+                    row.get::<_, i64>(column).map(i64::unsigned_abs)
+                };
+                tx.query_row(sql, params, |row| {
+                    Ok((count(row, 0)?, count(row, 1)?, count(row, 2)?))
+                })
+                .map_err(FileStashStoreError::sqlite)
+            };
+            let (committed, reserved, files) = usage(
+                "SELECT committed_bytes,reserved_bytes,live_files+pending_files FROM stash_usage WHERE owner_principal_id=?1 UNION ALL SELECT 0,0,0 LIMIT 1",
+                &[&owner],
+            )?;
+            let (instance_committed, instance_reserved, instance_files) = usage(
+                "SELECT committed_bytes,reserved_bytes,live_files+pending_files FROM stash_instance_usage WHERE singleton=1",
+                &[],
+            )?;
             let declared = i64::try_from(declared_bytes).map_err(|_| FileStashStoreError::QuotaExceeded)?;
-            if max_live_files.is_some_and(|max| live_files.saturating_add(pending_files) >= i64::from(max))
-                || max_instance_live_files.is_some_and(|max| instance_live_files >= i64::from(max))
-                || principal_committed.saturating_add(principal_reserved).saturating_add(declared)
-                    > i64::try_from(principal_quota).unwrap_or(i64::MAX)
-                || instance_used.saturating_add(declared)
-                    > i64::try_from(instance_quota).unwrap_or(i64::MAX)
+            // The overhead of the files already there, not of this one: a quota
+            // as large as the largest file must still take that file.
+            let after = |committed: u64, reserved: u64, files: u64| {
+                committed
+                    .saturating_add(reserved)
+                    .saturating_add(files.saturating_mul(limits.file_overhead))
+                    .saturating_add(declared_bytes)
+            };
+            if limits.max_live_files.is_some_and(|max| files >= u64::from(max))
+                || limits.max_instance_live_files.is_some_and(|max| instance_files >= u64::from(max))
+                || after(committed, reserved, files) > limits.principal_quota
+                || after(instance_committed, instance_reserved, instance_files) > limits.instance_quota
             {
                 return Err(FileStashStoreError::QuotaExceeded);
+            }
+            // Measured inside the transaction, so that an upload is counted
+            // either as reserved here or as space already taken on the volume.
+            if let Some(disk) = &limits.disk
+                && let Some(spendable) = disk.spendable()?
+                && instance_reserved
+                    .saturating_add(limits.file_overhead)
+                    .saturating_add(declared_bytes)
+                    > spendable
+            {
+                return Err(FileStashStoreError::DiskLow);
             }
             let now = unix_now();
             release_expired_names(&tx, &owner)?;
@@ -513,16 +590,20 @@ impl FileStashStore {
         instance_quota: u64,
         max_live_files: u32,
     ) -> Result<UploadReservation> {
-        self.reserve_upload_with_instance_limit(
+        self.reserve_upload_within(
             owner,
             display_name,
             collision_key,
             declared_bytes,
             expires_at,
-            principal_quota,
-            instance_quota,
-            Some(max_live_files),
-            None,
+            UploadLimits {
+                principal_quota,
+                instance_quota,
+                file_overhead: 0,
+                max_live_files: Some(max_live_files),
+                max_instance_live_files: None,
+                disk: None,
+            },
         )
         .await
     }
@@ -847,7 +928,8 @@ impl FileStashStore {
         .await
     }
 
-    /// Remove files past their own expiry and links nobody used in time.
+    /// Remove files past their own expiry, links nobody used in time, and old
+    /// records of revoked grants.
     /// Returns the blobs that nothing refers to any more.
     pub(crate) async fn delete_expired(&self, limit: usize) -> Result<Vec<String>> {
         self.with_connection(move |connection| {
@@ -856,6 +938,11 @@ impl FileStashStore {
                 .map_err(FileStashStoreError::sqlite)?;
             tx.execute("DELETE FROM links WHERE expires_at<=unixepoch()", [])
                 .map_err(FileStashStoreError::sqlite)?;
+            tx.execute(
+                "DELETE FROM grants WHERE state='revoked' AND revoked_at<=unixepoch()-?1",
+                [REVOKED_GRANT_SECONDS],
+            )
+            .map_err(FileStashStoreError::sqlite)?;
             let expired = tx
                 .prepare("DELETE FROM files WHERE file_id IN(SELECT file_id FROM files WHERE expires_at IS NOT NULL AND expires_at<=unixepoch() ORDER BY expires_at,file_id LIMIT ?1) RETURNING blob_key")
                 .and_then(|mut statement| {
@@ -1460,6 +1547,64 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn empty_files_use_up_the_quota_and_disk_space_is_kept_free() {
+        let (temp, store) = store().await;
+        let reserve = |owner: &str, name: &str, bytes, instance_quota, keep_free| {
+            store.reserve_upload_within(
+                owner.into(),
+                name.into(),
+                format!("{owner}/{name}"),
+                bytes,
+                i64::MAX,
+                UploadLimits {
+                    principal_quota: 2 * FILE_OVERHEAD_BYTES,
+                    instance_quota,
+                    file_overhead: FILE_OVERHEAD_BYTES,
+                    max_live_files: None,
+                    max_instance_live_files: None,
+                    disk: Some(DiskReserve {
+                        directory: Arc::new(std::fs::File::open(temp.path()).unwrap()),
+                        keep_free: Some(keep_free),
+                    }),
+                },
+            )
+        };
+        let roomy = 100 * FILE_OVERHEAD_BYTES;
+        // Files of no size at all still fill the owner's share, then everyone's.
+        for name in ["a", "b", "c"] {
+            reserve("owner", name, 0, roomy, 1).await.unwrap();
+        }
+        assert!(matches!(
+            reserve("owner", "d", 0, roomy, 1).await,
+            Err(FileStashStoreError::QuotaExceeded)
+        ));
+        assert!(matches!(
+            reserve("other", "a", 1, 3 * FILE_OVERHEAD_BYTES, 1).await,
+            Err(FileStashStoreError::QuotaExceeded)
+        ));
+        // The quota has room, but the volume must keep more free than it has.
+        assert!(matches!(
+            reserve("other", "a", 1, roomy, u64::MAX).await,
+            Err(FileStashStoreError::DiskLow)
+        ));
+        reserve("other", "a", 1, roomy, 0).await.unwrap();
+    }
+
+    #[test]
+    fn the_free_space_kept_by_default_fits_the_volume() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let temp = tempfile::tempdir().unwrap();
+        let disk = |keep_free| DiskReserve {
+            directory: Arc::new(std::fs::File::open(temp.path()).unwrap()),
+            keep_free,
+        };
+        assert_eq!(disk(None).spendable_of(20 * GIB, 1_000 * GIB), 15 * GIB);
+        assert_eq!(disk(None).spendable_of(3 * GIB, 20 * GIB), GIB);
+        assert_eq!(disk(None).spendable_of(GIB, 20 * GIB), 0);
+        assert_eq!(disk(Some(GIB)).spendable_of(3 * GIB, 20 * GIB), 2 * GIB);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn read_pool_allows_independent_reads_to_overlap() {
         let (_temp, store) = store().await;
@@ -1532,35 +1677,46 @@ mod tests {
         ));
     }
 
+    /// Limits on bytes and counts alone.
+    fn within(
+        principal_quota: u64,
+        instance_quota: u64,
+        max_live_files: Option<u32>,
+        max_instance_live_files: Option<u32>,
+    ) -> UploadLimits {
+        UploadLimits {
+            principal_quota,
+            instance_quota,
+            file_overhead: 0,
+            max_live_files,
+            max_instance_live_files,
+            disk: None,
+        }
+    }
+
     #[tokio::test]
     async fn pending_uploads_count_toward_the_instance_live_file_limit() {
         let (_temp, store) = store().await;
         store
-            .reserve_upload_with_instance_limit(
+            .reserve_upload_within(
                 "owner-a".into(),
                 "a".into(),
                 "a".into(),
                 0,
                 i64::MAX,
-                10,
-                20,
-                Some(10),
-                Some(1),
+                within(10, 20, Some(10), Some(1)),
             )
             .await
             .unwrap();
         assert!(matches!(
             store
-                .reserve_upload_with_instance_limit(
+                .reserve_upload_within(
                     "owner-b".into(),
                     "b".into(),
                     "b".into(),
                     0,
                     i64::MAX,
-                    10,
-                    20,
-                    Some(10),
-                    Some(1),
+                    within(10, 20, Some(10), Some(1)),
                 )
                 .await,
             Err(FileStashStoreError::QuotaExceeded)
@@ -1571,16 +1727,13 @@ mod tests {
     async fn without_a_count_limit_only_bytes_are_limited() {
         let (_temp, store) = store().await;
         let reserve = |n: u32, bytes| {
-            store.reserve_upload_with_instance_limit(
+            store.reserve_upload_within(
                 "owner".into(),
                 n.to_string(),
                 n.to_string(),
                 bytes,
                 i64::MAX,
-                1_500,
-                20_000,
-                None,
-                None,
+                within(1_500, 20_000, None, None),
             )
         };
         for n in 0..1_200 {

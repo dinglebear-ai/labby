@@ -1330,6 +1330,12 @@ fn service_error(kind: &str, message: &str) -> ToolError {
 }
 fn map_error(error: FileStashStoreError) -> ToolError {
     let kind = match error {
+        FileStashStoreError::DiskLow => {
+            return service_error(
+                "quota_exceeded",
+                "Not stored: the disk that holds the Stash is almost full. Free space on it, or delete files from the Stash",
+            );
+        }
         FileStashStoreError::NotFound => "not_found",
         FileStashStoreError::Conflict => "conflict",
         FileStashStoreError::QuotaExceeded => "quota_exceeded",

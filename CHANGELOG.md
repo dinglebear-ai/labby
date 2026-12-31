@@ -80,7 +80,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 - **stash:** the number of files is no longer limited; bytes bound a Stash, and
   `max_live_files_per_principal` and `max_live_files_per_instance` limit a count
-  only if they are set. Search covers every file instead of one page at a time.
+  only if they are set. Each file also counts as 8 KiB, and a save that would
+  leave less than 5 GiB or a tenth of the volume free, whichever is smaller, is
+  refused (`min_free_disk_bytes`). Search covers every file instead of one page at a time.
   The MCP question before a delete names the files, and sharing a file asks
   first. A page size that is too large is answered with the largest one.
 
