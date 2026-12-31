@@ -705,6 +705,10 @@ fn unix_seconds() -> anyhow::Result<i64> {
     )?)
 }
 
+#[cfg(all(test, unix))]
+#[path = "access_bootstrap_journal_tests.rs"]
+mod journal_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,7 +836,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn crashed_allocating_prepare(paths: &InstallationPaths, output: &Path) -> PrepareJournal {
+    pub(super) fn crashed_allocating_prepare(
+        paths: &InstallationPaths,
+        output: &Path,
+    ) -> PrepareJournal {
         create_private_dir(paths.root()).unwrap();
         publish_new(&paths.root().join(INSTALLATION_ID_FILE), b"install-1").unwrap();
         let journal_dir = paths.root().join(JOURNAL_DIR);
