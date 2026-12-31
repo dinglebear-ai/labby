@@ -356,6 +356,8 @@ pub use policy::{
 };
 pub(crate) use policy::{openapi_provider_allowed, source_capability_within_lookup};
 #[cfg(test)]
+mod only_snippets_tests;
+#[cfg(test)]
 mod scoped_call_id_tests;
 #[cfg(test)]
 mod tests;

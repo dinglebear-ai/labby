@@ -157,12 +157,20 @@ struct ProtectedRouteUpdate {
     preserve_project_id: bool,
 }
 
+/// No item named on the command line leaves the kind unrestricted.
+fn only(items: Vec<String>) -> Option<Vec<String>> {
+    (!items.is_empty()).then_some(items)
+}
+
 fn loadout_from_create_args(args: GatewayLoadoutCreateArgs) -> GatewayLoadoutConfig {
     GatewayLoadoutConfig {
         name: args.name,
         description: args.description,
         upstreams: args.upstreams,
         services: args.services,
+        skills: only(args.skills),
+        snippets: only(args.snippets),
+        files: only(args.files),
         credential_bindings: Vec::new(),
         expose_code_mode: args.code_mode,
         expose_tools: !args.no_tools,
@@ -189,6 +197,17 @@ fn loadout_patch_from_args(args: GatewayLoadoutUpdateArgs) -> Value {
         patch.insert("services".to_string(), json!([]));
     } else if !args.services.is_empty() {
         patch.insert("services".to_string(), json!(args.services));
+    }
+    for (key, all, items) in [
+        ("skills", args.clear_skill_list, args.skills),
+        ("snippets", args.clear_snippet_list, args.snippets),
+        ("files", args.clear_file_list, args.files),
+    ] {
+        if all {
+            patch.insert(key.to_string(), Value::Null);
+        } else if !items.is_empty() {
+            patch.insert(key.to_string(), json!(items));
+        }
     }
     insert_if_some(&mut patch, "expose_tools", args.expose_tools);
     insert_if_some(&mut patch, "expose_resources", args.expose_resources);
@@ -758,6 +777,8 @@ pub(super) async fn dispatch_command(
     }
 }
 
+#[cfg(test)]
+mod loadout_tests;
 #[cfg(test)]
 mod tests {
     use clap::Parser;

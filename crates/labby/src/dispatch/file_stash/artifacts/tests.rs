@@ -305,3 +305,69 @@ async fn turning_a_file_off_ends_its_unused_download_links() {
     }
     desk.runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_loadout_that_lists_its_files_has_those_and_no_others() {
+    let desk = desk().await;
+    let mut ids = Vec::new();
+    for name in ["held.md", "other.md", "off.md"] {
+        let params = serde_json::json!({"filename": name, "content": "words", "folder": "f"});
+        let saved = desk.ask(&desk.person, "stash.save_text", params).await;
+        ids.push(saved.unwrap()["file_id"].as_str().unwrap().to_owned());
+    }
+    let mut off = json(&ids[2]);
+    off["allowed"] = false.into();
+    let off = desk.ask(&desk.person, "stash.set_agent_access", off).await;
+    off.unwrap();
+    // Listing a file that is off does not turn it on.
+    let list = [ids[0].clone(), ids[2].clone()].into();
+    let held = desk.person.clone().holding_only(&list);
+    for (action, params) in [
+        ("stash.list", serde_json::json!({})),
+        ("stash.list", serde_json::json!({"folder": "f"})),
+        ("stash.search", serde_json::json!({"query": "md"})),
+    ] {
+        let seen = desk.ask(&held, action, params).await.unwrap();
+        let seen = seen["files"].as_array().unwrap().clone();
+        assert_eq!(seen.len(), 1, "{action}");
+        assert_eq!(seen[0]["file_id"], ids[0]);
+    }
+    let folders = desk.ask(&held, "stash.folders", serde_json::json!({}));
+    assert_eq!(folders.await.unwrap()["folders"][0]["file_count"], 1);
+    for id in &ids {
+        for (action, extra) in [
+            ("stash.metadata", None),
+            ("stash.versions", None),
+            ("stash.download_link", None),
+            ("stash.rename", Some(("display_name", "x.md".into()))),
+            ("stash.set_agent_access", Some(("allowed", true.into()))),
+        ] {
+            let mut params = json(id);
+            if let Some((key, value)) = extra {
+                params[key] = value;
+            }
+            let answer = desk.ask(&held, action, params).await;
+            // This desk has no public address, so a link fails for another reason.
+            let missing = answer.is_err_and(|error| error.kind() == "not_found");
+            assert_eq!(missing, *id != ids[0], "{action}");
+        }
+        let opened = held.open_download(&desk.owner, id, true).await;
+        assert_eq!(opened.is_ok(), *id == ids[0]);
+    }
+    let folder = desk.ask(&held, "stash.delete", json(&ids[1]));
+    assert_eq!(folder.await.unwrap_err().kind(), "not_found");
+    for action in [
+        "stash.save_text",
+        "stash.save_file",
+        "stash.upload_link",
+        "stash.watch",
+    ] {
+        assert_eq!(held.check_loadout(action).unwrap_err().kind(), "forbidden");
+        assert!(desk.agents.check_loadout(action).is_ok());
+    }
+    assert!(held.check_loadout("stash.rename").is_ok());
+    let none = desk.person.clone().holding_only(&Default::default());
+    let seen = desk.ask(&none, "stash.list", serde_json::json!({}));
+    assert_eq!(seen.await.unwrap()["files"], serde_json::json!([]));
+    desk.runtime.shutdown().await;
+}

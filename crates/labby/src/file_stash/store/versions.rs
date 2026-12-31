@@ -48,9 +48,9 @@ pub(super) fn replaceable_file(
 ) -> Result<Option<String>> {
     c.query_row(
         &format!(
-            "SELECT file_id FROM files WHERE owner_principal_id=?1 AND collision_key=?2 AND {LIVE} AND (?3=0 OR agent_access=1) AND NOT EXISTS(SELECT 1 FROM artifacts WHERE artifacts.file_id=files.file_id)"
+            "SELECT file_id FROM files WHERE owner_principal_id=?1 AND collision_key=?2 AND {LIVE} AND {visible} AND NOT EXISTS(SELECT 1 FROM artifacts WHERE artifacts.file_id=files.file_id)",visible=super::visible_to("",3)
         ),
-        params![owner, collision_key, reader.is_agent()],
+        params![owner, collision_key, reader.filter()],
         |row| row.get(0),
     )
     .optional()

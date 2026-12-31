@@ -130,8 +130,8 @@ impl FileStashStore {
                      AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active')) \
                      AND (f.created_at<?2 OR (f.created_at=?2 AND (?3='' OR f.file_id<?3))) \
                      AND (?5 IS NULL OR f.folder=?5) \
-                     AND (?7=0 OR f.agent_access=1) \
-                     ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4"
+                     AND {visible_f} \
+                     ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4",visible_f=super::visible_to("f.",7)
                 ))
                 .map_err(FileStashStoreError::sqlite)?;
             let rows = statement
@@ -143,7 +143,7 @@ impl FileStashStore {
                         i64::try_from(limit).unwrap_or(i64::MAX),
                         folder,
                         terms,
-                        reader.is_agent()
+                        reader.filter()
                     ],
                     |row| Ok((owner_refs.file(&principal, row)?, row.get(20)?)),
                 )

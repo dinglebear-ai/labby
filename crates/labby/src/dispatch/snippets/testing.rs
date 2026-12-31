@@ -75,11 +75,16 @@ pub(super) async fn test(
         )
         .await;
     }
+    let held = scope.clone();
     let names = store_operation(move |home| {
         let mut list = list_snippets_with_diagnostics(home, &builtin_snippet_dir())?;
         if agent {
             list.retain_for_agents();
         }
+        list.snippets
+            .retain(|snippet| held.allows_snippet(&snippet.name));
+        list.diagnostics
+            .retain(|skipped| held.allows_snippet(&skipped.name));
         Ok(list.names())
     })
     .await?;
