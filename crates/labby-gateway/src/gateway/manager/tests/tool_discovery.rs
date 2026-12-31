@@ -101,3 +101,27 @@ async fn a_bare_call_while_servers_load_is_not_an_unknown_tool() {
         .expect_err("everything is loaded");
     assert_eq!(error.kind(), "unknown_tool");
 }
+
+/// The server a name is listed for is the first one in alphabetical order,
+/// also when a later one has loaded first.
+#[tokio::test]
+async fn a_shared_name_runs_on_the_server_it_is_listed_for() {
+    let (_alpha, alpha) = cold_server("alpha", "ping", Duration::from_millis(500)).await;
+    let (_beta, beta) = cold_server("beta", "ping", Duration::ZERO).await;
+    let (manager, pool) = raw_manager(vec![beta, alpha], 100).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    set_wait(&manager, 30_000).await;
+
+    for moment in ["while alpha loads", "with both loaded"] {
+        let (owner, _) = manager
+            .resolve_raw_upstream_tool("ping", None, None)
+            .await
+            .expect("a listed name can be called");
+        assert_eq!(owner, "alpha", "{moment}");
+    }
+    let (owner, _) = manager
+        .resolve_raw_upstream_tool("beta::ping", None, None)
+        .await
+        .expect("the full name still picks a server");
+    assert_eq!(owner, "beta");
+}
