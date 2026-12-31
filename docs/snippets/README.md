@@ -220,7 +220,9 @@ async (input) => {
 
 Snippets can also declare typed inputs in frontmatter. When inputs are declared,
 `snippets.exec` merges caller params with defaults, rejects unknown params,
-validates types, and fails fast when a required param is missing.
+validates types, and fails fast when a required param is missing. The CLI reads
+each `--param` value as the declared type: text stays as typed (`ticket=4711`),
+and arrays, objects and `json` inputs are written as JSON (`hosts='["nas"]'`).
 
 ```yaml
 inputs:
