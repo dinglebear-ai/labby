@@ -1,7 +1,7 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2026-12-27"
+updated: "2026-12-28"
 ---
 
 # CI/CD
@@ -516,12 +516,17 @@ binary, verifies the archive checksum and contents, and executes the extracted
 binary's Code Mode and Skill CLI smoke. It retains the archive, checksum, and a
 source-head/digest receipt for seven days. This qualification has read-only
 repository permissions and never publishes a tag, release, or package.
-Pull requests trigger it only for packaging, toolchain, and native build
+Gateway Admin runs installer sync, unit tests and type checking in a parallel
+native ARM64 job at the same revision. Packaging builds a fresh static export
+with the CI content-based build ID before compiling the release binary.
+
+Pull requests and pushes to `main` trigger it only for packaging, toolchain, and native build
 inputs: the workflow itself, `release.yml`, the native build actions, the
 toolchain pin, `.cargo/`, crate build scripts, and the installers. Cargo
 manifest and lockfile changes (dependency and release version bumps) are
-covered by the nightly smoke instead. Main is smoked nightly at 08:17 UTC and on manual dispatch, not on
-every merge; every release also builds ARM64 natively.
+covered by the nightly smoke instead. Main is also smoked nightly at 08:17 UTC
+and on manual dispatch. A newer run cancels only an older run of the same event,
+so a merge never cancels the nightly smoke. Every release builds ARM64 natively.
 
 ## GitHub-hosted runners
 
@@ -567,16 +572,20 @@ integration build populates `labby-test-build`, which both library builds,
 gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
 read-only. Clippy and Rustdoc use separate keys.
 
-After Cargo restore, the five Linux test archive builders and the native
-macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1 with
+After Cargo restore, the five Linux test archive builders, native ARM64 package
+smoke and macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1 with
 [anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
 and uploads disabled. Each has its own prefetch manifest.
+The ARM64 smoke uses `arm64-package-release` with executable caching enabled.
+Matching protected pushes and the nightly run on `main` populate it. Nightly and
+manual ARM64 smoke builds keep using the GitHub Cargo cache.
 The dedicated MinIO bucket allows public GetObject under
 `labby-ci-kache/rust/main/` only. Anyone with an object path can download it.
 Keep secrets and private build inputs out of this cache. Objects expire after
 30 days. The fleet bucket stays separate.
 
-Only protected pushes to `main` populate MinIO. GitHub must restrict the
+Only protected pushes to `main` and the nightly ARM64 smoke populate MinIO.
+Both run only code that is already on `main`. GitHub must restrict the
 `labby-kache-main` environment to the branch `main`. Its `LABBY_CACHE_WRITER_ID`
 and `LABBY_CACHE_WRITER_SECRET` grant reads, writes and prefix-scoped listing
 only for that path. Set `KACHE_S3_PREFIX_ENFORCED=true` in that environment
