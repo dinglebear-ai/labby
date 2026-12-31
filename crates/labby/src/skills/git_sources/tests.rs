@@ -330,8 +330,11 @@ fn source_skills_report_description_shadowing_and_invalid_skills() {
     // `gamma` is invalid only in another source, so this copy is served.
     let rejected = vec![rejection("broken", "team"), rejection("gamma", "other")];
     let uris = ["alpha", "gamma", "taken"].map(|name| first_party_skill_uri(name, SKILL_MD_FILE));
+    let owners = ["alpha", "gamma"].map(|name| (name.to_string(), "team".to_string()));
+    let owners = BTreeMap::from(owners);
     let live = |rejected, stalled: Option<&str>| Live {
         rejected,
+        owners: &owners,
         uris: uris.iter().map(String::as_str).collect(),
         stalled: stalled.map(str::to_string),
     };
@@ -721,4 +724,48 @@ async fn a_skill_that_could_not_be_taken_down_is_reported_as_served() {
     let next = runtime.statuses().remove(1).skills.remove(0);
     assert_eq!(next.status, "shadowed");
     assert_truthful(&runtime);
+}
+
+#[tokio::test]
+async fn a_stalled_publication_still_names_the_source_whose_copy_is_live() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    let mut first = source(remote.path());
+    let mut second = source(remote.path());
+    second.name = "other".into();
+    first.disabled_skills = ["alpha".to_string()].into();
+    let runtime = runtime(home.path(), &[first, second], 1);
+    runtime.sync("team").await.unwrap().unwrap();
+    runtime.sync("other").await.unwrap().unwrap();
+    for name in ["mine", "mine-too"] {
+        write(
+            &home.path().join("skills").join(name).join("SKILL.md"),
+            &skill_md(name, "x"),
+        );
+    }
+    let status = |source: usize| runtime.statuses().remove(source).skills.remove(0).status;
+    assert!(runtime.republish().await.is_err());
+    assert_eq!((status(0), status(1)), ("off", "served"));
+    // Turning the first copy on does not make it the live one either.
+    lock(&runtime.sources)[0].config.disabled_skills.clear();
+    assert!(runtime.republish().await.is_err());
+    assert_eq!((status(0), status(1)), ("invalid", "served"));
+}
+
+#[tokio::test]
+async fn a_name_that_moves_to_another_source_changes_its_owner() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    let first = source(remote.path());
+    let mut second = source(remote.path());
+    second.name = "other".into();
+    let runtime = runtime(home.path(), &[first, second], 5);
+    runtime.sync("team").await.unwrap().unwrap();
+    runtime.sync("other").await.unwrap().unwrap();
+    let owner = || runtime.manager.skill_sources().get("alpha").cloned();
+    assert_eq!(owner().as_deref(), Some("team"));
+    // The two copies are the same, byte for byte.
+    lock(&runtime.sources)[0].config.disabled_skills = ["alpha".to_string()].into();
+    runtime.republish().await.unwrap();
+    assert_eq!(owner().as_deref(), Some("other"));
+    let status = |source: usize| runtime.statuses().remove(source).skills.remove(0).status;
+    assert_eq!((status(0), status(1)), ("off", "served"));
 }

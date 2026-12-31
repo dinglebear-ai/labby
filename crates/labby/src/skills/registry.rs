@@ -360,6 +360,7 @@ impl FirstPartyGenerationManager {
             digest: initial.digest.clone(),
             providers: initial.providers.clone(),
             rejected: initial.rejected.clone(),
+            skill_sources: BTreeMap::new(),
         };
         let current = Arc::new(ArcSwap::from(initial));
         Self {
@@ -482,6 +483,11 @@ impl FirstPartyGenerationManager {
         self.rescan
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The git skill source each published directory skill came from, by name.
+    pub(crate) fn skill_sources(&self) -> BTreeMap<String, String> {
+        self.local.layer.load().skill_sources.clone()
     }
 
     /// Why the latest scan published nothing, when it was refused for a reason
@@ -865,6 +871,8 @@ struct LocalSkillLayer {
     digest: String,
     providers: FirstPartySkillProviders,
     rejected: Vec<LocalSkillRejection>,
+    /// The git skill source each skill came from; operator skills are absent.
+    skill_sources: BTreeMap<String, String>,
 }
 
 /// What a rescan of the operator skills directory did.
@@ -936,7 +944,10 @@ impl LocalSkillPublication {
         let Some(digest) = listing_digest(&providers) else {
             return Republished::Done(LocalRescanOutcome::Rejected(RefreshRejection::Verification));
         };
-        if digest == previous.digest && rejected == previous.rejected {
+        if digest == previous.digest
+            && rejected == previous.rejected
+            && loaded.skill_sources == previous.skill_sources
+        {
             return Republished::Done(LocalRescanOutcome::Unchanged);
         }
         let layer = LocalSkillLayer {
@@ -944,6 +955,7 @@ impl LocalSkillPublication {
             digest,
             providers,
             rejected,
+            skill_sources: loaded.skill_sources.clone(),
         };
         let candidate = rebase_onto_layer(&layer, Arc::clone(&current));
         if let Some(violation) = violation_of(&candidate.providers, caps) {

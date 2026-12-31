@@ -51,7 +51,7 @@ off to turn it on. This is a filter by surface, not by credential.
 
 The switch belongs to the name. It covers a built-in and the user snippet that
 replaces it, and an edit keeps it. Removing a user snippet forgets the switch,
-unless a built-in of that name is left. The names that are off are kept in
+unless a built-in or a second file of that name is left. The names that are off are kept in
 `$LABBY_HOME/snippets/.switched-off.json`. If that file is damaged, every snippet
 is off for agents until it is repaired or deleted. A Labby version from before
 this switch ignores the file and serves every snippet.

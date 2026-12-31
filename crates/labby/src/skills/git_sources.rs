@@ -615,6 +615,9 @@ struct Live<'a> {
     rejected: &'a [super::local::LocalSkillRejection],
     /// Manifest URIs that are served.
     uris: std::collections::BTreeSet<&'a str>,
+    /// The source each of them came from, by skill name. Copies in two sources
+    /// share a URI, so the URI alone does not say whose copy is live.
+    owners: &'a BTreeMap<String, String>,
     /// Why the generation lags the directories, if it does.
     stalled: Option<String>,
 }
@@ -635,6 +638,8 @@ fn source_skills(
             let dir = root.path.join(&name);
             let agent_access = !root.off.contains(&name);
             let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
+            let is_live = live.uris.contains(uri.as_str())
+                && live.owners.get(&name).is_some_and(|owner| owner == source);
             let invalid = rejected
                 .iter()
                 .find(|rejection| {
@@ -654,7 +659,7 @@ fn source_skills(
                 // Off frees the name, so it is not added to `taken`. While the
                 // generation is stuck, the skill may still be in it and hold it.
                 match &live.stalled {
-                    Some(reason) if !taken.contains(&name) && live.uris.contains(uri.as_str()) => {
+                    Some(reason) if !taken.contains(&name) && is_live => {
                         taken.insert(name.clone());
                         ("served", Some(format!("turned off, but still served: {reason}")))
                     }
@@ -667,7 +672,7 @@ fn source_skills(
                 )
             } else if let Some(reason) = invalid {
                 ("invalid", Some(reason))
-            } else if !live.uris.contains(uri.as_str()) {
+            } else if !is_live {
                 let reason = live
                     .stalled
                     .clone()
@@ -839,8 +844,10 @@ impl Runtime {
     /// served, shadowed, or invalid against the live generation.
     fn statuses(&self) -> Vec<SourceStatus> {
         let generation = self.manager.generation();
+        let owners = self.manager.skill_sources();
         let rejected = &generation.rejected;
         let live = Live {
+            owners: &owners,
             rejected,
             uris: generation
                 .providers
