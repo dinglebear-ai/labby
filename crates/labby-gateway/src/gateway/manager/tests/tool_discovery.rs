@@ -125,3 +125,39 @@ async fn a_shared_name_runs_on_the_server_it_is_listed_for() {
         .expect("the full name still picks a server");
     assert_eq!(owner, "beta");
 }
+
+/// A server that is replaced by a newer version is asked again.
+#[tokio::test]
+async fn a_listing_shows_the_tools_a_server_has_now() {
+    let (server, alpha) = cold_server("alpha", "old", Duration::ZERO).await;
+    let (manager, pool) = raw_manager(vec![alpha], 30_000).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    assert_eq!(tool_names(&pool).await, ["old"]);
+
+    serve_tool(&server, "new", Duration::ZERO).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+
+    assert_eq!(tool_names(&pool).await, ["new"]);
+}
+
+/// A slow answer does not hold up the listing; clients hear of the change.
+#[tokio::test]
+async fn a_slow_change_of_tools_is_announced() {
+    let (server, alpha) = cold_server("alpha", "old", Duration::ZERO).await;
+    let (mut manager, pool) = raw_manager(vec![alpha], 30_000).await;
+    let (notify, mut changes) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::gateway::types::CatalogChangeNotifier::new(notify));
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    assert!(changes.try_recv().is_err(), "nothing changed yet");
+
+    serve_tool(&server, "new", Duration::from_secs(1)).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    assert_eq!(tool_names(&pool).await, ["old"]);
+
+    let change = tokio::time::timeout(Duration::from_secs(10), changes.recv())
+        .await
+        .expect("the change is announced")
+        .expect("notifier");
+    assert!(change.diff.tools_changed);
+    assert_eq!(tool_names(&pool).await, ["new"]);
+}
