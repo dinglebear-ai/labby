@@ -27,6 +27,27 @@ impl ExternalClient {
             Self::ClaudeCode => ".claude.json",
         }
     }
+    /// The variable that moves the client's configuration out of the home
+    /// folder, and the file in the folder that it names.
+    fn folder_variable(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Codex => ("CODEX_HOME", "config.toml"),
+            Self::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude.json"),
+        }
+    }
+    /// The folder that must exist, and the configuration file in or below it.
+    /// The variables are this user's own, so another home does not follow them.
+    fn config_location(self, home: &Path) -> (PathBuf, PathBuf) {
+        let (variable, file) = self.folder_variable();
+        match std::env::var_os(variable).filter(|folder| !folder.is_empty()) {
+            Some(folder) if dirs::home_dir().as_deref() == Some(home) => {
+                let folder = PathBuf::from(folder);
+                let path = folder.join(file);
+                (folder, path)
+            }
+            _ => (home.to_path_buf(), home.join(self.relative_path())),
+        }
+    }
     fn executable(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -70,7 +91,7 @@ pub fn detect(home: &Path) -> Vec<ClientDetection> {
     [ExternalClient::Codex, ExternalClient::ClaudeCode]
         .into_iter()
         .map(|client| {
-            let config_path = home.join(client.relative_path());
+            let (_, config_path) = client.config_location(home);
             let executable_found =
                 std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                     .any(|directory| executable_present(&directory, client.executable()));
@@ -235,9 +256,13 @@ fn target(home: &Path, client: ExternalClient) -> Result<PathBuf> {
     if !home.is_absolute() {
         bail!("Client home must be an absolute directory");
     }
-    let home = home.canonicalize().context("Client home does not exist")?;
-    let path = home.join(client.relative_path());
-    labby_runtime::path_safety::reject_existing_symlink_ancestors(&home, &path)?;
+    let (folder, path) = client.config_location(home);
+    let relative = path.strip_prefix(&folder)?;
+    let folder = folder
+        .canonicalize()
+        .with_context(|| format!("Client folder {} does not exist", folder.display()))?;
+    let path = folder.join(relative);
+    labby_runtime::path_safety::reject_existing_symlink_ancestors(&folder, &path)?;
     Ok(path)
 }
 
