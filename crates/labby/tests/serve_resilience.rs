@@ -354,6 +354,42 @@ fn bearer_gateway_serves_without_a_usable_browser_session_store() {
     assert_eq!(std::fs::read(&store).unwrap(), [0x5a; 20_000]);
 }
 
+/// Ubuntu gives an ordinary login umask 002. Labby's own files must still pass
+/// the export's check for state that others can write.
+#[test]
+fn state_can_be_exported_after_serving_under_a_group_writable_umask() {
+    let home = private_home();
+    let root = home.path().join(".labby");
+    // An older Labby left these folders and the lock group-writable.
+    let left_behind = root.join(".local/state/labby");
+    std::fs::create_dir_all(&left_behind).unwrap();
+    std::fs::write(left_behind.join("master.lock"), b"1\n").unwrap();
+    for path in [
+        ".local",
+        ".local/state",
+        ".local/state/labby",
+        ".local/state/labby/master.lock",
+    ] {
+        let path = root.join(path);
+        set_mode(&path, if path.is_dir() { 0o775 } else { 0o664 });
+    }
+    drop(start(home.path(), "umask 002;", &[("LABBY_HOME", &root)]));
+
+    let key = home.path().join("recovery.key");
+    write_private(&key, &[7; 32]);
+    let output = labby(home.path(), &["state", "export", "--output"])
+        .arg(home.path().join("backup"))
+        .env("LABBY_HOME", &root)
+        .env("LABBY_RECOVERY_KEY_PATH", &key)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn unusable_agent_inbox_is_a_readiness_degradation() {
     let home = private_home();
