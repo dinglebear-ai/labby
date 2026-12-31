@@ -1029,10 +1029,11 @@ is ever stringified-and-reparsed beyond the marker itself:
   `max_response_bytes`/`max_response_tokens`, the final `result` is replaced
   with an **object** marker carrying `truncated: true`, `original_size`,
   `original_tokens`, a bounded `preview`, `artifacts`, `next_action`, and, when the budget permits, an executable `resource_read_example`. Small budgets use concise recovery prose instead of the example and discard preview bytes first.
-  Optional traced call parameters are discarded first, before replacing a
-  useful result. Call identity/timing/error rows remain; logs are then trimmed
-  oldest-first if needed. This is best-effort shaping: retained call metadata
-  alone can exceed the configured envelope budget.
+  Optional traced call parameters are discarded first, then log lines, oldest
+  first. The marker replaces the result only when it still does not fit without
+  them. Call identity/timing/error rows always remain. This is best-effort
+  shaping: retained call metadata alone can exceed the configured envelope
+  budget, and then a result that is within the budget by itself is kept too.
 - **Shaping policy `truncate` (opt-in, non-`Off` policy only):** the final
   result becomes a single marker **string** prefixed
   `[code mode result truncated]` with a pretty-printed preview and a pointer
@@ -1473,7 +1474,9 @@ outcomes.
 Loose JavaScript snippets are normalized before execution. Already-formed
 function expressions pass through, while statement blocks such as
 `const x = await callTool(...); x.items` are wrapped as `async () => { ... }` and
-the trailing expression is returned.
+the trailing expression is returned. Semicolons are optional, as in JavaScript.
+A script that only defines its entry function (`main`, or the last function when
+there is nothing else) and never calls it has that function called.
 
 ### Artifact admission and publication
 
