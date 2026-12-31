@@ -477,5 +477,58 @@ fn preservation_probe_matches_truncation_and_restores_every_field() {
     }
 }
 
+/// THE-344: the answer is what the script was run for. Log lines go first, and
+/// a call list that no marker can make room for does not cost it either.
+#[test]
+fn logs_are_trimmed_before_the_result_is_replaced() {
+    let result =
+        json!({"saved": 120, "ids": (0..120).collect::<Vec<_>>(), "note": "n".repeat(2000)});
+    let logs = vec!["l".repeat(180); 200];
+    let mut response = response_with_logs(result.clone(), logs);
+    assert!(!result_would_be_truncated(
+        &mut response,
+        24 * 1024,
+        6_000,
+        4
+    ));
+    let truncated = truncate_execution_response(response, 24 * 1024, 6_000, 4);
+    assert_eq!(truncated.result, Some(result));
+    assert!(truncated.logs[0].starts_with("[logs truncated to fit response budget"));
+    assert!(truncated.logs.len() > 50, "the newest lines still fit");
+    assert!(response_within_budget(&truncated, 24 * 1024, 6_000, 4));
+}
+
+#[test]
+fn a_long_call_list_does_not_cost_the_result() {
+    let result = json!({"total": 300, "summary": "s".repeat(2000)});
+    let mut response = response_with_logs(result.clone(), vec!["log".into()]);
+    response.calls = vec![
+        CodeModeExecutedCall {
+            upstream_content: None,
+            id: "fake::echo".into(),
+            ok: true,
+            elapsed_ms: 3,
+            start_ms: Some(1),
+            params: None,
+            params_digest: Some("d".repeat(64)),
+            error_kind: None,
+            ui: None,
+        };
+        300
+    ];
+    assert!(!result_would_be_truncated(
+        &mut response,
+        24 * 1024,
+        6_000,
+        4
+    ));
+    let truncated = truncate_execution_response(response.clone(), 24 * 1024, 6_000, 4);
+    assert_eq!(truncated.result, Some(result));
+    // A result over the budget by itself is still replaced.
+    response.result = Some(json!("x".repeat(100_000)));
+    let truncated = truncate_execution_response(response, 24 * 1024, 6_000, 4);
+    assert_eq!(truncated.result.unwrap()["truncated"], json!(true));
+}
+
 #[path = "auxiliary_tests.rs"]
 mod auxiliary;
