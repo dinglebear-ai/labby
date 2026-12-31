@@ -1,3 +1,9 @@
+---
+title: "In-Place Updates"
+created: "2026-12-31"
+updated: "2026-12-31"
+---
+
 # In-place updates of the host service
 
 `labby host service restart` and `install` restart the Linux system service
