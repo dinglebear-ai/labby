@@ -80,7 +80,8 @@ globalThis.__labRunSnippet = (name, input = {{}}, stack = []) => {{
 globalThis.__labEvalSnippet = (code, stack) => {{
   const codemode = Object.defineProperties({{}}, Object.getOwnPropertyDescriptors(globalThis.codemode || {{}}));
   codemode.run = (name, input) => globalThis.__labRunSnippet(name, input == null ? {{}} : input, stack);
-  return eval("(" + code + ")");
+  // The code may end in a `//` comment.
+  return eval("(" + code + "\n)");
 }};
 globalThis.__labCodemodeStep = (name, fn) => {{
   if (typeof fn !== "function") {{
