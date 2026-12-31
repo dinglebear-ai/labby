@@ -178,6 +178,7 @@ pub(crate) fn destructive_confirmation(
 }
 
 #[cfg(test)]
+#[path = "elicitation"]
 mod tests {
     mod question;
 

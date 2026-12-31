@@ -164,6 +164,7 @@ impl crate::gateway::manager::GatewayManager {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // fixtures construct rmcp Tool values directly
+#[path = "native"]
 mod tests {
     mod stash;
 

@@ -176,6 +176,7 @@ CREATE INDEX stash_links_owner ON links(owner_principal_id,expires_at); CREATE I
 ";
 
 #[cfg(test)]
+#[path = "schema"]
 mod tests {
     mod v3;
 

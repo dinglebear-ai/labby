@@ -347,6 +347,7 @@ impl FileStashService {
 }
 
 #[cfg(test)]
+#[path = "documents"]
 mod tests {
     mod files;
 

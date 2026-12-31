@@ -1445,6 +1445,7 @@ fn open_read_connection(path: &Path) -> Result<Connection> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "store"]
 mod tests {
     mod files;
 
