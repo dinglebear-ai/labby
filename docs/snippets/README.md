@@ -30,7 +30,7 @@ tags: [homelab, readonly, ops]
 ---
 ```
 
-The filename stem is the stable id. If frontmatter is present, `name` must match that id and `description` must be non-empty.
+The filename stem is the stable id. If frontmatter is present, `name` must match that id and `description` must be non-empty. A `description` may fold over several indented lines (`>`, `|` or plain), and `tags` may list one tag per `- ` line.
 
 ## Built-in Snippet Upstreams
 
