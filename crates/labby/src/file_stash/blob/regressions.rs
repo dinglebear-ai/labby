@@ -103,8 +103,7 @@ async fn releasing_a_reservation_waits_for_a_busy_metadata_writer() {
     store
         .set_upload_metadata(
             reservation.upload_id.clone(),
-            String::new(),
-            "text/plain".into(),
+            crate::file_stash::UploadMetadata::default(),
         )
         .await
         .expect("describing an admitted upload waits its turn");
@@ -357,4 +356,137 @@ async fn damaged_blobs_and_stray_entries_do_not_stop_cleanup() {
         assert!(directory.join("not_ours").exists());
         assert!(directory.join("01J00000000000000000000009").exists());
     }
+}
+
+#[tokio::test]
+async fn a_nearly_full_volume_refuses_a_save_before_anything_is_written() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut limits = preferences();
+    limits.min_free_disk_bytes = Some(u64::MAX);
+    let runtime =
+        super::super::super::FileStashRuntime::initialize_with_preferences(root(&temp), limits)
+            .await;
+    let blobs = runtime.blob_store().await.unwrap();
+    let owner = super::super::super::PrincipalId::for_test("owner");
+    assert!(matches!(
+        blobs.reserve(&owner, "a".into(), "a".into(), 1).await,
+        Err(FileStashStoreError::DiskLow)
+    ));
+    let usage = runtime.store().await.unwrap().usage("owner".into()).await;
+    assert_eq!(usage.unwrap(), StashUsage::default());
+    assert_eq!(
+        std::fs::read_dir(root(&temp).join("tmp")).unwrap().count(),
+        0
+    );
+}
+
+/// Leave a published upload that replaces `name`, as a crash between the
+/// blob's publication and its commit would.
+async fn crashed_replace(blobs: &BlobStore, name: &str, body: &[u8]) -> String {
+    let pending = blobs
+        .store
+        .reserve_upload_within(
+            "owner".into(),
+            name.into(),
+            name.into(),
+            body.len() as u64,
+            i64::MAX,
+            UploadLimits {
+                principal_quota: u64::MAX,
+                instance_quota: u64::MAX,
+                file_overhead: 0,
+                max_live_files: None,
+                max_instance_live_files: None,
+                disk: None,
+            },
+            UploadKind::Replace(crate::file_stash::Reader::Person),
+        )
+        .await
+        .unwrap();
+    let temp_name = format!("{}.part", pending.upload_id);
+    let mut file = create_regular_exclusive(&blobs.tmp, &temp_name).unwrap();
+    file.write_all(body).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    publish_exclusive(&blobs.tmp, &temp_name, &blobs.blobs, &pending.upload_id).unwrap();
+    sync_directory(&blobs.blobs).unwrap();
+    blobs
+        .store
+        .mark_blob_published(pending.upload_id.clone())
+        .await
+        .unwrap();
+    pending.upload_id
+}
+
+#[tokio::test]
+async fn restart_finishes_a_replace_and_rolls_back_one_whose_name_was_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let stash_root = root(&temp);
+    let runtime = super::super::super::FileStashRuntime::initialize_with_preferences(
+        stash_root.clone(),
+        preferences(),
+    )
+    .await;
+    let blobs = runtime.blob_store().await.unwrap();
+    let store = runtime.store().await.unwrap();
+    runtime.stop_janitor_for_test().await;
+    let save = |name: &'static str, body: &'static [u8]| {
+        let blobs = blobs.clone();
+        async move {
+            let (reservation, admission) = blobs
+                .reserve_for_owner("owner", name.into(), name.into(), body.len() as u64)
+                .await
+                .unwrap();
+            blobs
+                .write_reserved(reservation, admission, body, CancellationToken::new())
+                .await
+                .unwrap()
+        }
+    };
+    let kept = save("a", b"old").await;
+    let lost = save("b", b"old").await;
+    let replacing = crashed_replace(&blobs, "a", b"newer").await;
+    let stranded = crashed_replace(&blobs, "b", b"newer").await;
+    // `b` goes away and another file takes its name before the restart.
+    store.delete_file("owner".into(), lost).await.unwrap();
+    let taker = save("b", b"x").await;
+    runtime.shutdown().await;
+
+    let restarted = super::super::super::FileStashRuntime::initialize_with_preferences(
+        stash_root,
+        preferences(),
+    )
+    .await;
+    assert_eq!(
+        restarted.wait_for_recovery().await,
+        super::super::super::FileStashStatus::Ready
+    );
+    let store = restarted.store().await.unwrap();
+    let replaced = store.authorized_file("owner".into(), kept).await.unwrap();
+    assert_eq!(
+        (
+            replaced.blob_key,
+            replaced.size_bytes,
+            replaced.version_count
+        ),
+        (replacing, 5, 1)
+    );
+    let untouched = store.authorized_file("owner".into(), taker).await.unwrap();
+    assert_eq!((untouched.size_bytes, untouched.version_count), (1, 0));
+    assert_eq!(
+        store.usage("owner".into()).await.unwrap(),
+        StashUsage {
+            committed_bytes: 9,
+            reserved_bytes: 0,
+            live_files: 2,
+            kept_versions: 1,
+            owned_shared_file_count: 0,
+        }
+    );
+    let restarted_blobs = restarted.blob_store().await.unwrap();
+    assert_eq!(
+        regular_size(&restarted_blobs.blobs, &stranded).unwrap(),
+        None
+    );
+    restarted.shutdown().await;
 }

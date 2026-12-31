@@ -1,6 +1,7 @@
-// What Phoenix offers for the word being typed: only what the agent host
-// answered, never a list of its own.
+// What Phoenix offers for the word being typed: what the agent host answered,
+// and after that files of the stash (phoenix-stash.ts), never a list of its own.
 import type { CompletionItem, MessageAttachment } from '@microsoft/agent-host-protocol'
+import type { StashFile } from '../stash/types.ts'
 
 export interface PhoenixCompletion {
   label: string
@@ -13,6 +14,8 @@ export interface PhoenixCompletion {
   end: number
   /** What goes with the message once this is picked: a file, a folder or a chat. */
   attachment?: MessageAttachment
+  /** The file of the stash that this names, which can go with the message itself instead of the link in `attachment`. */
+  stash?: StashFile
 }
 
 /** A message being typed, and where its cursor is. */

@@ -528,3 +528,176 @@ test('installation and unbound project workspaces render an explicit unsupported
     await view.unmount()
   }
 })
+
+test('a picture has a thumbnail and opens in a preview, and who saved it and the quota are shown', async () => {
+  document.body.replaceChildren()
+  const reads: string[] = []
+  const revoked: string[] = []
+  const previousCreate = URL.createObjectURL
+  const previousRevoke = URL.revokeObjectURL
+  let made = 0
+  const types: string[] = []
+  URL.createObjectURL = (blob: Blob) => { types.push(blob.type); return `blob:labby/${++made}` }
+  URL.revokeObjectURL = url => { revoked.push(url) }
+  const picture = { ...file('shot'), display_name: 'shot.png', content_type: 'image/png', folder: 'triage-temp', saved_by: 'triage (codex)' }
+  const huge = { ...file('huge'), display_name: 'huge.png', content_type: 'image/png', size_bytes: 9 * 1024 * 1024 }
+  const drawing = { ...file('drawing'), display_name: 'drawing.svg', content_type: 'image/svg+xml' }
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/content')) { reads.push(url.pathname.split('/').at(-2)!); return new Response('png', { headers: { 'content-type': 'application/octet-stream' } }) }
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 3, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0, quota_used_bytes: 85 * 1024, quota_bytes: 100 * 1024 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    return Response.json({ files: [picture, huge, drawing], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    const row = (name: string) => view.container.querySelector(`article[aria-label="${name}"]`)!
+    await waitFor(() => assert.ok(row('shot.png')?.querySelector('.ws-thumb img')))
+    assert.deepEqual(reads, ['shot'], 'a very large picture and a drawing keep their icon')
+    assert.deepEqual(types, ['image/png'], 'the stored type decides, not the download header')
+    assert.match(row('shot.png').textContent || '', /triage-temp · Saved by triage \(codex\)/)
+    assert.doesNotMatch(row('huge.png').textContent || '', /Saved by/)
+    assert.equal(row('drawing.svg').querySelector('[aria-label^="Preview"]'), null)
+    await waitFor(() => assert.match(view.container.querySelector('[data-stash-stat="quota"]')?.textContent || '', /85% of 100 KB used/))
+    assert.ok(view.container.querySelector('[data-stash-stat="quota"] .orbit-tone-warn'))
+    await act(async () => view.container.querySelector<HTMLElement>('[aria-label="Preview huge.png"]')!.click())
+    await waitFor(() => assert.ok(document.querySelector('[role="dialog"] img[alt="huge.png"]')))
+    assert.deepEqual(reads, ['shot', 'huge'])
+  } finally {
+    await view.unmount()
+    URL.createObjectURL = previousCreate
+    URL.revokeObjectURL = previousRevoke
+  }
+  assert.deepEqual(revoked.sort(), ['blob:labby/1', 'blob:labby/2'], 'every picture is let go')
+})
+
+test('a whole folder is deleted after one confirmation, under the selected owner', async () => {
+  document.body.replaceChildren()
+  __setBrowserSessionStateForTests({ status: 'authenticated', csrfToken: 'csrf', authority: teamAuthority } as never)
+  const deletes: unknown[] = []
+  let left = [{ folder: 'triage-temp', file_count: 2 }]
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (init?.method === 'POST') { deletes.push(JSON.parse(String(init.body))); left = []; return Response.json({ deleted: true, deleted_count: 2 }) }
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 2, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: left, next_cursor: null })
+    return Response.json({ files: left.length ? [{ ...file('a'), folder: 'triage-temp' }] : [], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    const button = (label: RegExp, root: ParentNode = view.container) => [...root.querySelectorAll('button')].find(item => label.test(item.textContent || ''))
+    await waitFor(() => assert.match(view.container.textContent || '', /triage-temp \(2\)/))
+    assert.equal(button(/Delete folder/), undefined, 'nothing to delete until a folder is chosen')
+    const select = view.container.querySelector('select')!
+    await act(async () => { select.value = 'folder:triage-temp'; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
+    await waitFor(() => assert.ok(button(/Delete folder/)))
+    await act(async () => button(/Delete folder/)!.click())
+    const dialog = document.querySelector('[role="alertdialog"]')!
+    assert.match(dialog.textContent || '', /Delete everything in triage-temp\?/)
+    assert.match(dialog.textContent || '', /holds 2 files/)
+    assert.deepEqual(deletes, [])
+    await act(async () => button(/Delete folder/, dialog)!.click())
+    await waitFor(() => assert.match(view.container.textContent || '', /2 files deleted from triage-temp\./))
+    assert.deepEqual(deletes, [{ action: 'stash.delete', params: { folder: 'triage-temp', owner_kind: 'team', owner_id: 'team-1' } }])
+    await waitFor(() => assert.equal(button(/Delete folder/), undefined))
+  } finally { await view.unmount() }
+})
+
+/** Opens the menu of a row and picks one of its items. */
+async function pick(container: HTMLElement, name: string, item: RegExp) {
+  await act(async () => { container.querySelector(`[aria-label="Actions for ${name}"]`)!.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event) })
+  const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(entry => item.test(entry.textContent || ''))
+  assert.ok(found, `no menu item ${item}`)
+  await act(async () => found.click())
+}
+const inDialog = (label: RegExp) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(item => label.test(item.textContent || ''))
+
+test('older copies are listed for an owned file, and one is restored with the dialog left open', async () => {
+  document.body.replaceChildren()
+  __setBrowserSessionStateForTests({ status: 'authenticated', csrfToken: 'csrf', authority: teamAuthority } as never)
+  const actions: Array<{ action: string; params: Record<string, unknown> }> = []
+  const newest = { version: 3, size_bytes: 1, content_type: 'text/plain', created_at: 300 }
+  let versions = [newest, { version: 2, size_bytes: 2048, content_type: 'text/plain', created_at: 200, saved_by: 'triage' }, { version: 1, size_bytes: 10, content_type: 'text/markdown', created_at: 100 }]
+  let current = { ...file('plan'), content_type: 'text/plain', version_count: 2 }
+  let failing = true
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      actions.push(body)
+      if (body.action === 'stash.versions') {
+        if (failing) { failing = false; return Response.json({ kind: 'busy', message: 'later' }, { status: 429 }) }
+        return Response.json(versions)
+      }
+      versions = [{ version: 4, size_bytes: 10, content_type: 'text/markdown', created_at: 400 }, newest, versions[1]!]
+      current = { ...current, size_bytes: 10, content_type: 'text/markdown', updated_at: 400 }
+      return Response.json(current)
+    }
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 1, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    return Response.json({ files: [current, file('plain')], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.match(view.container.querySelector('article[aria-label="plan.txt"]')?.textContent || '', /2 older copies/))
+    assert.doesNotMatch(view.container.querySelector('article[aria-label="plain.txt"]')?.textContent || '', /older/)
+    await pick(view.container, 'plan.txt', /Older copies \(2\)/)
+    const dialog = () => document.querySelector('[role="dialog"]')?.textContent || ''
+    await waitFor(() => assert.match(dialog(), /Stash is busy/))
+    await act(async () => inDialog(/Try again/)!.click())
+    const rows = () => [...document.querySelectorAll('[role="dialog"] li')].map(row => row.textContent || '')
+    await waitFor(() => assert.equal(rows().length, 2))
+    assert.match(rows()[0]!, /2\.0 KB · Saved by triage/)
+    assert.doesNotMatch(rows()[0]!, /text\/plain/)
+    assert.match(rows()[1]!, /10 B · text\/markdown/)
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')][1]!.click())
+    await waitFor(() => assert.match(rows()[0] || '', /1 B · text\/plain/))
+    assert.match(document.querySelector('[role="dialog"] [role="status"]')?.textContent || '', /plan\.txt is back to the copy from/)
+    assert.match(view.container.querySelector('[role="status"]')?.textContent || '', /plan\.txt is back to the copy from/)
+    assert.deepEqual(actions.find(({ action }) => action === 'stash.restore_version'), { action: 'stash.restore_version', params: { file_id: 'plan', version: 1, owner_kind: 'team', owner_id: 'team-1' } })
+    await waitFor(() => assert.match(view.container.querySelector('article[aria-label="plan.txt"]')?.textContent || '', /10 B/))
+  } finally { await view.unmount() }
+})
+
+test('two pictures are compared side by side, can be swapped, and are both let go', async () => {
+  document.body.replaceChildren()
+  const live = new Set<string>()
+  const { createObjectURL, revokeObjectURL } = URL
+  let made = 0
+  URL.createObjectURL = () => { const url = `blob:labby/${++made}`; live.add(url); return url }
+  URL.revokeObjectURL = url => { live.delete(url) }
+  // Over what a thumbnail reads, so that only the comparison loads them.
+  const picture = (id: string) => ({ ...file(id), display_name: `${id}.png`, content_type: 'image/png', size_bytes: 9 * 1024 * 1024 })
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/content')) return new Response('png')
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 3, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    return Response.json({ files: [picture('old'), picture('new'), file('notes')], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.ok(view.container.querySelector('article[aria-label="old.png"]')))
+    await pick(view.container, 'old.png', /Compare with/)
+    const choices = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Pictures to compare with"] button')]
+    await waitFor(() => assert.equal(choices().length, 1, 'only the other picture'))
+    await act(async () => choices()[0]!.click())
+    const sides = () => [...document.querySelectorAll('[role="dialog"] figure')].map(side => [side.getAttribute('aria-label'), side.querySelector('img')?.getAttribute('alt')])
+    await waitFor(() => assert.deepEqual(sides(), [['Before', 'old.png'], ['After', 'new.png']]))
+    assert.equal(live.size, 2)
+    const shown = document.querySelector('[role="dialog"] figure img') as HTMLImageElement
+    Object.defineProperty(shown, 'naturalWidth', { configurable: true, value: 640 })
+    Object.defineProperty(shown, 'naturalHeight', { configurable: true, value: 480 })
+    await act(async () => { shown.dispatchEvent(new window.Event('load') as unknown as Event) })
+    assert.match(document.querySelector('[role="dialog"] figure')?.textContent || '', /old\.png · 9\.0 MB · 640 × 480 px/)
+    await act(async () => inDialog(/Swap/)!.click())
+    assert.deepEqual(sides(), [['Before', 'new.png'], ['After', 'old.png']])
+    assert.equal(made, 2, 'a swap loads nothing again')
+    await act(async () => inDialog(/^Close$/)!.click())
+    await waitFor(() => assert.equal(document.querySelector('[role="dialog"]'), null))
+    assert.equal(live.size, 0)
+  } finally {
+    await view.unmount()
+    Object.assign(URL, { createObjectURL, revokeObjectURL })
+  }
+})

@@ -1994,13 +1994,20 @@ work; Claude also picks one by its description.
 
 An agent shows a page, an image or a document beside its chat with the tool
 `show_artifact`, which the host adds to `client-tools`. The agent first writes the
-file to one of its session's folders. It is the only copy: the host keeps no other.
+file to one of its session's folders, and the chat shows it from there.
 The chat's `canvases` lists each one, up to 16, and its `ahp-canvas:` channel has
 the title, status and address (`uri`). Showing the file again sends
 `canvas/stateChanged` with a new address, and the old one ends. A client reads the
 artifact with `resourceRead` at that address, which works only for the owner's
 clients and is never logged. When the file is gone, the address is taken away.
 Canvases are not kept over a restart of Labby; the files are.
+
+Labby also saves each version in the owner's [File Stash](./STASH.md#agents-artifacts),
+where it is one item that keeps its versions. It takes its copy before it answers
+the agent, so a file that changes later is saved as it was shown. A canvas's
+`instanceId` is the item's `artifact_id`; it is the same each time that session shows
+that file, also after a restart. Where the Stash is not available, or the artifact
+does not fit, it only shows in the chat.
 
 Labby serves no artifact over HTTP, so none runs on its origin or with its
 sign-in. A client that shows one has to do the same: put it in a sandboxed frame
@@ -2013,7 +2020,8 @@ the same path in a later run shows the new version; within one run Code Mode ref
 it. A chat lists the 8 of these that were saved last, and they make room for what
 the agent shows on purpose. Labby knows the
 session by the token its agent called with, so nobody else's run shows there. The
-file stays in Labby's artifact store and goes when that prunes it. Files in the
+file stays in Labby's artifact store and goes when that prunes it; its File Stash
+item stays. Files in the
 file stash, files that a tool returned, and those of a snippet that runs outside
 Code Mode do not show by themselves.
 

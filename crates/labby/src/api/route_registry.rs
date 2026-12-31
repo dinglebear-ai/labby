@@ -518,6 +518,7 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     ));
     #[cfg(feature = "gateway")]
     routes.extend(crate::api::services::agent_host::webhooks::public_descriptors());
+    routes.extend(crate::api::services::file_stash::link_descriptors());
     routes.extend(prefixed(
         "/v1/integration",
         crate::api::services::integration_identity::descriptors(),
@@ -684,6 +685,8 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     | "ai_catalog"
                     // Mounted only on a standalone host, like the relay.
                     | "agent_host_webhook"
+                    | "stash_link_download"
+                    | "stash_link_upload"
             )
         })
         .collect()
@@ -845,6 +848,7 @@ mod tests {
             "/callback/{machine_id}",
             "/mcp",
             "/webhooks/{address}",
+            "/stash-links/{token}",
             "/dev/mockup",
             "/apps",
         ] {

@@ -166,6 +166,8 @@ const STASH_WEB_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("stash", "stash.rename"),
     ("stash", "stash.search"),
     ("stash", "stash.stats"),
+    ("stash", "stash.versions"),
+    ("stash", "stash.restore_version"),
 ];
 
 #[cfg(test)]
@@ -423,6 +425,7 @@ mod tests {
             "request('/stats'",
             "request(`/folders?${query}`",
             "action: 'stash.move'",
+            "action: 'stash.delete'",
             "method: 'PATCH'",
             "method: 'DELETE'",
             "/grants?${query}`",

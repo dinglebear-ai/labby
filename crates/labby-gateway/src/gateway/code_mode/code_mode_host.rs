@@ -571,12 +571,23 @@ impl CodeModeHost for GatewayManager {
             }
             .into());
         }
-        // Files extension: artifact handles become FileInputs, which the
-        // host uploads itself when the upstream asks for them.
+        // Files extension: artifact and Stash handles become FileInputs, which
+        // the host uploads itself when the upstream asks for them, or the
+        // file's contents as a string where the script asked for that.
+        // A Stash file is opened as the caller, and only where the run could
+        // call Labby's own `stash` service.
+        let stash = super::files::RunStash {
+            manager: self,
+            surface,
+            scope,
+        };
         let (params, files) = super::files::prepare_file_arguments(
             params,
             upstream_tool.tool.input_schema.as_ref(),
-            ctx.artifacts.as_ref(),
+            super::files::FileSources {
+                artifacts: ctx.artifacts.as_ref(),
+                stash: Some(&stash),
+            },
         )
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
@@ -670,6 +681,9 @@ impl CodeModeHost for GatewayManager {
         super::resources::validate_read_uri(&uri)?;
         if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
             return super::resources::read_local_resource(self, &uri, caller, scope).await;
+        }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
         }
         if !scope.allows_resources() {
             return Err(ToolError::Sdk {
@@ -1435,7 +1449,12 @@ impl GatewayManager {
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
-                .call(token, request.clone(), scope.is_scoped())
+                .call(
+                    token,
+                    request.clone(),
+                    scope.is_scoped(),
+                    ctx.artifacts.clone(),
+                )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
@@ -3327,6 +3346,7 @@ mod tests {
                 }),
                 shared_subject: false,
                 installation_sign_ins: false,
+                goes_first: false,
             },
         };
         let auth = propagated_caller_auth(&caller);

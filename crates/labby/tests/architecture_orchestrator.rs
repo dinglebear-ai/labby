@@ -132,6 +132,9 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     // agent_host → gateway: a linked Labby is a gateway upstream, so opening a
     //   person's sessions there uses the GatewayManager's link and sign-ins.
     ("agent_host", "gateway"),
+    // agent_host → file_stash: Labby saves what a hosted agent makes as its
+    //   owner's own file, so it uses the Stash's authorization and upload path.
+    ("agent_host", "file_stash"),
     // setup → gateway: setup.settings.update refreshes the gateway's built-in
     //   service registry via current_gateway_manager after a config change.
     ("setup", "gateway"),

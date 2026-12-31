@@ -18,12 +18,15 @@ pub(crate) const FILES_RELAY_SEGMENT: &str = "labby-files";
 /// holds. Requests are logged before authentication.
 const MAX_LOGGED_VALUE_BYTES: usize = 512;
 
-/// `path` with a files relay ticket or a webhook's address replaced, for logs
-/// and spans. A relay ticket names an upstream target and must never be logged.
+/// `path` with a files relay ticket, a webhook's address or a one-time stash
+/// link replaced, for logs and spans. A relay ticket names an upstream target and must never be logged.
 pub(crate) fn loggable_request_path(path: &str) -> std::borrow::Cow<'_, str> {
     // Anywhere, as in the `//webhooks/` of a base URL that ends in a slash.
     if path.contains("/webhooks/") {
         return std::borrow::Cow::Borrowed("/webhooks/<address>");
+    }
+    if path.contains("/stash-links/") {
+        return std::borrow::Cow::Borrowed("/stash-links/<token>");
     }
     let marker = format!("/{FILES_RELAY_SEGMENT}/");
     match path.find(&marker) {

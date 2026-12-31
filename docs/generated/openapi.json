@@ -3290,6 +3290,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "One of the owner's saved versions; omission gives the newest",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -8896,7 +8905,13 @@
             "type": "string",
             "enum": [
               "stash.save_text",
+              "stash.save_file",
+              "stash.upload_link",
+              "stash.download_link",
               "stash.read_text",
+              "stash.view",
+              "stash.compare",
+              "stash.watch",
               "stash.folders",
               "stash.move",
               "stash.list",
@@ -8904,6 +8919,9 @@
               "stash.stats",
               "stash.metadata",
               "stash.rename",
+              "stash.versions",
+              "stash.restore_version",
+              "stash.set_agent_access",
               "stash.delete",
               "stash.grants.create",
               "stash.grants.list",
@@ -8912,6 +8930,47 @@
           },
           "params": {
             "type": "object"
+          }
+        }
+      },
+      "StashArtifactDoc": {
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "title",
+          "agent",
+          "session",
+          "chat",
+          "version",
+          "saved_at"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "artifact_id": {
+            "type": "string",
+            "description": "The `instanceId` of its canvas, the same for each version."
+          },
+          "chat": {
+            "type": "string",
+            "description": "The `ahp-chat:` URI of its chat."
+          },
+          "saved_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "session": {
+            "type": "string",
+            "description": "The `ahp-session:` URI of its session."
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The newest version, from 1."
           }
         }
       },
@@ -8927,9 +8986,25 @@
           "created_at",
           "updated_at",
           "owned",
-          "owner_ref"
+          "owner_ref",
+          "agent_access"
         ],
         "properties": {
+          "agent_access": {
+            "type": "boolean",
+            "description": "Whether agents may find and read it."
+          },
+          "artifact": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StashArtifactDoc",
+                "description": "Set for an artifact that Labby saved for the caller."
+              }
+            ]
+          },
           "content_type": {
             "type": "string"
           },
@@ -9130,13 +9205,17 @@
           }
         }
       },
-      "StashStashDeleteParams": {
+      "StashStashCompareParams": {
         "type": "object",
         "required": [
-          "file_id"
+          "file_id",
+          "other_file_id"
         ],
         "properties": {
           "file_id": {
+            "type": "string"
+          },
+          "other_file_id": {
             "type": "string"
           },
           "owner_id": {
@@ -9148,6 +9227,47 @@
               "personal",
               "team"
             ]
+          }
+        }
+      },
+      "StashStashDeleteParams": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "file_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashDownload_linkParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "valid_for_seconds": {
+            "type": "integer"
           }
         }
       },
@@ -9252,6 +9372,9 @@
       "StashStashListParams": {
         "type": "object",
         "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
           "cursor": {
             "type": "string"
           },
@@ -9368,6 +9491,70 @@
           }
         }
       },
+      "StashStashRestore_versionParams": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "version"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "StashStashSave_fileParams": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "saved_by": {
+            "type": "string"
+          }
+        }
+      },
       "StashStashSave_textParams": {
         "type": "object",
         "required": [
@@ -9377,6 +9564,9 @@
         "properties": {
           "content": {
             "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
           },
           "filename": {
             "type": "string"
@@ -9400,6 +9590,12 @@
               "personal",
               "team"
             ]
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "saved_by": {
+            "type": "string"
           }
         }
       },
@@ -9414,6 +9610,13 @@
           },
           "folder": {
             "type": "string"
+          },
+          "in": {
+            "type": "string",
+            "enum": [
+              "name",
+              "content"
+            ]
           },
           "limit": {
             "type": "integer"
@@ -9433,6 +9636,31 @@
           }
         }
       },
+      "StashStashSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
       "StashStashStatsParams": {
         "type": "object",
         "properties": {
@@ -9445,6 +9673,101 @@
               "personal",
               "team"
             ]
+          }
+        }
+      },
+      "StashStashUpload_linkParams": {
+        "type": "object",
+        "required": [
+          "filename"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "max_bytes": {
+            "type": "integer"
+          },
+          "saved_by": {
+            "type": "string"
+          },
+          "valid_for_seconds": {
+            "type": "integer"
+          }
+        }
+      },
+      "StashStashVersionsParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashViewParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashWatchParams": {
+        "type": "object",
+        "required": [
+          "folder"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "valid_for_seconds": {
+            "type": "integer"
           }
         }
       },

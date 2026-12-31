@@ -52,7 +52,7 @@ impl std::error::Error for RunnerShutdownError {}
 ///
 /// Note this is a per-runner transient ceiling: the parent may buffer up to this
 /// much for a single oversized stdout line, multiplied by the number of live
-/// runners (`LABBY_CODE_MODE_POOL_SIZE` + `LABBY_CODE_MODE_POOL_MAX_OVERFLOW`, ~24 at
+/// runners (`LABBY_CODE_MODE_POOL_SIZE` + `LABBY_CODE_MODE_POOL_MAX_OVERFLOW`, 66 at
 /// defaults). It is a hard bound that errors rather than growing unbounded, not a
 /// steady-state allocation; raising the pool/overflow knobs raises this worst
 /// case proportionally.

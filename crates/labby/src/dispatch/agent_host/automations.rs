@@ -12,12 +12,15 @@ use std::sync::Arc;
 
 use labby_agent_host::OwnerId;
 use labby_agent_host::host::{Admission, OwnerGate};
+use labby_auth::VerifiedIdentity;
 use labby_auth::state::AuthState;
 use labby_gateway::gateway::palette::{PaletteCaller, PaletteExecuteRequest};
 use tracing::instrument::WithSubscriber as _;
 
+use super::artifacts::StashKeeper;
 use crate::access::AccessRuntime;
 use crate::dispatch::error::ToolError;
+use crate::file_stash::FileStashRuntime;
 
 /// The auth layer's subject for the static token.
 const STATIC_BEARER: &str = "static-bearer";
@@ -27,6 +30,7 @@ pub struct AdministratorGate {
     access: Arc<AccessRuntime>,
     auth: Option<Arc<AuthState>>,
     static_token: bool,
+    stash: Option<Arc<FileStashRuntime>>,
 }
 
 impl AdministratorGate {
@@ -43,7 +47,68 @@ impl AdministratorGate {
             access,
             auth,
             static_token: static_token && !replaced,
+            stash: None,
         }
+    }
+
+    /// Also save what agents make to their owner's Stash.
+    #[must_use]
+    pub(crate) fn with_stash(mut self, stash: Arc<FileStashRuntime>) -> Self {
+        self.stash = Some(stash);
+        self
+    }
+
+    /// What saves the artifacts of agents, where there is a Stash.
+    pub(super) fn keeper(&self) -> Option<StashKeeper> {
+        let stash = self.stash.clone().filter(|stash| stash.is_served())?;
+        Some(StashKeeper::new(
+            self.clone(),
+            Arc::clone(&self.access),
+            stash,
+        ))
+    }
+
+    /// The sign-in of an owner as this Labby verified it, administrator or not.
+    /// `None` for an owner that nothing here can name, such as one with a
+    /// project credential. `Err` when a lookup failed.
+    pub(super) async fn identity(
+        &self,
+        owner: &OwnerId,
+    ) -> Result<Option<VerifiedIdentity>, &'static str> {
+        if owner.as_str() == STATIC_BEARER {
+            return Ok(self.static_token.then(labby_auth::static_bearer_identity));
+        }
+        let Some(auth) = &self.auth else {
+            return Ok(None);
+        };
+        let known = auth.store.known_inbound_identities().await;
+        for person in known.map_err(|_| "Labby could not look up its sign-ins")? {
+            if let Some(identity) = self.owned_by(auth, &person, owner).await? {
+                return Ok(Some(identity));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The identity of `person`, if the agent host files them under `owner`: by
+    /// the first login they had, as its socket does.
+    async fn owned_by(
+        &self,
+        auth: &AuthState,
+        person: &labby_auth::types::KnownInboundIdentity,
+        owner: &OwnerId,
+    ) -> Result<Option<VerifiedIdentity>, &'static str> {
+        let Ok(identity) = labby_auth::verified_browser_session_identity(
+            &person.issuer,
+            &person.subject,
+            &auth.config,
+        ) else {
+            return Ok(None);
+        };
+        let first = self.access.first_subject(identity.clone()).await;
+        let first = first.map_err(|_| "Labby could not look up its accounts")?;
+        let is_owner = first.as_ref().unwrap_or(&person.subject) == owner.as_str();
+        Ok(is_owner.then_some(identity))
     }
 
     /// Who the owner signs in as now, or why they may not have automations.
@@ -66,24 +131,15 @@ impl AdministratorGate {
             if !auth.config.is_admin_email(&person.email) {
                 continue;
             }
-            let Ok(identity) = labby_auth::verified_browser_session_identity(
-                &person.issuer,
-                &person.subject,
-                &auth.config,
-            ) else {
+            let Some(identity) = self.owned_by(auth, &person, owner).await? else {
                 continue;
             };
-            // As the socket names an owner: by the first login they had.
-            let unread = "Labby could not look up its accounts";
-            let first = self.access.first_subject(identity.clone()).await;
-            let first = first.map_err(|_| unread)?;
-            if first.as_ref().unwrap_or(&person.subject) != owner.as_str() {
-                continue;
-            }
             // Where a sign-in would turn a suspended person away, so does this.
             if auth.inbound_provider.kind().open_to_anyone() {
                 let refusal = self.access.sign_in_refusal(identity, person.email).await;
-                if let Some(refusal) = refusal.map_err(|_| unread)? {
+                if let Some(refusal) =
+                    refusal.map_err(|_| "Labby could not look up its accounts")?
+                {
                     return Ok(Err(refusal.to_string()));
                 }
             }

@@ -400,9 +400,12 @@ fn files_extension_arguments_render_as_artifact_handles() {
         "required": ["folderId", "file"]
     });
     let ts = super::ts_signatures::json_schema_to_type(Some(&schema));
-    assert!(ts.contains("file: { artifact: string } | string;"), "{ts}");
     assert!(
-        ts.contains("attachments?: Array<{ artifact: string } | string>;"),
+        ts.contains("file: { artifact: string } | { stash: string } | string;"),
+        "{ts}"
+    );
+    assert!(
+        ts.contains("attachments?: Array<{ artifact: string } | { stash: string } | string>;"),
         "{ts}"
     );
     assert!(!ts.contains("mimeType"), "{ts}");

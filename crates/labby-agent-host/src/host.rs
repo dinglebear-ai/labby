@@ -22,6 +22,7 @@ mod authenticate;
 pub(crate) mod automations;
 mod backlog;
 mod dispatchable;
+mod keeping;
 mod mentions;
 mod moving;
 mod owners;
@@ -44,6 +45,7 @@ use ahp_types::state::Turn;
 
 pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
+pub use keeping::{Keeper, MadeArtifact};
 pub use moving::PART_BYTES as MOVE_PART_BYTES;
 pub use owners::Limits;
 pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};

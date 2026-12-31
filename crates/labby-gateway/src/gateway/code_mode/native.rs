@@ -15,14 +15,31 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use labby_codemode::file_handles::RunArtifacts;
 use labby_codemode::{CodeModeSurface, ToolScope};
 use labby_runtime::error::ToolError;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, ReadResourceResult, Tool};
 
 use crate::upstream::types::UpstreamTool;
 
 /// Code Mode namespace for Labby's own services (`labby::gateway`, ...).
 pub const NATIVE_NAMESPACE: &str = "labby";
+
+/// A File Stash file opened for one tool call: what the host needs to hand it
+/// to an upstream tool. The bytes sit in a private temporary file that is
+/// removed when this value is dropped, so nothing outlives the call.
+#[derive(Debug)]
+pub struct StashHandover {
+    /// The file's display name in the Stash, for `FileInput.name`.
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    /// SHA-256 of the bytes, base64url without padding, as the files
+    /// extension spells digests. Computed while the bytes were copied.
+    pub sha256: String,
+    /// Where the copy is. Never shown to the run.
+    pub spool: tempfile::TempPath,
+}
 
 /// Host adapter that lists and dispatches Labby's own MCP services for one
 /// registered request. The gateway never interprets or persists the token.
@@ -41,13 +58,45 @@ pub trait CodeModeNativeProvider: Send + Sync {
     /// says the calling run is narrowed (namespaces, tools, read-only, or a
     /// snippet's declared tools): the host must then refuse any native action
     /// that starts a nested Code Mode execution, because that execution would
-    /// rebuild its scope from the route and escape the narrowing.
+    /// rebuild its scope from the route and escape the narrowing. `artifacts`
+    /// opens the artifacts of the calling run, for an action that takes one.
     fn call<'a>(
         &'a self,
         token: &'a str,
         request: CallToolRequestParams,
         scope_restricted: bool,
+        artifacts: Option<RunArtifacts>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>;
+
+    /// Read a resource that one of Labby's own services serves, with the
+    /// registered request's own authority. A host that serves none keeps this answer.
+    fn read_resource<'a>(
+        &'a self,
+        token: &'a str,
+        uri: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ReadResourceResult, ToolError>> + Send + 'a>> {
+        let _ = (token, uri);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Labby's own services serve no resources here".to_owned(),
+        })))
+    }
+
+    /// Open a File Stash file the registered request may read, for handing
+    /// to an upstream tool. It passes the same checks as reading
+    /// `stash://me/files/<id>` with [`Self::read_resource`]. A host without a
+    /// Stash keeps this answer.
+    fn open_stash_file<'a>(
+        &'a self,
+        token: &'a str,
+        file_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<StashHandover, ToolError>> + Send + 'a>> {
+        let _ = (token, file_id);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Labby's File Stash is not available here".to_owned(),
+        })))
+    }
 }
 
 /// Whether `name` names the native namespace under Code Mode's usual
@@ -147,7 +196,10 @@ impl crate::gateway::manager::GatewayManager {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // fixtures construct rmcp Tool values directly
+#[path = "native"]
 mod tests {
+    mod stash;
+
     use super::*;
     use crate::gateway::manager::GatewayManager;
     use crate::gateway::runtime::GatewayRuntimeHandle;
@@ -213,6 +265,7 @@ mod tests {
             token: &'a str,
             request: CallToolRequestParams,
             _scope_restricted: bool,
+            _artifacts: Option<RunArtifacts>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async move {
@@ -360,6 +413,7 @@ mod tests {
                 _: &'a str,
                 _: CallToolRequestParams,
                 _: bool,
+                _: Option<RunArtifacts>,
             ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
             {
                 Box::pin(async {
