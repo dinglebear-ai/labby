@@ -178,6 +178,10 @@ pub fn build_upstream_oauth_callback_uri(public_url: &url::Url) -> Result<String
 }
 
 #[cfg(test)]
+#[path = "runtime_first_server_tests.rs"]
+mod first_server_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use labby_runtime::gateway_config::{
