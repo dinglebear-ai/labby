@@ -410,8 +410,8 @@ finishes that check even if its requesting transport disconnects. Authority
 validation spans separate Access and Stash stores; this is not a cross-database
 transaction.
 
-Delete takes exactly one of `file_id`, `file_ids` (at most 10,000), and `folder`
-(the files the owner has in exactly that folder). It is destructive and
+Delete is destructive. It takes exactly one of `file_id`, `file_ids` (at most
+10,000), and `folder` (the files the owner has in exactly that folder), and
 atomically removes the metadata rows and their cascade-owned grants in one
 metadata transaction, for all of the files or none. Delete and revoke prevent all new opens immediately.
 Authorization is snapshot-on-open: a stream whose authorized regular-file handle
