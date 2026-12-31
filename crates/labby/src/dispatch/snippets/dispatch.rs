@@ -253,7 +253,7 @@ async fn dispatch_inner_owned(
             })
             .await?;
             if agent {
-                list.snippets.retain(|item| item.agent_access);
+                list.retain_for_agents();
             }
             if dispatch_context
                 .as_ref()

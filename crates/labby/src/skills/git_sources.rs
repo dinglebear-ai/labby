@@ -652,9 +652,10 @@ fn source_skills(
                 .or_else(|| refusal.map(str::to_string));
             let (status, reason) = if !agent_access {
                 // Off frees the name, so it is not added to `taken`. While the
-                // generation is stuck, the skill may still be in it.
+                // generation is stuck, the skill may still be in it and hold it.
                 match &live.stalled {
                     Some(reason) if !taken.contains(&name) && live.uris.contains(uri.as_str()) => {
+                        taken.insert(name.clone());
                         ("served", Some(format!("turned off, but still served: {reason}")))
                     }
                     _ => ("off", None),

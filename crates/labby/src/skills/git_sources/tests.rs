@@ -698,9 +698,12 @@ async fn a_switch_flipped_during_a_fetch_applies_to_the_new_commit() {
 #[tokio::test]
 async fn a_skill_that_could_not_be_taken_down_is_reported_as_served() {
     let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
-    let source = source(remote.path());
-    let runtime = runtime(home.path(), std::slice::from_ref(&source), 1);
+    let first = source(remote.path());
+    let mut second = source(remote.path());
+    second.name = "other".into();
+    let runtime = runtime(home.path(), &[first, second], 1);
     runtime.sync("team").await.unwrap().unwrap();
+    runtime.sync("other").await.unwrap().unwrap();
     // The operator's own skills stop fitting, so nothing new is published.
     for name in ["mine", "mine-too"] {
         write(
@@ -714,5 +717,8 @@ async fn a_skill_that_could_not_be_taken_down_is_reported_as_served() {
     assert!(!skill.agent_access);
     assert_eq!(skill.status, "served");
     assert!(skill.reason.unwrap().starts_with("turned off, but still"));
+    // The copy that is still live keeps the name from the next source.
+    let next = runtime.statuses().remove(1).skills.remove(0);
+    assert_eq!(next.status, "shadowed");
     assert_truthful(&runtime);
 }

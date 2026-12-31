@@ -78,7 +78,7 @@ pub(super) async fn test(
     let names = store_operation(move |home| {
         let mut list = list_snippets_with_diagnostics(home, &builtin_snippet_dir())?;
         if agent {
-            list.snippets.retain(|snippet| snippet.agent_access);
+            list.retain_for_agents();
         }
         Ok(list.names())
     })

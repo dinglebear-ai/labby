@@ -46,8 +46,12 @@ pub fn list_snippets_with_diagnostics(
             None
         }
     };
+    let is_on = |name: &str| off.as_ref().is_some_and(|off| !off.contains(name));
+    for skipped in &mut list.diagnostics {
+        skipped.agent_access = is_on(&skipped.name);
+    }
     for snippet in &mut list.snippets {
-        snippet.agent_access = off.as_ref().is_some_and(|off| !off.contains(&snippet.name));
+        snippet.agent_access = is_on(&snippet.name);
         snippet.shadowed =
             snippet.source == SnippetSource::Builtin && user_names.contains(&snippet.name);
     }
@@ -103,6 +107,7 @@ fn collect_snippets(
                     message:
                         "inactive duplicate snippet extension; resolution uses the preferred extension"
                             .into(),
+                    agent_access: true,
                 });
             } else {
                 list.diagnostics_omitted += 1;
@@ -136,6 +141,7 @@ fn collect_snippets(
                             "snippet could not be loaded ({}); use admin validation for details",
                             error.kind()
                         ),
+                        agent_access: true,
                     });
                 } else {
                     list.diagnostics_omitted += 1;

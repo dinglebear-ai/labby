@@ -169,6 +169,10 @@ pub struct SnippetDiagnostic {
     pub source: SnippetSource,
     /// Validation or read failure.
     pub message: String,
+    /// Whether the switch of this name is on. A snippet that is turned off is
+    /// hidden from agents also when it cannot be loaded.
+    #[serde(default = "on")]
+    pub agent_access: bool,
 }
 
 /// Complete discovery result, including invalid files.
@@ -188,6 +192,12 @@ pub struct SnippetList {
 }
 
 impl SnippetList {
+    /// Leave out what is turned off, also what could not be loaded.
+    pub fn retain_for_agents(&mut self) {
+        self.snippets.retain(|snippet| snippet.agent_access);
+        self.diagnostics.retain(|skipped| skipped.agent_access);
+    }
+
     /// Every snippet found, also those that could not be loaded. A caller that
     /// tests them all must not pass because a broken one is missing.
     #[must_use]

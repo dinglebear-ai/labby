@@ -96,3 +96,36 @@ fn unknown_names_are_refused_and_damage_turns_everything_off() {
     fs::remove_file(&file).unwrap();
     assert_eq!(store.listed(), [true]);
 }
+
+#[test]
+fn a_file_with_the_other_extension_keeps_the_switch_of_its_name() {
+    let store = store();
+    store.add();
+    let other = user_snippet_dir(&store.home).join("demo.js");
+    fs::write(other, "async () => 2").unwrap();
+    store.switch(false);
+    remove_user_snippet(&store.home, &store.builtins, "demo").unwrap();
+    assert_eq!(store.listed(), [false]);
+    assert_eq!(store.agent_kind().as_deref(), Some("not_found"));
+    remove_user_snippet(&store.home, &store.builtins, "demo").unwrap();
+    store.add();
+    assert_eq!(store.listed(), [true]);
+}
+
+#[test]
+fn an_off_snippet_that_cannot_be_loaded_is_hidden_from_agents_too() {
+    let store = store();
+    store.add();
+    for name in ["demo", "broken"] {
+        fs::write(
+            user_snippet_dir(&store.home).join(format!("{name}.md")),
+            "no code",
+        )
+        .unwrap();
+    }
+    store.switch(false);
+    let mut list = list_snippets_with_diagnostics(&store.home, &store.builtins).unwrap();
+    assert_eq!(list.diagnostics.len(), 2, "the owner still sees both");
+    list.retain_for_agents();
+    assert_eq!(list.names(), ["broken".to_string()].into());
+}

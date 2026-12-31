@@ -37,7 +37,7 @@ export interface ResolvedSnippet extends SnippetInfo {
 export interface SnippetListResponse {
   snippets: SnippetInfo[]
   diagnostics_omitted?: number
-  diagnostics?: Array<{ name: string; path: string; message: string; source: SnippetSource }>
+  diagnostics?: Array<{ name: string; path: string; message: string; source: SnippetSource; agent_access?: boolean }>
 }
 
 export interface CreateSnippetInput {
