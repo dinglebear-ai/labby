@@ -16,6 +16,7 @@ use ahp_types::state::{ChangesetFile, ChangesetOperationStatus, ChangesetState, 
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use super::folders::Changes;
 use super::watches::Grant;
 use super::{ConnId, Core, RpcError, action, not_found, notification, rpc_error};
 use crate::OwnerId;
@@ -65,9 +66,10 @@ fn new_state() -> ChangesetState {
         "operations": [{
             "id": REVERT,
             "label": "Discard changes",
-            "description": "Put the file back as it was in the last commit",
+            "description": "Put the file back as it was in the last commit. A staged version of it goes too",
             "scopes": ["resource"],
-            "confirmation": "Discard the uncommitted changes in this file? This cannot be undone.",
+            // One question for all files, and clients show it as it is.
+            "confirmation": "Discard the uncommitted changes in this file? This cannot be undone. A staged version goes too, also one that differs from the file, and a new file is deleted for good.",
             "icon": "discard",
             "status": "idle",
         }],
@@ -80,6 +82,7 @@ impl Core {
     /// close those of the ones it no longer has. `announce` is for a session that
     /// clients can already have seen.
     pub(super) fn sync_changesets(&mut self, session: &str, announce: bool) {
+        self.find_projects(session);
         // Reading a changeset needs Unix file access.
         if cfg!(not(unix)) {
             return;
@@ -158,6 +161,7 @@ impl Core {
         }
         if announce {
             self.commit_internal(session, action(change));
+            self.forget_folders(&owner);
         } else if let Some(entry) = self.sessions.get_mut(session) {
             entry.state.changesets = serde_json::from_value(json!(catalogue)).ok();
         }
@@ -225,6 +229,28 @@ impl Core {
             grant: self.directory_grant(&changeset.session, &changeset.directory)?,
             look: Arc::clone(&changeset.look),
         })
+    }
+
+    /// Any changeset of the owner's about a working directory.
+    pub(in crate::host) fn source_of_folder(
+        &self,
+        owner: &OwnerId,
+        directory: &str,
+    ) -> Option<Source> {
+        let (uri, _) = self
+            .changesets
+            .iter()
+            .find(|(_, one)| one.owner == *owner && one.directory == directory)?;
+        self.changeset_source(uri)
+    }
+
+    /// Keep what a look for a watched changeset counted, for the list of
+    /// sessions.
+    pub(in crate::host) fn changeset_counted(&mut self, source: &Source, changes: Option<Changes>) {
+        if let Some(changeset) = self.same_changeset(source) {
+            let (owner, directory) = (changeset.owner.clone(), changeset.directory.clone());
+            self.changes_counted(&owner, &directory, changes);
+        }
     }
 
     /// The changesets that somebody watches and no task looks after yet. The

@@ -6277,6 +6277,50 @@
   },
   {
     "service": "skill_sources",
+    "action": "skill_sources.set_agent_access",
+    "description": "Turn one skill of a git skill source on or off; while it is off, Labby does not serve it",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Source name"
+      },
+      {
+        "name": "skill",
+        "ty": "string",
+        "required": true,
+        "description": "Skill folder name in that source"
+      },
+      {
+        "name": "allowed",
+        "ty": "boolean",
+        "required": true,
+        "description": "true turns the skill on, false turns it off"
+      }
+    ],
+    "returns": "SourceSkill",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "skill_sources",
     "action": "skill_sources.sync",
     "description": "Fetch one git skill source, or all of them, now and publish any change",
     "destructive": false,
@@ -6895,6 +6939,44 @@
   },
   {
     "service": "snippets",
+    "action": "snippets.set_agent_access",
+    "description": "Turn a snippet on or off for agents; while it is off, they cannot find or run it",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Snippet name, of a user snippet or a built-in one"
+      },
+      {
+        "name": "allowed",
+        "ty": "boolean",
+        "required": true,
+        "description": "true turns the snippet on, false turns it off"
+      }
+    ],
+    "returns": "SnippetAccess",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "snippets",
     "action": "snippets.test",
     "description": "Test with deterministic fixtures; real upstream calls require live: true",
     "destructive": false,
@@ -7038,8 +7120,56 @@
   },
   {
     "service": "stash",
+    "action": "stash.compare",
+    "description": "Look at two saved pictures side by side, before and after; both arrive as pictures beside the result",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "The picture from before; shown first"
+      },
+      {
+        "name": "other_file_id",
+        "ty": "string",
+        "required": true,
+        "description": "The picture from after; shown second"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashComparison",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
     "action": "stash.delete",
-    "description": "Permanently delete an owned file",
+    "description": "Permanently delete one owned file, several, or a whole folder of them",
     "destructive": true,
     "requires_admin": false,
     "required_scopes": [],
@@ -7050,8 +7180,20 @@
       {
         "name": "file_id",
         "ty": "string",
-        "required": true,
-        "description": "Opaque immutable file ID"
+        "required": false,
+        "description": "One file to delete; give exactly one of file_id, file_ids and folder"
+      },
+      {
+        "name": "file_ids",
+        "ty": "string[]",
+        "required": false,
+        "description": "Files to delete together; all or nothing"
+      },
+      {
+        "name": "folder",
+        "ty": "string",
+        "required": false,
+        "description": "Delete every file you own in exactly this folder, not in folders below it"
       },
       {
         "name": "owner_kind",
@@ -7080,6 +7222,42 @@
   },
   {
     "service": "stash",
+    "action": "stash.download_link",
+    "description": "Make a one-time address that downloads one file without signing in",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "Your own file to download"
+      },
+      {
+        "name": "valid_for_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "How long the link works if unused, from 60 to 3600; defaults to 600"
+      }
+    ],
+    "returns": "StashLink",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
     "action": "stash.folders",
     "description": "List caller-visible virtual folders with file counts",
     "destructive": false,
@@ -7099,7 +7277,7 @@
         "name": "limit",
         "ty": "integer",
         "required": false,
-        "description": "Page size, at most 200"
+        "description": "Page size from 1 to the configured maximum, 50 unless changed"
       },
       {
         "name": "owner_kind",
@@ -7201,7 +7379,7 @@
         "name": "limit",
         "ty": "integer",
         "required": false,
-        "description": "Page size from 1 to the configured maximum"
+        "description": "Page size from 1 to the configured maximum, 50 unless changed"
       },
       {
         "name": "owner_kind",
@@ -7294,6 +7472,12 @@
         "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
       },
       {
+        "name": "artifact_id",
+        "ty": "string",
+        "required": false,
+        "description": "Only the caller's artifact with this ID, which its canvas has as `instanceId`"
+      },
+      {
         "name": "cursor",
         "ty": "string",
         "required": false,
@@ -7303,7 +7487,7 @@
         "name": "limit",
         "ty": "integer",
         "required": false,
-        "description": "Page size from 1 to the configured maximum"
+        "description": "Page size from 1 to the configured maximum, 50 unless changed"
       },
       {
         "name": "owner_kind",
@@ -7393,7 +7577,7 @@
         "name": "folder",
         "ty": "string",
         "required": true,
-        "description": "Destination virtual folder; empty moves to Unfiled"
+        "description": "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept"
       },
       {
         "name": "owner_kind",
@@ -7518,6 +7702,138 @@
   },
   {
     "service": "stash",
+    "action": "stash.restore_version",
+    "description": "Make an older version of an owned file the newest one again; what it holds now becomes an older version",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.manage",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "Opaque immutable file ID"
+      },
+      {
+        "name": "version",
+        "ty": "integer",
+        "required": true,
+        "description": "Number of the older version, from stash.versions"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashFile",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.save_file",
+    "description": "Save a picture or any other file as it is, from a Code Mode artifact or base64",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.create",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "filename",
+        "ty": "string",
+        "required": false,
+        "description": "Display filename; required with data, defaults to the artifact's own name"
+      },
+      {
+        "name": "artifact",
+        "ty": "string",
+        "required": false,
+        "description": "ID of a Code Mode artifact to save byte for byte; only inside Code Mode"
+      },
+      {
+        "name": "data",
+        "ty": "string",
+        "required": false,
+        "description": "The file as base64, at most 8 MiB decoded; give this or artifact"
+      },
+      {
+        "name": "content_type",
+        "ty": "string",
+        "required": false,
+        "description": "Media type, such as image/png; taken from the filename when omitted"
+      },
+      {
+        "name": "folder",
+        "ty": "string",
+        "required": false,
+        "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+      },
+      {
+        "name": "expires_in_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving"
+      },
+      {
+        "name": "saved_by",
+        "ty": "string",
+        "required": false,
+        "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
+      },
+      {
+        "name": "replace",
+        "ty": "boolean",
+        "required": false,
+        "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashFile",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
     "action": "stash.save_text",
     "description": "Save a private text or Markdown context document in a virtual folder",
     "destructive": false,
@@ -7531,7 +7847,7 @@
         "name": "filename",
         "ty": "string",
         "required": true,
-        "description": "Display filename; existing names in the same folder conflict"
+        "description": "Display filename; saving a name again in the same folder keeps what it held as an older version"
       },
       {
         "name": "content",
@@ -7550,6 +7866,24 @@
         "ty": "string",
         "required": false,
         "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+      },
+      {
+        "name": "expires_in_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving"
+      },
+      {
+        "name": "saved_by",
+        "ty": "string",
+        "required": false,
+        "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
+      },
+      {
+        "name": "replace",
+        "ty": "boolean",
+        "required": false,
+        "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
       },
       {
         "name": "owner_kind",
@@ -7579,7 +7913,7 @@
   {
     "service": "stash",
     "action": "stash.search",
-    "description": "Search available files by display name",
+    "description": "Search every available file by display name, or inside documents with in=content",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -7597,7 +7931,13 @@
         "name": "query",
         "ty": "string",
         "required": true,
-        "description": "Case-insensitive display-name substring"
+        "description": "Case-insensitive display-name substring, or words to find with in=content"
+      },
+      {
+        "name": "in",
+        "ty": "name|content",
+        "required": false,
+        "description": "Where to look: name (default) matches part of the display name; content matches the text of stored documents, every word of the query as the start of a word, and adds a snippet to each file"
       },
       {
         "name": "cursor",
@@ -7609,7 +7949,7 @@
         "name": "limit",
         "ty": "integer",
         "required": false,
-        "description": "Page size from 1 to the configured maximum"
+        "description": "Page size from 1 to the configured maximum, 50 unless changed"
       },
       {
         "name": "owner_kind",
@@ -7630,6 +7970,54 @@
       "mcp": true,
       "api": true,
       "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.set_agent_access",
+    "description": "Turn an owned file on or off for agents; while it is off, they cannot find or read it",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.manage",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "Opaque immutable file ID"
+      },
+      {
+        "name": "allowed",
+        "ty": "boolean",
+        "required": true,
+        "description": "Whether agents may find and read the file"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashFile",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
     },
     "requires_http_subject": false,
     "auth_posture": "uses the selected transport auth and gateway visibility policy",
@@ -7666,6 +8054,204 @@
       "mcp": true,
       "api": true,
       "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.upload_link",
+    "description": "Make a one-time address that stores one uploaded file without signing in",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.create",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "filename",
+        "ty": "string",
+        "required": true,
+        "description": "Display filename the upload is saved under"
+      },
+      {
+        "name": "folder",
+        "ty": "string",
+        "required": false,
+        "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+      },
+      {
+        "name": "content_type",
+        "ty": "string",
+        "required": false,
+        "description": "Media type, such as image/png; taken from the filename when omitted"
+      },
+      {
+        "name": "expires_in_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving"
+      },
+      {
+        "name": "saved_by",
+        "ty": "string",
+        "required": false,
+        "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
+      },
+      {
+        "name": "max_bytes",
+        "ty": "integer",
+        "required": false,
+        "description": "Largest upload the link takes; defaults to the largest file the stash takes"
+      },
+      {
+        "name": "valid_for_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "How long the link works if unused, from 60 to 3600; defaults to 600"
+      }
+    ],
+    "returns": "StashLink",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.versions",
+    "description": "List the versions of an owned file, newest first; the first one is what the file holds now",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "Opaque immutable file ID"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashVersion[]",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.view",
+    "description": "Look at a saved PNG, JPEG, GIF, or WebP picture; it arrives as a picture beside the result",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "file_id",
+        "ty": "string",
+        "required": true,
+        "description": "Opaque immutable file ID"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashPicture",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
+    "action": "stash.watch",
+    "description": "Get a notice in your notification inbox when a file lands in a folder, instead of checking over and over",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "folder",
+        "ty": "string",
+        "required": true,
+        "description": "Folder to watch, with the folders inside it; an empty string watches files in no folder"
+      },
+      {
+        "name": "valid_for_seconds",
+        "ty": "integer",
+        "required": false,
+        "description": "How long the watch lasts, from 1 to 86400; defaults to 3600"
+      },
+      {
+        "name": "owner_kind",
+        "ty": "personal|team",
+        "required": false,
+        "description": "Explicit owner scope; defaults to personal"
+      },
+      {
+        "name": "owner_id",
+        "ty": "string",
+        "required": false,
+        "description": "Required with Team ownership"
+      }
+    ],
+    "returns": "StashWatch",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
     },
     "requires_http_subject": false,
     "auth_posture": "uses the selected transport auth and gateway visibility policy",

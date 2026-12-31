@@ -372,6 +372,14 @@ fn selected_login_issuer(config: &crate::config::AuthConfig) -> Option<String> {
     selected.then(|| config.inbound_issuer().ok())?
 }
 
+/// The identity of whoever holds the configured static token.
+#[must_use]
+#[allow(clippy::missing_panics_doc)] // the slot's name is a constant
+pub fn static_bearer_identity() -> VerifiedIdentity {
+    VerifiedIdentity::local_credential(Authenticator::StaticBearer, "static-bearer:primary")
+        .expect("the configured static bearer slot has a stable non-empty identity")
+}
+
 /// Derive the verified identity of an OAuth browser session from the inbound
 /// provider issuer it is bound to and its subject.
 ///

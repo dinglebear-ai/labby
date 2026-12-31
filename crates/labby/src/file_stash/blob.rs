@@ -1,4 +1,9 @@
-use super::store::{FileStashStore, FileStashStoreError, PendingRecovery, UploadReservation};
+mod text;
+
+use super::store::{
+    DiskReserve, FILE_OVERHEAD_BYTES, FileStashStore, FileStashStoreError, PendingRecovery,
+    UploadKind, UploadLimits, UploadReservation,
+};
 use crate::config::FileStashPreferences;
 use std::{
     collections::{HashMap, HashSet},
@@ -133,12 +138,81 @@ impl BlobStore {
             .await
     }
 
+    /// Reserve room for an artifact, as a new item or the next version of the
+    /// one it has.
+    pub(crate) async fn reserve_artifact(
+        &self,
+        owner: &super::PrincipalId,
+        name: String,
+        content_type: String,
+        artifact: super::NewArtifact,
+        bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        let key = super::artifacts::pending_name_key(&ulid::Ulid::new().to_string());
+        let (reservation, admission) = self
+            .reserve_bytes(
+                owner.as_str(),
+                name,
+                key,
+                bytes,
+                UploadKind::Artifact(artifact.artifact_id.clone()),
+            )
+            .await?;
+        let id = reservation.upload_id.clone();
+        let described = self
+            .store
+            .set_upload_artifact(id.clone(), content_type, artifact);
+        if let Err(error) = described.await {
+            self.release_reserved_metadata(&id).await;
+            return Err(error);
+        }
+        Ok((reservation, admission))
+    }
+
+    /// Like [`Self::reserve`], but a file of that name that `reader` may save
+    /// over is not a conflict: the upload becomes its newest version.
+    pub(crate) async fn reserve_replacing(
+        &self,
+        owner: &super::PrincipalId,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+        reader: super::Reader,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(
+            owner.as_str(),
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::Replace(reader),
+        )
+        .await
+    }
+
     async fn reserve_for_owner(
         &self,
         owner: &str,
         display_name: String,
         collision_key: String,
         declared_bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(
+            owner,
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::New,
+        )
+        .await
+    }
+
+    async fn reserve_bytes(
+        &self,
+        owner: &str,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+        kind: UploadKind,
     ) -> Result<(UploadReservation, UploadAdmission)> {
         if declared_bytes > self.limits.max_file_bytes {
             return Err(FileStashStoreError::QuotaExceeded);
@@ -149,16 +223,24 @@ impl BlobStore {
             .saturating_add(i64::try_from(self.limits.pending_ttl_seconds).unwrap_or(i64::MAX));
         let reservation = self
             .store
-            .reserve_upload_with_instance_limit(
+            .reserve_upload_within(
                 owner_id,
                 display_name,
                 collision_key,
                 declared_bytes,
                 expires_at,
-                self.limits.principal_quota_bytes,
-                self.limits.instance_quota_bytes,
-                self.limits.max_live_files_per_principal,
-                self.limits.max_live_files_per_instance,
+                UploadLimits {
+                    principal_quota: self.limits.principal_quota_bytes,
+                    instance_quota: self.limits.instance_quota_bytes,
+                    file_overhead: FILE_OVERHEAD_BYTES,
+                    max_live_files: self.limits.max_live_files_per_principal,
+                    max_instance_live_files: self.limits.max_live_files_per_instance,
+                    disk: Some(DiskReserve {
+                        directory: Arc::clone(&self.blobs),
+                        keep_free: self.limits.min_free_disk_bytes,
+                    }),
+                },
+                kind,
             )
             .await?;
         self.active_uploads
@@ -180,6 +262,7 @@ impl BlobStore {
         cancel: CancellationToken,
     ) -> Result<String> {
         let upload_id = reservation.upload_id.clone();
+        let size_bytes = reservation.reserved_bytes;
         if cancel.is_cancelled() {
             // Nothing was written yet, so only the metadata reservation needs
             // releasing. Never propagate a transient admission failure here:
@@ -249,22 +332,32 @@ impl BlobStore {
         let blobs = self.clone();
         tokio::spawn(async move {
             let _admission = admission;
-            blobs.settle_published(upload_id).await
+            let file_id = blobs.settle_published(upload_id.clone()).await?;
+            // Still under the upload's lease, and never a reason to fail it.
+            blobs
+                .index_text_of(file_id.clone(), upload_id, size_bytes)
+                .await;
+            Ok::<_, FileStashStoreError>(file_id)
         })
         .await
         .map_err(|_| FileStashStoreError::Unavailable)?
     }
 
     /// Commit an upload whose blob is durable, or undo it so that its name and
-    /// quota are free again when the caller sees the error.
+    /// quota are free again when the caller sees the error. Returns the ID of
+    /// the file that holds the upload now, which is an older file's when the
+    /// upload became its newest version.
     async fn settle_published(&self, upload_id: String) -> Result<String> {
         let committed = async {
             self.store.mark_blob_published(upload_id.clone()).await?;
-            self.store.commit_upload(upload_id.clone()).await
+            self.store.commit(upload_id.clone()).await
         }
         .await;
         let error = match committed {
-            Ok(file_id) => return Ok(file_id),
+            Ok(committed) => {
+                self.remove_blobs(committed.pruned).await;
+                return Ok(committed.file_id);
+            }
             Err(error) => error,
         };
         // The row goes first: restart recovery refuses a published row whose
@@ -278,15 +371,8 @@ impl BlobStore {
             }
             // The commit can land and still report a failure.
             Release::Absent => {
-                let referenced = self
-                    .store
-                    .referenced_blob_keys(vec![upload_id.clone()])
-                    .await?;
-                if referenced.contains(&upload_id) {
-                    Ok(upload_id)
-                } else {
-                    Err(error)
-                }
+                let file = self.store.file_of_blob(upload_id).await?;
+                file.ok_or(error)
             }
             Release::Deferred => Err(error),
         }
@@ -496,14 +582,56 @@ impl BlobStore {
         Ok(damaged)
     }
 
-    /// Roll back expired uploads. One that fails does not stop the others; the
-    /// first error is returned after the batch.
+    /// Delete every file that has reached its own expiry, and unused links that
+    /// have run out. The metadata goes first, so a blob that cannot be removed
+    /// here is unreferenced and the hygiene pass reclaims it.
+    async fn delete_expired_files(&self) -> Result<()> {
+        loop {
+            let batch = self
+                .store
+                .delete_expired(self.limits.janitor_batch_size)
+                .await?;
+            let finished = batch.len() < self.limits.janitor_batch_size;
+            self.remove_blobs(batch).await;
+            if finished {
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Remove blobs whose metadata is already gone, leaving any failure to the
+    /// hygiene pass.
+    pub(crate) async fn remove_blobs(&self, blob_keys: Vec<String>) {
+        if blob_keys.is_empty() {
+            return;
+        }
+        let blobs = Arc::clone(&self.blobs);
+        let removed = tokio::task::spawn_blocking(move || {
+            let mut outcome = Ok(());
+            for blob_key in &blob_keys {
+                let result = validate_blob_key(blob_key)
+                    .and_then(|()| remove_regular_if_exists(&blobs, blob_key));
+                outcome = outcome.and(result);
+            }
+            outcome.and(sync_directory(&blobs))
+        })
+        .await
+        .unwrap_or(Err(FileStashStoreError::Unavailable));
+        if let Err(error) = removed {
+            tracing::warn!(error_kind = %error, "file stash deleted metadata; blob reclamation deferred");
+        }
+    }
+
+    /// Delete expired files and roll back expired uploads. One that fails does
+    /// not stop the others; the first error is returned after the batch.
     pub(crate) async fn cleanup_expired(&self) -> Result<usize> {
+        let files = self.delete_expired_files().await;
         let expired = self
             .store
             .expired_pending(unix_now(), self.limits.janitor_batch_size)
             .await?;
-        let mut outcome = Ok(expired.len());
+        let mut outcome = files.map(|()| expired.len());
         for pending in &expired {
             if self
                 .active_uploads
@@ -559,11 +687,18 @@ impl BlobStore {
                 .cancel_upload(pending.upload_id)
                 .await
                 .map(|_| ()),
-            "blob_published" => self
-                .store
-                .commit_upload(pending.upload_id)
-                .await
-                .map(|_| ()),
+            "blob_published" => match self.store.commit(pending.upload_id.clone()).await {
+                Ok(committed) => {
+                    self.remove_blobs(committed.pruned).await;
+                    Ok(())
+                }
+                // Only an upload that was to replace a file can find its name
+                // taken: the file went away and another took the name. Nobody
+                // was told this upload was stored, so it is rolled back instead
+                // of blocking the Stash.
+                Err(FileStashStoreError::Conflict) => self.rollback_pending(&pending).await,
+                Err(error) => Err(error),
+            },
             _ => Err(FileStashStoreError::Integrity),
         }
     }
@@ -1261,8 +1396,9 @@ mod tests {
     fn preferences() -> FileStashPreferences {
         FileStashPreferences {
             max_file_bytes: 16,
-            principal_quota_bytes: 16,
-            instance_quota_bytes: 32,
+            // Room for one largest file beside a few others.
+            principal_quota_bytes: 16 + 4 * FILE_OVERHEAD_BYTES,
+            instance_quota_bytes: 32 + 4 * FILE_OVERHEAD_BYTES,
             upload_idle_seconds: 1,
             upload_total_seconds: 2,
             janitor_interval_seconds: 3_600,
@@ -1807,8 +1943,11 @@ mod tests {
         store
             .set_upload_metadata(
                 published.upload_id.clone(),
-                "repo".into(),
-                "text/markdown".into(),
+                crate::file_stash::UploadMetadata {
+                    folder: "repo".into(),
+                    content_type: "text/markdown".into(),
+                    ..crate::file_stash::UploadMetadata::default()
+                },
             )
             .await
             .unwrap();
@@ -1865,6 +2004,7 @@ mod tests {
                 reserved_bytes: 0,
                 live_files: 1,
                 owned_shared_file_count: 0,
+                kept_versions: 0,
             }
         );
         let metadata = restarted
@@ -2007,7 +2147,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let blob_key = store.delete_file("owner".into(), file_id).await.unwrap();
+        let blob_key = store
+            .delete_file("owner".into(), file_id)
+            .await
+            .unwrap()
+            .remove(0);
         blobs.remove_blob(&blob_key).unwrap();
         let mut bytes = Vec::new();
         already_open.read_to_end(&mut bytes).await.unwrap();

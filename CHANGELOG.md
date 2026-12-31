@@ -7,11 +7,48 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ## Unreleased
 
+### Upgrade notes
+
+- **file stash:** the metadata database moves to schema v6 at the first start.
+  Older binaries cannot open it, so back up the whole Stash root first. See
+  [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
+
 ### Skills
 
 - Consolidate snippet discovery, execution, and authoring into `using-snippets` and add `using-codemode` for live gateway discovery and calls. The plugin and APM package now expose four skills; references to `creating-snippets` should migrate to `using-snippets`.
 
 ### Added
+
+- **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
+  the owner's File Stash by itself, also with no client connected. A new version
+  stays under the same item, which keeps its last 10 (`stash.versions`, download
+  `?version=N`). Items name their session and chat, and a canvas's `instanceId`
+  finds its item. They start off for agents: MCP callers do not see them until the
+  owner allows it with `stash.set_agent_access`.
+- **stash:** a Code Mode script hands a stash file to any tool by its ID:
+  `{ stash: id }` where the tool takes a file, and
+  `{ stash: id, as: "base64" | "text" }` where it takes the contents as a string,
+  such as a mail attachment. `{ artifact: id, as: ... }` works the same way.
+  Saving or uploading a name you already have in a folder keeps what the file
+  held as an older version instead of failing with `conflict`, and the last 10
+  versions are kept; `replace: false` on a save asks for the old behaviour.
+  `stash.versions` lists them for every file, and `stash.restore_version` brings
+  one back.
+  `stash.search` with `in: "content"` finds words inside documents.
+  `stash.watch` puts a notice in an agent's inbox when a file lands in a folder,
+  and `stash.compare` shows two pictures side by side. The Stash page has all of
+  this but the watch, and "@" in the web chat offers stash files.
+
+- **stash:** `stash.save_file` stores a picture or any other file as it is, from a
+  Code Mode artifact or base64, and MCP reads return it with its own media type.
+  Files can delete themselves (`expires_in_seconds`), and `stash.upload_link` and
+  `stash.download_link` make one-time addresses that move a file with plain
+  `curl`. One `stash.delete` covers several files or a whole folder.
+  New files in a folder named `temp` or ending in `-temp` go after 7 days unless
+  their saver says otherwise. `stash.view` shows an agent a picture itself,
+  `codemode.readResource` opens `stash://` files, and `saved_by` tells the owner
+  which agent or task a file is from. The Stash page shows picture previews and
+  how much of the quota is used, and deletes a whole folder.
 
 - **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
   raised inside a Code Mode run is now forwarded to the caller over HTTP and
@@ -69,6 +106,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   coverage with drift tests.
 
 ### Fixed
+
+- **stash:** the number of files is no longer limited; bytes bound a Stash, and
+  `max_live_files_per_principal` and `max_live_files_per_instance` limit a count
+  only if they are set. Each file also counts as 8 KiB, and a save that would
+  leave less than 5 GiB or a tenth of the volume free, whichever is smaller, is
+  refused (`min_free_disk_bytes`). Search covers every file instead of one page at a time.
+  The MCP question before a delete names the files, and sharing a file asks
+  first. A page size that is too large is answered with the largest one.
 
 - **config:** an enabled protected route that still lists a built-in service
   removed in this release (`agents`, `artifact_publish`, `bundles`,

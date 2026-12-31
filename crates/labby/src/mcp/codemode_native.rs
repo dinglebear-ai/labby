@@ -17,11 +17,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
-use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider;
+use labby_codemode::file_handles::RunArtifacts;
+use labby_gateway::gateway::code_mode::native::{CodeModeNativeProvider, StashHandover};
 use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use labby_runtime::error::ToolError;
 use rmcp::RoleServer;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ReadResourceResult, Tool,
+};
 use rmcp::service::RequestContext;
 
 use crate::mcp::permanent_tools::SkillLibraryDescriptorMode;
@@ -33,13 +36,63 @@ struct NativeRequest {
     /// The run's native descriptors, built on first use. Every call still
     /// passes the dispatch gates, so the list only decides what is offered.
     tools: tokio::sync::OnceCell<Vec<Tool>>,
+    /// Pictures the run looked at. A script's result is text, so they go out
+    /// beside it as pictures.
+    pictures: std::sync::Mutex<Vec<ContentBlock>>,
 }
+
+/// How many pictures one run may look at. Each takes a large share of what a
+/// model reads in one request.
+const MAX_PICTURES_PER_RUN: usize = 4;
+
+/// How much base64 those pictures hold together. HTTP clients such as the stdio
+/// bridge take JSON bodies of at most 16 MiB, and the text of a result can be
+/// 8 MiB of that, since a 4 MiB envelope goes out twice.
+const MAX_PICTURE_BYTES_PER_RUN: usize = 7 * 1024 * 1024;
 
 impl NativeRequest {
     async fn tools(&self) -> &[Tool] {
         self.tools
             .get_or_init(|| self.server.code_mode_native_tool_descriptors(&self.context))
             .await
+    }
+
+    async fn offers(&self, service: &str) -> Result<(), ToolError> {
+        if self.tools().await.iter().any(|tool| tool.name == service) {
+            return Ok(());
+        }
+        Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: format!("Labby service `{service}` is not available here"),
+        })
+    }
+
+    /// Keep the pictures in `result` for the end of the run.
+    fn keep_pictures(&self, result: &mut CallToolResult) -> Result<(), ToolError> {
+        let (pictures, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut result.content)
+            .into_iter()
+            .partition(|block| matches!(block, ContentBlock::Image(_)));
+        result.content = rest;
+        let mut kept = self
+            .pictures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes: usize = kept
+            .iter()
+            .chain(&pictures)
+            .filter_map(ContentBlock::as_image)
+            .map(|picture| picture.data.len())
+            .sum();
+        if kept.len() + pictures.len() > MAX_PICTURES_PER_RUN || bytes > MAX_PICTURE_BYTES_PER_RUN {
+            return Err(ToolError::Sdk {
+                sdk_kind: "quota_exceeded".to_owned(),
+                message: format!(
+                    "one Code Mode run can look at {MAX_PICTURES_PER_RUN} pictures of 7 MiB together as base64; look at the others in another run"
+                ),
+            });
+        }
+        kept.extend(pictures);
+        Ok(())
     }
 }
 
@@ -84,6 +137,21 @@ impl NativeRequestGuard {
     }
 }
 
+/// The pictures the run behind `token` looked at, each handed out once.
+pub(crate) fn take_pictures(token: &str) -> Vec<ContentBlock> {
+    request(token).map_or_else(
+        |_| Vec::new(),
+        |native| {
+            std::mem::take(
+                &mut *native
+                    .pictures
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        },
+    )
+}
+
 impl Drop for NativeRequestGuard {
     fn drop(&mut self) {
         REQUESTS.remove(&self.0);
@@ -105,6 +173,7 @@ pub(crate) fn register_native_request(
             server: server.clone(),
             context: context.clone(),
             tools: tokio::sync::OnceCell::new(),
+            pictures: std::sync::Mutex::default(),
         }),
     );
     NativeRequestGuard(token)
@@ -173,6 +242,15 @@ fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
         )
 }
 
+/// Keep the JSON-RPC error's class (invalid params, a policy denial, …) instead
+/// of reporting an internal error.
+fn native_error(error: &rmcp::ErrorData) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: mcp_error_data_kind(error).to_owned(),
+        message: error.message.to_string(),
+    }
+}
+
 /// The product adapter wired into the gateway manager at startup.
 pub(crate) struct CanonicalNativeProvider;
 
@@ -192,6 +270,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
         token: &'a str,
         mut call: CallToolRequestParams,
         scope_restricted: bool,
+        artifacts: Option<RunArtifacts>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>> {
         Box::pin(async move {
             let native = request(token)?;
@@ -204,17 +283,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                     required_scopes: Vec::new(),
                 });
             }
-            if !native
-                .tools()
-                .await
-                .iter()
-                .any(|tool| tool.name == call.name)
-            {
-                return Err(ToolError::Sdk {
-                    sdk_kind: "not_found".to_owned(),
-                    message: format!("Labby service `{}` is not available here", call.name),
-                });
-            }
+            native.offers(&call.name).await?;
             // The script's own `_meta` is dropped: per-call fields such as a
             // progress token belong to the outer request. The caller's
             // protocol and capabilities are carried over so request-scoped
@@ -222,18 +291,70 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
             call.meta = caller_meta(&native.context);
             let mut context = native.context.clone();
             context.extensions.insert(NativeCodeModeDispatch);
-            native
+            if let Some(artifacts) = artifacts {
+                context.extensions.insert(artifacts);
+            }
+            let mut response = native
                 .server
                 .boxed_call_tool_response_impl(call, context)
                 .await
-                .map_err(|error| ToolError::Sdk {
-                    // Keep the JSON-RPC error's class (invalid params, a
-                    // policy denial, …) instead of reporting an internal error.
-                    sdk_kind: mcp_error_data_kind(&error).to_owned(),
-                    message: error.message.to_string(),
-                })
+                .map_err(|error| native_error(&error))?;
+            if let CallToolResponse::Complete(result) = &mut response {
+                native.keep_pictures(result)?;
+            }
+            Ok(response)
         })
     }
+
+    fn read_resource<'a>(
+        &'a self,
+        token: &'a str,
+        uri: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ReadResourceResult, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let native = stash_request(token).await?;
+            let response = native
+                .server
+                .read_file_stash_resource(uri, &native.context)
+                .await
+                .map_err(|error| native_error(&error))?;
+            match response {
+                rmcp::model::ReadResourceResponse::Complete(result) => Ok(result),
+                _ => Err(ToolError::internal_message(
+                    "a Stash read answered with something other than the file",
+                )),
+            }
+        })
+    }
+
+    fn open_stash_file<'a>(
+        &'a self,
+        token: &'a str,
+        file_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<StashHandover, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let native = stash_request(token).await?;
+            native
+                .server
+                .open_file_stash_handover(file_id, &native.context)
+                .await
+        })
+    }
+}
+
+/// The registered request, where it may read Stash files at all: the `stash`
+/// service is offered to it and its route shows Stash resources. A resource
+/// read and a file handover both start here.
+async fn stash_request(token: &str) -> Result<Arc<NativeRequest>, ToolError> {
+    let native = request(token)?;
+    native.offers("stash").await?;
+    if !native.server.file_stash_resources_visible(&native.context) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Stash resources are not available here".to_owned(),
+        });
+    }
+    Ok(native)
 }
 
 #[cfg(test)]

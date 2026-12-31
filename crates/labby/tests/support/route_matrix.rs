@@ -146,10 +146,11 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // (POST /v1/agent-host/peers/{name}), and /agent-relay for the owner's other
 // machines: POST join takes a one-time code, and POST call and GET connect,
 // tunnel and hosts/{name} take only the machine's own key,
-// and the public POST /webhooks/{address} for signed events.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 127;
+// and the public POST /webhooks/{address} for signed events,
+// and the one-time GET and PUT /stash-links/{token}.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 129;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "059963594850479fd9f73b34141eec53bf4f5f2d51fa05d78e329f7c02980f4f";
+    "60b7bd2518556c5dcb86ffb9842ba7c2415e94c0278fc45b079089770cf532dc";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
@@ -359,6 +360,7 @@ fn sample_path(template: &str) -> Result<String, String> {
         ("{grant_id}", "01ARZ3NDEKTSV4RRFFQ69G5FAW"),
         ("{ticket}", "unissued-route-matrix-ticket"),
         ("{address}", "unopened-webhook"),
+        ("{token}", "unissued-stash-link"),
         ("{id}", "missing-upload"),
         ("{name}", "missing"),
         ("{service}", "doctor"),

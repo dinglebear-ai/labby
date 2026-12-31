@@ -17,6 +17,8 @@
 pub mod cli;
 pub mod env_merge;
 mod env_writer;
+#[cfg(feature = "gateway")]
+pub mod followed;
 pub mod host_write;
 #[cfg(test)]
 mod host_write_tests;
@@ -2072,15 +2074,15 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
 /// The ACP adapters the agent host starts. Claude and Codex left out run
 /// the official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`; any
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHostPreferences {
     /// What the owner's other machines call this Labby once they join it. The
     /// host's name when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Offer agents the draft ACP v2, and use version 1 with those that do
-    /// not speak it. Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// not speak it. Set to false to start with version 1.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub acp_v2: bool,
     /// Who may run agents on the Claude and Codex logins of the user Labby
     /// runs as, by the owner id their accounts are filed under. Nobody by
@@ -2106,6 +2108,16 @@ pub struct AgentHostPreferences {
     /// Other ACP agents, by provider name. They bring their own login.
     #[serde(flatten)]
     pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+impl Default for AgentHostPreferences {
+    fn default() -> Self {
+        toml::from_str("").expect("the empty agent host configuration must deserialize")
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl AgentHostPreferences {
@@ -2169,10 +2181,17 @@ pub struct FileStashPreferences {
     pub principal_quota_bytes: u64,
     #[serde(default = "default_stash_instance_bytes")]
     pub instance_quota_bytes: u64,
-    #[serde(default = "default_stash_live_files")]
-    pub max_live_files_per_principal: u32,
-    #[serde(default = "default_stash_instance_live_files")]
-    pub max_live_files_per_instance: u32,
+    /// Optional caps on how many files may be stored. Unset, the default,
+    /// means only the byte quotas limit a Stash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_files_per_principal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_files_per_instance: Option<u32>,
+    /// Free space a save must leave on the Stash's volume, whatever the quotas
+    /// still allow. Unset means 5 GiB or a tenth of the volume, whichever is
+    /// smaller; 0 turns the check off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_bytes: Option<u64>,
     #[serde(default = "default_stash_page_size")]
     pub page_size: u16,
     #[serde(default = "default_stash_query_bytes")]
@@ -2220,8 +2239,9 @@ impl Default for FileStashPreferences {
             max_file_bytes: default_stash_file_bytes(),
             principal_quota_bytes: default_stash_principal_bytes(),
             instance_quota_bytes: default_stash_instance_bytes(),
-            max_live_files_per_principal: default_stash_live_files(),
-            max_live_files_per_instance: default_stash_instance_live_files(),
+            max_live_files_per_principal: None,
+            max_live_files_per_instance: None,
+            min_free_disk_bytes: None,
             page_size: default_stash_page_size(),
             max_query_bytes: default_stash_query_bytes(),
             max_header_bytes: default_stash_header_bytes(),
@@ -2253,12 +2273,6 @@ fn default_stash_principal_bytes() -> u64 {
 }
 fn default_stash_instance_bytes() -> u64 {
     10_737_418_240
-}
-fn default_stash_live_files() -> u32 {
-    1_000
-}
-fn default_stash_instance_live_files() -> u32 {
-    100_000
 }
 fn default_stash_page_size() -> u16 {
     50
@@ -2319,9 +2333,10 @@ impl FileStashPreferences {
             && (self.max_file_bytes..=107_374_182_400).contains(&self.principal_quota_bytes)
             && (self.principal_quota_bytes..=1_099_511_627_776)
                 .contains(&self.instance_quota_bytes)
-            && (1..=100_000).contains(&self.max_live_files_per_principal)
-            && (self.max_live_files_per_principal..=1_000_000)
-                .contains(&self.max_live_files_per_instance)
+            && self.max_live_files_per_principal != Some(0)
+            && self.max_live_files_per_instance.is_none_or(|instance| {
+                instance >= self.max_live_files_per_principal.unwrap_or(1).max(1)
+            })
             && (1..=200).contains(&self.page_size)
             && (1..=1_024).contains(&self.max_query_bytes)
             && (1..=65_536).contains(&self.max_header_bytes)
@@ -4079,15 +4094,19 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
     }
 
     #[test]
-    fn agent_host_offers_acp_v2_only_when_told_to() {
-        assert!(!parse_normalized_config("").agent_host.acp_v2);
+    fn agent_host_offers_acp_v2_unless_disabled() {
+        assert!(parse_normalized_config("").agent_host.acp_v2);
+        assert!(parse_normalized_config("[agent_host]").agent_host.acp_v2);
         let cfg = parse_normalized_config(
             "[agent_host]\nacp_v2 = true\n[agent_host.happier]\ncommand = \"happier\"\n",
         );
         assert!(cfg.agent_host.acp_v2);
         assert_eq!(cfg.agent_host.agents.len(), 1);
         assert!(toml::from_str::<LabConfig>("[agent_host]\nacp_v2 = \"yes\"\n").is_err());
-        // Left off, it is not written out.
+        let disabled = parse_normalized_config("[agent_host]\nacp_v2 = false\n");
+        let written = toml::to_string(&disabled).expect("serialize");
+        assert!(!parse_normalized_config(&written).agent_host.acp_v2);
+        // The default need not be written out.
         let written = toml::to_string(&AgentHostPreferences::default()).expect("serialize");
         assert!(!written.contains("acp_v2"), "{written}");
     }
@@ -5359,7 +5378,10 @@ assets_dir = "/tmp/labby"
         assert_eq!(config.file_stash.max_file_bytes, 104_857_600);
         assert_eq!(config.file_stash.principal_quota_bytes, 1_073_741_824);
         assert_eq!(config.file_stash.instance_quota_bytes, 10_737_418_240);
-        assert_eq!(config.file_stash.max_live_files_per_instance, 100_000);
+        // Bytes bound a Stash; a count does only when someone asks for one.
+        assert_eq!(config.file_stash.max_live_files_per_principal, None);
+        assert_eq!(config.file_stash.max_live_files_per_instance, None);
+        assert_eq!(config.file_stash.min_free_disk_bytes, None);
         assert_eq!(config.file_stash.queue_capacity, 64);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_principal, 2);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_instance, 8);
@@ -5390,8 +5412,16 @@ assets_dir = "/tmp/labby"
         invalid!(max_file_bytes, 0);
         invalid!(principal_quota_bytes, 0);
         invalid!(instance_quota_bytes, 0);
-        invalid!(max_live_files_per_principal, 0);
-        invalid!(max_live_files_per_instance, 1);
+        invalid!(max_live_files_per_principal, Some(0));
+        invalid!(max_live_files_per_instance, Some(0));
+        let mut counted: LabConfig = toml::from_str(
+            "[file_stash]\nmax_live_files_per_principal = 1000\nmax_live_files_per_instance = 100000\n",
+        )
+        .expect("a config that sets the old defaults still loads");
+        assert_eq!(counted.file_stash.max_live_files_per_principal, Some(1_000));
+        assert!(counted.validate().is_ok());
+        counted.file_stash.max_live_files_per_instance = Some(999);
+        assert!(counted.validate().is_err());
         invalid!(page_size, 0);
         invalid!(max_query_bytes, 0);
         invalid!(max_header_bytes, 0);
@@ -5415,8 +5445,6 @@ assets_dir = "/tmp/labby"
         invalid!(max_file_bytes, 1_073_741_825);
         invalid!(principal_quota_bytes, 107_374_182_401);
         invalid!(instance_quota_bytes, 1_099_511_627_777);
-        invalid!(max_live_files_per_principal, 100_001);
-        invalid!(max_live_files_per_instance, 1_000_001);
         invalid!(page_size, 201);
         invalid!(max_query_bytes, 1_025);
         invalid!(max_header_bytes, 65_537);

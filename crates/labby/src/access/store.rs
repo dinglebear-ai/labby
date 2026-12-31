@@ -638,6 +638,22 @@ impl AccessStore {
         }
     }
 
+    pub(crate) async fn file_stash_recipient_name(
+        &self,
+        principal: super::AccessPrincipalId,
+    ) -> AccessStoreResult<Option<String>> {
+        self.with_connection(move |connection| {
+            connection
+                .query_row(
+                    "SELECT display_name FROM principals WHERE principal_id=?1",
+                    [principal.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(map_sqlite_error)
+        })
+        .await
+    }
+
     pub(crate) async fn lease_active_file_stash_principal(
         &self,
         principal: super::AccessPrincipalId,

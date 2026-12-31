@@ -36,12 +36,15 @@ use crate::dispatch::helpers::{
 };
 
 pub mod activity;
+mod artifacts;
 pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
+mod moves;
 pub mod peers;
 pub mod pulse;
 pub mod relay;
+pub mod shared_settings;
 pub mod usage;
 
 use devices::sharing;
@@ -79,6 +82,9 @@ const LINKED_LABBY: ParamSpec = ParamSpec {
     required: true,
     description: "Name of the linked Labby in gateway.list",
 };
+
+/// The action that needs the installation's running host.
+pub const MOVE_SESSION: &str = "agent_host.sessions.move";
 
 const DEVICE_SSH: ParamSpec = ParamSpec {
     name: "ssh",
@@ -153,6 +159,60 @@ const ACTIVITY_ONLY: ParamSpec = ParamSpec {
 /// Action catalog for the agent host's accounts, linked Labbys and devices.
 pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec {
+        name: "agent_host.sessions.move",
+        description: "Move one of your Claude or Codex sessions to a linked Labby or your device, or from it to this one, as the same session with its history, settings, MCP servers and instructions. It stops here first and can then only go on there. Project files are not copied. Ask again to finish a move that broke off",
+        destructive: true,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "session",
+                ty: "string",
+                required: true,
+                description: "The session's id or ahp-session URI",
+            },
+            ParamSpec {
+                name: "to",
+                ty: "string",
+                required: false,
+                description: "Name of the linked Labby or device that gets the session. Give this or from",
+            },
+            ParamSpec {
+                name: "from",
+                ty: "string",
+                required: false,
+                description: "Name of the linked Labby or device that has the session. Give this or to",
+            },
+            ParamSpec {
+                name: "working_directory",
+                ty: "string",
+                required: false,
+                description: "Existing folder on the machine that gets the session, as an absolute path. Without it, the same path below the home folder there",
+            },
+            ParamSpec {
+                name: "account_id",
+                ty: "string",
+                required: false,
+                description: "Account on the Labby that gets the session. Without it, your default there",
+            },
+        ],
+        returns: "MovedSession",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.sessions.moves",
+        description: "List your session moves that this Labby has under way, that wait to be finished, or that ended in the last ten minutes, with how much is copied",
+        destructive: false,
+        requires_admin: true,
+        params: &[ParamSpec {
+            name: "forget",
+            ty: "string",
+            required: false,
+            description: "`ahp-session:` URI of a session whose move to take off the list first, unless it is under way",
+        }],
+        returns: "SessionMove[]",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "help",
         description: "Show this action catalog",
         destructive: false,
@@ -191,7 +251,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.accounts.sign_in",
-        description: "Start Claude's or Codex's own login on this Labby and return the link to approve it on; finish it with agent_host.accounts.sign_in_finish. Replaces a sign-in you already started",
+        description: "Start Claude's or Codex's own login on this Labby, or ChatGPT's for Codex, and return the link to approve it on; finish it with agent_host.accounts.sign_in_finish. Replaces a sign-in you already started",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -213,13 +273,19 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "Instead of provider and label: the account to sign in again",
             },
+            ParamSpec {
+                name: "method",
+                ty: "string",
+                required: false,
+                description: "For a new Codex account: chatgpt to sign in with ChatGPT once for every machine it is shared with; program (the default) for Codex's own login, which each machine needs",
+            },
         ],
         returns: "SignIn",
         output_schema: None,
     },
     ActionSpec {
         name: "agent_host.accounts.sign_in_finish",
-        description: "Finish a sign-in: hand over the code Claude's page showed, or without a code wait up to 20 seconds for the owner to approve. Answers `waiting` or `done` with the account",
+        description: "Finish a sign-in: hand over the code Claude's page showed or the address ChatGPT's page ended on, or without a code wait up to 20 seconds for the owner to approve. Answers `waiting` or `done` with the account",
         destructive: false,
         requires_admin: true,
         params: &[
@@ -228,7 +294,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "code",
                 ty: "string",
                 required: false,
-                description: "Claude only: the code its page showed; never stored or returned",
+                description: "The code Claude's page showed, or the whole address ChatGPT's page ended on; never stored or returned",
             },
         ],
         returns: "SignInStatus",
@@ -501,7 +567,27 @@ pub const ACTIONS: &[ActionSpec] = &[
                 required: false,
                 description: "false also lets the main Labby, and the machines it lets do so, open this machine's agent host, which can run any command here (default true)",
             },
+            ParamSpec {
+                name: "follow_settings",
+                ty: "boolean",
+                required: false,
+                description: "true also takes this Labby's shared settings from the main Labby, as agent_host.relay.follow_settings does; left out, nothing changes about that",
+            },
         ],
+        returns: "RelayStatus",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.relay.follow_settings",
+        description: "Take this Labby's shared settings (offering ACP v2, when idle agents stop, Code Mode limits, MCP Apps, upstream timeouts and reconnecting) from the main Labby this machine joined, now and whenever they change there, or stop that. They replace the ones here and stay after it stops. Paths, ports, sign-ins, servers and schedules are never shared",
+        destructive: false,
+        requires_admin: true,
+        params: &[ParamSpec {
+            name: "follow",
+            ty: "boolean",
+            required: false,
+            description: "false gives this Labby settings of its own again (default true)",
+        }],
         returns: "RelayStatus",
         output_schema: None,
     },
@@ -836,6 +922,8 @@ pub struct AgentHostDispatchContext {
     pub relay: Option<Arc<relay::Relay>>,
     /// The caller's way to linked Labbys.
     pub links: Result<peers::Links, ToolError>,
+    /// Stands for the caller in that host's log.
+    pub actor: Option<Arc<str>>,
     /// What the caller may see of token use.
     pub caller: usage::UsageCaller,
     /// The machines this Labby installed itself on.
@@ -847,7 +935,7 @@ pub struct AgentHostDispatchContext {
 /// Whether an action works on the agent host's sessions.
 #[must_use]
 pub fn needs_host(action: &str) -> bool {
-    action.starts_with("agent_host.chats.")
+    action.starts_with("agent_host.chats.") || action == MOVE_SESSION
 }
 
 /// Dispatch an account action for a bound owner.
@@ -984,6 +1072,8 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        MOVE_SESSION => moves::move_session(context, &params).await,
+        "agent_host.sessions.moves" => moves::list(owner, &params),
         "agent_host.webhooks.open" => {
             let automation = require_str(&params, "automation")?;
             let trigger = require_str(&params, "trigger_id")?;
@@ -1158,9 +1248,22 @@ fn sign_in_for(params: &Value) -> Result<SignInFor, ToolError> {
         return Ok(SignInFor::New {
             provider: provider(require_str(params, "provider")?)?,
             label: require_str(params, "label")?.to_owned(),
+            chatgpt: match optional_str(params, "method")? {
+                None | Some("program") => false,
+                Some("chatgpt") => true,
+                Some(_) => {
+                    return Err(ToolError::InvalidParam {
+                        message: "method must be program or chatgpt".into(),
+                        param: "method".into(),
+                    });
+                }
+            },
         });
     }
-    if optional_str(params, "provider")?.is_some() || optional_str(params, "label")?.is_some() {
+    if ["provider", "label", "method"]
+        .iter()
+        .any(|name| params.get(name).is_some_and(|value| !value.is_null()))
+    {
         return Err(ToolError::InvalidParam {
             message: "give account_id for an account you have, or provider and label for a new one"
                 .into(),
@@ -1285,7 +1388,7 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 /// return the same host, so a configuration change needs a restart.
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
-    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) -> Result<(LabbyHost, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
     HOST.get_or_try_init(|| async {
@@ -1361,29 +1464,70 @@ pub async fn installation_host(
                 }));
             }
         }
-        // Agents get Labby's tools only where Labby signs its own tokens.
-        let tokens = oauth.map(mcp_tokens::installation);
+        // Agents get Labby's tools only where it can give them a token.
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());
         }
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
+            moves::remember_in(&paths.root().join("agent-host"));
             host.set_private_folder(paths.root().to_owned());
+        }
+        if let Some(keeper) = gate.keeper() {
+            host.set_keeper(Arc::new(keeper));
         }
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.
-        let scheduler = host.start_automations(store, Arc::new(gate)).await;
+        let gate: Arc<dyn labby_agent_host::host::OwnerGate> = Arc::new(gate);
+        let scheduler = host.start_automations(store, Arc::clone(&gate)).await;
         let scheduler = scheduler.inspect_err(|error| {
             tracing::error!(service = SERVICE, kind = error.kind(), error = %error, "agent host automations could not be loaded and do not run");
         }).ok();
         // Its tasks end when the host is dropped, which is never while Labby runs.
         drop(host.run_provider_events(received));
         drop(host.run_reaper());
+        drop(host.run_looks(gate));
         let webhooks: Arc<dyn Webhooks> = Arc::new(host.clone());
         Ok((host, tokens, runtime, scheduler, webhooks))
     })
     .await
-    .map(|(host, tokens, ..)| (host.clone(), tokens.clone()))
+    .map(|(host, tokens, runtime, ..)| {
+        take_acp_v2(host, runtime);
+        (host.clone(), tokens.clone())
+    })
+}
+
+/// Whether to offer ACP v2, as another Labby last said and the host has not
+/// heard yet: it can start later, from preferences that are older.
+static ACP_V2_TAKEN: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+fn take_acp_v2(host: &LabbyHost, runtime: &AcpProviderRuntime) {
+    let taken = ACP_V2_TAKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(offer) = taken {
+        runtime.offer_acp_v2(offer);
+        host.settings_changed(serde_json::Map::from_iter([(ACP_V2.into(), offer.into())]));
+    }
+}
+
+/// The installation's own settings, as far as Labbys share them.
+fn installation_settings() -> Result<shared_settings::SharedSettings, ToolError> {
+    let file = crate::config::config_toml_path().map_err(|error| ToolError::Sdk {
+        sdk_kind: "internal_error".into(),
+        message: format!("cannot find config.toml: {error:#}"),
+    })?;
+    let offer = |offer| {
+        *ACP_V2_TAKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(offer);
+        if let Some((host, _, runtime, ..)) = HOST.get() {
+            take_acp_v2(host, runtime);
+        }
+    };
+    let settings = shared_settings::SharedSettings::new(file, Arc::new(offer));
+    Ok(settings.with_followed(Arc::new(crate::config::followed::set)))
 }
 
 /// The webhooks of the installation's agent host, once that runs.
@@ -1429,7 +1573,7 @@ fn offer_settings(
             "type": "boolean",
             "title": "Offer ACP v2",
             "description": "Speak version 2 of the Agent Client Protocol, a draft, with agents that take it. Counts for agents that start from now on.",
-            "default": false,
+            "default": true,
         }}},
         "values": {ACP_V2: acp_v2},
     }));
@@ -1441,6 +1585,8 @@ fn offer_settings(
         let Some(offer) = change.get(ACP_V2).and_then(Value::as_bool) else {
             return Ok(());
         };
+        crate::config::followed::may_change(&[crate::config::followed::ACP_V2])
+            .map_err(|error| error.user_message().to_owned())?;
         let path = crate::config::config_toml_path().map_err(|error| format!("{error:#}"))?;
         let key = format!("agent_host.{ACP_V2}");
         let patch = ConfigScalarPatch::new(key, ConfigScalarValue::Bool(offer));
@@ -1465,12 +1611,12 @@ const ACP_V2: &str = "acp_v2";
 /// run without anyone connected.
 pub async fn resume_installation_host(
     preferences: &AgentHostPreferences,
-    oauth: Option<&Arc<labby_auth::state::AuthState>>,
+    tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) {
     let used = crate::installation::InstallationPaths::resolve()
         .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
-    if used && let Err(error) = installation_host(preferences, oauth, gate).await {
+    if used && let Err(error) = installation_host(preferences, tokens, gate).await {
         tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
     }
 }
@@ -1723,6 +1869,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
+            actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
             host: None,
@@ -1913,6 +2060,14 @@ mod tests {
                 "invalid_param",
             ),
             (json!({ "account_id": "missing" }), "not_found"),
+            (
+                json!({ "account_id": "id-1", "method": "chatgpt" }),
+                "invalid_param",
+            ),
+            (
+                json!({ "provider": "codex", "label": "x", "method": "x" }),
+                "invalid_param",
+            ),
         ] {
             let error = dispatch(&context, "agent_host.accounts.sign_in", params.clone())
                 .await
@@ -1927,6 +2082,16 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{error:?}").contains("is not installed"));
+
+        // ChatGPT's needs no program here, and only its page's address back.
+        let started = dispatch(
+            &context,
+            "agent_host.accounts.sign_in",
+            json!({ "provider": "codex", "label": "work", "method": "chatgpt" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["needs_code"], true);
 
         let error = dispatch(
             &context,
@@ -1964,6 +2129,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: context.links.clone(),
+            actor: None,
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
             host: None,
@@ -2097,6 +2263,7 @@ mod tests {
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),
+            actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
             host: None,

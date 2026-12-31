@@ -72,9 +72,9 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("request/resourceRequest", &["ok", "refused"]),
     ("request/fetchTurns", &["ok", "refused"]),
     ("request/authenticate", &["ok", "refused"]),
-    ("request/resolveSessionConfig", &["ok", "refused"]),
+    ("request/resolveSessionConfig", &["ok", "ok-before-a-session", "refused"]),
     ("request/sessionConfigCompletions", &["ok", "refused"]),
-    ("request/completions", &["ok", "refused"]),
+    ("request/completions", &["ok", "ok-mention", "refused"]),
     ("request/invokeChangesetOperation", &["ok", "refused"]),
     ("request/listAutomationTriggerDefinitions", &["ok", "refused"]),
     ("request/runAutomation", &["ok", "refused"]),
@@ -94,7 +94,8 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("action/session/isReadChanged", &["ok"]),
     ("action/session/isArchivedChanged", &["ok"]),
     ("action/session/configChanged", &["ok", "refused"]),
-    ("action/chat/turnStarted", &["ok", "refused", "refused-busy"]),
+    ("action/chat/turnStarted", &["ok", "refused", "refused-busy", "ok-model", "refused-model",
+        "ok-chat-attached", "refused-chat-attached"]),
     ("action/chat/toolCallConfirmed", &["ok", "ok-denied", "refused"]),
     ("action/chat/toolCallComplete", &["ok", "refused"]),
     ("action/chat/toolCallResultConfirmed", &["ok", "refused"]),
@@ -103,7 +104,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("action/chat/turnResume", &["ok", "refused"]),
     ("action/chat/workingDirectorySet", &["ok", "refused"]),
     ("action/chat/workingDirectoryRemoved", &["ok"]),
-    ("action/chat/pendingMessageSet", &["ok", "ok-waits"]),
+    ("action/chat/pendingMessageSet", &["ok", "ok-model", "ok-waits"]),
     ("action/chat/pendingMessageRemoved", &["ok", "refused"]),
     ("action/chat/queuedMessagesReordered", &["ok"]),
     ("action/chat/draftChanged", &["ok"]),
@@ -155,6 +156,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     // The 12 kinds of channel.
     ("channel/root", &[]),
     ("channel/root/counts-sessions", &[]),
+    ("channel/root/lists-models", &[]),
     ("channel/session", &[]),
     ("channel/session/tells-an-early-client-its-settings", &[]),
     ("channel/chat", &[]),
@@ -253,6 +255,15 @@ async fn labby_is_a_conforming_agent_host() {
     let labby = LiveLabbyBuilder::new()
         .config(config)
         .env("LABBY_MCP_HTTP_TOKEN", &token)
+        // One that tells of its commands, where it is there.
+        .env(
+            "SHELL",
+            if cfg!(target_os = "macos") {
+                "/bin/zsh"
+            } else {
+                "/bin/bash"
+            },
+        )
         .start()
         .await
         .expect("start Labby");
@@ -575,7 +586,7 @@ fn the_roster_is_of_the_version_in_use() {
     assert_eq!(count("action/"), 48 + 3);
     assert_eq!(count("client-notification/"), 7);
     assert_eq!(count("notification/"), 15);
-    assert_eq!(count("channel/"), 12 + 2);
+    assert_eq!(count("channel/"), 12 + 3);
 }
 
 #[test]

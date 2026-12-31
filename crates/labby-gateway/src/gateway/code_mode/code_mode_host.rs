@@ -7,7 +7,7 @@
 //! the snippet store. The crate never sees any of it.
 
 use labby_codemode::snippet::store::{
-    builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet,
+    builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet_for_agent,
 };
 use labby_codemode::{
     CatalogDescriptor, CodeModeCallError, CodeModeCaller, CodeModeCatalogKind, CodeModeConfig,
@@ -545,12 +545,23 @@ impl CodeModeHost for GatewayManager {
             }
             .into());
         }
-        // Files extension: artifact handles become FileInputs, which the
-        // host uploads itself when the upstream asks for them.
+        // Files extension: artifact and Stash handles become FileInputs, which
+        // the host uploads itself when the upstream asks for them, or the
+        // file's contents as a string where the script asked for that.
+        // A Stash file is opened as the caller, and only where the run could
+        // call Labby's own `stash` service.
+        let stash = super::files::RunStash {
+            manager: self,
+            surface,
+            scope,
+        };
         let (params, files) = super::files::prepare_file_arguments(
             params,
             upstream_tool.tool.input_schema.as_ref(),
-            ctx.artifacts.as_ref(),
+            super::files::FileSources {
+                artifacts: ctx.artifacts.as_ref(),
+                stash: Some(&stash),
+            },
         )
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
@@ -637,6 +648,9 @@ impl CodeModeHost for GatewayManager {
         super::resources::validate_read_uri(&uri)?;
         if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
             return super::resources::read_local_resource(self, &uri, caller, scope).await;
+        }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
         }
         if !scope.allows_resources() {
             return Err(ToolError::Sdk {
@@ -969,7 +983,7 @@ impl CodeModeHost for GatewayManager {
         let builtin_dir = builtin_snippet_dir();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || {
-            let resolved = resolve_snippet(&lab_home, &builtin_dir, &name)?;
+            let resolved = resolve_snippet_for_agent(&lab_home, &builtin_dir, &name)?;
             let input = merge_snippet_input(&resolved, input)?;
             let code = code_for_snippet(&resolved)?;
             Ok::<_, ToolError>(ResolvedSnippet {
@@ -1366,7 +1380,12 @@ impl GatewayManager {
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
-                .call(token, request.clone(), scope.is_scoped())
+                .call(
+                    token,
+                    request.clone(),
+                    scope.is_scoped(),
+                    ctx.artifacts.clone(),
+                )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
@@ -2244,12 +2263,18 @@ pub(super) fn runtime_owner(
 ///
 /// Admin/operator callers share the single gateway-owned upstream credential
 /// (`SHARED_GATEWAY_OAUTH_SUBJECT`); non-admin callers keep their own `sub` so a
-/// personal upstream grant is used. Missing or blank subjects fail closed for
+/// personal upstream grant is used. An agent of the static token's owner on a
+/// Labby without OAuth has no grant of its own to use, so its host marks it to
+/// use the gateway-owned one (`installation_sign_ins`). Missing or blank subjects fail closed for
 /// every non-admin caller, including callers wrapped in host authority.
 /// Trusted-local callers are explicitly administrative; an absent subject on
 /// a scoped caller is never evidence of local trust.
 pub(super) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
-    if caller.is_admin() {
+    if caller.is_admin()
+        || caller
+            .host_context()
+            .is_some_and(|host| host.installation_sign_ins)
+    {
         return Some(SHARED_GATEWAY_OAUTH_SUBJECT);
     }
     caller
@@ -3179,6 +3204,8 @@ mod tests {
                     request_id: "request".into(),
                 }),
                 shared_subject: false,
+                installation_sign_ins: false,
+                goes_first: false,
             },
         };
         let auth = propagated_caller_auth(&caller);

@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::{SinkExt as _, StreamExt as _};
-use labby_agent_host::accounts::{Account, Accounts, Joined, LOAN_LASTS, LimitReport, NextAccount};
+use labby_agent_host::accounts::{
+    Account, Accounts, Joined, LOAN_LASTS, LimitReport, NextAccount, Purpose,
+};
 use labby_agent_host::host::Connection;
 use labby_agent_host::usage::UsageRow;
 use labby_agent_host::{AccountId, AgentHostError, SecretValue};
@@ -31,6 +33,7 @@ use super::{
     TICKET_HEADER, ToMachine, UsageCopied, UsageCopy, invalid, pipe,
 };
 use crate::dispatch::agent_host::pulse::{self, Pulse, SILENT_FOR};
+use crate::dispatch::agent_host::shared_settings::{Given, SharedSettings};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 
@@ -148,6 +151,11 @@ impl Network {
         if let Some(ticket) = ticket {
             let ticket = http::HeaderValue::from_str(ticket).map_err(|_| unusable(()))?;
             request.headers_mut().insert(TICKET_HEADER, ticket);
+        } else if path == "/connect" && !joined.accounts_only {
+            request.headers_mut().insert(
+                super::CODEX_SIGN_IN_HEADER,
+                http::HeaderValue::from_static("1"),
+            );
         }
         let mut config = tungstenite::protocol::WebSocketConfig::default();
         config.max_message_size = Some(MAX_MESSAGE_BYTES);
@@ -285,13 +293,18 @@ struct Held {
     expires_at: jiff::Timestamp,
     /// When the main Labby last gave it.
     given: Instant,
-    /// When an agent last started with it.
-    used: Instant,
+    /// When an agent of a chat last started with it. `None` while it is here
+    /// only for an agent to say what it offers.
+    used: Option<Instant>,
 }
 
 impl Held {
     fn is_valid(&self) -> bool {
         self.expires_at > jiff::Timestamp::now()
+    }
+
+    fn lasts(&self) -> bool {
+        self.is_valid() && self.used.unwrap_or(self.given).elapsed() < LOAN_LASTS
     }
 }
 
@@ -325,6 +338,16 @@ struct State {
     /// When the main Labby last had all token use, and why it has not now.
     usage_copied_at: Option<jiff::Timestamp>,
     usage_problem: Option<String>,
+    settings: Settings,
+}
+
+/// What came of the main Labby's settings here.
+#[derive(Clone, Default)]
+struct Settings {
+    taken_at: Option<jiff::Timestamp>,
+    problem: Option<String>,
+    /// What this Labby uses only from its next start.
+    at_restart: std::collections::BTreeSet<&'static str>,
 }
 
 /// One owner's connection to the Labby they joined.
@@ -334,6 +357,7 @@ pub(super) struct Link {
     network: Network,
     open_host: OpenHost,
     open_usage: OpenUsage,
+    settings: SharedSettings,
     state: Mutex<State>,
     cancel: CancellationToken,
     /// Send the state of the loans now.
@@ -360,6 +384,7 @@ impl Link {
         network: Network,
         open_host: OpenHost,
         open_usage: OpenUsage,
+        settings: SharedSettings,
     ) -> Arc<Self> {
         let phase = match &joined.ended {
             Some(reason) => Phase::Ended {
@@ -380,11 +405,13 @@ impl Link {
                 synced_at: None,
                 usage_copied_at: None,
                 usage_problem: None,
+                settings: Settings::default(),
             }),
             accounts,
             network,
             open_host,
             open_usage,
+            settings,
             cancel: CancellationToken::new(),
             sync_now: Notify::new(),
             copy_now: Notify::new(),
@@ -491,6 +518,11 @@ impl Link {
             "machines": state.machines,
             "synced_at": state.synced_at,
             "usage": { "copied_at": state.usage_copied_at, "problem": state.usage_problem },
+            "settings": {
+                "taken_at": state.settings.taken_at,
+                "problem": state.settings.problem,
+                "needs_restart": state.settings.at_restart,
+            },
         })
     }
 
@@ -587,46 +619,86 @@ impl Link {
     }
 
     fn told(self: &Arc<Self>, text: &str, tell: &mpsc::Sender<FromMachine>) {
-        match serde_json::from_str(text) {
-            Ok(ToMachine::Changed) => self.sync_now.notify_one(),
-            Ok(ToMachine::Open { ticket }) => {
-                let (link, tell) = (Arc::clone(self), tell.clone());
-                let cancel = self.cancel.clone();
-                tokio::spawn(cancel.run_until_cancelled_owned(async move {
-                    if let Err(reason) = link.dial_back(&ticket).await {
-                        tracing::warn!(
-                            service = SERVICE,
-                            event = "relay.open",
-                            outcome = "refused",
-                            labby = %link.joined.labby_name,
-                            reason = %reason,
-                            "this machine's agent host was not opened through the relay"
-                        );
-                        tell.send(FromMachine::Refused { ticket, reason })
-                            .await
-                            .ok();
-                    }
-                }));
+        let (ticket, codex) = match serde_json::from_str(text) {
+            Ok(ToMachine::Changed) => {
+                self.sync_now.notify_one();
+                return;
             }
+            Ok(ToMachine::Open { ticket }) => (ticket, None),
+            Ok(ToMachine::Codex {
+                ticket,
+                account,
+                operation,
+            }) => (ticket, Some((account, operation))),
             // A newer Labby may say more than this one knows.
-            Err(_) => tracing::debug!(
-                service = SERVICE,
-                labby = %self.joined.labby_name,
-                "the relay said something this Labby does not know"
-            ),
-        }
+            Err(_) => {
+                tracing::debug!(
+                    service = SERVICE,
+                    labby = %self.joined.labby_name,
+                    "the relay said something this Labby does not know"
+                );
+                return;
+            }
+        };
+        let (link, tell) = (Arc::clone(self), tell.clone());
+        let cancel = self.cancel.clone();
+        tokio::spawn(cancel.run_until_cancelled_owned(async move {
+            if let Err(reason) = link.dial_back(&ticket, codex).await {
+                tracing::warn!(
+                    service = SERVICE,
+                    event = "relay.open",
+                    outcome = "refused",
+                    labby = %link.joined.labby_name,
+                    reason = %reason,
+                    "this machine's agent host was not opened through the relay"
+                );
+                tell.send(FromMachine::Refused { ticket, reason })
+                    .await
+                    .ok();
+            }
+        }));
     }
 
     /// Open this machine's agent host for whoever holds `ticket`, and carry
     /// the tunnel until it ends.
-    async fn dial_back(&self, ticket: &str) -> Result<(), String> {
+    async fn dial_back(
+        &self,
+        ticket: &str,
+        codex: Option<(AccountId, super::CodexOperation)>,
+    ) -> Result<(), String> {
         if self.joined.accounts_only {
             return Err("it joined to borrow accounts only, so nobody opens its chats. To allow it, join again there with `labby auth account relay join --open-chats`".into());
         }
+        if let Some((account, operation)) = codex {
+            let mut socket = self.tunnel(ticket).await?;
+            let result: super::CodexReply = self
+                .codex(account, operation)
+                .await
+                .map_err(|e| (e.kind().to_owned(), e.to_string()));
+            let text =
+                serde_json::to_string(&result).map_err(|_| "could not encode sign-in status")?;
+            socket
+                .send(tungstenite::Message::Text(text.into()))
+                .await
+                .map_err(|_| "the sign-in connection closed")?;
+            return Ok(());
+        }
         let host = (self.open_host)(self.joined.owner.clone());
         let host = host.await.map_err(|error| error.to_string())?;
-        let socket = self
-            .network
+        let socket = self.tunnel(ticket).await?;
+        tracing::info!(
+            service = SERVICE,
+            event = "relay.open",
+            outcome = "opened",
+            labby = %self.joined.labby_name,
+            "this machine's agent host was opened through the relay"
+        );
+        carry(socket, host).await;
+        Ok(())
+    }
+
+    async fn tunnel(&self, ticket: &str) -> Result<Socket, String> {
+        self.network
             .dial(&self.joined, "/tunnel", Some(ticket), CONNECT_TIMEOUT)
             .await
             .map_err(|failure| match failure {
@@ -637,16 +709,62 @@ impl Link {
                     format!("it could not connect back: {reason}")
                 }
                 Failure::KeyRefused => "its relay key was refused".into(),
-            })?;
-        tracing::info!(
-            service = SERVICE,
-            event = "relay.open",
-            outcome = "opened",
-            labby = %self.joined.labby_name,
-            "this machine's agent host was opened through the relay"
-        );
-        carry(socket, host).await;
-        Ok(())
+            })
+    }
+
+    async fn codex(
+        &self,
+        id: AccountId,
+        operation: super::CodexOperation,
+    ) -> Result<Value, ToolError> {
+        use super::{CodexOperation, to_json};
+        use labby_agent_host::{ProviderKind, accounts::SignInFor};
+        let owner = &self.joined.owner;
+        let accounts = self
+            .accounts
+            .list(owner, Some(ProviderKind::Codex))
+            .await
+            .map_err(tool_error)?;
+        if !accounts.iter().any(|a| {
+            a.id == id
+                && a.borrowed
+                    .as_ref()
+                    .is_some_and(|b| !b.withdrawn && b.labby == self.joined.labby)
+        }) {
+            return Err(invalid(
+                "account_id",
+                "this machine has no such borrowed Codex account",
+            ));
+        }
+        match operation {
+            CodexOperation::Check => {
+                to_json(self.accounts.check(owner, &id).await.map_err(tool_error)?)
+            }
+            CodexOperation::Start => to_json(
+                self.accounts
+                    .sign_in(owner, SignInFor::Existing(id))
+                    .await
+                    .map_err(tool_error)?,
+            ),
+            CodexOperation::Finish(ref sign_in) | CodexOperation::Cancel(ref sign_in)
+                if !self.accounts.signing_in_to(owner, &id, sign_in) =>
+            {
+                Err(invalid(
+                    "sign_in_id",
+                    "this sign-in is over or belongs to another account",
+                ))
+            }
+            CodexOperation::Finish(sign_in) => to_json(
+                self.accounts
+                    .finish_sign_in(owner, &sign_in, None)
+                    .await
+                    .map_err(tool_error)?,
+            ),
+            CodexOperation::Cancel(sign_in) => {
+                self.accounts.cancel_sign_in(owner, &sign_in);
+                Ok(json!({"cancelled":true}))
+            }
+        }
     }
 
     /// Whether `machine` can be opened through the Labby this one joined.
@@ -729,6 +847,7 @@ impl Link {
                 "that this machine's link ended could not be kept"
             ),
         }
+        self.settings.say_followed(&self.accounts).await;
         self.enter(Phase::Ended { reason: why });
         {
             let mut state = self.state();
@@ -836,18 +955,28 @@ impl Link {
     // Loans.
 
     /// The login of a borrowed Claude account, for an agent that starts now.
-    pub(super) async fn borrow(&self, account: &Account) -> labby_agent_host::Result<SecretValue> {
+    pub(super) async fn borrow(
+        &self,
+        account: &Account,
+        purpose: Purpose,
+    ) -> labby_agent_host::Result<SecretValue> {
         let now = Instant::now();
         let paused = {
             let mut state = self.state();
             let connected = matches!(state.phase, Phase::Connected);
-            if let Some(held) = state.held.get_mut(&account.id)
+            let mut held = state.held.get_mut(&account.id);
+            // Now, so that a look that ends meanwhile does not give it back.
+            if purpose == Purpose::Chat
+                && let Some(held) = &mut held
+            {
+                held.used = Some(now);
+            }
+            if let Some(held) = held
                 && let Some(token) = held.token.clone()
                 && connected
                 && held.is_valid()
                 && now.duration_since(held.given) < FRESH
             {
-                held.used = now;
                 return Ok(token);
             }
             state
@@ -862,7 +991,7 @@ impl Link {
         };
         let why = match asked {
             Ok(answer) => match serde_json::from_value::<Loan>(answer) {
-                Ok(loan) => return Ok(self.lent(account, loan).await),
+                Ok(loan) => return Ok(self.lent(account, purpose, loan).await),
                 Err(_) => {
                     "it sent a loan this Labby cannot read; update the older of the two".to_owned()
                 }
@@ -898,7 +1027,7 @@ impl Link {
         self.earlier_loan(account, &why)
     }
 
-    async fn lent(&self, account: &Account, loan: Loan) -> SecretValue {
+    async fn lent(&self, account: &Account, purpose: Purpose, loan: Loan) -> SecretValue {
         // Before an agent starts with it.
         let known = self
             .accounts
@@ -927,19 +1056,22 @@ impl Link {
                 "a borrowed account can be used again"
             );
         }
-        let renewed = state
-            .held
-            .insert(
-                account.id.clone(),
-                Held {
-                    label: account.label.clone(),
-                    token: Some(loan.token.clone()),
-                    expires_at,
-                    given: now,
-                    used: now,
-                },
-            )
-            .is_some();
+        let before = state.held.get(&account.id);
+        let renewed = before.is_some();
+        let used = match purpose {
+            Purpose::Chat => Some(now),
+            Purpose::Look => before.and_then(|held| held.used),
+        };
+        state.held.insert(
+            account.id.clone(),
+            Held {
+                label: account.label.clone(),
+                token: Some(loan.token.clone()),
+                expires_at,
+                given: now,
+                used,
+            },
+        );
         drop(state);
         tracing::info!(
             service = SERVICE,
@@ -956,17 +1088,12 @@ impl Link {
 
     /// The login from before, while its loan lasts. Else why there is none.
     fn earlier_loan(&self, account: &Account, why: &str) -> labby_agent_host::Result<SecretValue> {
-        let now = Instant::now();
-        let mut state = self.state();
-        let earlier = state
+        let earlier = self
+            .state()
             .held
-            .get_mut(&account.id)
+            .get(&account.id)
             .filter(|held| held.is_valid())
-            .and_then(|held| {
-                held.used = now;
-                Some((held.token.clone()?, held.expires_at))
-            });
-        drop(state);
+            .and_then(|held| held.token.clone());
         let outcome = if earlier.is_some() {
             "used_earlier_loan"
         } else {
@@ -982,12 +1109,29 @@ impl Link {
             reason = %why,
             "a borrowed account could not be asked for"
         );
-        earlier.map(|(token, _)| token).ok_or_else(|| {
+        earlier.ok_or_else(|| {
             AgentHostError::Unavailable(format!(
                 "`{}` is borrowed from {}, which cannot lend it now: {why}. Until then this machine's own accounts still work",
                 account.label, self.joined.labby_name
             ))
         })
+    }
+
+    /// An agent has said what it offers under `account`: give the login back,
+    /// unless a chat uses it too.
+    pub(super) fn look_over(&self, account: &AccountId) {
+        let mut state = self.state();
+        let held = state.held.get(account);
+        if held.is_some_and(|held| held.used.is_none()) {
+            state.held.remove(account);
+            self.sync_now.notify_one();
+        }
+    }
+
+    /// Whether the main Labby answers now.
+    pub(super) fn answers(&self) -> bool {
+        let state = self.state();
+        matches!(state.phase, Phase::Connected) && state.calls.is_well()
     }
 
     /// An agent starts under a borrowed Codex account, signed in here.
@@ -1004,7 +1148,7 @@ impl Link {
                     token: None,
                     expires_at,
                     given: now,
-                    used: now,
+                    used: Some(now),
                 },
             )
             .is_none();
@@ -1160,9 +1304,7 @@ impl Link {
         }
         let held: Vec<AccountId> = {
             let mut state = self.state();
-            state
-                .held
-                .retain(|_, held| held.is_valid() && held.used.elapsed() < LOAN_LASTS);
+            state.held.retain(|_, held| held.lasts());
             state.held.keys().cloned().collect()
         };
         let mut heard = Vec::new();
@@ -1256,7 +1398,75 @@ impl Link {
                 "something shared with this machine was left out"
             );
         }
+        self.take_settings(answer.settings).await;
         Ok(())
+    }
+
+    /// Make this Labby's settings those of the main one, if this machine's
+    /// owner chose that. What goes wrong is shown and tried again next time:
+    /// chats and loans do not depend on it.
+    async fn take_settings(&self, given: Option<Value>) {
+        let owner = &self.joined.owner;
+        let held = self.settings.hold().await;
+        match self.accounts.settings_from().await {
+            Ok(Some((follower, _))) if follower == *owner => {}
+            Ok(_) => {
+                self.state().settings = Settings::default();
+                return;
+            }
+            Err(error) => return self.settings_failed(error.to_string()),
+        }
+        let Some(given) = given else {
+            return self.settings_failed(format!(
+                "{} gives no settings: it is too old, or takes its own from another Labby",
+                self.joined.labby_name
+            ));
+        };
+        let given: Given = match serde_json::from_value(given) {
+            Ok(given) => given,
+            Err(error) => {
+                return self.settings_failed(format!("they cannot be read: {error}"));
+            }
+        };
+        let taken = match self.settings.take(given, held).await {
+            Ok(taken) => taken,
+            Err(problem) => return self.settings_failed(problem),
+        };
+        if !taken.changed.is_empty() {
+            tracing::info!(
+                service = SERVICE,
+                event = "relay.settings",
+                outcome = "taken",
+                labby = %self.joined.labby_name,
+                settings = ?taken.changed,
+                "this Labby's settings are now those of the Labby it joined"
+            );
+        }
+        {
+            let mut state = self.state();
+            state.settings.taken_at = Some(jiff::Timestamp::now());
+            state.settings.at_restart.extend(&taken.at_restart);
+            if taken.refused.is_empty() {
+                state.settings.problem = None;
+                return;
+            }
+        }
+        let refused = taken.refused.join("; ");
+        self.settings_failed(format!("this Labby cannot use some of them: {refused}"));
+    }
+
+    fn settings_failed(&self, problem: String) {
+        let before = self.state().settings.problem.replace(problem.clone());
+        if before.as_ref() != Some(&problem) {
+            tracing::warn!(
+                service = SERVICE,
+                event = "relay.settings",
+                outcome = "failed",
+                labby = %self.joined.labby_name,
+                reason = %problem,
+                "the settings of the Labby this machine joined could not be taken"
+            );
+        }
     }
 
     /// Send the main Labby what turns here used, each time it has answered.

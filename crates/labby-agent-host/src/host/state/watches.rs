@@ -107,6 +107,32 @@ impl Core {
         grants
     }
 
+    /// The folders that the agent of `channel` works in, the one it runs in
+    /// first. `channel` is a chat, or a session for its first chat.
+    pub(in crate::host) fn folders_of(
+        &self,
+        conn: ConnId,
+        channel: &str,
+        workspaces: Option<&Path>,
+    ) -> Vec<Grant> {
+        let visible = self.visible_inc(conn, channel).is_some();
+        let Some(own) = self.session_of(channel).filter(|_| visible) else {
+            return Vec::new();
+        };
+        let shown = self.shown_in(&own);
+        let folders = self.agent_folders(&own);
+        let listed = folders
+            .iter()
+            .filter_map(|folder| self.directory_grant(&shown, folder));
+        let listed: Vec<Grant> = listed.collect();
+        if !listed.is_empty() {
+            return listed;
+        }
+        let mut all = self.grants(conn, workspaces);
+        all.retain(|grant| grant.is_own() && grant.session == shown);
+        all
+    }
+
     /// One working directory of a session, while the session lists it.
     pub(super) fn directory_grant(&self, session: &str, directory: &str) -> Option<Grant> {
         let entry = self.sessions.get(session)?;

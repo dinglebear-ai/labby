@@ -33,6 +33,7 @@ async fn one_upload(artifacts: &RunArtifacts, bytes: &[u8]) -> CodeModeFiles {
         .expect("opens");
     CodeModeFiles {
         uploads: vec![("f1".into(), file)],
+        spools: Vec::new(),
         artifacts: Some(artifacts.clone()),
     }
 }
@@ -128,6 +129,7 @@ async fn a_partial_download_is_not_saved() {
     let artifacts = artifacts(&store);
     let files = CodeModeFiles {
         uploads: Vec::new(),
+        spools: Vec::new(),
         artifacts: Some(artifacts.clone()),
     };
     let config = config(&server);
@@ -160,6 +162,7 @@ async fn files_past_the_per_result_cap_are_reported_not_dropped() {
     let artifacts = artifacts(&store);
     let files = CodeModeFiles {
         uploads: Vec::new(),
+        spools: Vec::new(),
         artifacts: Some(artifacts.clone()),
     };
     let config = config(&server);
@@ -204,6 +207,7 @@ async fn a_returned_file_is_saved_as_an_artifact_and_its_target_removed() {
     let artifacts = artifacts(&store);
     let files = CodeModeFiles {
         uploads: Vec::new(),
+        spools: Vec::new(),
         artifacts: Some(artifacts.clone()),
     };
     let config = config(&server);
@@ -286,6 +290,7 @@ async fn stalled_downloads_do_not_hold_back_a_finished_result() {
     let artifacts = artifacts(&store);
     let files = CodeModeFiles {
         uploads: Vec::new(),
+        spools: Vec::new(),
         artifacts: Some(artifacts.clone()),
     };
     let config = UpstreamConfig {
@@ -320,4 +325,58 @@ async fn stalled_downloads_do_not_hold_back_a_finished_result() {
     let failed = meta[FILES]["failed"].as_array().unwrap();
     assert_eq!(failed.len(), 2, "{failed:?}");
     assert_eq!(result.content[0], ContentBlock::text("done"));
+}
+
+#[tokio::test]
+async fn a_stash_file_is_streamed_once_under_its_own_name() {
+    use std::io::Write as _;
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/mcp/storage/k1"))
+        .and(header("content-length", "9"))
+        .and(body_bytes(b"from afar".to_vec()))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // The copy the Stash made for this call: no artifact stands behind it.
+    let mut spool = tempfile::NamedTempFile::new().unwrap();
+    spool.write_all(b"from afar").unwrap();
+    let spool = std::sync::Arc::new(spool.into_temp_path());
+    let files = CodeModeFiles {
+        uploads: vec![(
+            "f1".into(),
+            labby_codemode::file_handles::ArtifactFile {
+                artifact_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+                path: spool.to_path_buf(),
+                name: "Quarterly report.pdf".into(),
+                content_type: "application/pdf".into(),
+                size: 9,
+                sha256: String::new(),
+            },
+        )],
+        spools: vec![std::sync::Arc::clone(&spool)],
+        artifacts: None,
+    };
+    assert_eq!(
+        files.upload_for("f1").map(|file| file.name.as_str()),
+        Some("Quarterly report.pdf")
+    );
+    let config = config(&server);
+    let call = FilesCall {
+        files: &files,
+        config: &config,
+        oauth_subject: None,
+        oauth_cache: None,
+    };
+    call.send(
+        &json!([{"fileId": "f1", "path": "/storage/k1", "method": "PUT", "credentials": "omit"}]),
+    )
+    .await
+    .expect("sent");
+    let copy = spool.to_path_buf();
+    drop(spool);
+    assert!(copy.exists(), "the call's files still hold the copy");
+    drop(files);
+    assert!(!copy.exists(), "the copy goes with the call");
 }

@@ -47,7 +47,18 @@ CREATE TABLE IF NOT EXISTS borrowed_pools (
     home TEXT NOT NULL,
     home_name TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings_from (
+    only_one INTEGER PRIMARY KEY CHECK (only_one = 1),
+    owner TEXT NOT NULL,
+    labby TEXT NOT NULL
+);
 ";
+
+/// The Labby this whole installation takes its settings from, while the owner
+/// who chose so is joined to it.
+const SETTINGS_FROM: &str = "SELECT joined.owner, joined.labby_name FROM settings_from
+     JOIN joined ON joined.owner = settings_from.owner AND joined.labby = settings_from.labby
+     WHERE joined.ended IS NULL";
 
 /// Where an account is borrowed from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,10 +104,39 @@ pub struct Joined {
 /// A future a [`Lender`] answers with.
 pub type Asking<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+/// What an agent that starts under a borrowed account is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A session.
+    Chat,
+    /// To say what a new session offers, and stop.
+    Look,
+}
+
+/// Why an owner cannot choose where this installation's settings come from.
+pub fn settings_taken(labby: &str) -> AgentHostError {
+    AgentHostError::Conflict(format!(
+        "another person here has this Labby take its settings from {labby}; they have to stop that first"
+    ))
+}
+
 /// The way to the Labbys that accounts are borrowed from.
 pub trait Lender: Send + Sync {
-    /// The login of a borrowed Claude account, for an agent that starts now.
-    fn borrow<'a>(&'a self, owner: &'a OwnerId, account: &'a Account) -> Asking<'a, SecretValue>;
+    /// The login of a borrowed account that comes with one, for an agent that
+    /// starts now: Claude's token, or `super::chatgpt`'s for its hour.
+    fn borrow<'a>(
+        &'a self,
+        owner: &'a OwnerId,
+        account: &'a Account,
+        purpose: Purpose,
+    ) -> Asking<'a, SecretValue>;
+
+    /// An agent borrowed for a [`Purpose::Look`] has stopped, so the login goes
+    /// back unless a chat uses it too. Called for any account.
+    fn look_over(&self, owner: &OwnerId, account: &AccountId);
+
+    /// Whether the Labby that lends to `owner` answers now.
+    fn answers(&self, owner: &OwnerId) -> bool;
 
     /// An agent starts under a borrowed account that signs in here by itself.
     fn using(&self, owner: &OwnerId, account: &Account);
@@ -256,9 +296,65 @@ impl Accounts {
         self.blocking(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute("DELETE FROM joined WHERE owner = ?1", [owner.as_str()])?;
+            tx.execute(
+                "DELETE FROM settings_from WHERE owner = ?1",
+                [owner.as_str()],
+            )?;
             withdraw_all(&tx, &owner, None)?;
             tx.commit()?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Take this installation's settings from the Labby `owner` joined from now
+    /// on, or stop that. They are everybody's here, so only one Labby can give
+    /// them, and only who chose it can stop it. Returns that Labby's name.
+    pub async fn follow_settings(&self, owner: &OwnerId, follow: bool) -> Result<String> {
+        let owner = owner.clone();
+        self.blocking(move |connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let followed = tx
+                .query_row(SETTINGS_FROM, [], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            if let Some((other, labby)) = followed
+                && other != owner.as_str()
+            {
+                return Err(settings_taken(&labby));
+            }
+            let joined = tx
+                .query_row(
+                    "SELECT labby, labby_name FROM joined WHERE owner = ?1 AND ended IS NULL",
+                    [owner.as_str()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let (labby, name) = joined
+                .ok_or_else(|| AgentHostError::NotFound("a Labby that this machine joined".into()))?;
+            if follow {
+                tx.execute(
+                    "INSERT OR REPLACE INTO settings_from (only_one, owner, labby) VALUES (1, ?1, ?2)",
+                    params![owner.as_str(), labby],
+                )?;
+            } else {
+                tx.execute("DELETE FROM settings_from", [])?;
+            }
+            tx.commit()?;
+            Ok(name)
+        })
+        .await
+    }
+
+    /// The Labby this installation takes its settings from, by name, and who
+    /// chose that.
+    pub async fn settings_from(&self) -> Result<Option<(OwnerId, String)>> {
+        self.blocking(|connection| {
+            let found = connection.query_row(SETTINGS_FROM, [], |row| {
+                Ok((OwnerId::new(row.get::<_, String>(0)?), row.get(1)?))
+            });
+            Ok(found.optional()?)
         })
         .await
     }
@@ -348,11 +444,24 @@ impl Accounts {
         Ok(())
     }
 
+    /// The way to the Labby that `account` is borrowed from.
+    pub(super) fn lender(&self, account: &Account) -> Result<&Arc<dyn Lender>> {
+        self.lender.get().ok_or_else(|| {
+            let from = account.borrowed.as_ref().map(|from| from.name.as_str());
+            AgentHostError::Unavailable(format!(
+                "`{}` is borrowed from {}, and this Labby has not started its connection to it; restart Labby",
+                account.label,
+                from.unwrap_or("another Labby")
+            ))
+        })
+    }
+
     /// How to start an agent under a borrowed account.
     pub(super) async fn launch_borrowed(
         &self,
         record: &store::StoredAccount,
         mirrored: &Mirrored,
+        purpose: Purpose,
     ) -> Result<AccountLaunch> {
         let account = &record.account;
         if mirrored.from.withdrawn {
@@ -361,21 +470,23 @@ impl Accounts {
                 &mirrored.from.name,
             )));
         }
-        let Some(lender) = self.lender.get() else {
-            return Err(AgentHostError::Unavailable(format!(
-                "`{}` is borrowed from {}, and this Labby has not started its connection to it; restart Labby",
-                account.label, mirrored.from.name
-            )));
-        };
+        let lender = self.lender(account)?;
         if account.provider == ProviderKind::Claude {
-            let token = lender.borrow(&account.owner, account).await?;
+            let token = lender.borrow(&account.owner, account, purpose).await?;
             return Ok(super::claude_launch(account.id.clone(), token));
         }
         let home = codex::home(&self.codex_root, &account.id)?;
+        if account.chatgpt {
+            self.chatgpt_ready(account, purpose).await?;
+            return Ok(super::codex_launch(account.id.clone(), &home));
+        }
         if let Some(why) = self.codex_not_ready(account, mirrored).await? {
             return Err(AgentHostError::Unavailable(why));
         }
-        lender.using(&account.owner, account);
+        // A look needs nothing from the Labby that shares it.
+        if purpose == Purpose::Chat {
+            lender.using(&account.owner, account);
+        }
         Ok(super::codex_launch(account.id.clone(), &home))
     }
 
@@ -414,7 +525,7 @@ impl Accounts {
         let account = &record.account;
         let (ready, message) = if mirrored.from.withdrawn {
             (false, withdrawn(&account.label, &mirrored.from.name))
-        } else if account.provider == ProviderKind::Claude {
+        } else if account.provider == ProviderKind::Claude || account.chatgpt {
             let message = format!("borrowed from {}: {}", mirrored.from.name, mirrored.message);
             (mirrored.ready, message)
         } else if let Some(why) = self.codex_not_ready(account, mirrored).await? {
@@ -447,6 +558,7 @@ impl Accounts {
             };
             let missing = match &record.mirrored {
                 Some(mirrored) if mirrored.from.withdrawn => true,
+                Some(_) if record.account.chatgpt => false,
                 Some(mirrored) if record.account.provider == ProviderKind::Codex => self
                     .codex_not_ready(&record.account, mirrored)
                     .await?
@@ -540,6 +652,7 @@ fn mirror_accounts(
     changes: &mut Changes,
 ) -> Result<HashSet<AccountId>> {
     let mut mine = HashSet::new();
+    let mut defaults = Vec::new();
     for account in accounts {
         let label = plain(&account.label);
         // The id names a folder here, and nothing but an account of this owner
@@ -644,9 +757,13 @@ fn mirror_accounts(
                 account.message,
             ],
         )?;
+        if account.is_default {
+            defaults.push((account.provider, account.id.clone()));
+        }
         mine.insert(account.id);
     }
-    for known in store::list(tx, &joined.owner, None)? {
+    let local = store::list(tx, &joined.owner, None)?;
+    for known in &local {
         if known.borrowed.is_some() && !known.is_withdrawn() && !mine.contains(&known.id) {
             tx.execute(
                 "UPDATE accounts SET is_default = 0 WHERE id = ?1",
@@ -656,7 +773,17 @@ fn mirror_accounts(
                 "UPDATE borrowed_accounts SET withdrawn = 1 WHERE account_id = ?1",
                 [known.id.as_str()],
             )?;
-            changes.withdrawn.push(known.label);
+            changes.withdrawn.push(known.label.clone());
+        }
+    }
+    // Follow the main Labby's choice only for accounts accepted above.
+    // An existing local default, including a machine login, wins.
+    for (provider, id) in defaults {
+        let current = local
+            .iter()
+            .find(|a| a.provider == provider && a.is_default);
+        if current.is_none_or(|a| a.borrowed.is_some() && a.id != id) {
+            store::set_default_in(tx, &joined.owner, &id)?;
         }
     }
     Ok(mine)

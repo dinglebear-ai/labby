@@ -41,16 +41,24 @@ use crate::{
 
 mod send_queue;
 
+/// The largest `/v1/stash` action body: text that JSON may expand into a
+/// six-byte escape per UTF-8 byte, or a whole inline file as base64, which
+/// takes four bytes for every three, whichever is longer.
+const ACTION_BODY_LIMIT: usize = {
+    let text = 6 * crate::dispatch::file_stash::MAX_DOCUMENT_BYTES;
+    let file = crate::dispatch::file_stash::MAX_INLINE_FILE_BYTES.div_ceil(3) * 4;
+    (if text > file { text } else { file }) + 16 * 1024
+};
+
 pub fn routes(_state: AppState) -> RouteGroup {
     descriptors()
         .into_iter()
         .fold(RouteGroup::empty(), |group, descriptor| {
             let method = match (descriptor.method, descriptor.path.as_str()) {
                 ("GET", "/") => get(list),
-                // JSON can expand each UTF-8 byte into a six-byte escape.
-                ("POST", "/") => post(action).layer(axum::extract::DefaultBodyLimit::max(
-                    6 * crate::dispatch::file_stash::MAX_DOCUMENT_BYTES + 16 * 1024,
-                )),
+                ("POST", "/") => {
+                    post(action).layer(axum::extract::DefaultBodyLimit::max(ACTION_BODY_LIMIT))
+                }
                 ("GET", "/stats") => get(stats),
                 ("GET", "/folders") => get(folders),
                 ("POST", "/recipients") => post(recipients),
@@ -130,6 +138,9 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
     .collect()
 }
 
+mod links;
+pub(crate) use links::{public_descriptors as link_descriptors, public_routes as link_routes};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PageQuery {
@@ -137,12 +148,16 @@ struct PageQuery {
     limit: Option<usize>,
     query: Option<String>,
     folder: Option<String>,
+    /// Where `query` looks: `name` (the default) or `content`.
+    #[serde(rename = "in")]
+    within: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnerQuery {
+struct DownloadQuery {
     owner_kind: Option<String>,
     owner_id: Option<String>,
+    version: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -375,8 +390,13 @@ async fn action_impl(
         request.action.as_str(),
         "stash.rename"
             | "stash.move"
+            | "stash.set_agent_access"
             | "stash.save_text"
+            | "stash.save_file"
+            | "stash.upload_link"
+            | "stash.download_link"
             | "stash.delete"
+            | "stash.restore_version"
             | "stash.grants.create"
             | "stash.grants.revoke"
     ) {
@@ -419,7 +439,7 @@ async fn action_impl(
         .await
         .map_err(map_principal_error)?;
     let stash = service(&state);
-    if action == "stash.save_text" {
+    if crate::dispatch::file_stash::saves_a_file(&action) {
         let response = tokio::spawn(async move {
             checked_action(
                 &stash,
@@ -514,12 +534,17 @@ fn map_principal_error(error: crate::access::FileStashPrincipalResolutionError) 
 }
 
 fn service(state: &AppState) -> FileStashService {
-    FileStashService::new(
+    let service = FileStashService::new(
         state.file_stash_runtime.clone(),
         state.access_runtime.clone(),
         usize::from(state.config.file_stash.page_size),
         state.config.file_stash.max_query_bytes,
-    )
+    );
+    // An upload over HTTP tells the agents that watch its folder. HTTP itself
+    // has no inbox, so nothing can be watched from here.
+    #[cfg(feature = "gateway")]
+    let service = service.with_notices(&state.agent_notifications);
+    service
 }
 
 async fn observe_api<T>(
@@ -623,6 +648,11 @@ async fn list_impl(
     } else {
         "stash.list"
     };
+    let within = crate::dispatch::file_stash::SearchIn::parse(q.within.as_deref())?;
+    if q.query.is_none() && q.within.is_some() {
+        // `in` says where a query looks, so it means nothing without one.
+        return Err(stable("invalid_param"));
+    }
     let (kind, id) = selected_owner_headers(&headers);
     let principal = selected_principal(&state, identity, auth.as_ref(), kind, id, action).await?;
     principal
@@ -638,9 +668,10 @@ async fn list_impl(
             None,
             None,
             false,
-            stash.list_in_folder(
+            stash.search_in_folder(
                 &principal,
-                Some(&query),
+                &query,
+                within,
                 q.cursor.as_deref(),
                 q.limit,
                 q.folder.as_deref(),
@@ -1027,6 +1058,17 @@ async fn revoke_grant_impl(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// `POST /uploads`: delete the file by itself this many seconds after storing.
+const EXPIRES_IN_HEADER: &str = "x-labby-stash-expires-in";
+/// `POST /uploads`: the agent or task the file is from, percent-encoded.
+const SAVED_BY_HEADER: &str = "x-labby-stash-saved-by";
+
+fn content_type_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+}
+
 async fn upload_impl(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1061,6 +1103,31 @@ async fn upload_impl(
         })
         .transpose()?
         .unwrap_or_default();
+    let retain_seconds = headers
+        .get(EXPIRES_IN_HEADER)
+        .map(|value| {
+            let seconds = value.to_str().ok().and_then(|value| value.parse().ok());
+            let seconds = seconds.ok_or_else(|| stable("invalid_param"))?;
+            crate::dispatch::file_stash::lifetime(Some(seconds), EXPIRES_IN_HEADER)
+                .map_err(ApiError::from)
+        })
+        .transpose()?
+        .flatten();
+    let saved_by = headers
+        .get(SAVED_BY_HEADER)
+        .map(|value| {
+            let value = value.to_str().map_err(|_| stable("invalid_param"))?;
+            let named = percent_encoding::percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|_| stable("invalid_param"))?;
+            crate::dispatch::file_stash::saver(Some(&named), None).map_err(ApiError::from)
+        })
+        .transpose()?
+        .flatten();
+    let content_type = crate::dispatch::file_stash::stored_type(
+        crate::dispatch::file_stash::uploaded_type(content_type_header(&headers)).as_deref(),
+        &display_name,
+    )?;
     crate::dispatch::file_stash::capture_observation_details(None, None, Some(declared));
     validate_transfer_headers(&headers)?;
     let svc = service(&state);
@@ -1080,15 +1147,27 @@ async fn upload_impl(
                 &owner,
                 &display_name,
                 declared,
-                &folder,
-                "application/octet-stream",
+                crate::file_stash::UploadMetadata {
+                    folder,
+                    content_type,
+                    retain_seconds,
+                    saved_by,
+                    // As when an agent saves a name again: the old content stays
+                    // as an older copy.
+                    replace: true,
+                },
             )
             .await?;
+        let blob_key = reservation.upload_id.clone();
         let file_id = svc
             .finalize_upload(reservation, admission, reader, cancel)
             .await?;
         if let Err(error) = principal.validate_before_commit().await {
-            if let Err(cleanup) = svc.delete(&principal, &file_id).await {
+            let saved = crate::dispatch::file_stash::SavedContent {
+                file_id: file_id.clone(),
+                blob_key,
+            };
+            if let Err(cleanup) = svc.undo_save(&principal, &saved).await {
                 tracing::warn!(
                     file_id = %file_id,
                     error = %cleanup,
@@ -1097,6 +1176,8 @@ async fn upload_impl(
             }
             return Err(map_principal_error(error).error);
         }
+        // Stored and still allowed: tell whoever watches the folder.
+        svc.announce_landed(&owner, &file_id);
         Ok(file_id)
     });
     let file_id = crate::dispatch::file_stash::observe_result(
@@ -1156,7 +1237,7 @@ async fn download(
     auth: Option<axum::Extension<AuthContext>>,
     identity: Option<axum::Extension<VerifiedIdentity>>,
     Path(file_id): Path<String>,
-    crate::api::extract::Query(owner): crate::api::extract::Query<OwnerQuery>,
+    crate::api::extract::Query(owner): crate::api::extract::Query<DownloadQuery>,
 ) -> Result<Response, ApiError> {
     let started = std::time::Instant::now();
     let result: Result<Response, ApiError> = async {
@@ -1166,50 +1247,14 @@ async fn download(
         let principal =
             selected_principal(&state, identity, auth.as_ref(), kind, id, "stash.download").await?;
         let stash = service(&state);
-        let (file, opened) = stash.open_download(&principal, &file_id, false).await?;
+        let (file, opened) = stash
+            .open_version(&principal, &file_id, owner.version, false)
+            .await?;
         principal
             .validate_before_commit()
             .await
             .map_err(map_principal_error)?;
-        let size = opened.size;
-        // `HEAD` declares the size but transfers no content, so it has no body
-        // to observe and gives its admission back here.
-        let body = if method == Method::HEAD {
-            drop(opened);
-            Body::empty()
-        } else {
-            blob_body(opened, file_id.clone(), started, peer)
-        };
-        let mut response = Response::new(body);
-        *response.status_mut() = StatusCode::OK;
-        let headers = response.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
-        headers.insert(
-            header::CONTENT_LENGTH,
-            HeaderValue::from_str(&size.to_string()).map_err(|_| stable("integrity_error"))?,
-        );
-        headers.insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_str(&content_disposition(&file.display_name))
-                .map_err(|_| stable("integrity_error"))?,
-        );
-        headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-        headers.insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; sandbox"),
-        );
-        Ok(response)
+        attachment(opened, &file, method == Method::HEAD, started, peer)
     }
     .await;
     // Once a body exists it records its own terminal outcome.
@@ -1236,6 +1281,71 @@ async fn download(
     result
 }
 
+/// The file as an attachment that a browser saves and never runs.
+fn attachment(
+    opened: crate::file_stash::OpenedBlob,
+    file: &crate::dispatch::file_stash::FileView,
+    head: bool,
+    started: std::time::Instant,
+    peer: Option<SocketAddr>,
+) -> Result<Response, ApiError> {
+    attachment_or(opened, file, head, started, peer, None)
+}
+
+/// What to do when a download ends before any byte was handed to the HTTP
+/// layer, so that whatever the download used up can be given back.
+type Unsent = Box<dyn FnOnce() + Send>;
+
+/// [`attachment`], with `unsent` run if the body ends having sent nothing.
+fn attachment_or(
+    opened: crate::file_stash::OpenedBlob,
+    file: &crate::dispatch::file_stash::FileView,
+    head: bool,
+    started: std::time::Instant,
+    peer: Option<SocketAddr>,
+    unsent: Option<Unsent>,
+) -> Result<Response, ApiError> {
+    let size = opened.size;
+    // `HEAD` declares the size but transfers no content, so it has no body
+    // to observe and gives its admission back here.
+    let body = if head {
+        drop(opened);
+        Body::empty()
+    } else {
+        blob_body_or(opened, file.file_id.clone(), started, peer, unsent)
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&size.to_string()).map_err(|_| stable("integrity_error"))?,
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&content_disposition(&file.display_name))
+            .map_err(|_| stable("integrity_error"))?,
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    Ok(response)
+}
+
 /// Async reader that owns the opened blob until its last byte, a drop, or a
 /// deadline. The HTTP layer neither polls nor drops a body it cannot write, so
 /// both deadlines run in their own tasks, release the file and its admission
@@ -1254,6 +1364,8 @@ struct HeldBlob {
     remaining: u64,
     release: crate::file_stash::DownloadRelease,
     observation: DownloadObservation,
+    /// Run when the body ends before its first byte was handed over.
+    unsent: Option<Unsent>,
 }
 
 impl HeldBlob {
@@ -1282,7 +1394,13 @@ impl HeldBlob {
             blob,
             release,
             observation,
+            unsent: None,
         }
+    }
+
+    fn or_unsent(mut self, unsent: Option<Unsent>) -> Self {
+        self.unsent = unsent;
+        self
     }
 }
 
@@ -1315,6 +1433,8 @@ impl AsyncRead for HeldBlob {
                     )));
                 };
                 this.remaining = remaining;
+                // From here the caller has part of the file.
+                this.unsent = None;
                 this.observation.add_bytes(count);
                 if remaining == 0 {
                     this.observation.finish("success", None);
@@ -1331,6 +1451,9 @@ impl AsyncRead for HeldBlob {
                     "service_unavailable"
                 };
                 this.observation.finish("error", Some(kind));
+                if let Some(unsent) = this.unsent.take() {
+                    unsent();
+                }
                 Poll::Ready(Err(error))
             }
             Poll::Pending => Poll::Pending,
@@ -1396,6 +1519,9 @@ impl Drop for HeldBlob {
             self.observation.finish("success", None);
         } else {
             self.observation.finish("error", Some("cancelled"));
+            if let Some(unsent) = self.unsent.take() {
+                unsent();
+            }
         }
     }
 }
@@ -1495,15 +1621,26 @@ impl Drop for DownloadObservation {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
 fn blob_body(
     opened: crate::file_stash::OpenedBlob,
     file_id: String,
     started: std::time::Instant,
     peer: Option<SocketAddr>,
 ) -> Body {
-    Body::from_stream(ReaderStream::new(HeldBlob::new(
-        opened, file_id, started, peer,
-    )))
+    blob_body_or(opened, file_id, started, peer, None)
+}
+
+fn blob_body_or(
+    opened: crate::file_stash::OpenedBlob,
+    file_id: String,
+    started: std::time::Instant,
+    peer: Option<SocketAddr>,
+    unsent: Option<Unsent>,
+) -> Body {
+    Body::from_stream(ReaderStream::new(
+        HeldBlob::new(opened, file_id, started, peer).or_unsent(unsent),
+    ))
 }
 
 fn validate_header_budget(headers: &HeaderMap, limit: usize) -> Result<(), ApiError> {
@@ -1596,7 +1733,13 @@ impl Drop for CancelOnDrop {
 #[cfg(test)]
 #[path = "file_stash"]
 mod tests {
+    #[cfg(target_os = "linux")]
+    mod link_tests;
     mod regressions;
+    #[cfg(target_os = "linux")]
+    mod search_tests;
+    #[cfg(all(target_os = "linux", feature = "gateway"))]
+    mod watch_tests;
 
     use super::*;
     #[cfg(target_os = "linux")]
@@ -1610,6 +1753,7 @@ mod tests {
     fn mounted(state: AppState) -> Router {
         Router::new()
             .nest("/v1/stash", routes(state.clone()).router)
+            .merge(link_routes(state.clone()).router)
             .with_state(state)
     }
 
@@ -1870,7 +2014,7 @@ mod tests {
             csrf_token: Some("secret".into()),
         };
         let router = mounted(AppState::new()).layer(axum::Extension(auth));
-        for action in ["stash.save_text", "stash.move"] {
+        for action in ["stash.save_text", "stash.move", "stash.restore_version"] {
             let response = router
                 .clone()
                 .oneshot(
@@ -2015,7 +2159,8 @@ mod tests {
                 root.join("stash"),
                 preferences,
             )
-            .await,
+            .await
+            .with_public_url(Some("https://labby.example/")),
         );
         let state = AppState::new()
             .with_access_runtime(Arc::clone(&access))
@@ -2140,6 +2285,13 @@ mod tests {
             serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
         assert_eq!(read["content"], content);
+        for (version, status) in [("1", 200), ("2", 404), ("x", 422)] {
+            let id = saved["file_id"].as_str().unwrap();
+            let uri = format!("/v1/stash/files/{id}/content?version={version}");
+            let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{version}");
+        }
         let response = router
             .clone()
             .oneshot(

@@ -6,6 +6,7 @@
 //! large copy does not hold up its other messages.
 
 pub(super) mod changesets;
+pub(super) mod mentions;
 mod place;
 mod watch;
 
@@ -78,6 +79,8 @@ pub(super) struct Files {
     /// Held while a request looks at a file and then changes it. The
     /// connections of one owner share it.
     pub(super) writes: Arc<Mutex<()>>,
+    /// The files that a message can name, for the whole host.
+    pub(super) lists: Arc<mentions::Lists>,
 }
 
 /// Whether `method` is a file request.
@@ -515,6 +518,40 @@ fn read(fence: &Fence, p: &ResourceReadParams) -> Result<Value, RpcError> {
         &p.uri,
     )?;
     read_out(file, meta.len(), p)
+}
+
+/// Open the file of a Code Mode run that an agent saved.
+pub(super) fn open_saved(
+    file: &canvases::ShownFile,
+    max_bytes: u64,
+) -> Result<(std::fs::File, u64), String> {
+    let saved = file.saved.as_ref().ok_or("no run saved it")?;
+    let (file, size) = open_in(vec![Grant::of_run(saved.folder.clone())], &file.uri)?;
+    if size > max_bytes {
+        return Err(super::keeping::too_large(max_bytes));
+    }
+    Ok((file, size))
+}
+
+/// Open a file that an agent shows from one of its session's `folders`.
+pub(super) fn open_shown(
+    folders: Vec<PathBuf>,
+    file: &canvases::ShownFile,
+) -> Result<std::fs::File, String> {
+    let grants = folders.into_iter().map(Grant::of_run).collect();
+    open_in(grants, &file.uri).map(|(file, _)| file)
+}
+
+fn open_in(grants: Vec<Grant>, uri: &str) -> Result<(std::fs::File, u64), String> {
+    let opened = || {
+        let place = Fence::new(grants, None)?.existing(uri, Last::Follow)?;
+        let name = place.named()?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        open_file(&place.dir, name, place.meta.as_ref(), options, uri)
+    };
+    let (file, meta) = opened().map_err(|error| error.message)?;
+    Ok((file.into_std(), meta.len()))
 }
 
 /// The part of `file` that a request asks for. The file has `size` bytes.

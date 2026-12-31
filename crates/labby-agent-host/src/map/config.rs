@@ -165,6 +165,15 @@ pub(crate) fn whole_property(
     config_of(result, usize::MAX)?.schema.properties.remove(key)
 }
 
+/// Whether the agent lists `value` for the setting `key`. One that lists no
+/// choices decides for itself.
+pub(crate) fn offers(result: &Value, key: &str, value: &Value) -> bool {
+    whole_property(result, key).is_some_and(|property| {
+        let choices = property.r#enum.unwrap_or_default();
+        choices.is_empty() || choices.contains(value)
+    })
+}
+
 fn config_of(result: &Value, most: usize) -> Option<SessionConfigState> {
     let mut properties = Map::new();
     let mut values = Map::new();

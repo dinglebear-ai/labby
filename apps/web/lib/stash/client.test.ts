@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { __setBrowserSessionStateForTests } from '../auth/session-store.ts'
 import type { AuthoritySnapshot } from '../auth/authority.ts'
-import { STASH_WORKSPACE_UNSUPPORTED, StashError, createGrant, deleteFile, downloadFile, downloadUrl, getStats, listFiles, listFolders, moveFile, renameFile, searchRecipients, uploadFile } from './client.ts'
+import { STASH_WORKSPACE_UNSUPPORTED, StashError, createGrant, deleteFile, downloadFile, downloadUrl, getStats, listFiles, listFolders, listVersions, moveFile, renameFile, restoreVersion, searchRecipients, uploadFile } from './client.ts'
 import { resolveStashOwner } from './owner.ts'
 
 const originalFetch = globalThis.fetch
@@ -186,4 +186,31 @@ test('installation and unbound project workspaces fail explicitly instead of rea
   assert.deepEqual(resolveStashOwner({ ...baseAuthority, activeOwner: { kind: 'installation', id: 'installation' } }), { ok: false, reason: 'installation' })
   assert.deepEqual(resolveStashOwner({ ...baseAuthority, activeOwner: { kind: 'project', id: 'project-1' } }), { ok: false, reason: 'project_without_team' })
   assert.deepEqual(resolveStashOwner(undefined), { ok: true, owner: undefined })
+})
+
+test('a search in contents says so, and only when there is something to search for', async () => {
+  const queries: string[] = []
+  globalThis.fetch = async input => { queries.push(new URL(String(input), 'http://labby.test').search); return Response.json({ files: [], next_cursor: null }) }
+  await listFiles(undefined, undefined, 'needle', undefined, 'content')
+  await listFiles(undefined, undefined, 'needle', undefined, 'name')
+  await listFiles(undefined, undefined, undefined, undefined, 'content')
+  assert.deepEqual(queries, ['?query=needle&in=content', '?query=needle', ''])
+})
+
+test('older copies are listed and restored in the active workspace, with csrf', async () => {
+  authenticateWith({ ...baseAuthority, activeOwner: { kind: 'team', id: 'team-1' }, activeTeamId: 'team-1' })
+  const requests: Request[] = []
+  const older = { version: 1, size_bytes: 3, content_type: 'text/plain', created_at: 5 }
+  const newest = { ...older, version: 2, created_at: 9 }
+  globalThis.fetch = async (input, init) => {
+    requests.push(new Request(new URL(String(input), 'http://labby.test'), init))
+    return Response.json(requests.length === 1 ? [newest, older] : { file_id: 'file-1', version_count: 1 })
+  }
+  assert.deepEqual(await listVersions('file-1'), [older])
+  assert.equal((await restoreVersion('file-1', 1)).version_count, 1)
+  assert.deepEqual(await Promise.all(requests.map(async request => JSON.parse(await request.text()))), [
+    { action: 'stash.versions', params: { file_id: 'file-1', owner_kind: 'team', owner_id: 'team-1' } },
+    { action: 'stash.restore_version', params: { file_id: 'file-1', version: 1, owner_kind: 'team', owner_id: 'team-1' } },
+  ])
+  assert.ok(requests.every(request => request.method === 'POST' && request.headers.get('x-csrf-token') === 'csrf-stash'))
 })

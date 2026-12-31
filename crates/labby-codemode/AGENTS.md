@@ -160,7 +160,8 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
   an indefinite queue. Overflow is logged at `action = "pool.overflow"`.
 - **Turns.** `RunnerPool::checkout_for` admits executions through
   `pool/admission.rs`: at once while capacity (`size + max_overflow`) is free,
-  otherwise the waiting caller (subject) with the fewest running goes first. The
+  otherwise the waiting caller (subject) with the fewest running goes first, after
+  `LABBY_CODE_MODE_PRIORITY_CLIENTS` (see `ENV.md`). The
   lease holds the turn until the runner is available again. An execution started
   by one that holds a runner bypasses the turns, or it would come last while its
   own parents wait for it.
@@ -170,7 +171,7 @@ stdio frames: a fresh heap does not remove replies already in the pipes.
     (byte-identical to the pre-pool path).
   - `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` — executions before recycle (default 100).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — max simultaneous ephemeral runners
-    (default 8).
+    (default 64).
 - **Optional microVM boundary.** `LABBY_CODE_MODE_RUNNER_BACKEND=microsandbox`
   requires absolute `LABBY_CODE_MODE_MICROSANDBOX_EXE` and an already-cached
   `LABBY_CODE_MODE_MICROSANDBOX_IMAGE`. Each process is created as a restricted,

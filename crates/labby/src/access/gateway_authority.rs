@@ -152,6 +152,16 @@ pub(crate) async fn prepare_gateway_action_params(
         )
         .await?;
     }
+    if action == "gateway.code_mode.set"
+        && let Some(fields) = params.as_object()
+    {
+        let names: Vec<_> = fields
+            .keys()
+            .map(|name| format!("code_mode.{name}"))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        crate::config::followed::may_change(&names)?;
+    }
     qualify_team_gateway_params(action, team_id, params)
 }
 

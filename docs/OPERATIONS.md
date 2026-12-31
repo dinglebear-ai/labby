@@ -262,7 +262,7 @@ Actions:
 Symptoms:
 
 - Code Mode calls queue behind long-running snippets.
-- Once every runner is taken (10 by default), callers take turns: a freed runner
+- Once every runner is taken (66 by default), callers take turns: a freed runner
   goes to the waiting caller with the fewest executions running, not to the
   oldest request. A caller is one credential subject, and the trusted local
   operator is one more, so clients that share a credential queue together.

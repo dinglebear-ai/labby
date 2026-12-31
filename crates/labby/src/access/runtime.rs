@@ -987,6 +987,18 @@ impl AccessRuntime {
         Ok((principal, lease))
     }
 
+    /// The name people know a recipient by, for a question about sharing.
+    pub(crate) async fn file_stash_recipient_name(
+        &self,
+        principal: super::AccessPrincipalId,
+    ) -> Result<Option<String>, FileStashPrincipalResolutionError> {
+        self.store()
+            .await?
+            .file_stash_recipient_name(principal)
+            .await
+            .map_err(|_| FileStashPrincipalResolutionError::StoreUnavailable)
+    }
+
     pub(super) async fn credential_reads(&self) -> Result<CredentialReadPool, AccessRuntimeError> {
         match &*self.state.lock().await {
             RuntimeState::Ready {

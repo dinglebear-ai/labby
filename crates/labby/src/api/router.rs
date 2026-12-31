@@ -960,13 +960,24 @@ pub(crate) fn build_router_with_external_auth(
         v1_group
     };
 
+    // An agent's token is for Labby's tools, so no other route takes one.
+    let mcp_auth_layer =
+        || {
+            let layer = make_auth_layer(false);
+            #[cfg(feature = "gateway")]
+            let layer =
+                layer.with_agent_tokens(state.static_agent_tokens.clone().map(
+                    |tokens| -> Arc<dyn labby_auth::middleware::AgentTokenVerifier> { tokens },
+                ));
+            layer
+        };
     let mcp_protected = mcp_router.map(|mcp| {
         if credential_auth_configured {
             mcp.route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
                 crate::dispatch::setup::client_evidence::middleware,
             ))
-            .route_layer(make_auth_layer(false))
+            .route_layer(mcp_auth_layer())
         } else {
             mcp
         }
@@ -1023,6 +1034,9 @@ pub(crate) fn build_router_with_external_auth(
         let well_known_oauth = crate::api::upstream_oauth::well_known_routes(state.clone());
         route_group = route_group.merge(browser_oauth).merge(well_known_oauth);
         route_group = route_group.merge(services::agent_host::webhooks::public_routes());
+    }
+    if !integrated_trusted_host {
+        route_group = route_group.merge(services::file_stash::link_routes(state.clone()));
     }
     let labby_server_card_mounted = mcp_protected.is_some() && !integrated_trusted_host;
     if let Some(mcp) = mcp_protected.filter(|_| !integrated_trusted_host) {

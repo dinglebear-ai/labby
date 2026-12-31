@@ -17,8 +17,20 @@ use rusqlite::Connection;
 use super::{Accounts, codex, store};
 use crate::{AccountId, Result};
 
-/// How many agents run in each account's Codex home.
-pub(super) type InUse = Arc<Mutex<HashMap<AccountId, usize>>>;
+/// The agents that run in each account's Codex home.
+pub(super) type InUse = Arc<Mutex<HashMap<AccountId, Agents>>>;
+
+pub(super) struct Agents {
+    running: usize,
+    /// Keeps a login that Labby holds fresh for them.
+    keeper: tokio::task::AbortHandle,
+}
+
+impl Drop for Agents {
+    fn drop(&mut self) {
+        self.keeper.abort();
+    }
+}
 
 /// An agent that runs, or is about to, in the Codex home of an account.
 pub(crate) struct HomeUse {
@@ -42,8 +54,8 @@ impl Drop for HomeUse {
     fn drop(&mut self) {
         self.accounts.homes_in_use(|homes| {
             if let Some(agents) = homes.get_mut(&self.account) {
-                *agents -= 1;
-                if *agents == 0 {
+                agents.running -= 1;
+                if agents.running == 0 {
                     homes.remove(&self.account);
                 }
             }
@@ -54,14 +66,23 @@ impl Drop for HomeUse {
 impl Accounts {
     /// Say that an agent is about to run in the home of `account`.
     pub(crate) fn use_home(&self, account: &AccountId) -> HomeUse {
-        self.homes_in_use(|homes| *homes.entry(account.clone()).or_default() += 1);
+        self.homes_in_use(|homes| {
+            let agents = homes.entry(account.clone()).or_insert_with(|| {
+                let keeper = self.clone().keep_chatgpt_fresh(account.clone());
+                Agents {
+                    running: 0,
+                    keeper: tokio::spawn(keeper).abort_handle(),
+                }
+            });
+            agents.running += 1;
+        });
         HomeUse {
             accounts: self.clone(),
             account: account.clone(),
         }
     }
 
-    fn homes_in_use<T>(&self, work: impl FnOnce(&mut HashMap<AccountId, usize>) -> T) -> T {
+    fn homes_in_use<T>(&self, work: impl FnOnce(&mut HashMap<AccountId, Agents>) -> T) -> T {
         work(&mut self.in_use.lock().unwrap_or_else(PoisonError::into_inner))
     }
 

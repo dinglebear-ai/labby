@@ -247,8 +247,9 @@ async fn host(
         Arc::clone(&state.access_runtime),
         state.oauth_state.clone(),
         state.bearer_token.is_some(),
-    );
-    accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate).await
+    )
+    .with_stash(Arc::clone(&state.file_stash_runtime));
+    accounts::installation_host(&state.config.agent_host, state.agent_tokens(), gate).await
 }
 
 async fn handle_action(
@@ -308,6 +309,7 @@ async fn handle_action(
     }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let actor = auth.actor_key.clone();
     let public_url = state.auth_config.as_ref();
     let public_url = public_url.and_then(|config| config.public_url.clone());
     handle_action_with_meta(
@@ -323,6 +325,7 @@ async fn handle_action(
                 None
             };
             let context = AgentHostDispatchContext {
+                actor,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 made_by,
@@ -744,6 +747,17 @@ async fn device_action(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
+        if crate::dispatch::helpers::optional_bool(&request.params, "relay")?.unwrap_or(false) {
+            let relay = accounts::relay::installation_relay().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "account relay is unavailable".into(),
+            })?;
+            let answer = relay
+                .hub
+                .codex(&owner, &name, &request.action, &request.params)
+                .await?;
+            return Ok((axum::http::StatusCode::OK, answer));
+        }
         accounts::devices::installation_devices()
             .await?
             .call(&owner, &name, &request.action, &request.params)

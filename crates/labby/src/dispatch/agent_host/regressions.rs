@@ -63,6 +63,7 @@ async fn chats_are_only_for_who_may_use_the_machines_login() {
         owner: OwnerId::new("user-test"),
         accounts,
         links: peers::Links::new(None, "user-test", None),
+        actor: None,
         caller: usage::UsageCaller::default(),
         devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
         host: Some(host),

@@ -4645,6 +4645,7 @@ async fn native_services_stay_listed_when_every_upstream_is_down() {
             _: &'a str,
             _: CallToolRequestParams,
             _: bool,
+            _: Option<labby_codemode::file_handles::RunArtifacts>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async { unreachable!("discovery only") })

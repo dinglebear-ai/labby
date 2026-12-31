@@ -48,6 +48,14 @@ pub struct SnippetInfo {
     pub path: PathBuf,
     /// Whether this entry is shadowed by a user snippet with the same name.
     pub shadowed: bool,
+    /// Whether agents can find and run the snippet. The switch belongs to the
+    /// name, so a built-in and its user override always agree.
+    #[serde(default = "on")]
+    pub agent_access: bool,
+}
+
+const fn on() -> bool {
+    true
 }
 
 /// Fully resolved snippet including its source body.
@@ -141,6 +149,15 @@ pub struct SnippetRemoveResult {
     pub removed: bool,
 }
 
+/// Result returned after turning a snippet on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnippetAccess {
+    /// Snippet name.
+    pub name: String,
+    /// Whether agents can now find and run it.
+    pub agent_access: bool,
+}
+
 /// A skipped snippet file and the reason it could not be listed.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SnippetDiagnostic {
@@ -152,6 +169,10 @@ pub struct SnippetDiagnostic {
     pub source: SnippetSource,
     /// Validation or read failure.
     pub message: String,
+    /// Whether the switch of this name is on. A snippet that is turned off is
+    /// hidden from agents also when it cannot be loaded.
+    #[serde(default = "on")]
+    pub agent_access: bool,
 }
 
 /// Complete discovery result, including invalid files.
@@ -171,6 +192,12 @@ pub struct SnippetList {
 }
 
 impl SnippetList {
+    /// Leave out what is turned off, also what could not be loaded.
+    pub fn retain_for_agents(&mut self) {
+        self.snippets.retain(|snippet| snippet.agent_access);
+        self.diagnostics.retain(|skipped| skipped.agent_access);
+    }
+
     /// Every snippet found, also those that could not be loaded. A caller that
     /// tests them all must not pass because a broken one is missing.
     #[must_use]

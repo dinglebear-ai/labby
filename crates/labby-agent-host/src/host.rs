@@ -22,7 +22,11 @@ mod authenticate;
 pub(crate) mod automations;
 mod backlog;
 mod dispatchable;
+mod keeping;
+mod mentions;
+mod moving;
 mod owners;
+mod project;
 mod replay;
 #[cfg(unix)]
 mod resources;
@@ -41,6 +45,8 @@ use ahp_types::state::Turn;
 
 pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
+pub use keeping::{Keeper, MadeArtifact};
+pub use moving::PART_BYTES as MOVE_PART_BYTES;
 pub use owners::Limits;
 pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{
@@ -85,6 +91,12 @@ enum Job {
     },
     /// A client cut the session's history: have the agent go back with it.
     Rewind(Rewind),
+    /// The session is to move to another Labby: stop its agent, say in `held`
+    /// how that went, and run nothing else until `released`.
+    Hold {
+        held: tokio::sync::oneshot::Sender<Result<(), String>>,
+        released: tokio::sync::oneshot::Receiver<()>,
+    },
     /// Stop the agent and start it again, for a change that ACP lets it take
     /// only when it opens a session.
     Reopen(Reopen),
@@ -120,6 +132,17 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// Work beside the sessions' queues, done by `server/upkeep.rs`.
+#[derive(Debug)]
+enum Chore {
+    /// Show what a chat does now, a moment after its last such line.
+    Activity(String),
+    /// Look up which projects these folders of an owner belong to.
+    Projects(crate::OwnerId, Vec<String>),
+    /// Count what is changed in a folder of an owner.
+    Count(crate::OwnerId, String),
 }
 
 /// A client's change of a session's folders or MCP servers.
