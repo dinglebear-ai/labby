@@ -150,6 +150,7 @@ fn checkout_root(
     Some(SkillRoot {
         path,
         source: Some(source.name.clone()),
+        off: source.disabled_skills.clone(),
     })
 }
 
@@ -575,8 +576,10 @@ pub(crate) struct SourceSkill {
     pub(crate) description: Option<String>,
     /// `skill://` URI clients load it by.
     pub(crate) uri: String,
-    /// `served`, `shadowed` (an earlier root has the same name), or `invalid`
-    /// (not served, for the given reason).
+    /// Whether the skill is turned on. While it is off, Labby does not serve it.
+    pub(crate) agent_access: bool,
+    /// `served`, `off` (turned off), `shadowed` (an earlier root has the same
+    /// name), or `invalid` (not served, for the given reason).
     pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
@@ -620,6 +623,9 @@ struct Live<'a> {
     rejected: &'a [super::local::LocalSkillRejection],
     /// Manifest URIs that are served.
     uris: std::collections::BTreeSet<&'a str>,
+    /// The source each of them came from, by skill name. Copies in two sources
+    /// share a URI, so the URI alone does not say whose copy is live.
+    owners: &'a BTreeMap<String, String>,
     /// Why the generation lags the directories, if it does.
     stalled: Option<String>,
 }
@@ -628,17 +634,20 @@ struct Live<'a> {
 /// the live generation. Adds the served names to `taken`.
 fn source_skills(
     source: &str,
-    root: &Path,
+    root: &SkillRoot,
     taken: &mut std::collections::BTreeSet<String>,
     live: &Live<'_>,
 ) -> Vec<SourceSkill> {
     let rejected = live.rejected;
     let refusal = source_refusal(source, rejected);
-    skill_dirs(root)
+    skill_dirs(&root.path)
         .into_iter()
         .map(|name| {
-            let dir = root.join(&name);
+            let dir = root.path.join(&name);
+            let agent_access = !root.off.contains(&name);
             let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
+            let is_live = live.uris.contains(uri.as_str())
+                && live.owners.get(&name).is_some_and(|owner| owner == source);
             let invalid = rejected
                 .iter()
                 .find(|rejection| {
@@ -654,14 +663,24 @@ fn source_skills(
                 })
                 .map(|rejection| rejection.reason.clone())
                 .or_else(|| refusal.map(str::to_string));
-            let (status, reason) = if taken.contains(&name) {
+            let (status, reason) = if !agent_access {
+                // Off frees the name, so it is not added to `taken`. While the
+                // generation is stuck, the skill may still be in it and hold it.
+                match &live.stalled {
+                    Some(reason) if !taken.contains(&name) && is_live => {
+                        taken.insert(name.clone());
+                        ("served", Some(format!("turned off, but still served: {reason}")))
+                    }
+                    _ => ("off", None),
+                }
+            } else if taken.contains(&name) {
                 (
                     "shadowed",
                     Some("a skill with the same name is already served by Labby, the skills directory, or an earlier source".into()),
                 )
             } else if let Some(reason) = invalid {
                 ("invalid", Some(reason))
-            } else if !live.uris.contains(uri.as_str()) {
+            } else if !is_live {
                 let reason = live
                     .stalled
                     .clone()
@@ -675,6 +694,7 @@ fn source_skills(
                 description: skill_description(&dir),
                 uri,
                 name,
+                agent_access,
                 status,
                 reason,
             }
@@ -832,8 +852,10 @@ impl Runtime {
     /// served, shadowed, or invalid against the live generation.
     fn statuses(&self) -> Vec<SourceStatus> {
         let generation = self.manager.generation();
+        let owners = self.manager.skill_sources();
         let rejected = &generation.rejected;
         let live = Live {
+            owners: &owners,
             rejected,
             uris: generation
                 .providers
@@ -870,7 +892,7 @@ impl Runtime {
             .iter()
             .map(|source| {
                 let skills = cached_root(&self.home, source)
-                    .map(|root| source_skills(&source.name, &root.path, &mut taken, &live))
+                    .map(|root| source_skills(&source.name, &root, &mut taken, &live))
                     .unwrap_or_default();
                 let held_back = live
                     .stalled
@@ -913,7 +935,9 @@ impl Runtime {
             .sources
             .iter()
             .filter_map(|configured| {
-                if configured == source {
+                // A switch flipped during the fetch does not make this another
+                // checkout; the root takes the switches as they are now.
+                if configured.same_except_switches(source) {
                     checkout_root(&self.home, configured, record)
                 } else {
                     cached_root(&self.home, configured)
@@ -1076,7 +1100,12 @@ impl Runtime {
             .collect::<BTreeMap<_, _>>();
         for config in &prefs.sources {
             match previous.remove(&config.name) {
-                Some(running) if running.config == *config => sources.push(running),
+                // The loop looks its source up at every sync, so new switches
+                // need no restart and no fetch.
+                Some(mut running) if running.config.same_except_switches(config) => {
+                    running.config = config.clone();
+                    sources.push(running);
+                }
                 Some(running) => {
                     running.task.abort();
                     sources.push(self.start(config.clone()));
@@ -1134,18 +1163,27 @@ pub(crate) fn read_skill(source: &str, skill: &str) -> Result<SkillReadout, Sync
         return Err(missing());
     }
     let skill_md = read_capped(&dir.join("SKILL.md")).ok_or_else(missing)?;
-    let listed = runtime
-        .statuses()
-        .into_iter()
-        .find(|status| status.name == source)
-        .and_then(|status| status.skills.into_iter().find(|item| item.name == skill))
-        .ok_or_else(missing)?;
+    let listed = find_skill(source, skill)?;
     Ok(SkillReadout {
         source: source.to_string(),
         skill: listed,
         files: skill_files(&dir),
         skill_md,
     })
+}
+
+/// One skill of one source, as [`statuses`] lists it.
+pub(crate) fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, SyncRequestError> {
+    let runtime = RUNTIME.get().ok_or(SyncRequestError::NotRunning)?;
+    runtime
+        .statuses()
+        .into_iter()
+        .find(|status| status.name == source)
+        .ok_or_else(|| SyncRequestError::UnknownSource(source.to_string()))?
+        .skills
+        .into_iter()
+        .find(|item| item.name == skill)
+        .ok_or_else(|| SyncRequestError::UnknownSkill(skill.to_string()))
 }
 
 /// Why an on-demand sync could not run.
@@ -1191,12 +1229,15 @@ pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, Sy
 /// Apply a new `[skills]` configuration to the running process: start added
 /// sources, stop removed ones, drop their caches, and republish. A no-op
 /// when the sources did not change or sync is not running.
-pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
-    let Some(runtime) = RUNTIME.get() else {
-        return;
-    };
+///
+/// Republishing runs on its own; await the returned task to know that it is
+/// done, and why it was refused if it was.
+pub(crate) fn reconfigure(
+    prefs: &SkillsPreferences,
+) -> Option<tokio::task::JoinHandle<Result<(), String>>> {
+    let runtime = RUNTIME.get()?;
     if !runtime.apply(prefs) {
-        return;
+        return None;
     }
     tracing::info!(
         subsystem = "skills",
@@ -1204,10 +1245,22 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
         sources = prefs.sources.len(),
         "applied a new set of git skill sources"
     );
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
+        // Publish first: pruning can wait for a fetch that is still running,
+        // and a skill that was turned off must not stay served meanwhile.
+        let published = runtime.republish().await;
         runtime.prune_removed().await;
-        let _reported = runtime.republish().await;
-    });
+        published
+    }))
+}
+
+/// Publish the sources as configured now and wait for it. Says why when the
+/// change was refused and the previous skills stay live.
+pub(crate) async fn publish_switches() -> Result<(), String> {
+    match RUNTIME.get() {
+        Some(runtime) => runtime.republish().await,
+        None => Err("git skill sources run only in the Labby server".to_string()),
+    }
 }
 
 /// Serve every source's cached checkout now, then keep each source in sync.

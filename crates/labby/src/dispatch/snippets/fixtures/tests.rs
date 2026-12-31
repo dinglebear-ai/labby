@@ -1,4 +1,5 @@
 use super::*;
+use crate::dispatch::snippets::store::{builtin_snippet_dir, resolve_snippet};
 use serde_json::json;
 
 #[tokio::test(flavor = "current_thread")]

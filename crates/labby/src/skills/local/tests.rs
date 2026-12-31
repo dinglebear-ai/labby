@@ -261,6 +261,7 @@ fn source_root(path: PathBuf, name: &str) -> SkillRoot {
     SkillRoot {
         path,
         source: Some(name.into()),
+        off: Default::default(),
     }
 }
 

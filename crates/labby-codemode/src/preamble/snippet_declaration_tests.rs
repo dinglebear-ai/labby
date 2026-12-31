@@ -33,6 +33,7 @@ fn js_search_and_describe_preserve_declaration_presence() {
             source: SnippetSource::User,
             path: "declaration.md".into(),
             shadowed: false,
+            agent_access: true,
         };
         let entry = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::snippet(&info));
         let preamble = generate_discovery_js(&[entry], 0.5, &[]).unwrap();
@@ -149,6 +150,7 @@ fn js_search_filters_lexical_and_semantic_results_by_kind() {
         source: SnippetSource::User,
         path: "catalog-snippet.md".into(),
         shadowed: false,
+        agent_access: true,
     }));
     let preamble = generate_discovery_js(&[tool, snippet], 0.5, &[]).unwrap();
     let script = format!(

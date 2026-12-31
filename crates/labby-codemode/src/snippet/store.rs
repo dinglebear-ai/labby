@@ -24,12 +24,18 @@ use validation::{
     validate_snippet_source_structure,
 };
 mod publication;
+mod removal;
+pub use removal::remove_user_snippet;
+mod switches;
+pub use switches::{resolve_snippet_for_agent, set_snippet_access};
 #[cfg(test)]
 mod publication_tests;
 #[cfg(test)]
 mod reliability_tests;
 #[cfg(test)]
 mod source_text_tests;
+#[cfg(test)]
+mod switches_tests;
 
 use serde_json::{Map, Value};
 
@@ -212,7 +218,10 @@ pub fn create_user_snippet_checked(
     let body = render_user_snippet_body(name, body, description)?;
     let path = publication::publish(&dir, name, &body, force, expected_digest)?;
     let (description, tags, inputs, tools) = snippet_metadata_fields(frontmatter(&body)?);
+    // A replaced snippet keeps its switch.
+    let agent_access = switches::switched_off(lab_home).is_ok_and(|off| !off.contains(name));
     Ok(SnippetInfo {
+        agent_access,
         content_digest: Some(cache::digest(&body)),
         tools,
         name: name.to_string(),
@@ -308,42 +317,14 @@ pub fn resolve_snippet(
         builtin_dir = %builtin_dir.display(),
         "saved snippet was not found in configured authorities"
     );
-    Err(ToolError::Sdk {
-        sdk_kind: "not_found".to_string(),
-        message: format!("snippet `{name}` not found"),
-    })
+    Err(not_found(name))
 }
 
-/// Remove a user snippet while refusing deletion of built-in snippets.
-pub fn remove_user_snippet(
-    lab_home: &Path,
-    builtin_dir: &Path,
-    name: &str,
-) -> Result<SnippetRemoveResult, ToolError> {
-    validate_snippet_name(name)?;
-    let user_dir = user_snippet_dir(lab_home);
-    let _lock = if user_dir.exists() {
-        Some(publication::lock(&user_dir)?)
-    } else {
-        None
-    };
-    if let Some(path) = find_snippet_file(&user_dir, name) {
-        fs::remove_file(&path).map_err(|e| io_error("remove snippet", &path, e))?;
-        return Ok(SnippetRemoveResult {
-            name: name.to_string(),
-            removed: true,
-        });
-    }
-    if find_snippet_file(builtin_dir, name).is_some() {
-        return Err(ToolError::InvalidParam {
-            message: format!("snippet `{name}` is built in; only user snippets can be removed"),
-            param: "name".to_string(),
-        });
-    }
-    Err(ToolError::Sdk {
+fn not_found(name: &str) -> ToolError {
+    ToolError::Sdk {
         sdk_kind: "not_found".to_string(),
-        message: format!("user snippet `{name}` not found"),
-    })
+        message: format!("snippet `{name}` not found"),
+    }
 }
 
 fn find_snippet_file(dir: &Path, name: &str) -> Option<PathBuf> {

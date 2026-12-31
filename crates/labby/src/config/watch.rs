@@ -415,7 +415,7 @@ fn apply_host_sections(
     }
 
     #[cfg(feature = "skills")]
-    crate::skills::git_sources::reconfigure(&config.skills);
+    drop(crate::skills::git_sources::reconfigure(&config.skills));
 
     let pending = restart_bound_changes(&state.startup, table);
     if !pending.is_empty() && pending != state.reported {

@@ -33,7 +33,7 @@
 //! operator directory, or a source listed before it, anything. The operator
 //! directory itself loads completely or not at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -431,11 +431,18 @@ pub(crate) struct SkillRoot {
     /// `None` for the operator directory `$LABBY_HOME/skills`; otherwise the
     /// name of the git skill source whose checkout this is.
     pub(crate) source: Option<String>,
+    /// Skill folders that are turned off. They are skipped without a rejection
+    /// and without using their name, so a later root may provide it.
+    pub(crate) off: BTreeSet<String>,
 }
 
 impl SkillRoot {
     pub(crate) fn operator(path: PathBuf) -> Self {
-        Self { path, source: None }
+        Self {
+            path,
+            source: None,
+            off: BTreeSet::new(),
+        }
     }
 }
 
@@ -545,6 +552,9 @@ fn load_skill_roots_with_hook(
             };
             if source.is_some() && !is_checkout_skill(name, &path) {
                 // Not a skill: a repository's docs, sources, or `.git`.
+                continue;
+            }
+            if skill_root.off.contains(name) {
                 continue;
             }
             if loaded.skills.contains_key(name) {

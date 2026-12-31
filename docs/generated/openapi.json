@@ -8223,6 +8223,7 @@
               "skill_sources.sync",
               "skill_sources.read",
               "skill_sources.add",
+              "skill_sources.set_agent_access",
               "skill_sources.remove"
             ]
           },
@@ -8292,6 +8293,25 @@
           }
         }
       },
+      "Skill_sourcesSkill_sourcesSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "skill",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "skill": {
+            "type": "string"
+          }
+        }
+      },
       "Skill_sourcesSkill_sourcesSyncParams": {
         "type": "object",
         "properties": {
@@ -8322,6 +8342,7 @@
               "snippets.create",
               "snippets.promote",
               "snippets.validate",
+              "snippets.set_agent_access",
               "snippets.remove",
               "snippets.test",
               "snippets.fixture"
@@ -8548,6 +8569,21 @@
           },
           "params": {
             "type": "object"
+          }
+        }
+      },
+      "SnippetsSnippetsSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

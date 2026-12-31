@@ -6277,6 +6277,50 @@
   },
   {
     "service": "skill_sources",
+    "action": "skill_sources.set_agent_access",
+    "description": "Turn one skill of a git skill source on or off; while it is off, Labby does not serve it",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Source name"
+      },
+      {
+        "name": "skill",
+        "ty": "string",
+        "required": true,
+        "description": "Skill folder name in that source"
+      },
+      {
+        "name": "allowed",
+        "ty": "boolean",
+        "required": true,
+        "description": "true turns the skill on, false turns it off"
+      }
+    ],
+    "returns": "SourceSkill",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "skill_sources",
     "action": "skill_sources.sync",
     "description": "Fetch one git skill source, or all of them, now and publish any change",
     "destructive": false,
@@ -6884,6 +6928,44 @@
     "returns": "CodeModeExecutionResponse",
     "surface_availability": {
       "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "snippets",
+    "action": "snippets.set_agent_access",
+    "description": "Turn a snippet on or off for agents; while it is off, they cannot find or run it",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Snippet name, of a user snippet or a built-in one"
+      },
+      {
+        "name": "allowed",
+        "ty": "boolean",
+        "required": true,
+        "description": "true turns the snippet on, false turns it off"
+      }
+    ],
+    "returns": "SnippetAccess",
+    "surface_availability": {
+      "cli": true,
       "mcp": true,
       "api": true,
       "web_ui": false

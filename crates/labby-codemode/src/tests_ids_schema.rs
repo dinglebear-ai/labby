@@ -101,6 +101,7 @@ fn snippet_catalog_entry_projects_to_codemode_run() {
         source: SnippetSource::User,
         path: "repo-summary.md".into(),
         shadowed: false,
+        agent_access: true,
     };
     let entry = CatalogDescriptor::snippet(&info);
     assert_eq!(entry.kind, crate::types::CodeModeCatalogKind::Snippet);
@@ -146,6 +147,7 @@ fn snippet_catalog_json_input_schema_allows_any_json_value() {
         source: SnippetSource::User,
         path: "json-snippet.md".into(),
         shadowed: false,
+        agent_access: true,
     };
 
     let entry = CatalogDescriptor::snippet(&info);
