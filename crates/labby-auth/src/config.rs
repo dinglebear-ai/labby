@@ -859,7 +859,7 @@ pub(crate) fn plain_email_domain(email: &str) -> Option<&str> {
     (!local.is_empty() && !domain.contains('@') && valid_viewer_domain(domain)).then_some(domain)
 }
 
-fn valid_viewer_domain(domain: &str) -> bool {
+pub(crate) fn valid_viewer_domain(domain: &str) -> bool {
     domain.len() <= 253
         && domain.contains('.')
         && domain.is_ascii()

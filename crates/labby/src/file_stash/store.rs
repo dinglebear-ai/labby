@@ -1,3 +1,4 @@
+mod public_links;
 mod text;
 pub(super) mod versions;
 
@@ -22,6 +23,7 @@ const ADMISSION_TIMEOUT: Duration = Duration::from_millis(100);
 /// already admitted. Refusing that work as overload would leave its name and
 /// quota reserved until the pending TTL.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) use public_links::{NewPublicLink, PublicLink, Visit};
 pub(crate) use text::{TEXT_INDEX_MAX_BYTES, TextCandidate};
 pub(super) type Result<T> = std::result::Result<T, FileStashStoreError>;
 #[derive(Debug, thiserror::Error)]
@@ -214,6 +216,13 @@ pub(crate) enum MetadataMutation {
     RevokeGrant {
         grant_id: String,
     },
+    /// Open the file to whoever has the link's address.
+    CreatePublicLink {
+        link: Box<NewPublicLink>,
+    },
+    RevokePublicLink {
+        link_id: String,
+    },
     /// Make an older version the newest one again.
     RestoreVersion {
         version: i64,
@@ -222,6 +231,7 @@ pub(crate) enum MetadataMutation {
 pub(crate) enum MetadataReceipt {
     File(Box<StashFile>),
     Grant(StashGrant),
+    PublicLink(Box<PublicLink>),
     Revoked,
 }
 
@@ -1154,6 +1164,7 @@ impl FileStashStore {
                 .map_err(FileStashStoreError::sqlite)?;
             tx.execute("DELETE FROM links WHERE expires_at<=unixepoch()", [])
                 .map_err(FileStashStoreError::sqlite)?;
+            public_links::delete_expired(&tx)?;
             tx.execute(
                 "DELETE FROM grants WHERE state='revoked' AND revoked_at<=unixepoch()-?1",
                 [REVOKED_GRANT_SECONDS],
@@ -1569,6 +1580,14 @@ fn stage_metadata_mutation(
                     .map_err(FileStashStoreError::sqlite)?;
             }
         }
+        MetadataMutation::CreatePublicLink { link } => {
+            return public_links::create(c, owner, file_id, &link)
+                .map(|link| MetadataReceipt::PublicLink(Box::new(link)));
+        }
+        MetadataMutation::RevokePublicLink { link_id } => {
+            return public_links::revoke(c, owner, file_id, &link_id)
+                .map(|()| MetadataReceipt::Revoked);
+        }
         MetadataMutation::RestoreVersion { version } => {
             versions::restore(c, owner, file_id, version)?;
         }
@@ -1671,6 +1690,7 @@ fn open_read_connection(path: &Path) -> Result<Connection> {
 #[path = "store"]
 mod tests {
     mod files;
+    mod public_links_tests;
     mod replacing;
     mod searching;
 

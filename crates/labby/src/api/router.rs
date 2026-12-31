@@ -368,7 +368,12 @@ async fn auth_callback(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     query: Query<labby_auth::types::CallbackQuery>,
-) -> Result<impl IntoResponse, LabAuthError> {
+) -> Result<axum::response::Response, LabAuthError> {
+    // Visitors of public stash links come back here too, since a provider
+    // knows one callback address. They get no session.
+    if let Some(done) = services::file_stash::finish_visitor_sign_in(&state, addr, &query).await {
+        return Ok(done);
+    }
     Ok(labby_auth::authorize::callback(
         State(app_auth_state(&state)?),
         labby_auth::authorize::RemoteAddr(addr),

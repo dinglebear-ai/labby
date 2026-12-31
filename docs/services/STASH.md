@@ -243,7 +243,7 @@ adds expiry, one-time links, and who saved a file; no existing file gets an expi
 Schema v5 adds agents' artifacts, their versions, and agent access, and changes no
 existing file. Schema v6 lets a file keep the versions that a later save replaced, and
 adds the text index; the text of existing files is indexed in the background after the
-upgrade. Older binaries cannot open an upgraded database, so rollback requires a
+upgrade. Schema v7 adds public links and makes no existing file public. Older binaries cannot open an upgraded database, so rollback requires a
 matching backup.
 
 ## Pictures and other files
@@ -451,6 +451,76 @@ Links exist only in a Personal Stash and need Labby's public address
 `service_unavailable`. A reverse proxy that puts its own sign-in in front of Labby
 must let `/stash-links/` through, as it does `/webhooks/`.
 
+## Public links
+
+`stash.public_links.create` makes an address that opens one owned file for whoever
+has it, as often as they like, without a Labby account:
+
+```json
+{
+  "action": "stash.public_links.create",
+  "params": {
+    "file_id": "01J...",
+    "slug": "q4-plan",
+    "expires_in_seconds": 604800,
+    "password": "open sesame",
+    "email_domains": ["example.com"],
+    "max_uses": 20
+  }
+}
+```
+
+Only `file_id` is needed. The answer has `link_id`, `url`
+(`https://labby.example/s/q4-plan`), and the limits. `stash.public_links.list` lists the
+owner's links that still work as `links`, of one file with `file_id`, and
+`stash.public_links.revoke` (`file_id`, `link_id`) turns one off at once and for good.
+A file can have several links with different limits, and an owner at most 500. The limits
+combine, and a link's limits never change: turn it off and make another.
+
+- **Address.** `slug` is 3 to 64 letters, digits, and hyphens, stored in lowercase and
+  unique on this Labby; a taken one answers `conflict`, and it is free again once its
+  link ended. Without it the address has 128 random bits. A chosen address can be
+  guessed, so a private file needs a password or a domain limit too.
+- **End.** `expires_in_seconds`, from 60 seconds to 365 days. Without it the link works
+  until it is turned off. It also ends with its file.
+- **Password.** 6 to 256 bytes, stored only as a salted Argon2id hash and never shown
+  again. A link takes 30 wrong ones in 10 minutes from everyone together and then
+  answers `429` until the 10 minutes are over. Who gave the right one before stays in.
+- **Email domains.** 1 to 20 exact domains; a subdomain is another domain. The visitor
+  signs in at the provider this Labby itself uses, and only the provider's word counts,
+  never a typed address. With Google the account must be one an organization runs (the
+  ID token has `hd`), because anyone can keep a personal Google account under a former
+  employer's address. With Authelia and OpenID Connect the verified address counts. The
+  other providers cannot vouch for a domain, and without one that can, creating the link
+  answers `invalid_param`. The provider must admit those people to Labby's OAuth client:
+  a Google client of the type "Internal" admits only its own organization. The visitor
+  gets no Labby session, user, or access, and Labby stores nothing about them.
+- **Number of uses.** `max_uses` counts people who press "Open file", not page loads, so
+  link previews use nothing up. One use lasts 15 minutes in that browser, which covers a
+  reload and a broken download. `uses` in the list says how many are gone.
+
+A passed password or domain check lasts 8 hours in the visitor's browser, as a signed
+cookie that only this link's address receives. It ends early when the link does.
+
+**What a visitor sees.** The link always gives the file's current content; older versions
+are not reachable. Pictures, PDFs, text, and web pages open in the browser, and every other
+file is downloaded, as is any file with `?download=1`. Web pages and SVG files run in a
+sandbox on an origin of their own: a page can run scripts and load libraries, pictures, and
+styles over HTTPS, but cannot read Labby's cookies or call Labby, and forms and script
+requests are blocked. A page before the file never names the file or its owner, and an address that ended
+answers exactly like one that never existed. Search engines are told not to index any of it.
+
+**Who can make one.** The owner, in a Personal Stash, for their own file; a file shared with
+the caller cannot be passed on. An agent over MCP needs a person's yes first, to a question
+that says who will be able to open the file. An agent cannot see or make links of a file that
+is off for agents; switching a file off for agents leaves its public links as they are. Each
+visit checks again that the owner is active. All visitors together share four concurrent
+downloads and never take the owner's own.
+
+Public links need Labby's public address like one-time links do. A reverse proxy that puts
+its own sign-in in front of Labby must let `/s/` through, and for domain limits also the
+provider's callback, such as `/auth/google/callback`. Request logs replace the address.
+
 ### Upgrading existing Stash state
 
 Before upgrading, block client traffic, let uploads finish, and stop the owning
@@ -464,7 +534,7 @@ until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
 that code the Stash is blocked although the process serves. Run the following
 read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
 zero pending uploads so restart recovery cannot change the baseline. Every
-difference count must be zero; version must be `6`, integrity must be `ok`, and
+difference count must be zero; version must be `7`, integrity must be `ok`, and
 the foreign-key check must return no rows. Ignore `incorrect_legacy_defaults` when
 the backup is schema v3 or later, which already had folders and text types, and
 `unexpected_expiries` when it is schema v4 or later, which already had expiry.
@@ -530,7 +600,7 @@ Verify authenticated listing and an existing binary resource before reopening
 client traffic. If verification fails, stop the new service, preserve the
 upgraded root separately, restore the complete matching backup, restore the
 previous binary, then start it and verify readiness the same way. Never point an
-older binary at v6 state. Once client writes resume, restoring the pre-upgrade backup
+older binary at v7 state. Once client writes resume, restoring the pre-upgrade backup
 discards subsequent changes; preserve the upgraded state for recovery.
 
 ## Older versions

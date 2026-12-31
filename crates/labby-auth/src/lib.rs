@@ -71,6 +71,8 @@ pub mod util;
 mod verified_identity;
 #[cfg(all(test, feature = "http-axum"))]
 mod viewer_domain_tests;
+#[cfg(feature = "http-axum")]
+pub mod visitor;
 
 pub use verified_identity::{
     Authenticator, PrincipalLink, VerifiedIdentity, VerifiedIdentityError, static_bearer_identity,

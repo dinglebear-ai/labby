@@ -21,6 +21,9 @@
     "stash.grants.create",
     "stash.grants.list",
     "stash.grants.revoke",
+    "stash.public_links.create",
+    "stash.public_links.list",
+    "stash.public_links.revoke",
     "stash.versions",
     "stash.restore_version",
     "stash.delete"
@@ -32,6 +35,7 @@
     "display_name": "matrix-renamed.txt",
     "grantee_principal_id": "matrix-stash-recipient",
     "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+    "link_id": "01ARZ3NDEKTSV4RRFFQ69G5FAY",
     "version": 1,
     "filename": "matrix-context.md",
     "content": "# Matrix context\nExact café 🦀 handoff\n",

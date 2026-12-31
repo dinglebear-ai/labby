@@ -139,7 +139,19 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
 }
 
 mod links;
-pub(crate) use links::{public_descriptors as link_descriptors, public_routes as link_routes};
+mod public_links;
+pub(crate) use public_links::finish_visitor_sign_in;
+
+/// Every route of the Stash that needs no sign-in.
+pub(crate) fn link_descriptors() -> Vec<RouteDescriptor> {
+    let mut descriptors = links::public_descriptors();
+    descriptors.extend(public_links::public_descriptors());
+    descriptors
+}
+
+pub(crate) fn link_routes(state: AppState) -> RouteGroup {
+    links::public_routes(state).merge(public_links::public_routes())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -399,6 +411,8 @@ async fn action_impl(
             | "stash.restore_version"
             | "stash.grants.create"
             | "stash.grants.revoke"
+            | "stash.public_links.create"
+            | "stash.public_links.revoke"
     ) {
         mutation_csrf(&headers, auth.as_ref(), &request.action)?;
     }
@@ -1735,6 +1749,8 @@ impl Drop for CancelOnDrop {
 mod tests {
     #[cfg(target_os = "linux")]
     mod link_tests;
+    #[cfg(target_os = "linux")]
+    mod public_link_tests;
     mod regressions;
     #[cfg(target_os = "linux")]
     mod search_tests;

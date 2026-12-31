@@ -8631,6 +8631,9 @@
               "stash.save_file",
               "stash.upload_link",
               "stash.download_link",
+              "stash.public_links.create",
+              "stash.public_links.list",
+              "stash.public_links.revoke",
               "stash.read_text",
               "stash.view",
               "stash.compare",
@@ -9151,6 +9154,88 @@
             "type": "string"
           },
           "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashPublic_linksCreateParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "email_domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "max_uses": {
+            "type": "integer"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "password": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "StashStashPublic_linksListParams": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashPublic_linksRevokeParams": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "link_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "link_id": {
             "type": "string"
           },
           "owner_id": {

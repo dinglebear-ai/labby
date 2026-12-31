@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub(crate) const EXPECTED_ACTIONS: usize = 219;
+pub(crate) const EXPECTED_ACTIONS: usize = 222;
 pub(crate) const EXPECTED_CLI_ACTIONS: usize = 68;
 pub(crate) const EXPECTED_MCP_ACTIONS: usize = 213;
 pub(crate) const EXPECTED_API_ACTIONS: usize = 216;

@@ -683,6 +683,10 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     | "agent_host_webhook"
                     | "stash_link_download"
                     | "stash_link_upload"
+                    | "stash_public_open"
+                    | "stash_public_unlock"
+                    | "stash_public_sign_in"
+                    | "stash_public_signed_in"
             )
         })
         .collect()
@@ -845,6 +849,8 @@ mod tests {
             "/mcp",
             "/webhooks/{address}",
             "/stash-links/{token}",
+            "/s/{slug}",
+            "/s/{slug}/sign-in",
             "/dev/mockup",
             "/apps",
         ] {

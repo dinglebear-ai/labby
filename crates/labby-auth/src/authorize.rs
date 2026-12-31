@@ -71,7 +71,7 @@ const NATIVE_START_MEDIA_TYPE: &str = "application/vnd.labby.native-oauth-start+
 /// Extract the `IpAddr` from a `SocketAddr`, normalizing IPv4-mapped IPv6
 /// addresses (`::ffff:a.b.c.d`) back to plain IPv4 so per-IP rate-limiting
 /// keys are consistent regardless of listener address family (lab-77y5.10).
-fn remote_ip(addr: SocketAddr) -> IpAddr {
+pub(crate) fn remote_ip(addr: SocketAddr) -> IpAddr {
     match addr.ip() {
         IpAddr::V6(v6) => v6
             .to_ipv4_mapped()

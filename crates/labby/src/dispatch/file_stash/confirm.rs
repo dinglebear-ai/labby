@@ -143,10 +143,46 @@ impl FileStashService {
         params: Value,
         recipient: &str,
     ) -> Result<Question, ToolError> {
-        let file_id = require_str(&params, "file_id")?;
+        let file = self.file_to_share(owner, &params).await?;
+        Ok(Question {
+            text: format!(
+                "Share {} with {}? They can read it until you stop sharing it.",
+                describe(&[file]),
+                shown(recipient)
+            ),
+            params,
+        })
+    }
+
+    /// What to ask before `stash.public_links.create`. The text says who could
+    /// open the file and never what the password is.
+    pub(crate) async fn public_link_question(
+        &self,
+        owner: &PrincipalId,
+        params: Value,
+    ) -> Result<Question, ToolError> {
+        let file = self.file_to_share(owner, &params).await?;
+        let wanted = self.wanted_link(owner, &params).await?;
+        let named = params.get("slug").is_some_and(|slug| !slug.is_null());
+        Ok(Question {
+            text: format!(
+                "Make a public link to {}{}",
+                describe(&[file]),
+                self.describe_link(&wanted, named)?
+            ),
+            params,
+        })
+    }
+
+    async fn file_to_share(
+        &self,
+        owner: &PrincipalId,
+        params: &Value,
+    ) -> Result<StashFile, ToolError> {
+        let file_id = require_str(params, "file_id")?;
         validate_id(file_id, "file_id")?;
         let (store, _) = self.stores().await?;
-        let file = store
+        store
             .owned_files(
                 owner.as_str().to_owned(),
                 vec![file_id.to_owned()],
@@ -156,15 +192,7 @@ impl FileStashService {
             .map_err(map_error)?
             .pop()
             .flatten()
-            .ok_or_else(|| map_error(FileStashStoreError::NotFound))?;
-        Ok(Question {
-            text: format!(
-                "Share {} with {}? They can read it until you stop sharing it.",
-                describe(&[file]),
-                shown(recipient)
-            ),
-            params,
-        })
+            .ok_or_else(|| map_error(FileStashStoreError::NotFound))
     }
 }
 

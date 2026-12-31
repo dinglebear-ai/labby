@@ -9,8 +9,10 @@ mod documents;
 mod files;
 mod links;
 mod pictures;
+mod public_links;
 mod search;
 mod versions;
+mod visiting;
 mod watch;
 pub(crate) use artifacts::ArtifactFile;
 pub(crate) use confirm::Question;
@@ -22,6 +24,7 @@ pub(crate) use links::TakenLink;
 pub(crate) use pictures::{shows_pictures, take_pictures};
 pub(crate) use search::SearchIn;
 pub(crate) use versions::SavedContent;
+pub(crate) use visiting::{PASSED_SECONDS, Passed, StillNeeds, USE_SECONDS, Visited};
 
 use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{
@@ -203,6 +206,27 @@ pub const ACTIONS: &[ActionSpec] = &[
         false,
         links::DOWNLOAD_LINK_PARAMS,
         "StashLink",
+    ),
+    action(
+        "stash.public_links.create",
+        "Make a link that opens one file for whoever has it, with optional end, password, email domains, number of uses, and address",
+        false,
+        public_links::CREATE_PARAMS,
+        "PublicLink",
+    ),
+    action(
+        "stash.public_links.list",
+        "List your public links that still work, newest first",
+        false,
+        public_links::LIST_PARAMS,
+        "PublicLinkList",
+    ),
+    action(
+        "stash.public_links.revoke",
+        "Turn a public link off for good; its address then opens nothing",
+        false,
+        public_links::REVOKE_PARAMS,
+        "Revoked",
     ),
     action(
         "stash.read_text",
@@ -901,6 +925,18 @@ impl FileStashService {
         version: Option<i64>,
         mcp: bool,
     ) -> Result<(FileView, OpenedBlob), ToolError> {
+        self.open_as(principal, file_id, version, mcp, principal.as_str())
+            .await
+    }
+    /// `counted_as` is whose downloads this one counts among.
+    async fn open_as(
+        &self,
+        principal: &PrincipalId,
+        file_id: &str,
+        version: Option<i64>,
+        mcp: bool,
+        counted_as: &str,
+    ) -> Result<(FileView, OpenedBlob), ToolError> {
         validate_id(file_id, "file_id")?;
         let (store, blobs) = self.stores().await?;
         let mut file = store
@@ -927,7 +963,7 @@ impl FileStashService {
             file.content_type = found.content_type;
         }
         let opened = blobs
-            .open_blob(principal, &file.blob_key, file.size_bytes, mcp)
+            .open_blob_as(counted_as, &file.blob_key, file.size_bytes, mcp)
             .await
             .map_err(map_error)?;
         // Authorization after the regular-file handle is open is the
@@ -975,7 +1011,10 @@ pub(crate) fn required_capability(action: &str) -> Option<labby_primitives::acce
         | "stash.restore_version"
         | "stash.grants.create"
         | "stash.grants.list"
-        | "stash.grants.revoke" => Capability::ScopeManage,
+        | "stash.grants.revoke"
+        | "stash.public_links.create"
+        | "stash.public_links.list"
+        | "stash.public_links.revoke" => Capability::ScopeManage,
         _ => return None,
     })
 }
@@ -1273,6 +1312,11 @@ async fn dispatch_noting_save(
         "stash.metadata" => {
             serde_json::to_value(service.metadata(principal, string("file_id")?).await?)
         }
+        "stash.public_links.list" => serde_json::to_value(serde_json::json!({
+            "links": service
+                .public_links(principal, optional_string("file_id")?)
+                .await?,
+        })),
         "stash.rename" => serde_json::to_value(
             service
                 .rename(principal, string("file_id")?, string("display_name")?)
@@ -1385,6 +1429,8 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
             | "stash.restore_version"
             | "stash.grants.create"
             | "stash.grants.revoke"
+            | "stash.public_links.create"
+            | "stash.public_links.revoke"
     ) {
         use crate::file_stash::{MetadataMutation, MetadataReceipt};
         let file_id = require_str(&params, "file_id")?.to_owned();
@@ -1416,6 +1462,14 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
                     .as_str()
                     .to_owned(),
             },
+            "stash.public_links.create" => MetadataMutation::CreatePublicLink {
+                link: Box::new(service.new_public_link(principal, &params).await?),
+            },
+            "stash.public_links.revoke" => {
+                let link_id = require_str(&params, "link_id")?.to_owned();
+                validate_id(&link_id, "link_id")?;
+                MetadataMutation::RevokePublicLink { link_id }
+            }
             "stash.grants.revoke" => {
                 let grant_id = require_str(&params, "grant_id")?.to_owned();
                 validate_id(&grant_id, "grant_id")?;
@@ -1453,6 +1507,9 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
             match receipt {
                 MetadataReceipt::File(file) => serde_json::to_value(FileView::from(*file)),
                 MetadataReceipt::Grant(grant) => serde_json::to_value(GrantView::from(grant)),
+                MetadataReceipt::PublicLink(link) => {
+                    serde_json::to_value(service.public_link_view(*link)?)
+                }
                 MetadataReceipt::Revoked => Ok(serde_json::json!({"revoked":true})),
             }
             .map_err(|_| service_error("internal_error", "File Stash response failed"))

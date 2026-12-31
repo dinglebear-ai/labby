@@ -9,7 +9,7 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Upgrade notes
 
-- **file stash:** the metadata database moves to schema v6 at the first start.
+- **file stash:** the metadata database moves to schema v7 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
 
@@ -19,6 +19,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **stash:** public links. `stash.public_links.create` makes an address,
+  `/s/<slug>`, that opens one file for whoever has it. The owner can choose the
+  slug and set an end, a password, email domains a visitor must sign in with, and
+  a number of uses. `stash.public_links.list` and `stash.public_links.revoke` show
+  and turn off links. See [Public links](docs/services/STASH.md#public-links).
 - **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
   the owner's File Stash by itself, also with no client connected. A new version
   stays under the same item, which keeps its last 10 (`stash.versions`, download

@@ -6,6 +6,9 @@
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
+mod shared_file;
+pub use shared_file::{SharedFileGate, shared_file_gate, shared_file_notice};
+
 const CSS: &str = include_str!("pages/aurora/oauth.css");
 
 /// Presentation state only; callers retain ownership of OAuth validation.
