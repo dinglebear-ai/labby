@@ -1728,3 +1728,75 @@ async fn reload_publishes_kernel_budgets_only_for_an_accepted_config() {
         7
     );
 }
+
+/// What clients see follows the allowlists at once, so they must be told, also
+/// where Code Mode hides the tools from the main route.
+#[tokio::test]
+async fn an_exposure_edit_announces_the_lists_it_changes() {
+    use crate::gateway::params::GatewayUpdatePatch;
+
+    let hide = || Some(Some(vec!["nothing".to_string()]));
+    let patch = GatewayUpdatePatch::default;
+    let edits = [
+        (
+            "tools",
+            GatewayUpdatePatch {
+                expose_tools: hide(),
+                ..patch()
+            },
+            (true, false, false),
+        ),
+        (
+            "resources",
+            GatewayUpdatePatch {
+                expose_resources: hide(),
+                ..patch()
+            },
+            (false, true, false),
+        ),
+        (
+            "prompts",
+            GatewayUpdatePatch {
+                expose_prompts: hide(),
+                ..patch()
+            },
+            (false, false, true),
+        ),
+        (
+            "prompts switch",
+            GatewayUpdatePatch {
+                proxy_prompts: Some(true),
+                ..patch()
+            },
+            (false, false, true),
+        ),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    manager
+        .add(fixture_http_upstream("alpha"), None, None, None)
+        .await
+        .expect("add");
+    let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::gateway::types::CatalogChangeNotifier::new(notify_tx));
+    assert!(manager.code_mode_enabled().await);
+
+    for (edit, patch, expected) in edits {
+        manager
+            .update("alpha", patch, None, None, None)
+            .await
+            .expect("update");
+        let diff = notify_rx.try_recv().map(|event| event.diff);
+        let told = diff.map(|diff| {
+            (
+                diff.tools_changed,
+                diff.resources_changed,
+                diff.prompts_changed,
+            )
+        });
+        assert_eq!(told, Ok(expected), "{edit}");
+    }
+}
