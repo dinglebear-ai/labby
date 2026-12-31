@@ -162,6 +162,32 @@ fn brief(error: &str) -> String {
         .collect::<String>()
 }
 
+/// ARG with the value of each of PLACES in it, none of which is read again.
+fn fill(arg: &str, places: &[(String, String)]) -> String {
+    let mut filled = String::new();
+    let mut rest = arg;
+    while let Some((at, (place, value))) = places
+        .iter()
+        .filter_map(|it| Some((rest.find(&it.0)?, it)))
+        .min_by_key(|(at, _)| *at)
+    {
+        filled.push_str(&rest[..at]);
+        filled.push_str(value);
+        rest = &rest[at + place.len()..];
+    }
+    filled + rest
+}
+
+/// WORD as a shell would need it, so that a person sees where each one ends.
+fn shown(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "%+,-./:=@_".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
 fn root_directory() -> PathBuf {
     PathBuf::from("/")
 }
@@ -342,6 +368,16 @@ impl Preset {
                 .collect::<Vec<_>>();
             known::check(program, &args, effect)?;
         }
+        // The time would be another one once a person has answered.
+        ensure!(
+            effect != Effect::Destroy
+                || !self
+                    .args
+                    .iter()
+                    .chain(self.choices.values().flatten())
+                    .any(|arg| arg.contains(NOW)),
+            "a tool that loses data cannot have {NOW} in its arguments: a person confirms the exact command"
+        );
         for (name, value) in &self.values {
             ensure!(
                 identifier(name) && !matches!(name.as_str(), "device" | "choice" | "now"),
@@ -372,11 +408,17 @@ impl Preset {
                 .is_none_or(|kb| (1..=MAX_OUTPUT_KB).contains(&kb)),
             "output_kb goes from 1 to {MAX_OUTPUT_KB}"
         );
+        // As with the executable, a call finds out whether a device has it.
         ensure!(
             self.working_directory.is_absolute()
-                && self.working_directory.is_dir()
-                && self.working_directory.canonicalize().ok().as_deref()
-                    == Some(&self.working_directory),
+                && self
+                    .working_directory
+                    .to_str()
+                    .is_some_and(|path| bounded_text(path, 1024))
+                && (!only_here
+                    || self.working_directory.is_dir()
+                        && self.working_directory.canonicalize().ok().as_deref()
+                            == Some(&self.working_directory)),
             "working directory must be an absolute canonical directory"
         );
         match &self.executable {
@@ -551,7 +593,7 @@ fn load_manifest(path: &Path) -> Result<Manifest> {
         (1..=TOOL_LIMIT).contains(&manifest.tools.len()),
         "manifest must contain 1–32 CLI tools"
     );
-    check_devices(&manifest.devices)?;
+    check_devices(&manifest.devices, sandboxed())?;
     let mut names = BTreeSet::new();
     for preset in &manifest.tools {
         preset.check(manifest.devices.is_empty())?;
@@ -560,7 +602,15 @@ fn load_manifest(path: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
-fn check_devices(devices: &[Device]) -> Result<()> {
+/// Whether this runs, or the gateway will run it, where only system files can
+/// be read.
+fn sandboxed() -> bool {
+    [crate::stdio_sandbox::INSIDE, "LABBY_STDIO_SANDBOX_REQUIRED"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| value == "1"))
+}
+
+fn check_devices(devices: &[Device], sandboxed: bool) -> Result<()> {
     ensure!(devices.len() <= DEVICE_LIMIT, "too many devices");
     let mut names = BTreeSet::new();
     for device in devices {
@@ -573,6 +623,11 @@ fn check_devices(devices: &[Device]) -> Result<()> {
             ensure!(bounded_text(about, 120), "invalid description of a device");
         }
         if let Some(destination) = &device.ssh {
+            ensure!(
+                !sandboxed,
+                "device `{}` is reached over SSH, which the file isolation of this Labby's stdio servers does not allow: it keeps SSH's keys and settings from them",
+                device.name
+            );
             #[cfg(feature = "gateway")]
             devices::check(destination)?;
             #[cfg(not(feature = "gateway"))]
@@ -697,7 +752,8 @@ impl CliMcp {
         };
         #[cfg(feature = "gateway")]
         if let Some(host) = on.and_then(|device| device.ssh.as_deref()) {
-            return devices::run(&self.ssh, host, program, args, preset.limits()).await;
+            let directory = &preset.working_directory;
+            return devices::run(&self.ssh, host, directory, program, args, preset.limits()).await;
         }
         #[cfg(not(feature = "gateway"))]
         let _ = on;
@@ -712,7 +768,8 @@ impl CliMcp {
         on: Option<&Device>,
         selected: &Selected,
     ) -> Result<Vec<String>, Ran> {
-        let mut args = selected.args.clone();
+        let now = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
+        let mut places = vec![(NOW.to_owned(), now)];
         for (name, value) in &selected.values {
             let list = &preset.values[name].list;
             let names = match self.run(preset, on, list).await {
@@ -726,15 +783,9 @@ impl CliMcp {
                     if some.is_empty() { "none" } else { &some }
                 )));
             }
-            for arg in &mut args {
-                *arg = arg.replace(&format!("{{{name}}}"), value);
-            }
+            places.push((format!("{{{name}}}"), value.clone()));
         }
-        let now = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
-        for arg in &mut args {
-            *arg = arg.replace(NOW, &now);
-        }
-        Ok(args)
+        Ok(selected.args.iter().map(|arg| fill(arg, &places)).collect())
     }
 
     async fn run_selected(&self, preset: &Preset, on: Option<&Device>, selected: &Selected) -> Ran {
@@ -819,6 +870,7 @@ fn ask(
 ) -> DestructiveConfirmation {
     let line = std::iter::once(preset.program().unwrap_or_default())
         .chain(args.iter().map(String::as_str))
+        .map(shown)
         .collect::<Vec<_>>()
         .join(" ");
     let place = on.map_or("this machine", |device| device.name.as_str());
@@ -827,6 +879,8 @@ fn ask(
         preset.description
     );
     let binding = json!([preset.name, place, args]).to_string();
+    // Nothing here says who calls, so everybody who uses this server shares the
+    // questions that can wait at a time.
     confirmation(request, message, &binding, "cli")
 }
 

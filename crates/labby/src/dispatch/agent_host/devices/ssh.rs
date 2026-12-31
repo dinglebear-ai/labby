@@ -136,7 +136,7 @@ impl Ssh {
     ) -> Result<(), ToolError> {
         let mut command = self.command(&[]);
         command.args(["--", host, "sh", "-s", "--"]).args(args);
-        exchange(command, host, script.as_bytes(), limit, line).await
+        exchange(spawn(&mut command)?, host, script.as_bytes(), limit, line).await
     }
 
     /// Run the one-line SCRIPT there with INPUT on its standard input.
@@ -151,7 +151,7 @@ impl Ssh {
         let compression = if compress { "yes" } else { "no" };
         let mut command = self.command(&[format!("Compression={compression}")]);
         command.args(["--", host, "sh", "-c", &quoted(script)]);
-        exchange(command, host, input, limit, |_| {}).await
+        exchange(spawn(&mut command)?, host, input, limit, |_| {}).await
     }
 
     /// The settings `ssh` has for HOST, as `ssh -G` prints them. It connects
@@ -289,19 +289,37 @@ pub(super) async fn run_here(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    exchange(command, "this Labby", script.as_bytes(), limit, line).await
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = spawn(&mut command)?;
+    #[cfg(unix)]
+    let _group = Group(child.id());
+    exchange(child, "this Labby", script.as_bytes(), limit, line).await
 }
 
-/// Start COMMAND, an `ssh` to HOST, hand it INPUT and give LINE each line it
+/// Ends all that a shell started here, such as `npm`, and not the shell alone.
+#[cfg(unix)]
+struct Group(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        use nix::{sys::signal, unistd::Pid};
+        if let Some(leader) = self.0.and_then(|id| i32::try_from(id).ok()) {
+            let _ = signal::killpg(Pid::from_raw(leader), signal::Signal::SIGKILL);
+        }
+    }
+}
+
+/// With CHILD, an `ssh` to HOST: hand it INPUT and give LINE each line it
 /// prints. The error says why it could not run or did not succeed.
 async fn exchange(
-    mut command: Command,
+    mut child: Child,
     host: &str,
     mut input: impl AsyncBufRead + Unpin,
     limit: Duration,
     mut line: impl FnMut(&str),
 ) -> Result<(), ToolError> {
-    let mut child = spawn(&mut command)?;
     let (mut stdin, stdout, stderr) = pipes(&mut child)?;
     let work = async {
         let write = async {

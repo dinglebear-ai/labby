@@ -121,6 +121,8 @@ with_installer() {
 setup=$script script=$root/setup.sh
 with_installer 3
 expect 'a program that does not run here' 1 $'step checking\nstep labby\nerror unsupported Labby 1.2.3 does not run on the device; *' install 1.2.3 dev true fetch ask
+cp "$root/labby" "$device/.sent-labby"
+expect 'a program from the gateway that does not run here' 1 $'step checking\nstep labby\nunusable linux-x64' install 1.2.3 dev true "$(sha256sum "$root/labby" | cut -d ' ' -f 1)" ask
 with_installer 1
 expect 'a failed installer' 1 $'step checking\nstep labby\nerror download_failed Labby 1.2.3 could not be installed. *' install 1.2.3 dev true fetch ask
 with_installer 4

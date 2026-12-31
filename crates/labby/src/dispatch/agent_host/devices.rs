@@ -62,6 +62,12 @@ const ASK: &str = "ask";
 const FETCH: &str = "fetch";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const LATEST: &str = "latest";
+/// Where the releases of this Labby's version are.
+const CHANNEL: &str = if env!("CARGO_PKG_VERSION_PRE").is_empty() {
+    "stable"
+} else {
+    "dev"
+};
 /// What its `error` lines can say (`docs/design/AGENT_HOST_DEVICES.md`).
 const SETUP_ERRORS: [&str; 5] = [
     "unsupported",
@@ -125,6 +131,8 @@ enum SetUp {
     },
     /// No release is this Labby's version, or it lacks what a device needs.
     Unreleased,
+    /// The program that was sent does not run there.
+    Unusable,
 }
 
 /// One machine, as kept in `devices.json`. It holds no secret.
@@ -622,11 +630,6 @@ impl Devices {
         name: &str,
         host: &str,
     ) -> Result<(Place, Option<String>), ToolError> {
-        let channel = if VERSION.contains('-') {
-            "dev"
-        } else {
-            "stable"
-        };
         // Only send the portable host setting. Commands, paths, credentials
         // and the device's operating limits belong to that machine.
         let acp_v2 = tokio::task::spawn_blocking(|| {
@@ -639,9 +642,12 @@ impl Devices {
         let acp_v2 = if acp_v2 { "true" } else { "false" };
         let mut version = VERSION;
         let (mut labby, mut kit) = (ASK.to_string(), ASK.to_string());
-        // It asks, and then has what it asked for: at most so for two versions.
-        for _ in 0..4 {
-            let args = ["install", version, channel, acp_v2, &labby, &kit];
+        // Not once it did not run there.
+        let mut own = true;
+        // It asks, and then has what it asked for: at most so for this very
+        // program, for the release of its version and for the last one.
+        for _ in 0..6 {
+            let args = ["install", version, CHANNEL, acp_v2, &labby, &kit];
             match self.set_up_with(owner, name, host, &args).await? {
                 SetUp::Ready(place, id) => {
                     // Its service runs; this is the way chats will reach it.
@@ -657,7 +663,7 @@ impl Devices {
                     self.step(device, "downloads");
                     let mut program = None;
                     if wants_labby {
-                        match self.labby_for(platform, version, channel).await {
+                        match self.labby_for(platform, version, own).await {
                             Ok(Some((of, parcel))) => {
                                 version = of;
                                 program = Some(parcel);
@@ -688,6 +694,25 @@ impl Devices {
                         kit = self.send(host, TAKE_KIT, parcel, false).await?;
                     }
                 }
+                // Built on a newer system, perhaps, than the release was.
+                SetUp::Unusable if own && version != LATEST => {
+                    tracing::info!(
+                        service = SERVICE,
+                        device = name,
+                        host,
+                        "this Labby's program does not run on a device: it gets the released one"
+                    );
+                    own = false;
+                    (labby, kit) = (ASK.to_string(), ASK.to_string());
+                }
+                SetUp::Unusable => {
+                    return Err(failed(
+                        "device_unsupported",
+                        format!(
+                            "Labby does not run on `{host}`; its system libraries may be too old"
+                        ),
+                    ));
+                }
                 SetUp::Unreleased if version != LATEST => {
                     tracing::info!(
                         service = SERVICE,
@@ -709,14 +734,15 @@ impl Devices {
     }
 
     /// Labby for a device of PLATFORM, and its version: this very program where
-    /// that runs there, or else the release of VERSION or the last one.
+    /// that runs there and OWN allows it, or else the release of VERSION or the
+    /// last one.
     async fn labby_for(
         &self,
         platform: &str,
         version: &'static str,
-        channel: &str,
+        own: bool,
     ) -> Result<Option<(&'static str, Parcel)>, ToolError> {
-        if version != LATEST && own_platform() == Some(platform) {
+        if own && version != LATEST && own_platform() == Some(platform) {
             let program = self.program.clone();
             let own = tokio::task::spawn_blocking(move || Parcel::open(&program))
                 .await
@@ -729,7 +755,7 @@ impl Devices {
             return Ok(Some((version, own)));
         }
         for version in [version, LATEST] {
-            let release = self.downloads.labby(version, channel, platform).await?;
+            let release = self.downloads.labby(version, platform).await?;
             if let Some(release) = release {
                 return Ok(Some((version, release)));
             }
@@ -815,6 +841,8 @@ impl Devices {
                     lacks = SetUp::wants(wants);
                 } else if line.starts_with("unreleased ") {
                     lacks = Some(SetUp::Unreleased);
+                } else if line.starts_with("unusable ") {
+                    lacks = Some(SetUp::Unusable);
                 }
             })
             .await;

@@ -257,7 +257,11 @@ install_labby() {
     case "$status" in
         0) ;;
         # The installer runs the program before it activates it.
-        3) stop "unsupported $what does not run on the device; its system libraries may be too old" ;;
+        3)
+            # The caller may have another one.
+            [ -z "$digest" ] || { tell "unusable $platform"; exit 1; }
+            stop "unsupported $what does not run on the device; its system libraries may be too old"
+            ;;
         4) unreleased ;;
         *) stop "download_failed $what could not be installed. Check that the device $needs, then try again; the log of the Labby you are adding it from says more" ;;
     esac
