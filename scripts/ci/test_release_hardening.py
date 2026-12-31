@@ -1489,6 +1489,17 @@ class ReleaseHelperTests(unittest.TestCase):
         self.assertNotEqual(0, subprocess.run(trusted, env=os.environ | capability, check=False).returncode)
         capability["KACHE_S3_PREFIX_ENFORCED"] = "true"
         self.assertEqual(0, subprocess.run(trusted, env=os.environ | capability, check=False).returncode)
+        # Only a caller that opts in may write from a nightly run, and only on main.
+        for event, ref, extra, accepted in (
+            ("schedule", "refs/heads/main", [], False),
+            ("schedule", "refs/heads/main", ["--allow-nightly"], True),
+            ("schedule", "refs/heads/topic", ["--allow-nightly"], False),
+            ("workflow_dispatch", "refs/heads/main", ["--allow-nightly"], False),
+            ("pull_request", "refs/pull/1/merge", ["--allow-nightly"], False),
+        ):
+            command = ["python3", script, "--event", event, "--ref", ref, "--run-id", "42", *extra]
+            result = subprocess.run(command, env=os.environ | capability, check=False)
+            self.assertEqual(accepted, result.returncode == 0, (event, ref, extra))
 
     def test_provenance_verifier_pins_identity_and_offline_trust_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

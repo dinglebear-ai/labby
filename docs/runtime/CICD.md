@@ -577,14 +577,15 @@ smoke and macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1
 [anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
 and uploads disabled. Each has its own prefetch manifest.
 The ARM64 smoke uses `arm64-package-release` with executable caching enabled.
-Matching protected pushes populate it. Nightly and manual ARM64 smoke builds
-keep using the GitHub Cargo cache.
+Matching protected pushes and the nightly run on `main` populate it. Nightly and
+manual ARM64 smoke builds keep using the GitHub Cargo cache.
 The dedicated MinIO bucket allows public GetObject under
 `labby-ci-kache/rust/main/` only. Anyone with an object path can download it.
 Keep secrets and private build inputs out of this cache. Objects expire after
 30 days. The fleet bucket stays separate.
 
-Only protected pushes to `main` populate MinIO. GitHub must restrict the
+Only protected pushes to `main` and the nightly ARM64 smoke populate MinIO.
+Both run only code that is already on `main`. GitHub must restrict the
 `labby-kache-main` environment to the branch `main`. Its `LABBY_CACHE_WRITER_ID`
 and `LABBY_CACHE_WRITER_SECRET` grant reads, writes and prefix-scoped listing
 only for that path. Set `KACHE_S3_PREFIX_ENFORCED=true` in that environment

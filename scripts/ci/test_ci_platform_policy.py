@@ -174,17 +174,25 @@ class CiPlatformPolicyTests(unittest.TestCase):
         arm = yaml.safe_load((WORKFLOW_DIR / "arm64-package-smoke.yml").read_text())["jobs"]["package-smoke"]
         self.assertFalse(arm["environment"]["deployment"])
         self.assertEqual(arm["environment"]["name"],
-                         "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}")
+                         "${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}")
         arm_remote = next(s for s in arm["steps"] if s.get("id") == "minio")
         arm_cache = next(s for s in arm["steps"] if s.get("uses") == kache["uses"])
         self.assertEqual(arm["env"]["KACHE_S3_BUCKET"], remote["env"]["KACHE_S3_BUCKET"])
         self.assertEqual(arm["env"]["KACHE_S3_PREFIX"], remote["env"]["KACHE_S3_PREFIX"])
         self.assertIn("anonymous = true", arm_remote["run"])
         self.assertIn("check-cache-boundary.py", arm_remote["run"])
-        for key in ("version", "s3-access-key-id", "s3-secret-access-key"):
-            self.assertEqual(arm_cache["with"][key], inputs[key])
+        # Only the ARM64 smoke also writes from its nightly run on main.
+        self.assertIn("--allow-nightly", arm_remote["run"])
+        self.assertNotIn("--allow-nightly", self.workflow)
+        self.assertEqual(arm_cache["with"]["version"], inputs["version"])
+        for key, secret in (("s3-access-key-id", "ID"), ("s3-secret-access-key", "SECRET")):
+            self.assertEqual(arm_cache["with"][key],
+                             "${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' "
+                             f"&& secrets.LABBY_CACHE_WRITER_{secret} || '' }}}}")
         self.assertEqual(arm_cache["with"]["manifest-key"], "arm64-package-release")
         self.assertEqual(arm_cache["with"]["cache-executables"], "true")
+        manual = {"github.event_name": "workflow_dispatch", "github.ref": "refs/heads/main"}
+        self.assertFalse(evaluate_condition(arm_cache["with"]["save-cache"], manual))
         for event, head, ref, minio in (
             ("pull_request", "acme/labby", "refs/pull/1/merge", True),
             ("pull_request", "fork/labby", "refs/pull/2/merge", False),
@@ -194,9 +202,10 @@ class CiPlatformPolicyTests(unittest.TestCase):
         ):
             context = {"github.event_name": event, "github.repository": "acme/labby",
                        "github.event.pull_request.head.repo.full_name": head, "github.ref": ref}
-            self.assertEqual(evaluate_condition(arm_remote["if"], context), minio)
-            self.assertEqual(evaluate_condition(arm_cache["if"], context), minio)
-            self.assertEqual(evaluate_condition(arm_cache["with"]["save-cache"], context), event == "push" and minio)
+            arm_writes = event in ("push", "schedule")
+            self.assertEqual(evaluate_condition(arm_remote["if"], context), minio or arm_writes)
+            self.assertEqual(evaluate_condition(arm_cache["if"], context), minio or arm_writes)
+            self.assertEqual(evaluate_condition(arm_cache["with"]["save-cache"], context), arm_writes)
             for key in ("s3-access-key-id", "s3-secret-access-key"):
                 self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_", inputs[key])
             for lane in mcp["strategy"]["matrix"]["lane"]:
