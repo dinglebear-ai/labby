@@ -25,6 +25,8 @@ mod publication;
 mod publication_tests;
 #[cfg(test)]
 mod reliability_tests;
+#[cfg(test)]
+mod source_text_tests;
 
 use serde_json::{Map, Value};
 
