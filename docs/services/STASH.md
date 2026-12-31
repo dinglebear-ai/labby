@@ -19,10 +19,12 @@ rather than advertising handlers that cannot honor its filesystem contract.
 ## Boundary and non-goals
 
 File Stash stores principal-owned files organized in virtual folders. It is not the retired Agent
-Artifact Manager. V1 has no components, workspaces, component kinds,
+Artifact Manager. V1 has no components, revisions, workspaces, component kinds,
 providers, push/pull, deployment targets, Marketplace forks, drift detection,
 directory import/export, or implicit synchronization. The archived Stash docs
 are historical evidence only and must not be used as an implementation pattern.
+The versions of [agents' artifacts](#agents-artifacts) are the one exception: a short
+history that Labby writes and nobody edits, publishes or merges.
 
 ## Identity and isolation
 
