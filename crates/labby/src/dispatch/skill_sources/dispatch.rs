@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::config::skill_sources::GitSkillSourceConfig;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, require_str, to_json};
-use crate::skills::git_sources::{self, SourceStatus, SyncRequestError};
+use crate::skills::git_sources::{self, SourceSkill, SourceStatus, SyncRequestError};
 
 use super::catalog::ACTIONS;
 use super::config_write::{self, EditError};
@@ -33,6 +33,14 @@ struct AddParams {
     path: Option<String>,
     #[serde(default)]
     interval_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessParams {
+    name: String,
+    skill: String,
+    allowed: bool,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ToolError> {
@@ -115,7 +123,8 @@ async fn edit(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prefs = apply(&path)?;
-        git_sources::reconfigure(&prefs);
+        // The list says what is served meanwhile; nothing here waits for it.
+        drop(git_sources::reconfigure(&prefs));
         Ok::<_, EditError>(())
     })
     .await
@@ -124,6 +133,58 @@ async fn edit(
         message: format!("config edit worker failed: {error}"),
     })?
     .map_err(edit_error)
+}
+
+fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, ToolError> {
+    git_sources::find_skill(source, skill).map_err(sync_error)
+}
+
+/// Turn one skill on or off, and answer once clients can or cannot load it.
+async fn set_agent_access(params: AccessParams) -> Result<SourceSkill, ToolError> {
+    let (source, skill) = (params.name.trim(), params.skill.trim());
+    find_skill(source, skill)?;
+    let edited = (source.to_string(), skill.to_string());
+    edit(move |path| config_write::switch_skill(path, &edited.0, &edited.1, params.allowed))
+        .await?;
+    git_sources::publish_switches()
+        .await
+        .map_err(|reason| ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: format!(
+                "the switch was saved, but Labby still serves the skills it had before: {reason}"
+            ),
+        })?;
+    find_skill(source, skill)
+}
+
+/// [`dispatch`] for MCP callers, which are agents: a skill that is turned off
+/// does not exist for them, so they can neither read it nor turn it back on.
+pub async fn dispatch_for_agent(action: &str, params: Value) -> Result<Value, ToolError> {
+    if matches!(
+        action,
+        "skill_sources.read" | "skill_sources.set_agent_access"
+    ) {
+        let source = require_str(&params, "name")?.trim();
+        let skill = require_str(&params, "skill")?.trim();
+        if !find_skill(source, skill)?.agent_access {
+            return Err(sync_error(SyncRequestError::UnknownSkill(
+                skill.to_string(),
+            )));
+        }
+    }
+    let mut result = dispatch(action, params).await?;
+    hide_skills_that_are_off(&mut result);
+    Ok(result)
+}
+
+/// Drop the skills that are turned off from a list of sources.
+fn hide_skills_that_are_off(result: &mut Value) {
+    let sources = result.get_mut("sources").and_then(Value::as_array_mut);
+    for source in sources.into_iter().flatten() {
+        if let Some(skills) = source.get_mut("skills").and_then(Value::as_array_mut) {
+            skills.retain(|skill| skill["agent_access"] != Value::Bool(false));
+        }
+    }
 }
 
 pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
@@ -165,9 +226,15 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 // omitted path means "skills/ when present".
                 path: params.path.map(|path| path.trim().to_string()),
                 interval_secs: params.interval_secs,
+                // `upsert` keeps the switches of a source that exists.
+                disabled_skills: Default::default(),
             };
             edit(move |path| config_write::upsert(path, &source)).await?;
             list()
+        }
+        "skill_sources.set_agent_access" => {
+            let params: AccessParams = parse(params)?;
+            to_json(set_agent_access(params).await?)
         }
         "skill_sources.remove" => {
             let name = require_str(&params, "name")?.trim().to_string();
@@ -184,3 +251,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;

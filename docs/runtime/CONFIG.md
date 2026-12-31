@@ -345,6 +345,7 @@ url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
 path = "skills"       # optional; default: skills/ when present, else the repo root
 interval_secs = 300   # optional; default 300, minimum 30
+disabled_skills = ["old-notes"]   # optional; skill folders that are turned off
 ```
 
 The daemon fetches each source with the host's `git` (shallow, no tags, no

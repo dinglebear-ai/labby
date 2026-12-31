@@ -3761,6 +3761,30 @@
           "returns": "SnippetValidation"
         },
         {
+          "name": "snippets.set_agent_access",
+          "description": "Turn a snippet on or off for agents; while it is off, they cannot find or run it",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Snippet name, of a user snippet or a built-in one"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "true turns the snippet on, false turns it off"
+            }
+          ],
+          "returns": "SnippetAccess"
+        },
+        {
           "name": "snippets.remove",
           "description": "Remove a user snippet",
           "destructive": true,
@@ -4120,6 +4144,36 @@
             }
           ],
           "returns": "SkillSourceList"
+        },
+        {
+          "name": "skill_sources.set_agent_access",
+          "description": "Turn one skill of a git skill source on or off; while it is off, Labby does not serve it",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name"
+            },
+            {
+              "name": "skill",
+              "ty": "string",
+              "required": true,
+              "description": "Skill folder name in that source"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "true turns the skill on, false turns it off"
+            }
+          ],
+          "returns": "SourceSkill"
         },
         {
           "name": "skill_sources.remove",

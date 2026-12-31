@@ -114,6 +114,10 @@ cannot reach a tool the caller cannot call. Reading bodies, replacing a snippet
 (`force`) or shadowing a built-in, promoting, and removing require `lab:admin`;
 the local CLI is trusted-local.
 
+The owner can turn a snippet off for agents. It then answers `not_found` on every
+MCP action and in `codemode.run()`. When a snippet the user names is not found,
+say that it may be turned off, and do not recreate it under another name.
+
 `remove` is destructive and only removes user snippets. Built-ins are read-only.
 
 `snippets.promote` is a destructive MCP/API-only action; there is no standalone

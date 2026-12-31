@@ -21,10 +21,14 @@ use validation::{
     validate_snippet_source_structure,
 };
 mod publication;
+mod switches;
+pub use switches::{resolve_snippet_for_agent, set_snippet_access};
 #[cfg(test)]
 mod publication_tests;
 #[cfg(test)]
 mod reliability_tests;
+#[cfg(test)]
+mod switches_tests;
 
 use serde_json::{Map, Value};
 
@@ -244,7 +248,10 @@ pub fn create_user_snippet_checked(
     let body = render_user_snippet_body(name, body, description)?;
     let path = publication::publish(&dir, name, &body, force, expected_digest)?;
     let (description, tags, inputs, tools) = snippet_metadata_fields(frontmatter(&body)?);
+    // A replaced snippet keeps its switch.
+    let agent_access = switches::switched_off(lab_home).is_ok_and(|off| !off.contains(name));
     Ok(SnippetInfo {
+        agent_access,
         content_digest: Some(cache::digest(&body)),
         tools,
         name: name.to_string(),
@@ -340,10 +347,14 @@ pub fn resolve_snippet(
         builtin_dir = %builtin_dir.display(),
         "saved snippet was not found in configured authorities"
     );
-    Err(ToolError::Sdk {
+    Err(not_found(name))
+}
+
+fn not_found(name: &str) -> ToolError {
+    ToolError::Sdk {
         sdk_kind: "not_found".to_string(),
         message: format!("snippet `{name}` not found"),
-    })
+    }
 }
 
 /// Remove a user snippet while refusing deletion of built-in snippets.
@@ -361,6 +372,12 @@ pub fn remove_user_snippet(
     };
     if let Some(path) = find_snippet_file(&user_dir, name) {
         fs::remove_file(&path).map_err(|e| io_error("remove snippet", &path, e))?;
+        // A built-in that comes back into view keeps the switch of its name.
+        if find_snippet_file(builtin_dir, name).is_none()
+            && let Err(error) = switches::forget(lab_home, name)
+        {
+            tracing::warn!(snippet = %name, error = %error, "could not forget the switch of a removed snippet");
+        }
         return Ok(SnippetRemoveResult {
             name: name.to_string(),
             removed: true,

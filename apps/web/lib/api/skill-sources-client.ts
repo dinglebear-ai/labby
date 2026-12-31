@@ -7,8 +7,10 @@ export interface SourceSkill {
   description?: string
   /** `skill://` URI clients load it by. */
   uri: string
+  /** False while the skill is turned off; Labby then does not serve it. Absent from older servers. */
+  agent_access?: boolean
   /** `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
-  status: 'served' | 'shadowed' | 'invalid'
+  status: 'served' | 'off' | 'shadowed' | 'invalid'
   reason?: string
 }
 

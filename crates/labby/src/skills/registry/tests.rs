@@ -828,6 +828,7 @@ fn git_source_roots_publish_after_the_operator_directory() {
     let roots = vec![SkillRoot {
         path: checkout.path().to_path_buf(),
         source: Some("team".into()),
+        off: Default::default(),
     }];
     assert!(manager.set_source_roots(roots.clone()));
     assert!(!manager.set_source_roots(roots));
@@ -996,6 +997,7 @@ fn git_root(path: &Path, source: &str) -> SkillRoot {
     SkillRoot {
         path: path.to_path_buf(),
         source: Some(source.into()),
+        off: Default::default(),
     }
 }
 

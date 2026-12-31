@@ -48,6 +48,14 @@ pub struct SnippetInfo {
     pub path: PathBuf,
     /// Whether this entry is shadowed by a user snippet with the same name.
     pub shadowed: bool,
+    /// Whether agents can find and run the snippet. The switch belongs to the
+    /// name, so a built-in and its user override always agree.
+    #[serde(default = "on")]
+    pub agent_access: bool,
+}
+
+const fn on() -> bool {
+    true
 }
 
 /// Fully resolved snippet including its source body.
@@ -139,6 +147,15 @@ pub struct SnippetRemoveResult {
     pub name: String,
     /// Whether a user snippet file was removed.
     pub removed: bool,
+}
+
+/// Result returned after turning a snippet on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SnippetAccess {
+    /// Snippet name.
+    pub name: String,
+    /// Whether agents can now find and run it.
+    pub agent_access: bool,
 }
 
 /// A skipped snippet file and the reason it could not be listed.

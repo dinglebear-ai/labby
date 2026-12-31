@@ -113,6 +113,34 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "skill_sources.set_agent_access",
+        description: "Turn one skill of a git skill source on or off; while it is off, Labby does not serve it",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+                description: "Source name",
+            },
+            ParamSpec {
+                name: "skill",
+                ty: "string",
+                required: true,
+                description: "Skill folder name in that source",
+            },
+            ParamSpec {
+                name: "allowed",
+                ty: "boolean",
+                required: true,
+                description: "true turns the skill on, false turns it off",
+            },
+        ],
+        returns: "SourceSkill",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "skill_sources.remove",
         description: "Remove a git skill source from config.toml and stop serving its skills",
         destructive: true,

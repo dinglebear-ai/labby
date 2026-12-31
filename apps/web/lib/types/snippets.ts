@@ -25,6 +25,8 @@ export interface SnippetInfo {
   source: SnippetSource
   path: string
   shadowed: boolean
+  /** False while the snippet is turned off for agents. Absent from older servers. */
+  agent_access?: boolean
   content_digest?: string | null
 }
 

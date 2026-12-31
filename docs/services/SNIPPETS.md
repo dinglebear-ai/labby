@@ -36,6 +36,26 @@ Nested `codemode.run()` inherits the already-established execution scope. Truste
 local saved snippets may compose inside that declared scope; route-scoped callers
 still cannot use nested snippet resolution to widen their authority.
 
+## Turning A Snippet Off
+
+`snippets.set_agent_access` (`name`, `allowed`; `lab:admin`) turns one snippet on
+or off for agents, and `labby snippet enable|disable NAME` does the same from the
+CLI. Every snippet starts on. `snippets.list` gives the state as `agent_access`.
+
+While a snippet is off, it does not exist for MCP callers: `snippets.list` leaves
+it out, and every action that takes its name answers `not_found`. Code Mode does
+not find it, and `codemode.run()` cannot run it, whoever started the run. The HTTP
+API and the CLI are the owner's surfaces, so they still show it, run it and switch
+it. An MCP caller can turn off a snippet that is on, but cannot find one that is
+off to turn it on. This is a filter by surface, not by credential.
+
+The switch belongs to the name. It covers a built-in and the user snippet that
+replaces it, and an edit keeps it. Removing a user snippet forgets the switch,
+unless a built-in of that name is left. The names that are off are kept in
+`$LABBY_HOME/snippets/.switched-off.json`. If that file is damaged, every snippet
+is off for agents until it is repaired or deleted. A Labby version from before
+this switch ignores the file and serves every snippet.
+
 ## Who May Run And Create Snippets
 
 Any caller that may run Code Mode (the `lab` scope, or the local CLI/stdio
@@ -68,7 +88,7 @@ These actions still require `lab:admin`:
   (`shadow_builtin: true`) through `snippets.create`. A non-admin can create
   only new names. User snippets share one store, so this rule keeps one person
   from replacing another person's snippet.
-- `snippets.remove` and `snippets.promote`.
+- `snippets.remove`, `snippets.promote` and `snippets.set_agent_access`.
 - Reading snippet bodies and owner records: `snippets.get`, `snippets.preview`,
   `snippets.replay`, `snippets.receipt`, `snippets.history`,
   `snippets.artifact`, and `snippets.fixture`. A guarded

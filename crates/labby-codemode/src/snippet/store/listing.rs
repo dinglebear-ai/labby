@@ -5,7 +5,7 @@ use std::time::Instant;
 use super::{
     BUILTIN_DIRECTORY, BUILTIN_FILES, SnippetDiagnostic, SnippetInfo, SnippetList, SnippetSource,
     SnippetSourceFormat, cache, find_snippet_file, has_snippet_extension, io_error,
-    read_snippet_body, user_snippet_dir, validate_snippet_name,
+    read_snippet_body, switches, user_snippet_dir, validate_snippet_name,
 };
 use crate::error::ToolError;
 
@@ -36,7 +36,18 @@ pub fn list_snippets_with_diagnostics(
         &mut list,
     )?;
 
+    let off = match switches::switched_off(lab_home) {
+        Ok(off) => Some(off),
+        Err(error) => {
+            // Not kept, so repairing the file is enough to bring them back.
+            tracing::warn!(error = %error, "treating every snippet as turned off");
+            list.incomplete
+                .get_or_insert_with(|| error.user_message().to_string());
+            None
+        }
+    };
     for snippet in &mut list.snippets {
+        snippet.agent_access = off.as_ref().is_some_and(|off| !off.contains(&snippet.name));
         snippet.shadowed =
             snippet.source == SnippetSource::Builtin && user_names.contains(&snippet.name);
     }
@@ -142,6 +153,7 @@ fn collect_snippets(
             source,
             path,
             shadowed: false,
+            agent_access: true,
         });
     }
     Ok(names)
