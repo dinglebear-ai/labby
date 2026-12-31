@@ -157,7 +157,7 @@ impl UpstreamPool {
     /// Exposed prompts from each routable upstream's settled listing, filtered
     /// to `allowed`. Issues no upstream RPC. Degrades per upstream: one
     /// upstream whose listing was rejected is skipped instead of hiding every
-    /// other upstream's prompts, and the fleet caps truncate.
+    /// other upstream's prompts, and the fleet byte cap truncates.
     pub async fn cached_prompt_routes_allowed(
         &self,
         allowed: Option<&BTreeSet<String>>,

@@ -23,18 +23,21 @@ use super::entries::{
 };
 use super::helpers::{SUBJECT_CONN_IDLE_TTL, UpstreamCachedSummary, max_response_bytes};
 
-/// Hard cap on the total number of tools returned by a single `healthy_tools()` call.
+/// Hard cap on the tools one upstream puts into a listing.
 ///
 /// Prevents runaway allocations when a malicious or misconfigured upstream
 /// exposes an extremely large catalog.  A truncation warning is emitted when
-/// this limit is hit.  Tests can reference this constant to assert bounds behavior.
+/// this limit is hit.  The cap is per upstream, so that a full catalog never
+/// hides other upstreams; the serialized byte limit bounds the whole listing.
+/// Tests can reference this constant to assert bounds behavior.
 pub const MAX_UPSTREAM_TOOLS: usize = 1000;
 
-/// Hard cap on resources in any upstream resource listing: the live fan-out,
-/// the cached projection, and subject-scoped aggregation.
+/// Hard cap on the resources, and on the templates, of one upstream in any
+/// listing: the live fan-out, the cached projection, and subject-scoped
+/// aggregation.
 pub(crate) const MAX_UPSTREAM_RESOURCES: usize = 1000;
 
-/// Hard cap on the total number of prompts returned by `collect_upstream_prompts()`.
+/// Hard cap on the prompts one upstream puts into a listing.
 pub(crate) const MAX_UPSTREAM_PROMPTS: usize = 1000;
 pub(super) const MAX_SUBJECT_SCOPED_UPSTREAMS: usize = 256;
 const SUBJECT_SCOPED_ENUMERATION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -192,11 +195,11 @@ fn insert_bounded_subject_tool(
 }
 
 impl UpstreamPool {
-    /// Get all healthy upstream tools, up to [`MAX_UPSTREAM_TOOLS`] total.
+    /// Get all healthy upstream tools, up to [`MAX_UPSTREAM_TOOLS`] of each
+    /// upstream and the response byte limit in total.
     ///
-    /// If the combined catalog across all upstreams exceeds the cap, the excess
-    /// is dropped and a `tracing::warn!` is emitted.  This prevents a buggy or
-    /// malicious upstream from forcing large allocations.
+    /// The excess is dropped and a `tracing::warn!` is emitted.  This prevents a
+    /// buggy or malicious upstream from forcing large allocations.
     pub async fn healthy_tools(&self) -> Vec<UpstreamTool> {
         self.healthy_tools_allowed(None).await
     }
@@ -216,35 +219,29 @@ impl UpstreamPool {
     ) -> Vec<T> {
         let catalog = self.catalog.read().await;
         let mut candidates = Vec::new();
-        let mut candidate_count = 0usize;
-        for tool in catalog
-            .iter()
-            .filter(|(name, _)| upstream_allowed(allowed, name))
-            .filter(|(_, entry)| entry.tool_health.is_routable())
-            .flat_map(|(_, entry)| {
-                entry
-                    .tools
-                    .values()
-                    .filter(|tool| entry.exposure_policy.matches(tool.tool.name.as_ref()))
-            })
-        {
-            candidate_count = candidate_count.saturating_add(1);
-            let insert_at = candidates
-                .binary_search_by(|existing: &&UpstreamTool| {
-                    existing
-                        .tool
-                        .name
-                        .cmp(&tool.tool.name)
-                        .then_with(|| existing.upstream_name.cmp(&tool.upstream_name))
-                })
-                .unwrap_or_else(std::convert::identity);
-            if insert_at < MAX_UPSTREAM_TOOLS {
-                candidates.insert(insert_at, tool);
-                if candidates.len() > MAX_UPSTREAM_TOOLS {
-                    candidates.pop();
-                }
+        for (name, entry) in catalog.iter() {
+            if !upstream_allowed(allowed, name) || !entry.tool_health.is_routable() {
+                continue;
             }
+            let mut tools = entry
+                .tools
+                .values()
+                .filter(|tool| entry.exposure_policy.matches(tool.tool.name.as_ref()))
+                .collect::<Vec<_>>();
+            if tools.len() > MAX_UPSTREAM_TOOLS {
+                tracing::warn!(
+                    upstream = %name,
+                    limit = MAX_UPSTREAM_TOOLS,
+                    "upstream tool catalog exceeds limit — truncating to cap"
+                );
+                tools.sort_unstable_by(|left, right| left.tool.name.cmp(&right.tool.name));
+                tools.truncate(MAX_UPSTREAM_TOOLS);
+            }
+            candidates.extend(tools);
         }
+        candidates.sort_unstable_by(|left, right| {
+            (&left.tool.name, &left.upstream_name).cmp(&(&right.tool.name, &right.upstream_name))
+        });
         let byte_limit = max_response_bytes();
         let mut candidate_bytes = 0usize;
         let mut tools = Vec::with_capacity(candidates.len());
@@ -259,12 +256,6 @@ impl UpstreamPool {
             }
             candidate_bytes = candidate_bytes.saturating_add(tool_bytes);
             tools.push(project(tool));
-        }
-        if candidate_count > MAX_UPSTREAM_TOOLS {
-            tracing::warn!(
-                limit = MAX_UPSTREAM_TOOLS,
-                "upstream tool catalog exceeds limit — truncating to cap"
-            );
         }
         tools
     }
@@ -694,8 +685,9 @@ impl UpstreamPool {
         limit: usize,
     ) -> Vec<(String, Vec<rmcp::model::Tool>)> {
         let cache = self.subject_connections.read().await;
-        let mut bounded = Vec::new();
-        let mut candidate_count = 0usize;
+        let byte_limit = max_response_bytes();
+        let mut listed_bytes = 0usize;
+        let mut by_upstream = BTreeMap::new();
         for config in configs
             .iter()
             .filter(|config| config.enabled && config.oauth.is_some())
@@ -709,26 +701,37 @@ impl UpstreamPool {
             }
             let exposure_policy =
                 resolve_request_exposure_policy(&config.name, config.expose_tools.clone());
-            for tool in entry
+            let mut tools = entry
                 .tools
                 .iter()
                 .filter(|tool| exposure_policy.matches(tool.name.as_ref()))
-            {
-                candidate_count = candidate_count.saturating_add(1);
-                insert_bounded_subject_tool(&mut bounded, &config.name, tool, limit);
+                .collect::<Vec<_>>();
+            tools.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+            let candidate_count = tools.len();
+            tools.truncate(limit);
+            tools.retain(|tool| {
+                let bytes = listed_bytes.saturating_add(serialized_tool_bytes(tool));
+                let fits = bytes <= byte_limit;
+                if fits {
+                    listed_bytes = bytes;
+                }
+                fits
+            });
+            if tools.len() < candidate_count {
+                tracing::warn!(
+                    upstream = %config.name,
+                    limit,
+                    byte_limit,
+                    candidate_count,
+                    "cached subject-scoped upstream tool list truncated"
+                );
             }
-        }
-        drop(cache);
-        if candidate_count > limit {
-            tracing::warn!(
-                limit,
-                candidate_count,
-                "cached subject-scoped upstream tool list truncated"
-            );
-        }
-        let mut by_upstream = BTreeMap::<String, Vec<rmcp::model::Tool>>::new();
-        for (upstream, tool) in bounded {
-            by_upstream.entry(upstream).or_default().push(tool);
+            if !tools.is_empty() {
+                by_upstream.insert(
+                    config.name.clone(),
+                    tools.into_iter().cloned().collect::<Vec<_>>(),
+                );
+            }
         }
         by_upstream.into_iter().collect()
     }

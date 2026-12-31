@@ -533,9 +533,9 @@ impl UpstreamPool {
         }
     }
 
-    /// Sort the merged listing, apply the response byte envelope, and cap the
-    /// item count. Shared by the live and cached listings so both surfaces
-    /// honour one bound contract.
+    /// Sort the merged listing and apply the response byte envelope. Shared by
+    /// the live and cached listings so both surfaces honour one bound contract.
+    /// The item count is capped per upstream, where its rows are collected.
     fn bound_listed_resources(&self, resources: &mut Vec<ListedUpstreamResource>) {
         // One pass in (upstream, URI) order keeps the result independent of
         // completion order and measures each resource exactly once.
@@ -553,7 +553,6 @@ impl UpstreamPool {
             );
             bytes <= max_bytes
         });
-        resources.truncate(MAX_UPSTREAM_RESOURCES);
     }
 
     pub async fn list_upstream_resources_with_provenance_allowed(
@@ -778,7 +777,7 @@ impl UpstreamPool {
         // Deliberate bulkhead exception + partial-result semantics — same
         // contract as `list_upstream_resources_allowed` above.
         let budget = catalog_pagination::SharedCatalogBudget::new(
-            MAX_UPSTREAM_RESOURCES,
+            MAX_UPSTREAM_RESOURCES.saturating_mul(observed_peers.len()),
             max_response_bytes(),
         );
         let deadline = tokio::time::Instant::now() + catalog_listing_timeout(self.request_timeout);
@@ -831,14 +830,6 @@ impl UpstreamPool {
                         continue;
                     }
                     for mut template in upstream_templates {
-                        if templates.len() >= MAX_UPSTREAM_RESOURCES {
-                            tracing::warn!(
-                                upstream = %name,
-                                limit = MAX_UPSTREAM_RESOURCES,
-                                "upstream resource template catalog exceeds limit — truncating to cap"
-                            );
-                            break;
-                        }
                         let native_uri_template = template.uri_template.clone();
                         rewrite_resource_template(&mut template, &name);
                         templates.push(ListedUpstreamResourceTemplate {
@@ -1277,13 +1268,13 @@ fn aggregate_subject_resources(
                         hidden_count += 1;
                         continue;
                     }
-                    if resources.len() >= item_limit {
+                    if exposed_count >= item_limit {
                         tracing::warn!(
+                            upstream = %name,
                             limit = item_limit,
-                            accepted_items = resources.len(),
-                            "subject-scoped resource catalog exceeds global item limit"
+                            "subject-scoped resource catalog exceeds limit — truncating to cap"
                         );
-                        return resources;
+                        break;
                     }
                     if !is_ui_resource_uri(&resource.uri) {
                         rewrite_resource_uri(&mut resource, &name);
@@ -1413,7 +1404,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn subject_resource_aggregation_enforces_global_item_cap() {
+    fn subject_resource_aggregation_caps_items_per_upstream() {
         let policy = ToolExposurePolicy::All;
         let results = vec![
             (
@@ -1432,9 +1423,15 @@ mod tests {
             ),
         ];
 
-        let resources = aggregate_subject_resources(results, MAX_UPSTREAM_RESOURCES, usize::MAX);
+        let resources = aggregate_subject_resources(results, 600, usize::MAX);
 
-        assert_eq!(resources.len(), MAX_UPSTREAM_RESOURCES);
+        let of = |name| {
+            resources
+                .iter()
+                .filter(|row| row.uri.contains(name))
+                .count()
+        };
+        assert_eq!((of("file:///alpha"), of("file:///beta")), (600, 600));
     }
 
     #[test]
@@ -1530,7 +1527,7 @@ mod tests {
 
         let resources = pool.list_upstream_resources_allowed(None).await;
 
-        assert_eq!(resources.len(), 3000.min(MAX_UPSTREAM_RESOURCES));
+        assert_eq!(resources.len(), 3000);
         let measurements = pool.merged_resource_measurements.load(Ordering::SeqCst);
         assert!(
             measurements <= 3000,
@@ -2067,7 +2064,7 @@ mod tests {
             .await;
         pool.resource_upstreams.write().await.push("beta".into());
         let listed = pool.list_upstream_resource_templates_allowed(None).await;
-        assert_eq!(listed.len(), MAX_UPSTREAM_RESOURCES / 2 + 1);
+        assert_eq!(listed.len(), 2 * (MAX_UPSTREAM_RESOURCES / 2 + 1));
         let catalog = pool.catalog.read().await;
         for name in ["alpha", "beta"] {
             assert!(catalog[name].resource_health.is_routable());
