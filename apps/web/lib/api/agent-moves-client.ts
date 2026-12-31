@@ -46,6 +46,13 @@ export async function listMoveMachines(signal?: AbortSignal): Promise<string[]> 
   return [...new Set(names)]
 }
 
+/** Start the caller's own sign-in to a linked Labby, whose agent host then opens their chats there. Returns the address to approve it on. */
+export async function signInToLinkedLabby(name: string): Promise<string> {
+  const { authorization_url: address } = await agentHostAction<{ authorization_url: string }>('peers.sign_in', { upstream: name })
+  if (!URL.canParse(address) || !['https:', 'http:'].includes(new URL(address).protocol)) throw new Error('This Labby gave no web address to sign in on.')
+  return address
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**

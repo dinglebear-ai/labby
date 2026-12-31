@@ -500,6 +500,7 @@ pub(super) fn execution_caller_for_mcp(
             upstream_private_token: None,
             shared_subject: false,
             installation_sign_ins: false,
+            goes_first: false,
         },
     }
 }
@@ -568,6 +569,11 @@ impl LabMcpServer {
             && let CodeModeCaller::Scoped { host_context, .. } = &mut caller
         {
             host_context.shared_subject = true;
+        }
+        if let CodeModeCaller::Scoped { host_context, .. } = &mut caller {
+            host_context.goes_first = context
+                .client_info()
+                .is_some_and(|client| labby_codemode::client_goes_first(&client.name));
         }
         // On a Team's route the subject above is the Team's, and stays.
         if self.route_scope.bound_team_id().is_none()
@@ -794,6 +800,9 @@ impl LabMcpServer {
         let (caller, capability_filter, _request_grants) = self
             .mcp_code_mode_caller(context, read_only, capability_filter)
             .await;
+        let native_token = capability_filter
+            .request_native_context()
+            .map(str::to_owned);
 
         // Per-run caller identity stamped onto journal rows at the flush
         // boundary (captured once, not per step). Fingerprint is cloned here
@@ -1151,6 +1160,10 @@ impl LabMcpServer {
         response_budget::echo(&mut result, response_budget);
         bound_upstream_content(&mut result, notice_budget);
         notice_control.attach(&mut result, notice_budget).await;
+        if let Some(token) = &native_token {
+            let pictures = crate::mcp::codemode_native::take_pictures(token);
+            result.content.extend(pictures);
+        }
         Ok(result)
     }
 }

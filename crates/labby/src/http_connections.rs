@@ -237,7 +237,7 @@ impl OpenConnections {
     }
 }
 
-/// `L` with [`ConnectionLimits`]. Serve it with [`bounded_service`].
+/// `L` with [`ConnectionLimits`]. Serve it with `bounded_service`.
 pub(crate) struct BoundedListener<L> {
     listener: L,
     connections: Arc<OpenConnections>,

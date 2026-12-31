@@ -16,6 +16,7 @@ async function openPanel(sendFails = false) {
   __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
   const original = { ...phoenixTestHost }
   const sent: Array<[string, string]> = []
+  const sentWith: string[][] = []
   const renamed: string[] = []
   const session = (id: string) => ({ session_id: id, status: 'ready', provider: 'claude', messages: [{ role: 'user' as const, text: 'first question' }, { role: 'assistant' as const, text: 'first answer' }], running: false })
   Object.assign(phoenixTestHost, {
@@ -25,7 +26,7 @@ async function openPanel(sendFails = false) {
     agentOf: () => 'claude',
     read: async (id: string) => session(id),
     start: async () => session('new'),
-    send: async (id: string, text: string) => { if (sendFails) throw new Error('refused'); sent.push([id, text]); return session(id) },
+    send: async (id: string, text: string, attachments: Array<{ name: string }> = []) => { if (sendFails) throw new Error('refused'); sent.push([id, text]); sentWith.push(attachments.map(({ name }) => name)); return session(id) },
     rename: async (id: string, title: string) => { renamed.push(title); return { session_id: id, title, preview: '', message_count: 1, turn_status: 'ready' } },
   })
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
@@ -42,7 +43,13 @@ async function openPanel(sendFails = false) {
     element.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: text }) as unknown as Event)
   })
   return {
-    sent, renamed, field, button, click, type,
+    sent, sentWith, renamed, field, button, click, type,
+    attach: async (name: string) => {
+      const picker = document.querySelector<HTMLInputElement>('[aria-label="Attach image or file"]')!
+      Object.defineProperty(picker, 'files', { configurable: true, value: [new window.File(['x'], name, { type: 'text/plain' })] })
+      await act(async () => { picker.dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event); await new Promise((resolve) => setTimeout(resolve, 50)) })
+    },
+    attached: () => [...document.querySelectorAll('[aria-label="Phoenix attachments"] button')].map((chip) => chip.textContent),
     title: () => document.querySelector('[title="Click to rename"]')?.textContent,
     editTitle: async (text: string) => {
       await click(document.querySelector('[title="Click to rename"]'))
@@ -73,6 +80,34 @@ test('a suggested prompt leaves the message being written in the composer', asyn
       assert.equal(panel.field().value, '', 'a message that is sent leaves the composer')
     } finally { await panel.close() }
   }
+})
+
+test('a suggested prompt leaves the attachments of the message being written too', async (t) => {
+  const had = globalThis.FileReader
+  globalThis.FileReader = window.FileReader as never
+  t.after(() => { globalThis.FileReader = had })
+  const panel = await openPanel()
+  try {
+    await panel.type(panel.field(), 'look at this')
+    await panel.attach('notes.txt')
+    await panel.click(panel.button('[aria-label="Suggested prompts"]', 'Which servers are offline?'))
+    assert.deepEqual([panel.sentWith, panel.field().value, panel.attached()], [[[]], 'look at this', ['notes.txt ×']])
+    await panel.send('look at this')
+    assert.deepEqual([panel.sentWith, panel.attached()], [[[], ['notes.txt']], []])
+  } finally { await panel.close() }
+})
+
+test('a message that is edited says what does not come along, until it is sent', async () => {
+  const panel = await openPanel()
+  try {
+    await panel.openOldChat()
+    await panel.click(document.querySelector('[aria-label="Edit message"]'))
+    assert.equal(panel.field().value, 'first question')
+    assert.match(document.body.textContent ?? '', /Earlier messages and attachments are not included/)
+    await panel.click(document.querySelector('[aria-label="Send message"]'))
+    assert.deepEqual(panel.sent, [['new', 'first question']])
+    assert.doesNotMatch(document.body.textContent ?? '', /attachments are not included/)
+  } finally { await panel.close() }
 })
 
 test('a new chat does not carry the name of the chat before it', async () => {

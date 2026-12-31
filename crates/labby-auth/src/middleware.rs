@@ -594,11 +594,7 @@ async fn authenticate(
             && tokens_equal(&token, expected.as_ref())
         {
             let sub = "static-bearer".to_string();
-            let identity = VerifiedIdentity::local_credential(
-                Authenticator::StaticBearer,
-                "static-bearer:primary",
-            )
-            .expect("the configured static bearer slot has a stable non-empty identity");
+            let identity = crate::static_bearer_identity();
             let actor_key = derive_actor_key(layer.actor_key_deriver.as_deref(), &sub);
             let auth = AuthContext {
                 sub,
@@ -787,11 +783,7 @@ async fn authenticate(
         if !session_csrf_valid(&request, &session) {
             return Err(csrf_error_response("missing or invalid csrf token"));
         }
-        let identity = VerifiedIdentity::local_credential(
-            Authenticator::StaticBearer,
-            "static-bearer:primary",
-        )
-        .expect("the configured static bearer slot has a stable non-empty identity");
+        let identity = crate::static_bearer_identity();
         let auth = crate::static_session::browser_session_auth_context(
             layer.actor_key_deriver.as_deref(),
             &layer.static_token_scopes,

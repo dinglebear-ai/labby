@@ -425,15 +425,21 @@ async fn one_callers_waiting_executions_do_not_hold_up_another_caller() {
         None,
     ));
     let deadline = || tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    let first = pool.checkout_for(Some("busy"), deadline()).await.unwrap();
-    let second = pool.checkout_for(Some("busy"), deadline()).await.unwrap();
+    let first = pool
+        .checkout_for(Some("busy"), false, deadline())
+        .await
+        .unwrap();
+    let second = pool
+        .checkout_for(Some("busy"), false, deadline())
+        .await
+        .unwrap();
     let mut waiting: Vec<_> = (0..8)
-        .map(|_| Box::pin(pool.checkout_for(Some("busy"), deadline())))
+        .map(|_| Box::pin(pool.checkout_for(Some("busy"), false, deadline())))
         .collect();
     for wait in &mut waiting {
         assert!(futures::poll!(wait).is_pending());
     }
-    let mut bystander = Box::pin(pool.checkout_for(None, deadline()));
+    let mut bystander = Box::pin(pool.checkout_for(None, false, deadline()));
     assert!(futures::poll!(&mut bystander).is_pending());
 
     first.release().await;
@@ -444,7 +450,7 @@ async fn one_callers_waiting_executions_do_not_hold_up_another_caller() {
 
     // An execution started by one that holds a runner does not take a turn.
     second.release().await;
-    let nested = holding_runner(pool.checkout_for(Some("busy"), deadline()));
+    let nested = holding_runner(pool.checkout_for(Some("busy"), false, deadline()));
     let nested = tokio::time::timeout(std::time::Duration::from_secs(5), nested)
         .await
         .expect("a nested execution uses the free runner")

@@ -311,7 +311,7 @@ async fn an_action_nothing_would_act_on_is_refused() {
     let chat = agent.chat.clone();
     let model = |id: &str| json!({"model": {"id": id}});
     let queued = json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": "q1",
-        "message": {"text": "hi", "origin": {"kind": "user"}, "model": {"id": "large"}}});
+        "message": {"text": "hi", "origin": {"kind": "user"}, "model": {"id": "huge"}}});
     for (channel, action, why) in [
         (SESSION, server("Stop", "mcp:other"), "lists no MCP server"),
         (
@@ -331,13 +331,17 @@ async fn an_action_nothing_would_act_on_is_refused() {
             offer(json!({"customizations": [plugin[0], plugin[0]]})),
             "an id of its own",
         ),
-        (&chat, turn("t1", model("large")), "not set to model"),
+        (
+            &chat,
+            turn("t1", model("huge")),
+            "does not offer the model \"huge\"",
+        ),
         (
             &chat,
             turn("t1", json!({"agent": {"uri": "file:///a.md"}})),
             "custom agent",
         ),
-        (&chat, queued, "not set to model"),
+        (&chat, queued, "does not offer the model"),
     ] {
         let refused = agent.dispatch(channel, action).await.expect(why);
         assert!(refused.contains(why), "{refused}, not {why}");
@@ -449,7 +453,8 @@ async fn an_acp_v2_agent_gets_the_folders_too() {
     );
 }
 
-/// The model can change while a message waits for its turn.
+/// The model can change while a message waits for its turn, and changes back for
+/// it.
 #[tokio::test]
 async fn a_queued_message_never_goes_to_another_model_than_it_names() {
     let mut profile = reopens();
@@ -473,17 +478,16 @@ async fn a_queued_message_never_goes_to_another_model_than_it_names() {
     let yes = json!({"type": "chat/toolCallConfirmed", "turnId": "t1", "toolCallId": "c1",
         "approved": true, "confirmed": "user-action", "selectedOptionId": "yes"});
     assert_eq!(agent.dispatch(&chat, yes).await, None);
-    ended_turns(&agent, 2).await;
-    assert_eq!(agent.sent("session/prompt").len(), 1);
+    // It asks for approval in the second one too.
+    eventually(|| agent.sent("session/prompt").len() == 2).await;
+    let set = agent.sent("session/set_config_option");
+    let set: Vec<_> = set.iter().map(|set| set["value"].clone()).collect();
+    assert_eq!(set, [json!("large"), json!("small")]);
+    assert_eq!(agent.setting("model"), Some(json!("small")));
     let state = agent.dispatcher.chat_state(&chat).unwrap();
-    let failed = serde_json::to_value(&state.turns[1]).unwrap();
-    assert!(failed.to_string().contains("modelChanged"), "{failed}");
-
-    // Nor when a client resumes the turn.
-    let resume = json!({"type": "chat/turnResume", "turnId": failed["id"],
-        "startedAt": "2026-12-25T00:00:01Z"});
-    let refused = agent.dispatch(&chat, resume).await.unwrap();
-    assert!(refused.contains("not set to model"), "{refused}");
+    let model = |message: &ahp_types::state::Message| message.model.as_ref().unwrap().id.clone();
+    assert_eq!(model(&state.turns[0].message), "small");
+    assert_eq!(model(&state.active_turn.unwrap().message), "small");
 }
 
 /// An agent names its model setting as it likes, or has none.
@@ -495,11 +499,20 @@ async fn a_message_s_model_is_held_against_the_agent_s_own_setting() {
     profile["session"]["configOptions"][0]["category"] = json!("model");
     let mut agent = start(profile, json!({})).await;
     let chat = agent.chat.clone();
-    let refused = agent.dispatch(&chat, turn("t1", model("large"))).await;
-    assert!(refused.unwrap().contains("not set to model"));
+    let refused = agent.dispatch(&chat, turn("t1", model("huge"))).await;
+    assert!(refused.unwrap().contains("does not offer"));
     let same = turn("t1", model("small"));
     assert_eq!(agent.dispatch(&chat, same).await, None);
     ended_turns(&agent, 1).await;
+    assert_eq!(agent.sent("session/set_config_option"), Vec::<Value>::new());
+    let other = turn("t2", model("large"));
+    assert_eq!(agent.dispatch(&chat, other).await, None);
+    ended_turns(&agent, 2).await;
+    let set = &agent.sent("session/set_config_option")[0];
+    assert_eq!(
+        (&set["configId"], &set["value"]),
+        (&json!("llm"), &json!("large"))
+    );
 
     let mut profile = reopens();
     profile["session"]["configOptions"] = json!([]);

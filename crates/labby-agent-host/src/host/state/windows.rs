@@ -61,8 +61,9 @@ pub(super) fn snapshot_message(channel: &str, snapshot: &Value) -> String {
     notification("channel/snapshot", params)
 }
 
-/// A client's action on its automations or on a run, which waits for the store.
-pub(in crate::host) struct AutomationAction {
+/// A client's action that waits: one on its automations or on a run for the
+/// store, and a message for the history of a chat it attaches.
+pub(in crate::host) struct LaterAction {
     pub(in crate::host) channel: String,
     pub(in crate::host) client_seq: i64,
     pub(in crate::host) action: Value,
@@ -162,7 +163,7 @@ impl Core {
                 && self.ring.covers(*applied)
                 && !self.missed_terminals(&owner, uri, *applied)
                 && !self.missed_changeset(uri, *applied)
-                && !self.missed_session_count(&owner, uri, *applied)
+                && !self.missed_root(&owner, uri, *applied)
                 // Pages are not kept for replay.
                 && old.is_some_and(|old| {
                     old.inc == inc && *applied >= old.floor && old.turns.is_none()
@@ -259,7 +260,7 @@ impl Core {
         method: &str,
         params: &Value,
         text: &str,
-    ) -> Option<AutomationAction> {
+    ) -> Option<LaterAction> {
         let channel = params["channel"].as_str().unwrap_or_default();
         match method {
             "unsubscribe" => {
@@ -371,17 +372,19 @@ impl Core {
         conn: ConnId,
         method: &str,
         params: &Value,
-    ) -> Option<AutomationAction> {
+    ) -> Option<LaterAction> {
         if method != "dispatchAction" {
             return None;
         }
         let channel = params["channel"].as_str().unwrap_or_default();
         let client_seq = params["clientSeq"].as_i64().unwrap_or_default();
-        if matches!(
-            kind_of(channel),
-            Some(Kind::Automations | Kind::AutomationRun)
-        ) {
-            return Some(AutomationAction {
+        let waits = match kind_of(channel) {
+            Some(Kind::Automations | Kind::AutomationRun) => true,
+            Some(Kind::Chat) => self.read_for(conn, &params["action"]),
+            _ => false,
+        };
+        if waits {
+            return Some(LaterAction {
                 channel: channel.to_owned(),
                 client_seq,
                 action: params["action"].clone(),

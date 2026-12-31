@@ -255,6 +255,136 @@ async fn a_first_session_shows_the_settings_of_its_account_and_of_nobody_else() 
     );
 }
 
+/// The ids of Claude's models in `agents`, as the root state lists them.
+fn listed(agents: &Value) -> Vec<String> {
+    let claude = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["provider"] == "claude");
+    let models = claude.unwrap()["models"].as_array().unwrap();
+    models
+        .iter()
+        .map(|model| model["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Wait until the client was told that these are its models.
+async fn until_listed(client: &mut Client, wanted: &[&str]) -> Value {
+    let told = |m: &Value| {
+        action_of(m, "root/agentsChanged") && listed(&m["params"]["action"]["agents"]) == wanted
+    };
+    client.wait(told).await
+}
+
+async fn root(client: &mut Client) -> Value {
+    let root = client
+        .call("subscribe", json!({"channel": "ahp-root://"}))
+        .await;
+    root["result"]["snapshot"]["state"]["agents"].clone()
+}
+
+/// [`until_listed`], also if the agent had answered before the client came.
+async fn until_root(client: &mut Client, wanted: &[&str]) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..300 {
+        last = root(client).await;
+        if listed(&last) == wanted {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{wanted:?}, not {last}");
+}
+
+#[tokio::test]
+async fn the_root_lists_the_models_of_a_persons_own_accounts() {
+    let provider = saying(&[
+        ("max", &["opus", "sonnet"]),
+        ("pro", &["sonnet", "haiku"]),
+        ("his", &["mini"]),
+    ]);
+    let accounts = Signed::of(&[
+        ("alice", "pro", "1"),
+        ("alice", "max", "1"),
+        ("bob", "his", "1"),
+    ]);
+    let rig = Rig::start(Store::default(), provider, accounts);
+    let mut alice = rig.client("alice").await;
+    // Those of all her accounts, each once.
+    let agents = until_root(&mut alice, &["opus", "sonnet", "haiku"]).await;
+    let mut agents = agents.as_array().unwrap().iter();
+    let claude = agents.find(|agent| agent["provider"] == "claude").unwrap();
+    // Nothing the agent does not say.
+    assert_eq!(
+        claude["models"][0],
+        json!({"id": "opus", "provider": "claude", "name": "opus"})
+    );
+
+    let mut bob = rig.client("bob").await;
+    until_root(&mut bob, &["mini"]).await;
+    let mut eve = rig.client("eve").await;
+    assert_eq!(listed(&root(&mut eve).await), Vec::<String>::new());
+    for (client, other) in [(&alice, "mini"), (&bob, "opus"), (&eve, "sonnet")] {
+        let seen = Value::from(client.seen.clone()).to_string();
+        assert!(!seen.contains(other), "{other}: {seen}");
+    }
+
+    // An account that is gone takes its models along.
+    rig.accounts.0.lock().unwrap().remove(1);
+    rig.wake();
+    until_listed(&mut alice, &["sonnet", "haiku"]).await;
+}
+
+#[tokio::test]
+async fn a_client_that_comes_back_hears_of_its_new_models_once() {
+    let rig = Rig::start(
+        Store::default(),
+        saying(&[("a", &["old"]), ("b", &["his"])]),
+        Signed::of(&[("alice", "a", "1"), ("bob", "b", "1")]),
+    );
+    let mut here = rig.client("alice").await;
+    until_root(&mut here, &["old"]).await;
+    let mut bob = rig.client("bob").await;
+    until_root(&mut bob, &["his"]).await;
+    let mut away = Client {
+        conn: rig.host.connect(OwnerId::new("alice")),
+        next_id: 0,
+        seen: Vec::new(),
+        patience: Duration::from_secs(5),
+    };
+    let hello = away.initialize("away").await;
+    let seen = hello["result"]["serverSeq"].as_i64().unwrap();
+    drop(away);
+
+    for (login, model) in [("2", "newer"), ("3", "newest")] {
+        let new = ("a".to_owned(), offers(&[model]));
+        rig.provider.1.looks.lock().unwrap().extend([new]);
+        rig.accounts.0.lock().unwrap()[0].2 = login;
+        rig.wake();
+        until_listed(&mut here, &[model]).await;
+    }
+    let back = async |last: i64| {
+        let mut away = Client {
+            conn: rig.host.connect(OwnerId::new("alice")),
+            next_id: 0,
+            seen: Vec::new(),
+            patience: Duration::from_secs(5),
+        };
+        let params = json!({"channel": "ahp-root://", "clientId": "away",
+            "lastSeenServerSeq": last, "subscriptions": ["ahp-root://"]});
+        let answer = away.call("reconnect", params).await;
+        assert_eq!(answer["result"]["type"], "replay", "{answer}");
+        answer["result"]["actions"].as_array().unwrap().clone()
+    };
+    let missed = back(seen).await;
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert_eq!(listed(&missed[0]["action"]["agents"]), ["newest"]);
+    let at = missed[0]["serverSeq"].as_i64().unwrap();
+    assert!(at > seen);
+    assert_eq!(back(at).await, Vec::<Value>::new());
+}
+
 #[tokio::test]
 async fn looks_are_taken_one_at_a_time_and_hold_up_no_session() {
     let provider = saying(&[("a", &["m"]), ("b", &["m"])]);

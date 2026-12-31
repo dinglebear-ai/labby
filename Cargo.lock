@@ -3213,6 +3213,7 @@ dependencies = [
  "labby-winjob",
  "landlock",
  "listenfd",
+ "mime_guess",
  "nix 0.31.3",
  "notify 8.2.0",
  "oauth2",

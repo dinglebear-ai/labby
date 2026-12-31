@@ -1,7 +1,7 @@
 //! Fixture-first snippet testing shared by CLI, MCP and HTTP.
-use super::dispatch::{SnippetDispatchContext, snippet_test_result, store_operation};
+use super::dispatch::{SnippetDispatchContext, resolve_for, snippet_test_result, store_operation};
 use super::execution::execute_snippet_outcome;
-use super::store::{builtin_snippet_dir, list_snippets_with_diagnostics, resolve_snippet};
+use super::store::{builtin_snippet_dir, list_snippets_with_diagnostics};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::manager::GatewayManager;
 use labby_codemode::snippet::harness::{MAX_FIXTURE_BYTES, SnippetFixture, run_fixture_in_pool};
@@ -59,6 +59,7 @@ pub(super) async fn test(
 ) -> Result<Value, ToolError> {
     let params: TestParams = serde_json::from_value(params).map_err(|e| invalid(e.to_string()))?;
     params.validate()?;
+    let agent = surface == CodeModeSurface::Mcp;
     let gateway_pool = manager.map(labby_codemode::CodeModeHost::runner_pool);
     if let Some(name) = &params.name {
         return test_one(
@@ -74,8 +75,12 @@ pub(super) async fn test(
         )
         .await;
     }
-    let names = store_operation(|home| {
-        Ok(list_snippets_with_diagnostics(home, &builtin_snippet_dir())?.names())
+    let names = store_operation(move |home| {
+        let mut list = list_snippets_with_diagnostics(home, &builtin_snippet_dir())?;
+        if agent {
+            list.retain_for_agents();
+        }
+        Ok(list.names())
     })
     .await?;
     if names.len() > 100 {
@@ -134,8 +139,9 @@ async fn test_one(
     if !params.live {
         let name = name.to_owned();
         let fixture = params.fixture.clone();
+        let agent = surface == CodeModeSurface::Mcp;
         let (snippet, fixture) = store_operation(move |home| {
-            let snippet = resolve_snippet(home, &builtin_snippet_dir(), &name)?;
+            let snippet = resolve_for(home, &name, agent)?;
             let fixture = match fixture {
                 Some(fixture) => fixture,
                 None => {

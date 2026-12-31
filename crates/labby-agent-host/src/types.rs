@@ -365,6 +365,8 @@ pub struct SessionExtras {
     /// Session settings that differ from what the agent started with, as it
     /// last confirmed them. A restarted agent is set back to them.
     pub settings: serde_json::Map<String, Value>,
+    /// What the agent calls the values it was asked for.
+    pub own_names: crate::OwnNames,
     /// The session config the agent last listed, so that a client sees what a
     /// restored session offers before its agent runs again.
     pub config: Option<ahp_types::state::SessionConfigState>,
@@ -434,6 +436,23 @@ pub struct WaitingInput {
     pub pending: Vec<ahp_types::state::PendingMessage>,
     /// What a client is still writing.
     pub draft: Option<ahp_types::state::Message>,
+    /// What was said in the chats that these messages attach, and that of the
+    /// chat's newest turn.
+    pub attached: Vec<AttachedChat>,
+}
+
+/// What was said in another chat when a message that attaches it was accepted.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AttachedChat {
+    /// The chat's URI.
+    pub resource: String,
+    /// The last turn of it that counts. None when it had none.
+    pub end_turn: Option<String>,
+    /// What was said up to there.
+    pub text: String,
+    /// The earlier part is left out for its length.
+    pub cut: bool,
 }
 
 impl WaitingInput {
@@ -516,6 +535,7 @@ impl fmt::Debug for SessionExtras {
             .field("approve_mcp_servers", &self.approve_mcp_servers)
             .field("instructions_delivered", &self.instructions_delivered)
             .field("settings", &self.settings.len())
+            .field("own_names", &(self.own_names != crate::OwnNames::default()))
             .field("config", &self.config.is_some())
             .field("archived", &self.archived)
             .field("agent_archived", &self.agent_archived)

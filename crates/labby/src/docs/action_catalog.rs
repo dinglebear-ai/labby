@@ -128,6 +128,8 @@ const CLI_ACTION_BINDINGS: &[(&str, &str)] = &[
     #[cfg(feature = "gateway")]
     ("snippets", "snippets.remove"),
     #[cfg(feature = "gateway")]
+    ("snippets", "snippets.set_agent_access"),
+    #[cfg(feature = "gateway")]
     ("snippets", "snippets.test"),
     #[cfg(feature = "gateway")]
     ("snippets", "snippets.validate"),
@@ -158,6 +160,8 @@ const STASH_WEB_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("stash", "stash.rename"),
     ("stash", "stash.search"),
     ("stash", "stash.stats"),
+    ("stash", "stash.versions"),
+    ("stash", "stash.restore_version"),
 ];
 
 #[cfg(test)]
@@ -328,7 +332,7 @@ mod tests {
     #[cfg(feature = "all")]
     #[test]
     fn all_features_cli_action_denominator_excludes_retired_plugin_management() {
-        assert_eq!(CLI_ACTION_BINDINGS.len(), 67);
+        assert_eq!(CLI_ACTION_BINDINGS.len(), 68);
 
         let retired = BTreeSet::from([
             ("setup", "plugin.install"),
@@ -408,6 +412,7 @@ mod tests {
             "request('/stats'",
             "request(`/folders?${query}`",
             "action: 'stash.move'",
+            "action: 'stash.delete'",
             "method: 'PATCH'",
             "method: 'DELETE'",
             "/grants?${query}`",

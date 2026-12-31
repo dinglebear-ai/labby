@@ -14,7 +14,9 @@
 
 pub(crate) mod git;
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ahp_types::commands::{ChangesetOperationTarget, InvokeChangesetOperationParams};
@@ -31,14 +33,24 @@ use super::place::{Fence, Last, Place, failed};
 use super::{Files, WAITING, etag, invalid, mkdir, open_file};
 use crate::host::dispatchable::file_uri;
 use crate::host::server::params;
-use crate::host::state::{ChangesetSource as Source, ConnId, REVERT, RpcError, rpc_error};
+use crate::host::state::{Changes, ChangesetSource as Source, ConnId, REVERT, RpcError, rpc_error};
 
 /// The shortest time between two looks at a folder. A slow look is followed by
 /// a pause ten times as long.
 const PAUSE: Duration = Duration::from_secs(2);
 
 /// Folders looked at at once, for the whole host.
-static LOOKS: Semaphore = Semaphore::const_new(8);
+pub(in crate::host) static LOOKS: Semaphore = Semaphore::const_new(8);
+/// Those of them that can be at folders nobody watches, so that some are left
+/// for the changesets that somebody does.
+static UNWATCHED: Semaphore = Semaphore::const_new(4);
+
+/// How long a disk may take to show a folder, and then the changed files in it.
+pub(super) const FOLDER_PATIENCE: Duration = Duration::from_secs(10);
+const FILES_PATIENCE: Duration = Duration::from_secs(60);
+
+/// The folders with a look that was given up and has not come back.
+static HANGING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// How long one slow client can hold up a changeset.
 const SLOWEST: Duration = Duration::from_secs(30);
@@ -64,6 +76,8 @@ struct Found {
     added: Option<i64>,
     /// Something else is where the file should be, such as a folder.
     replaced: bool,
+    /// What is there is a link.
+    is_link: bool,
 }
 
 impl Found {
@@ -124,32 +138,58 @@ async fn open(fence: &Fence, folder: &Path) -> Result<Repo, Failure> {
 
 /// Look at the changes in `source`'s folder.
 async fn look(files: &Files, source: &Source) -> Result<Look, Value> {
-    let denied = |error: RpcError| error_info("permissionDenied", &error.message);
     let failure = |failure: Failure| error_info(failure.kind(), &failure.to_string());
     let folder = source.grant.folder.clone();
     let grant = source.grant.clone();
     let private = files.private.clone();
-    let (fence, real) = blocking(move || {
+    let (fence, real) = patiently(&source.grant.folder, FOLDER_PATIENCE, move || {
         let fence = Fence::new(vec![grant], private.as_deref())?;
         let place = fence.existing(&file_uri(&folder), Last::Follow)?;
         Ok((fence, place.path))
     })
-    .await
-    .map_err(denied)?;
+    .await?;
     let repo = open(&fence, &real).await.map_err(failure)?;
     let changes = repo.changes().await.map_err(failure)?;
     let folder = source.grant.folder.clone();
     let top = repo.top.clone();
-    let (fence, found) = blocking(move || {
+    let (fence, found) = patiently(&source.grant.folder, FILES_PATIENCE, move || {
         let found = changes
             .into_iter()
             .filter_map(|change| find(&fence, &folder, &real, &top, change).transpose())
             .collect::<Result<Vec<_>, _>>()?;
         Ok((fence, found))
     })
-    .await
-    .map_err(denied)?;
+    .await?;
     Ok(Look { repo, fence, found })
+}
+
+/// Run file work for a look at `folder`, but wait no longer than `limit`. A disk
+/// that hangs, as when its server is gone, keeps the thread that asked it. So the
+/// folder is asked nothing more until that comes back, and holds up no other.
+pub(in crate::host) async fn patiently<T: Send + 'static>(
+    folder: &Path,
+    limit: Duration,
+    work: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, Value> {
+    let hanging = || HANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let hangs = || {
+        let why = "this folder does not answer, as when its disk or server is gone; Labby looks at it again once it does";
+        error_info("timedOut", why)
+    };
+    if hanging().contains(folder) {
+        return Err(hangs());
+    }
+    let mut work = Box::pin(blocking(work));
+    if let Ok(done) = tokio::time::timeout(limit, &mut work).await {
+        return done.map_err(|error| error_info("permissionDenied", &error.message));
+    }
+    let folder = folder.to_owned();
+    hanging().insert(folder.clone());
+    tokio::spawn(async move {
+        drop(work.await);
+        hanging().remove(&folder);
+    });
+    Err(hangs())
 }
 
 /// Run file work off the async threads.
@@ -187,6 +227,7 @@ fn find(
         size: None,
         added: None,
         replaced: false,
+        is_link: false,
     };
     let place = match fence.find(&path, Last::Link, &found.uri) {
         Ok(place) => place,
@@ -211,6 +252,7 @@ fn find(
     }
     found.etag = Some(etag(meta));
     found.size = Some(meta.len());
+    found.is_link = meta.is_symlink();
     if found.change.before.is_none() && found.change.lines.is_none() && meta.len() <= MAX_COUNTED {
         found.added = count_lines(&place, &found.uri);
     }
@@ -232,6 +274,48 @@ fn count_lines(place: &Place, uri: &str) -> Option<i64> {
     i64::try_from(String::from_utf8(data).ok()?.lines().count()).ok()
 }
 
+/// What a look says of the whole folder. `None` when it failed, as with too many
+/// changed files.
+fn counted(looked: &Result<Look, Value>) -> Option<Changes> {
+    let look = match looked {
+        Ok(look) => look,
+        Err(error) if error["errorType"] == Failure::NotARepository.kind() => {
+            return Some(Changes::NoRepository);
+        }
+        Err(_) => return None,
+    };
+    let (mut additions, mut deletions) = (0, 0);
+    for found in &look.found {
+        let lines = found.change.lines;
+        let (added, removed) = lines.unwrap_or_else(|| (found.added.unwrap_or(0), 0));
+        additions += added;
+        deletions += removed;
+    }
+    Some(Changes::Counted {
+        folder: look.repo.folder(),
+        top: look.repo.top.clone(),
+        files: i64::try_from(look.found.len()).unwrap_or(i64::MAX),
+        additions,
+        deletions,
+    })
+}
+
+/// Look at a folder that nobody watches, for the list of sessions. Also returns
+/// how long that took, without the wait for its turn.
+pub(in crate::host) async fn count(files: &Files, source: &Source) -> (Option<Changes>, Duration) {
+    let turns = (UNWATCHED.acquire().await, LOOKS.acquire().await);
+    let started = Instant::now();
+    let looked = look(files, source).await;
+    let took = started.elapsed();
+    drop(turns);
+    (counted(&looked), took)
+}
+
+/// How long a folder is left alone after a look that took this long.
+pub(in crate::host) fn pause(took: Duration) -> Duration {
+    PAUSE.max(took * 10)
+}
+
 /// Keep every changeset that has a watcher, and no task yet, up to date.
 /// Called after each message that can subscribe to one.
 pub(in crate::host) fn follow(files: &Files) {
@@ -246,15 +330,20 @@ pub(in crate::host) fn follow(files: &Files) {
                     return;
                 };
                 let started = Instant::now();
-                let outcome = look(&files, &source).await.map(|look| {
+                let looked = look(&files, &source).await;
+                let changes = counted(&looked);
+                let outcome = looked.map(|look| {
                     let to_file = |found: &Found| found.to_file(&source.uri);
                     look.found.iter().map(to_file).collect::<Vec<_>>()
                 });
                 drop(turn);
-                files.dispatcher.lock().changeset_looked(&source, outcome);
-                let pause = PAUSE.max(started.elapsed() * 10);
+                {
+                    let mut core = files.dispatcher.lock();
+                    core.changeset_looked(&source, outcome);
+                    core.changeset_counted(&source, changes);
+                }
                 tokio::select! {
-                    () = tokio::time::sleep(pause) => {}
+                    () = tokio::time::sleep(pause(started.elapsed())) => {}
                     () = source.look.notified() => {}
                 }
             }
@@ -364,14 +453,17 @@ async fn revert(files: &Files, source: &Source, uri: &str, nonce: &str) -> Resul
         .filter(|found| found.nonce() == nonce)
         .ok_or_else(|| changed(uri))?;
     let change = &file.change;
+    let is_plain = |blob: &Option<git::Blob>| blob.as_ref().is_none_or(git::Blob::is_file);
+    // A link in the place of a committed file goes, and the file comes back.
+    let is_new_link = change.before.is_none() && (file.is_link || !is_plain(&change.staged));
     let not_possible = if change.conflicted {
         Some("a merge left this file with conflicts; settle the merge first")
     } else if file.replaced {
         Some("something other than a file is in this file's place")
     } else if change.path.to_str().is_none() {
         Some("this file's name is not text")
-    } else if change.before.as_ref().is_some_and(|b| !b.is_file()) {
-        Some("this is a link, and only plain files can be put back")
+    } else if is_new_link || !is_plain(&change.before) {
+        Some("this is a link, and only plain files can be put back or deleted")
     } else {
         None
     };
@@ -408,6 +500,16 @@ async fn revert(files: &Files, source: &Source, uri: &str, nonce: &str) -> Resul
         })
 }
 
+/// What is at the place of a file that could not be put back: `was` is its etag
+/// before that, and `now` what it has since.
+fn left_as(was: Option<&str>, now: Option<&str>) -> &'static str {
+    match (was, now) {
+        _ if was == now => "the file is as it was",
+        (_, None) => "the changed file is deleted, and the committed one is not in its place",
+        _ => "the file is neither as it was nor as it was committed",
+    }
+}
+
 /// Make the file at `path` have `content`, or delete it when there is none, if
 /// its etag is still `seen`. The file requests' own code does the writing.
 fn put_back(
@@ -428,6 +530,7 @@ fn put_back(
             &params(&json!({"channel": ROOT, "uri": file_uri(folder)}))?,
         )?;
     }
+    let was = seen;
     let mut seen = seen;
     let mut had = None;
     {
@@ -462,10 +565,30 @@ fn put_back(
         Some(etag) => write["ifMatch"] = json!(etag),
         None => write["createOnly"] = json!(true),
     }
-    files.write(fence, &params(&write)?)?;
-    // As `git` does: who may read it stays, and whether it can be run is the
-    // commit's to say.
-    let place = fence.existing(&target, Last::Link)?;
+    files.write(fence, &params(&write)?).map_err(|mut error| {
+        let now = fence.find(path, Last::Link, uri).ok();
+        let now = now.and_then(|place| place.meta.as_ref().map(etag));
+        let left = left_as(was, now.as_deref());
+        error.message = format!("{left}: {}", error.message);
+        error
+    })?;
+    set_mode(fence, &target, uri, had, executable).map_err(|mut error| {
+        let left = "the file has its committed content again, but not its permissions";
+        error.message = format!("{left}: {}", error.message);
+        error
+    })
+}
+
+/// As `git` does: who may read a file stays as in `had`, and whether it can be run
+/// is the commit's to say.
+fn set_mode(
+    fence: &Fence,
+    target: &str,
+    uri: &str,
+    had: Option<u32>,
+    executable: bool,
+) -> Result<(), RpcError> {
+    let place = fence.existing(target, Last::Link)?;
     let now = place.meta.as_ref();
     let now = now.map_or(0o644, |meta| meta.permissions().mode() & 0o777);
     let had = had.unwrap_or(now);
@@ -482,6 +605,9 @@ fn put_back(
         .set_permissions(place.named()?, Permissions::from_mode(mode))
         .map_err(|error| failed(&error, uri))
 }
+
+#[cfg(test)]
+mod tests;
 
 /// Whether `uri` is the committed content of a changed file.
 pub(super) fn is_blob(uri: &str) -> bool {

@@ -46,13 +46,13 @@ async fn rolling_counts_queue_and_denies_new_work_before_spawn() {
         None,
     );
     pool.set_rolling_source(source.clone());
-    let _held = pool.admission.admit(None).await;
+    let _held = pool.admission.admit(None, false).await;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut queued = Box::pin(pool.checkout_for(None, deadline));
+    let mut queued = Box::pin(pool.checkout_for(None, false, deadline));
     assert!(futures::poll!(&mut queued).is_pending());
     assert_eq!(source.count.load(Ordering::SeqCst), 1);
     source.open.store(false, Ordering::SeqCst);
-    let result = pool.checkout_for(None, deadline).await;
+    let result = pool.checkout_for(None, false, deadline).await;
     assert!(matches!(result, Err(error) if error.kind() == "not_available"));
     assert_eq!(source.count.load(Ordering::SeqCst), 1);
     drop(queued);

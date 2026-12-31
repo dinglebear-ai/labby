@@ -2350,6 +2350,22 @@ async fn a_chat_that_may_only_read_stays_so() {
     assert!(dispatcher.lock().sessions[URI].extras.read_only);
 }
 
+/// A Labby that does not know them would not take the session.
+#[tokio::test]
+async fn an_agents_own_names_do_not_keep_a_session_here() {
+    let den = Machine::new();
+    let (mut here, _) = den.session().await;
+    let names = json!({"model": {"choices": [], "names": {"large": {"value": "large-2026", "stale": false}}}});
+    {
+        let dispatcher = den.host.dispatcher();
+        let mut core = dispatcher.lock();
+        let entry = core.sessions.get_mut(URI).unwrap();
+        entry.extras.own_names = serde_json::from_value(names).unwrap();
+    }
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    assert_eq!(offer["extras"][0]["ownNames"], json!({}), "{offer}");
+}
+
 #[tokio::test]
 async fn a_chat_that_only_read_here_before_comes_back_as_one() {
     let (den, mac) = (Machine::new(), Machine::new());

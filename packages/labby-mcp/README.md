@@ -250,10 +250,16 @@ uses an existing `gh` 2.102.0 or newer, or bootstraps its pinned verifier in a
 private temporary directory. Only a release without a public provenance bundle
 needs an authenticated GitHub CLI; see
 [Release verification](docs/services/SETUP.md#release-verification). Both modes skip
-drafts, prereleases, missing platform assets, and versions
+drafts, releases outside the selected channel, missing platform assets, and versions
 equal to or older than the installed binary. The installer verifies attestations
 and checksums before atomic replacement. No separate language runtime is required.
+To opt into non-disruptive preparation instead of the existing supervised
+restart, use the hosted server's `--stage-updates` option alongside `--auto-update`.
 Use `labby host update --automatic --dry-run` to check without installing.
+Use `labby host update --stage` to stage an exact verified release without
+replacing the running binary, or `labby host update --rolling` to request local
+reversible preparation. See [Running update preparation](docs/services/SETUP.md#running-update-preparation)
+for the supported boundary and maintenance fallback.
 
 ### Build From Source
 

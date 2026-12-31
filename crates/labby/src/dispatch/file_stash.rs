@@ -2,16 +2,35 @@
 // Transport adapters are wired in dependent beads; keep this shared service
 // independently reviewable until those callers land.
 #![allow(dead_code)]
+mod artifacts;
+mod compare;
+mod confirm;
 mod documents;
+mod files;
+mod links;
+mod pictures;
+mod search;
+mod versions;
+mod watch;
+pub(crate) use artifacts::ArtifactFile;
+pub(crate) use confirm::Question;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
+pub(crate) use files::{
+    MAX_INLINE_FILE_BYTES, lifetime, saver, stored_type, uploaded_type, with_artifact,
+};
+pub(crate) use links::TakenLink;
+pub(crate) use pictures::{shows_pictures, take_pictures};
+pub(crate) use search::SearchIn;
+pub(crate) use versions::SavedContent;
 
 use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{
     access::AccessRuntime,
     dispatch::error::ToolError,
     file_stash::{
-        FileStashRuntime, FileStashStoreError, OpenedBlob, PrincipalId, StashCursor, StashFile,
-        StashGrant, StashUsage, UploadAdmission, UploadReservation,
+        FileStashRuntime, FileStashStoreError, ListFilter, OpenedBlob, PrincipalId, Reader,
+        StashArtifact, StashCursor, StashFile, StashGrant, StashUsage, UploadAdmission,
+        UploadReservation, name_key as search_key,
     },
 };
 use labby_primitives::action::{ActionSpec, ParamSpec};
@@ -24,7 +43,6 @@ use std::{
 };
 use tokio::io::AsyncRead;
 use tokio_util::sync::CancellationToken;
-use unicode_casefold::UnicodeCaseFold;
 use unicode_normalization::UnicodeNormalization;
 
 pub const META: (&str, &str, &str) = (
@@ -167,11 +185,53 @@ pub const ACTIONS: &[ActionSpec] = &[
         "StashFile",
     ),
     action(
+        "stash.save_file",
+        "Save a picture or any other file as it is, from a Code Mode artifact or base64",
+        false,
+        files::SAVE_FILE_PARAMS,
+        "StashFile",
+    ),
+    action(
+        "stash.upload_link",
+        "Make a one-time address that stores one uploaded file without signing in",
+        false,
+        links::UPLOAD_LINK_PARAMS,
+        "StashLink",
+    ),
+    action(
+        "stash.download_link",
+        "Make a one-time address that downloads one file without signing in",
+        false,
+        links::DOWNLOAD_LINK_PARAMS,
+        "StashLink",
+    ),
+    action(
         "stash.read_text",
         "Read a saved context document by URI with bounded text continuation",
         false,
         documents::READ_PARAMS,
         "TextPage",
+    ),
+    action(
+        "stash.view",
+        "Look at a saved PNG, JPEG, GIF, or WebP picture; it arrives as a picture beside the result",
+        false,
+        FILE_PARAM,
+        "StashPicture",
+    ),
+    action(
+        "stash.compare",
+        "Look at two saved pictures side by side, before and after; both arrive as pictures beside the result",
+        false,
+        compare::COMPARE_PARAMS,
+        "StashComparison",
+    ),
+    action(
+        "stash.watch",
+        "Get a notice in your notification inbox when a file lands in a folder, instead of checking over and over",
+        false,
+        watch::WATCH_PARAMS,
+        "StashWatch",
     ),
     action(
         "stash.folders",
@@ -196,7 +256,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     action(
         "stash.search",
-        "Search available files by display name",
+        "Search every available file by display name, or inside documents with in=content",
         false,
         SEARCH_PARAMS,
         "FilePage",
@@ -223,10 +283,31 @@ pub const ACTIONS: &[ActionSpec] = &[
         "StashFile",
     ),
     action(
-        "stash.delete",
-        "Permanently delete an owned file",
-        true,
+        "stash.versions",
+        "List the versions of an owned file, newest first; the first one is what the file holds now",
+        false,
         FILE_PARAM,
+        "StashVersion[]",
+    ),
+    action(
+        "stash.restore_version",
+        "Make an older version of an owned file the newest one again; what it holds now becomes an older version",
+        false,
+        versions::RESTORE_PARAMS,
+        "StashFile",
+    ),
+    action(
+        "stash.set_agent_access",
+        "Turn an owned file on or off for agents; while it is off, they cannot find or read it",
+        false,
+        artifacts::ACCESS_PARAMS,
+        "StashFile",
+    ),
+    action(
+        "stash.delete",
+        "Permanently delete one owned file, several, or a whole folder of them",
+        true,
+        confirm::DELETE_PARAMS,
         "Deleted",
     ),
     action(
@@ -269,6 +350,7 @@ const fn action(
         output_schema: None,
     }
 }
+const PAGE_SIZE: &str = "Page size from 1 to the configured maximum, 50 unless changed";
 const OWNER_KIND_PARAM: ParamSpec = ParamSpec {
     name: "owner_kind",
     ty: "personal|team",
@@ -294,6 +376,7 @@ const FILE_PARAM: &[ParamSpec] = &[
 ];
 const LIST_PARAMS: &[ParamSpec] = &[
     documents::FOLDER_PARAM,
+    artifacts::ARTIFACT_PARAM,
     ParamSpec {
         name: "cursor",
         ty: "string",
@@ -304,7 +387,7 @@ const LIST_PARAMS: &[ParamSpec] = &[
         name: "limit",
         ty: "integer",
         required: false,
-        description: "Page size from 1 to the configured maximum",
+        description: PAGE_SIZE,
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -315,8 +398,9 @@ const SEARCH_PARAMS: &[ParamSpec] = &[
         name: "query",
         ty: "string",
         required: true,
-        description: "Case-insensitive display-name substring",
+        description: "Case-insensitive display-name substring, or words to find with in=content",
     },
+    search::IN_PARAM,
     ParamSpec {
         name: "cursor",
         ty: "string",
@@ -327,7 +411,7 @@ const SEARCH_PARAMS: &[ParamSpec] = &[
         name: "limit",
         ty: "integer",
         required: false,
-        description: "Page size from 1 to the configured maximum",
+        description: PAGE_SIZE,
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -381,7 +465,7 @@ const GRANT_LIST_PARAMS: &[ParamSpec] = &[
         name: "limit",
         ty: "integer",
         required: false,
-        description: "Page size from 1 to the configured maximum",
+        description: PAGE_SIZE,
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -407,9 +491,13 @@ const GRANT_REVOKE_PARAMS: &[ParamSpec] = &[
 pub(crate) struct FileStashService {
     runtime: Arc<FileStashRuntime>,
     drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
-    _access_runtime: Arc<AccessRuntime>,
+    access_runtime: Arc<AccessRuntime>,
     page_limit: usize,
     max_query_bytes: usize,
+    reader: Reader,
+    /// Where notices about landed files go, and the caller's own inbox.
+    #[cfg(feature = "gateway")]
+    notices: watch::Notices,
 }
 
 #[derive(Debug, Serialize)]
@@ -422,10 +510,32 @@ pub(crate) struct FileView {
     pub size_bytes: u64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// When the file deletes itself; absent for a file that stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// The agent or task the file is from, for its owner only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_by: Option<String>,
+    /// How many older versions the file has; 0 on a file shared with the caller.
+    pub version_count: u64,
+    /// An excerpt around the first match, on a file found by its content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Set only by the save that answers with this file; never shown.
+    #[serde(skip)]
+    pub(crate) saved_content: Option<SavedContent>,
     pub owned: bool,
     /// Same code on every file of one owner, as this caller sees them. It
     /// never says who the owner is.
     pub owner_ref: String,
+    /// Changes with each version of its content.
+    #[serde(skip)]
+    pub(crate) blob_key: String,
+    /// Whether agents may find and read it.
+    pub agent_access: bool,
+    /// Set for an artifact that Labby saved for the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<StashArtifact>,
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct FilePage {
@@ -450,6 +560,9 @@ pub(crate) struct StatsView {
     pub owned_shared_file_count: u64,
     pub owned_committed_bytes: u64,
     pub owned_reserved_bytes: u64,
+    /// What counts against the owner's quota, the files' overhead included.
+    pub quota_used_bytes: u64,
+    pub quota_bytes: u64,
 }
 
 impl From<StashFile> for FileView {
@@ -463,8 +576,16 @@ impl From<StashFile> for FileView {
             size_bytes: file.size_bytes,
             created_at: file.created_at,
             updated_at: file.updated_at,
+            expires_at: file.expires_at,
+            saved_by: file.saved_by,
+            version_count: file.version_count,
+            snippet: None,
+            saved_content: None,
             owned: file.owned,
             owner_ref: file.owner_ref,
+            blob_key: file.blob_key,
+            agent_access: file.agent_access,
+            artifact: file.artifact,
         }
     }
 }
@@ -478,9 +599,11 @@ impl From<StashGrant> for GrantView {
         }
     }
 }
-impl From<StashUsage> for StatsView {
-    fn from(s: StashUsage) -> Self {
+impl StatsView {
+    fn new(s: StashUsage, quota_bytes: u64) -> Self {
         Self {
+            quota_used_bytes: s.charged_bytes(),
+            quota_bytes,
             owned_file_count: s.live_files,
             owned_shared_file_count: s.owned_shared_file_count,
             owned_committed_bytes: s.committed_bytes,
@@ -499,9 +622,12 @@ impl FileStashService {
         Self {
             runtime,
             drain_lease: None,
-            _access_runtime: access_runtime,
+            access_runtime,
             page_limit: page_limit.clamp(1, 200),
             max_query_bytes: max_query_bytes.clamp(1, 1_024),
+            reader: Reader::Person,
+            #[cfg(feature = "gateway")]
+            notices: watch::Notices::default(),
         }
     }
     pub(crate) fn admitted(&self) -> Result<Self, ToolError> {
@@ -512,6 +638,11 @@ impl FileStashService {
         Ok(service)
     }
 
+    /// The same Stash as agents have it: a file that is off is not there.
+    pub(crate) fn for_agents(mut self) -> Self {
+        self.reader = Reader::Agent;
+        self
+    }
     async fn stores(
         &self,
     ) -> Result<
@@ -541,7 +672,8 @@ impl FileStashService {
         cursor: Option<&str>,
         limit: Option<usize>,
     ) -> Result<FilePage, ToolError> {
-        self.list_inner(principal, None, cursor, limit, None).await
+        self.list_inner(principal, None, cursor, limit, None, None)
+            .await
     }
     pub(crate) async fn search(
         &self,
@@ -553,8 +685,15 @@ impl FileStashService {
         if query.is_empty() || query.len() > self.max_query_bytes {
             return Err(invalid("query"));
         }
-        self.list_inner(principal, Some(search_key(query)), cursor, limit, None)
-            .await
+        self.list_inner(
+            principal,
+            Some(search_key(query)),
+            cursor,
+            limit,
+            None,
+            None,
+        )
+        .await
     }
     pub(crate) async fn list_in_folder(
         &self,
@@ -569,8 +708,15 @@ impl FileStashService {
         {
             return Err(invalid("query"));
         }
-        self.list_inner(principal, query.map(search_key), cursor, limit, folder)
-            .await
+        self.list_inner(
+            principal,
+            query.map(search_key),
+            cursor,
+            limit,
+            folder,
+            None,
+        )
+        .await
     }
     async fn list_inner(
         &self,
@@ -579,27 +725,33 @@ impl FileStashService {
         cursor: Option<&str>,
         limit: Option<usize>,
         folder: Option<&str>,
+        artifact_id: Option<&str>,
     ) -> Result<FilePage, ToolError> {
         let limit = validated_limit(limit, self.page_limit)?;
         let cursor = cursor.map(parse_cursor).transpose()?;
         let (store, _) = self.stores().await?;
         let rows = store
-            .list_files_in_folder(
+            .list_matching_files(
                 principal.as_str().to_owned(),
                 cursor,
                 limit + 1,
-                folder.map(normalize_folder).transpose()?,
+                ListFilter {
+                    reader: self.reader,
+                    folder: folder.map(normalize_folder).transpose()?,
+                    artifact_id: artifact_id.map(str::to_owned),
+                    search: query,
+                },
             )
             .await
             .map_err(map_error)?;
-        Ok(page_local_search(rows, query.as_deref(), limit))
+        Ok(file_page(rows, limit))
     }
     pub(crate) async fn stats(&self, principal: &PrincipalId) -> Result<StatsView, ToolError> {
         let (store, _) = self.stores().await?;
         store
             .usage(principal.as_str().to_owned())
             .await
-            .map(Into::into)
+            .map(|usage| StatsView::new(usage, self.runtime.principal_quota_bytes()))
             .map_err(map_error)
     }
     pub(crate) async fn metadata(
@@ -610,7 +762,11 @@ impl FileStashService {
         validate_id(file_id, "file_id")?;
         let (store, _) = self.stores().await?;
         store
-            .authorized_file(principal.as_str().to_owned(), file_id.to_owned())
+            .authorized_file_for(
+                principal.as_str().to_owned(),
+                file_id.to_owned(),
+                self.reader,
+            )
             .await
             .map(Into::into)
             .map_err(map_error)
@@ -637,13 +793,11 @@ impl FileStashService {
     ) -> Result<(), ToolError> {
         validate_id(file_id, "file_id")?;
         let (store, blobs) = self.stores().await?;
-        let key = store
+        let keys = store
             .delete_file(principal.as_str().to_owned(), file_id.to_owned())
             .await
             .map_err(map_error)?;
-        if let Err(error) = blobs.remove_blob(&key) {
-            tracing::warn!(error_kind=%error,"file stash deleted metadata; blob reclamation deferred");
-        }
+        blobs.remove_blobs(keys).await;
         Ok(())
     }
     pub(crate) async fn create_grant_validated(
@@ -696,6 +850,9 @@ impl FileStashService {
             validate_id(after, "cursor")?
         };
         let (store, _) = self.stores().await?;
+        if self.reader == Reader::Agent {
+            self.metadata(owner, file_id).await?;
+        }
         let mut rows = store
             .list_grants(
                 owner.as_str().to_owned(),
@@ -748,12 +905,41 @@ impl FileStashService {
         file_id: &str,
         mcp: bool,
     ) -> Result<(FileView, OpenedBlob), ToolError> {
+        self.open_version(principal, file_id, None, mcp).await
+    }
+    /// Open a file, or one of its owner's older versions of it.
+    pub(crate) async fn open_version(
+        &self,
+        principal: &PrincipalId,
+        file_id: &str,
+        version: Option<i64>,
+        mcp: bool,
+    ) -> Result<(FileView, OpenedBlob), ToolError> {
         validate_id(file_id, "file_id")?;
         let (store, blobs) = self.stores().await?;
-        let file = store
-            .authorized_file(principal.as_str().to_owned(), file_id.to_owned())
+        let mut file = store
+            .authorized_file_for(
+                principal.as_str().to_owned(),
+                file_id.to_owned(),
+                self.reader,
+            )
             .await
             .map_err(map_error)?;
+        if let Some(version) = version {
+            let known = store
+                .versions(
+                    principal.as_str().to_owned(),
+                    file_id.to_owned(),
+                    self.reader,
+                )
+                .await
+                .map_err(map_error)?;
+            let found = known.into_iter().find(|one| one.version == version);
+            let found = found.ok_or_else(|| map_error(FileStashStoreError::NotFound))?;
+            file.blob_key = found.blob_key;
+            file.size_bytes = found.size_bytes;
+            file.content_type = found.content_type;
+        }
         let opened = blobs
             .open_blob(principal, &file.blob_key, file.size_bytes, mcp)
             .await
@@ -761,11 +947,16 @@ impl FileStashService {
         // Authorization after the regular-file handle is open is the
         // linearization point. If revoke/delete won, this second read denies
         // and `opened` is dropped; otherwise the snapshot may finish.
-        let authorized = store
-            .authorized_file(principal.as_str().to_owned(), file_id.to_owned())
+        store
+            .authorized_file_for(
+                principal.as_str().to_owned(),
+                file_id.to_owned(),
+                self.reader,
+            )
             .await
             .map_err(map_error)?;
-        Ok((authorized.into(), opened))
+        // What describes the opened bytes: a new version can be there by now.
+        Ok((file.into(), opened))
     }
 }
 
@@ -782,16 +973,31 @@ pub(crate) fn required_capability(action: &str) -> Option<labby_primitives::acce
         | "stash.download"
         | "stash.resources.read"
         | "stash.read_text"
-        | "stash.folders" => Capability::ScopeRead,
-        "stash.upload" | "stash.save_text" => Capability::ScopeCreate,
+        | "stash.view"
+        | "stash.versions"
+        | "stash.compare"
+        | "stash.watch"
+        | "stash.folders"
+        | "stash.download_link" => Capability::ScopeRead,
+        "stash.upload" | "stash.save_text" | "stash.save_file" | "stash.upload_link" => {
+            Capability::ScopeCreate
+        }
         "stash.delete" => Capability::ScopeDelete,
         "stash.rename"
         | "stash.move"
+        | "stash.set_agent_access"
+        | "stash.restore_version"
         | "stash.grants.create"
         | "stash.grants.list"
         | "stash.grants.revoke" => Capability::ScopeManage,
         _ => return None,
     })
+}
+
+/// Whether `action` stores a file and answers with it, so that adapters let it
+/// finish, or undo it, after the caller has gone.
+pub(crate) fn saves_a_file(action: &str) -> bool {
+    matches!(action, "stash.save_text" | "stash.save_file")
 }
 
 pub(crate) fn unix_millis() -> Result<u64, ToolError> {
@@ -891,6 +1097,30 @@ pub(crate) async fn dispatch_for_principal(
     params: Value,
     validated_grantee: Option<&PrincipalId>,
 ) -> Result<Value, ToolError> {
+    let mut saved = None;
+    dispatch_noting_save(
+        service,
+        principal,
+        surface,
+        action,
+        params,
+        validated_grantee,
+        &mut saved,
+    )
+    .await
+}
+
+/// Like [`dispatch_for_principal`]; a save also notes in `saved` which stored
+/// content is its own, so that exactly that can be taken back.
+async fn dispatch_noting_save(
+    service: &FileStashService,
+    principal: &PrincipalId,
+    surface: &'static str,
+    action: &str,
+    params: Value,
+    validated_grantee: Option<&PrincipalId>,
+    saved: &mut Option<SavedContent>,
+) -> Result<Value, ToolError> {
     let object = params.as_object();
     let string = |name: &str| {
         object
@@ -907,35 +1137,110 @@ pub(crate) async fn dispatch_for_principal(
             .map(|value| value.as_str().ok_or_else(|| invalid(name)))
             .transpose()
     };
-    let optional_limit = || {
+    let optional_number = |name: &str| {
         object
-            .and_then(|value| value.get("limit"))
-            .map(|value| {
-                value
-                    .as_u64()
-                    .and_then(|value| usize::try_from(value).ok())
-                    .ok_or_else(|| invalid("limit"))
-            })
+            .and_then(|value| value.get(name))
+            .map(|value| value.as_u64().ok_or_else(|| invalid(name)))
             .transpose()
+    };
+    let optional_limit = || {
+        optional_number("limit")?
+            .map(|value| usize::try_from(value).map_err(|_| invalid("limit")))
+            .transpose()
+    };
+    // How a save files what it stores; the save itself finds the type.
+    let filing = || {
+        Ok::<_, ToolError>(crate::file_stash::UploadMetadata {
+            folder: optional_string("folder")?.unwrap_or_default().to_owned(),
+            content_type: String::new(),
+            retain_seconds: lifetime(optional_number("expires_in_seconds")?, "expires_in_seconds")?,
+            saved_by: saver(optional_string("saved_by")?, None)?,
+            replace: object
+                .and_then(|value| value.get("replace"))
+                .map(|value| value.as_bool().ok_or_else(|| invalid("replace")))
+                .transpose()?
+                // Saving a name again is how an agent revises a file, and what
+                // the file held stays as an older version, so nothing is lost.
+                .unwrap_or(true),
+        })
     };
     // Observation belongs to the transport adapter. MCP's generic tool
     // dispatcher already emits one terminal dispatch event after formatting
     // and notification delivery, while HTTP must also include adapter-level
     // validation and response mapping in its elapsed time. Logging here would
     // therefore be both premature and a duplicate for MCP calls.
-    let _ = surface;
     let value = match action {
-        "stash.save_text" => serde_json::to_value(
-            service
-                .save_text(
+        "stash.save_text" => {
+            let file = service
+                .save_document(
                     principal,
                     string("filename")?,
                     string("content")?,
                     optional_string("format")?,
-                    optional_string("folder")?,
+                    filing()?,
+                )
+                .await?;
+            *saved = file.saved_content.clone();
+            serde_json::to_value(file)
+        }
+        "stash.save_file" => {
+            if object.is_some_and(|params| params.contains_key("artifact")) {
+                // The MCP adapter replaces an artifact it could open with data.
+                return Err(invalid_because(
+                    "artifact",
+                    "an artifact can be saved only from inside Code Mode; give data instead, or use stash.upload_link",
+                ));
+            }
+            let file = service
+                .save_file(
+                    principal,
+                    string("filename")?,
+                    string("data")?,
+                    optional_string("content_type")?,
+                    filing()?,
+                )
+                .await?;
+            *saved = file.saved_content.clone();
+            serde_json::to_value(file)
+        }
+        "stash.upload_link" => serde_json::to_value(
+            service
+                .upload_link(
+                    principal,
+                    string("filename")?,
+                    optional_string("content_type")?,
+                    filing()?,
+                    optional_number("max_bytes")?,
+                    optional_number("valid_for_seconds")?,
                 )
                 .await?,
         ),
+        "stash.download_link" => serde_json::to_value(
+            service
+                .download_link(
+                    principal,
+                    string("file_id")?,
+                    optional_number("valid_for_seconds")?,
+                )
+                .await?,
+        ),
+        "stash.view" => serde_json::to_value(service.view(principal, string("file_id")?).await?),
+        "stash.compare" => serde_json::to_value(
+            service
+                .compare(
+                    principal,
+                    string("file_id")?,
+                    string("other_file_id")?,
+                    // Only MCP can hand pictures to an agent as pictures.
+                    surface == "mcp",
+                )
+                .await?,
+        ),
+        "stash.watch" => serde_json::to_value(service.watch(
+            principal,
+            string("folder")?,
+            optional_number("valid_for_seconds")?,
+        )?),
         "stash.read_text" => serde_json::to_value(
             service
                 .read_text(principal, string("uri")?, optional_string("cursor")?)
@@ -951,22 +1256,27 @@ pub(crate) async fn dispatch_for_principal(
                 .move_file(principal, string("file_id")?, string("folder")?)
                 .await?,
         ),
+        "stash.versions" => {
+            serde_json::to_value(service.versions(principal, string("file_id")?).await?)
+        }
         "stash.list" => serde_json::to_value(
             service
-                .list_in_folder(
+                .list_inner(
                     principal,
                     None,
                     optional_string("cursor")?,
                     optional_limit()?,
                     optional_string("folder")?,
+                    optional_string("artifact_id")?,
                 )
                 .await?,
         ),
         "stash.search" => serde_json::to_value(
             service
-                .list_in_folder(
+                .search_in_folder(
                     principal,
-                    Some(string("query")?),
+                    string("query")?,
+                    SearchIn::parse(optional_string("in")?)?,
                     optional_string("cursor")?,
                     optional_limit()?,
                     optional_string("folder")?,
@@ -982,10 +1292,15 @@ pub(crate) async fn dispatch_for_principal(
                 .rename(principal, string("file_id")?, string("display_name")?)
                 .await?,
         ),
-        "stash.delete" => {
-            service.delete(principal, string("file_id")?).await?;
-            Ok(serde_json::json!({"deleted": true}))
-        }
+        "stash.restore_version" => serde_json::to_value(
+            service
+                .restore_version(
+                    principal,
+                    string("file_id")?,
+                    versions::version_param(&params)?,
+                )
+                .await?,
+        ),
         "stash.grants.create" => serde_json::to_value(
             service
                 .create_grant_validated(
@@ -1023,6 +1338,13 @@ pub(crate) async fn dispatch_for_principal(
     value.map_err(|_| service_error("internal_error", "File Stash response failed"))
 }
 
+fn mutation_task_failed() -> ToolError {
+    service_error(
+        "service_unavailable",
+        "File Stash mutation task failed; check Stash before retrying",
+    )
+}
+
 const AUTHORITY_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 async fn check_final_authority<G>(
@@ -1047,11 +1369,36 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
 ) -> Result<Value, ToolError> {
     let admitted = service.admitted()?;
     let service = &admitted;
+    if action == "stash.delete" {
+        let service = service.clone();
+        let owner = principal.clone();
+        return tokio::spawn(async move {
+            let files = service.files_to_delete(&owner, &params).await?;
+            let (store, blobs) = service.stores().await?;
+            let runtime = tokio::runtime::Handle::current();
+            let ids: Vec<String> = files.into_iter().map(|file| file.file_id).collect();
+            // Older copies go too, so the blobs outnumber the files.
+            let count = ids.len();
+            let deleted = store
+                .delete_files_checked(owner.as_str().to_owned(), ids, service.reader, move || {
+                    runtime.block_on(check_final_authority(check))
+                })
+                .await
+                .map_err(map_error)??;
+            // Reclaim only after the authorized database commit. A denied
+            // delete leaves both metadata and bytes untouched.
+            blobs.remove_blobs(deleted).await;
+            Ok(serde_json::json!({"deleted": true, "deleted_count": count}))
+        })
+        .await
+        .map_err(|_| mutation_task_failed())?;
+    }
     if matches!(
         action,
         "stash.move"
             | "stash.rename"
-            | "stash.delete"
+            | "stash.set_agent_access"
+            | "stash.restore_version"
             | "stash.grants.create"
             | "stash.grants.revoke"
     ) {
@@ -1070,7 +1417,15 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
                     collision_key,
                 }
             }
-            "stash.delete" => MetadataMutation::Delete,
+            "stash.set_agent_access" => MetadataMutation::SetAgentAccess {
+                allowed: params
+                    .get("allowed")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| invalid("allowed"))?,
+            },
+            "stash.restore_version" => MetadataMutation::RestoreVersion {
+                version: versions::version_param(&params)?,
+            },
             "stash.grants.create" => MetadataMutation::CreateGrant {
                 grantee: validated_grantee
                     .ok_or_else(|| service_error("not_found", "File Stash operation failed"))?
@@ -1086,47 +1441,82 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
         };
         let service = service.clone();
         let owner = principal.as_str().to_owned();
+        let restores = action == "stash.restore_version";
+        let watched = principal.clone();
+        let moves = action == "stash.move";
         return tokio::spawn(async move {
-            let (store, blobs) = service.stores().await?;
+            let (store, _) = service.stores().await?;
             let runtime = tokio::runtime::Handle::current();
-            let receipt = store.mutate_metadata_checked(owner, file_id, mutation, move || {
-                runtime.block_on(check_final_authority(check))
-            }).await.map_err(map_error)??;
+            let moved_from = if moves {
+                service.folder_before_move(&watched, &file_id).await
+            } else {
+                None
+            };
+            let landed = moves.then(|| file_id.clone());
+            let receipt = store
+                .mutate_metadata_checked(owner, file_id, service.reader, mutation, move || {
+                    runtime.block_on(check_final_authority(check))
+                })
+                .await
+                .map_err(map_error)??;
+            if let (true, MetadataReceipt::File(file)) = (restores, &receipt) {
+                service.reindex_text(file).await;
+            }
+            // The move is committed and stays; tell whoever watches where it went.
+            if let Some(file_id) = landed {
+                service.announce_moved(&watched, &file_id, moved_from);
+            }
             match receipt {
-                MetadataReceipt::File(file) => serde_json::to_value(FileView::from(file)),
+                MetadataReceipt::File(file) => serde_json::to_value(FileView::from(*file)),
                 MetadataReceipt::Grant(grant) => serde_json::to_value(GrantView::from(grant)),
-                MetadataReceipt::Deleted(key) => {
-                    // Reclaim only after the authorized database commit. A
-                    // denied delete leaves both metadata and bytes untouched.
-                    if let Err(error) = blobs.remove_blob(&key) {
-                        tracing::warn!(error_kind=%error,"file stash deleted metadata; blob reclamation deferred");
-                    }
-                    Ok(serde_json::json!({"deleted":true}))
-                }
                 MetadataReceipt::Revoked => Ok(serde_json::json!({"revoked":true})),
-            }.map_err(|_| service_error("internal_error", "File Stash response failed"))
-        }).await.map_err(|_| service_error("service_unavailable", "File Stash mutation task failed; check Stash before retrying"))?;
+            }
+            .map_err(|_| service_error("internal_error", "File Stash response failed"))
+        })
+        .await
+        .map_err(|_| mutation_task_failed())?;
     }
-    let response = dispatch_for_principal(
+    if action == "stash.watch" {
+        // A watch changes nothing that is stored, so there is nothing to undo:
+        // authority is checked first, and a refused caller leaves no watch.
+        check_final_authority(check).await?;
+        return dispatch_for_principal(
+            service,
+            principal,
+            surface,
+            action,
+            params,
+            validated_grantee,
+        )
+        .await;
+    }
+    let mut saved = None;
+    let response = dispatch_noting_save(
         service,
         principal,
         surface,
         action,
         params,
         validated_grantee,
+        &mut saved,
     )
     .await?;
     if let Err(error) = check_final_authority(check).await {
-        if action == "stash.save_text" {
-            let id = response
-                .get("file_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    service_error("integrity_error", "Context save receipt is unavailable")
-                })?;
-            service.delete(principal, id).await?;
+        // A link made meanwhile needs no undoing: its address was never given
+        // out, and it runs out by itself.
+        if saves_a_file(action) {
+            let saved = saved.ok_or_else(|| {
+                service_error("integrity_error", "Context save receipt is unavailable")
+            })?;
+            service.undo_save(principal, &saved).await?;
         }
         return Err(error);
+    }
+    // The save passed its last check and stays; tell whoever watches its folder.
+    if saves_a_file(action)
+        && let Some(file_id) = response.get("file_id").and_then(Value::as_str)
+    {
+        service.announce_landed(principal, file_id);
     }
     Ok(response)
 }
@@ -1152,7 +1542,7 @@ pub(crate) async fn dispatch(action: &str, params: Value) -> Result<Value, ToolE
 fn validated_limit(limit: Option<usize>, max: usize) -> Result<usize, ToolError> {
     let n = limit.unwrap_or(max);
     if n == 0 || n > max {
-        Err(invalid("limit"))
+        Err(invalid_because("limit", format!("must be from 1 to {max}")))
     } else {
         Ok(n)
     }
@@ -1180,9 +1570,6 @@ fn normalize_name(raw: &str) -> Result<(String, String), ToolError> {
     let key = search_key(&name);
     Ok((name, key))
 }
-fn search_key(value: &str) -> String {
-    value.nfc().case_fold().collect::<String>().nfc().collect()
-}
 
 pub(crate) fn parse_stash_uri(uri: &str) -> Result<String, ToolError> {
     const PREFIX: &str = "stash://me/files/";
@@ -1199,16 +1586,14 @@ pub(crate) fn parse_stash_uri(uri: &str) -> Result<String, ToolError> {
 fn cursor_for(f: &StashFile) -> String {
     format!("{}.{}", f.created_at, f.file_id)
 }
-fn page_local_search(mut rows: Vec<StashFile>, query: Option<&str>, limit: usize) -> FilePage {
+/// One page of `rows`, which hold one more than `limit` when there is a next.
+fn file_page(mut rows: Vec<StashFile>, limit: usize) -> FilePage {
     let next_cursor = if rows.len() > limit {
         rows.truncate(limit);
         rows.last().map(cursor_for)
     } else {
         None
     };
-    if let Some(query) = query {
-        rows.retain(|file| search_key(&file.display_name).contains(query));
-    }
     FilePage {
         files: rows.into_iter().map(Into::into).collect(),
         next_cursor,
@@ -1225,9 +1610,12 @@ fn parse_cursor(raw: &str) -> Result<StashCursor, ToolError> {
     })
 }
 fn invalid(param: &str) -> ToolError {
+    invalid_because(param, "invalid File Stash parameter")
+}
+fn invalid_because(param: &str, message: impl Into<String>) -> ToolError {
     ToolError::InvalidParam {
         param: param.to_owned(),
-        message: "invalid File Stash parameter".to_owned(),
+        message: message.into(),
     }
 }
 fn service_error(kind: &str, message: &str) -> ToolError {
@@ -1238,6 +1626,12 @@ fn service_error(kind: &str, message: &str) -> ToolError {
 }
 fn map_error(error: FileStashStoreError) -> ToolError {
     let kind = match error {
+        FileStashStoreError::DiskLow => {
+            return service_error(
+                "quota_exceeded",
+                "Not stored: the disk that holds the Stash is almost full. Free space on it, or delete files from the Stash",
+            );
+        }
         FileStashStoreError::NotFound => "not_found",
         FileStashStoreError::Conflict => "conflict",
         FileStashStoreError::QuotaExceeded => "quota_exceeded",
@@ -1291,8 +1685,13 @@ mod tests {
             blob_key: "x".into(),
             created_at: 1,
             updated_at: 1,
+            expires_at: None,
+            saved_by: None,
+            version_count: 0,
             owned: true,
             owner_ref: "owner".into(),
+            agent_access: true,
+            artifact: None,
         };
         assert_eq!(f.uri(), "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV")
     }
@@ -1310,43 +1709,6 @@ mod tests {
         assert_eq!(search_key("Straße"), search_key("STRASSE"));
         assert_eq!(search_key("ΟΣ"), search_key("ος"));
         assert_eq!(search_key("ΟΣ"), search_key("οσ"));
-    }
-    #[test]
-    fn page_local_search_preserves_cursor_across_an_empty_filtered_page() {
-        let row = |file_id: &str, display_name: &str, created_at| StashFile {
-            folder: String::new(),
-            content_type: "application/octet-stream".into(),
-            file_id: file_id.into(),
-            display_name: display_name.into(),
-            size_bytes: 1,
-            blob_key: file_id.into(),
-            created_at,
-            updated_at: created_at,
-            owned: true,
-            owner_ref: "owner".into(),
-        };
-        let first = page_local_search(
-            vec![
-                row("01ARZ3NDEKTSV4RRFFQ69G5FAV", "alpha.txt", 3),
-                row("01ARZ3NDEKTSV4RRFFQ69G5FAW", "beta.txt", 2),
-                row("01ARZ3NDEKTSV4RRFFQ69G5FAX", "needle.txt", 1),
-            ],
-            Some("needle"),
-            2,
-        );
-        assert!(first.files.is_empty());
-        assert_eq!(
-            first.next_cursor.as_deref(),
-            Some("2.01ARZ3NDEKTSV4RRFFQ69G5FAW")
-        );
-
-        let second = page_local_search(
-            vec![row("01ARZ3NDEKTSV4RRFFQ69G5FAX", "needle.txt", 1)],
-            Some("needle"),
-            2,
-        );
-        assert_eq!(second.files.len(), 1);
-        assert_eq!(second.files[0].display_name, "needle.txt");
     }
     #[tokio::test]
     async fn search_honors_the_configured_query_byte_limit() {

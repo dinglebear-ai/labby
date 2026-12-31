@@ -238,7 +238,7 @@ impl Drop for SendOwner {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RollingTransportError<E: std::error::Error> {
+pub(super) enum RollingTransportError<E> {
     #[error(transparent)]
     Inner(#[from] E),
     #[error("upstream transport admission is closed")]

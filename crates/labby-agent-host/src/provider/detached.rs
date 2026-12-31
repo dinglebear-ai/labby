@@ -41,7 +41,7 @@ pub(super) async fn stop(run: &str, grace: Duration, lease: UpdateLease) -> Scop
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (run, grace, lease);
+        drop((run, grace, lease));
         ScopeObservation::Unknown
     }
 }

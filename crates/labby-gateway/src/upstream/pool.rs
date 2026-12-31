@@ -357,13 +357,6 @@ impl HeaderRecoveryMetricsStore {
     }
 }
 
-/// The existing bulkhead owner also retains rolling admission through queued
-/// work and any parked relay that takes ownership of this permit.
-pub(super) struct UpstreamCallPermit {
-    _semaphore: tokio::sync::OwnedSemaphorePermit,
-    _rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-}
-
 /// A warm-up accepted before spawn owns its local publication, including
 /// queued work after the caller stops waiting. An abnormal task exit cannot
 /// establish clean publication or clear uncertainty.
@@ -387,6 +380,68 @@ impl Drop for SnapshotWarmupReceipt {
             source.mark_unknown();
         }
     }
+}
+
+/// One call's slot at an upstream. It also retains rolling admission through
+/// queued work and any parked relay that takes ownership of this permit.
+pub(super) struct UpstreamCallPermit {
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    /// Held too by a call that does not go first.
+    _ordinary: Option<tokio::sync::OwnedSemaphorePermit>,
+    _rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+}
+
+/// The call slots of one upstream. Calls of a Code Mode client that goes first
+/// (`labby_codemode::goes_first`) wait for SLOTS alone. The others need one of
+/// ORDINARY before, which is fewer once such a client has called here, so one
+/// that goes first finds a slot or waits for the next to end.
+#[derive(Clone)]
+struct UpstreamCallSlots {
+    slots: Arc<tokio::sync::Semaphore>,
+    ordinary: Arc<tokio::sync::Semaphore>,
+    first_seen: Arc<AtomicBool>,
+}
+
+impl UpstreamCallSlots {
+    fn new(limit: usize) -> Self {
+        Self {
+            slots: Arc::new(tokio::sync::Semaphore::new(limit)),
+            ordinary: Arc::new(tokio::sync::Semaphore::new(limit)),
+            first_seen: Arc::default(),
+        }
+    }
+
+    /// Take a few of ORDINARY for good, in turn with the calls that wait.
+    fn keep_room_for_first(&self, limit: usize) {
+        if self.first_seen.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let kept = labby_codemode::kept_for_first(limit);
+        let ordinary = Arc::clone(&self.ordinary);
+        tokio::spawn(async move {
+            if let Ok(permits) = ordinary.acquire_many_owned(kept as u32).await {
+                permits.forget();
+            }
+        });
+    }
+
+    /// How many calls that do not go first can start now.
+    fn free(&self) -> usize {
+        let ordinary = self.ordinary.available_permits();
+        self.slots.available_permits().min(ordinary)
+    }
+}
+
+/// One permit of SLOTS; QUEUED is set when the call had to wait for it.
+async fn take_slot(
+    slots: &Arc<tokio::sync::Semaphore>,
+    queued: &mut bool,
+) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::AcquireError> {
+    if let Ok(permit) = Arc::clone(slots).try_acquire_owned() {
+        return Ok(permit);
+    }
+    *queued = true;
+    Arc::clone(slots).acquire_owned().await
 }
 
 /// Acquired bulkhead permit plus authoritative admission-path observation.
@@ -472,7 +527,7 @@ pub struct UpstreamPool {
     /// Per-upstream RPC bulkheads. Each upstream receives an independent
     /// semaphore so one slow or reconnecting peer cannot absorb unbounded
     /// concurrent retries.
-    call_semaphores: Arc<RwLock<HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+    call_semaphores: Arc<RwLock<HashMap<String, UpstreamCallSlots>>>,
     /// Per-upstream count of live generations holding each legacy
     /// `resources/subscribe` URI (see `legacy_subscriptions.rs`).
     legacy_subscriptions: legacy_subscriptions::LegacySubscriptions,
@@ -1009,7 +1064,8 @@ impl UpstreamPool {
             .acquire_owned()
             .await
             .map(|permit| UpstreamCallPermit {
-                _semaphore: permit,
+                _slot: permit,
+                _ordinary: None,
                 _rolling: rolling,
             })
             .map_err(|_| "subject catalog concurrency gate was closed".to_string())
@@ -1029,42 +1085,43 @@ impl UpstreamPool {
         upstream_name: &str,
     ) -> Result<AcquiredUpstreamCallPermit, String> {
         let rolling = self.enter_rolling()?;
-        let semaphore = self.upstream_call_semaphore(upstream_name).await;
-        match Arc::clone(&semaphore).try_acquire_owned() {
-            Ok(permit) => Ok(AcquiredUpstreamCallPermit {
+        let slots = self.upstream_call_slots(upstream_name).await;
+        let mut queued = false;
+        let ordinary = if labby_codemode::goes_first() {
+            slots.keep_room_for_first(self.call_concurrency);
+            None
+        } else {
+            Some(take_slot(&slots.ordinary, &mut queued).await)
+        };
+        let ordinary = ordinary.transpose();
+        match (ordinary, take_slot(&slots.slots, &mut queued).await) {
+            (Ok(ordinary), Ok(slot)) => Ok(AcquiredUpstreamCallPermit {
                 permit: UpstreamCallPermit {
-                    _semaphore: permit,
+                    _slot: slot,
+                    _ordinary: ordinary,
                     _rolling: rolling,
                 },
-                queued: false,
+                queued,
             }),
-            Err(tokio::sync::TryAcquireError::NoPermits) => semaphore
-                .acquire_owned()
-                .await
-                .map(|permit| AcquiredUpstreamCallPermit {
-                    permit: UpstreamCallPermit {
-                        _semaphore: permit,
-                        _rolling: rolling,
-                    },
-                    queued: true,
-                })
-                .map_err(|_| format!("upstream `{upstream_name}` concurrency gate was closed")),
-            Err(tokio::sync::TryAcquireError::Closed) => Err(format!(
+            _ => Err(format!(
                 "upstream `{upstream_name}` concurrency gate was closed"
             )),
         }
     }
 
-    async fn upstream_call_semaphore(&self, upstream_name: &str) -> Arc<tokio::sync::Semaphore> {
+    async fn upstream_call_slots(&self, upstream_name: &str) -> UpstreamCallSlots {
         if let Some(existing) = self.call_semaphores.read().await.get(upstream_name) {
-            return Arc::clone(existing);
+            return existing.clone();
         }
-        let mut semaphores = self.call_semaphores.write().await;
-        Arc::clone(
-            semaphores
-                .entry(upstream_name.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.call_concurrency))),
-        )
+        let mut slots = self.call_semaphores.write().await;
+        slots
+            .entry(upstream_name.to_string())
+            .or_insert_with(|| UpstreamCallSlots::new(self.call_concurrency))
+            .clone()
+    }
+
+    async fn upstream_call_semaphore(&self, upstream_name: &str) -> Arc<tokio::sync::Semaphore> {
+        self.upstream_call_slots(upstream_name).await.slots
     }
 
     /// Fence heartbeat-driven replacement against this upstream's RPCs.
@@ -1084,7 +1141,8 @@ impl UpstreamPool {
             .try_acquire_many_owned(permits)
         {
             Ok(permit) => Ok(Some(UpstreamCallPermit {
-                _semaphore: permit,
+                _slot: permit,
+                _ordinary: None,
                 _rolling: rolling,
             })),
             Err(tokio::sync::TryAcquireError::NoPermits) => Ok(None),

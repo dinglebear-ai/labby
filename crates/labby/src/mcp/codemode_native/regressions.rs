@@ -25,7 +25,7 @@ async fn a_native_call_requires_object_params() {
             ]),
         );
         let response = super::super::CanonicalNativeProvider
-            .call(guard.token(), call, false)
+            .call(guard.token(), call, false, None)
             .await
             .expect("the router answers");
         let super::super::CallToolResponse::Complete(result) = response else {

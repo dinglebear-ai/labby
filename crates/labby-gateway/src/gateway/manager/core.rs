@@ -154,6 +154,7 @@ impl GatewayManager {
     /// Only a uniquely owned, unpublished, never-started Code Mode pool may
     /// account from a known predecessor. Any real unqualified execution
     /// withdraws that baseline. Upstream async work requires separate proof.
+    #[must_use]
     pub fn with_rolling_drain_sources(
         mut self,
         code_mode: Arc<dyn labby_runtime::RuntimeDrainSource>,

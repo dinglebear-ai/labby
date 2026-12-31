@@ -345,6 +345,7 @@ url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
 path = "skills"       # optional; default: skills/ when present, else the repo root
 interval_secs = 300   # optional; default 300, minimum 30
+disabled_skills = ["old-notes"]   # optional; skill folders that are turned off
 ```
 
 The daemon fetches each source with the host's `git` (shallow, no tags, no
@@ -856,7 +857,7 @@ an operator cannot accidentally create an incomplete backup.
 
 The remaining keys are bounded resource controls: `max_file_bytes`,
 `principal_quota_bytes`, `instance_quota_bytes`,
-`max_live_files_per_principal`, `max_live_files_per_instance`, `page_size`, `max_query_bytes`,
+`max_live_files_per_principal`, `max_live_files_per_instance`, `min_free_disk_bytes`, `page_size`, `max_query_bytes`,
 `max_header_bytes`, `grant_recipients_page_size`, `max_mcp_read_bytes`,
 `queue_capacity`, `database_deadline_ms`, upload/download/MCP concurrency
 limits, upload and download idle/total deadlines, pending-upload TTL, and janitor batch/backoff/interval
@@ -864,7 +865,9 @@ limits. `download_idle_seconds` (default 30, 1 to 30) ends an HTTP download whos
 client stops reading, and `download_total_seconds` (default 600, at most 600 and
 at least the idle value) ends any download still running. Defaults and accepted
 maxima are defined in
-[the File Stash service contract](../services/STASH.md). Invalid or internally
+[the File Stash service contract](../services/STASH.md). `max_live_files_per_principal`
+and `max_live_files_per_instance` are unset by default, which means no limit on the
+number of files. Invalid or internally
 inconsistent values fail configuration validation; there are no environment
 aliases for these settings.
 

@@ -36,6 +36,7 @@ use crate::dispatch::helpers::{
 };
 
 pub mod activity;
+mod artifacts;
 pub mod automations;
 pub mod devices;
 #[cfg(test)]
@@ -1805,6 +1806,9 @@ async fn initialize_installation_host(
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
             moves::remember_in(&paths.root().join("agent-host"));
             host.set_private_folder(paths.root().to_owned());
+        }
+        if let Some(keeper) = gate.keeper() {
+            host.set_keeper(Arc::new(keeper));
         }
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.

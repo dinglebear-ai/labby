@@ -101,12 +101,38 @@ pub(crate) async fn spawn_before_deadline(
 tokio::task_local! {
     /// Set while an execution holds a runner, for the calls it makes.
     static HOLDS_RUNNER: ();
+    /// Set while an execution of a client that goes first runs, for the calls
+    /// it makes.
+    static GOES_FIRST: ();
+}
+
+/// Whether the call going on is made by an execution whose client goes first
+/// (`LABBY_CODE_MODE_PRIORITY_CLIENTS`).
+#[must_use]
+pub fn goes_first() -> bool {
+    GOES_FIRST.try_with(|()| ()).is_ok()
+}
+
+/// Drive EXECUTION, and mark its calls when its client goes FIRST.
+pub async fn going_first<F: Future>(first: bool, execution: F) -> F::Output {
+    if first {
+        GOES_FIRST.scope((), execution).await
+    } else {
+        execution.await
+    }
+}
+
+/// Whether the call going on is made by a Code Mode run, which has a time limit
+/// of its own.
+#[must_use]
+pub fn in_code_mode_run() -> bool {
+    HOLDS_RUNNER.try_with(|()| ()).is_ok()
 }
 
 /// Drive EXECUTION, which holds a runner already. An execution it starts and
 /// waits for does not take a turn: its caller has executions running, so it
 /// would come last while they wait for it.
-pub(crate) fn holding_runner<F: Future>(execution: F) -> impl Future<Output = F::Output> {
+pub fn holding_runner<F: Future>(execution: F) -> impl Future<Output = F::Output> {
     HOLDS_RUNNER.scope((), execution)
 }
 
@@ -118,7 +144,9 @@ struct PoolState {
 
 mod admission;
 use admission::AdmissionQueue;
+pub use admission::kept_for_first;
 pub(crate) mod config;
+pub use config::client_goes_first;
 mod lease;
 pub(crate) use lease::RunnerLease;
 mod microsandbox;
@@ -346,17 +374,19 @@ impl RunnerPool {
     }
 
     /// Check out a runner for one execution of the caller with SUBJECT, in turn
-    /// with other callers' executions when all runners are taken.
+    /// with other callers' executions when all runners are taken, and before
+    /// them when its client goes FIRST.
     pub(crate) async fn checkout_for(
         &self,
         subject: Option<&str>,
+        first: bool,
         deadline: tokio::time::Instant,
     ) -> Result<RunnerLease, ToolError> {
         let rolling = self.enter_rolling()?;
-        if HOLDS_RUNNER.try_with(|()| ()).is_ok() {
+        if in_code_mode_run() {
             return self.checkout_admitted(deadline, rolling).await;
         }
-        let admission = tokio::time::timeout_at(deadline, self.admission.admit(subject))
+        let admission = tokio::time::timeout_at(deadline, self.admission.admit(subject, first))
             .await
             .map_err(|_| admission_timeout())?;
         let mut lease = self.checkout_admitted(deadline, rolling).await?;

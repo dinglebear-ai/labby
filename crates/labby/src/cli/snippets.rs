@@ -34,6 +34,10 @@ pub enum SnippetsCommand {
     Create(SnippetCreateArgs),
     /// Validate a snippet without saving or executing it.
     Validate(SnippetValidateArgs),
+    /// Let agents find and run a snippet again.
+    Enable(SnippetNameArgs),
+    /// Hide a snippet from agents without removing it.
+    Disable(SnippetNameArgs),
     /// Remove a user snippet.
     Remove(SnippetRemoveArgs),
     /// Test with deterministic fixtures; use --live to contact upstreams.
@@ -325,6 +329,18 @@ fn snippet_action(command: SnippetsCommand) -> Result<(String, Value, bool, bool
         SnippetsCommand::Get(args) => (
             "snippets.get".to_string(),
             json!({ "name": args.name }),
+            true,
+            false,
+        ),
+        SnippetsCommand::Enable(args) => (
+            "snippets.set_agent_access".to_string(),
+            json!({ "name": args.name, "allowed": true }),
+            true,
+            false,
+        ),
+        SnippetsCommand::Disable(args) => (
+            "snippets.set_agent_access".to_string(),
+            json!({ "name": args.name, "allowed": false }),
             true,
             false,
         ),

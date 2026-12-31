@@ -439,6 +439,7 @@ fn snippet_defaults_keep_every_object_key() {
         source: crate::snippet::store::SnippetSource::User,
         path: "defaults.md".into(),
         shadowed: false,
+        agent_access: true,
     };
     let entry = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::snippet(&info));
     let value = run_discovery(

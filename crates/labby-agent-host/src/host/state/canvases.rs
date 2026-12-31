@@ -3,7 +3,9 @@
 //! An agent writes an artifact to a file in its session's folders and shows it
 //! with [`TOOL`], which the host offers on the MCP server that also lends it the
 //! tools of clients. What it saves as an artifact in Labby's Code Mode shows by
-//! itself, if it is a page. The file is the only copy. Clients read it with
+//! itself, if it is a page. A copy of each version goes to the
+//! [keeper](crate::host::Keeper), if there is one; what a canvas shows is the
+//! file itself. Clients read it with
 //! `resourceRead` at an address that means nothing to anyone else, is new for
 //! each version, is never logged and ends with the host: canvases are not kept.
 //! Labby never serves an artifact over HTTP, so none can run on its origin or
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 use super::{ConnId, Core, action};
 use crate::host::Dispatcher;
 use crate::host::dispatchable::{file_uri, session_uri, uri_path};
+use crate::host::keeping::{self, About, Content, Waiting};
 use crate::host::server::workspace_of;
 use crate::{OwnerId, SessionId};
 
@@ -56,7 +59,7 @@ pub(in crate::host) struct Saved {
     /// The folder of the run.
     pub(in crate::host) folder: PathBuf,
     /// Its path there, which its next version has too.
-    path: String,
+    pub(in crate::host) path: String,
     pub(in crate::host) content_type: &'static str,
 }
 
@@ -103,24 +106,41 @@ pub(crate) async fn show(
     workspaces: Option<&Path>,
     asked: &Value,
 ) -> Value {
-    let folders = {
+    let (folders, keeping) = {
         let core = dispatcher.lock();
         let own = core.agent_folders(session);
         let own: Vec<PathBuf> = own.iter().filter_map(|uri| uri_path(uri)).collect();
         let id = core.sessions.get(session).map(|entry| entry.id.clone());
         let made = || workspace_of(workspaces?, &id?);
         // A session with no folder has one of its own.
-        if own.is_empty() {
+        let folders: Vec<PathBuf> = if own.is_empty() {
             made().into_iter().collect()
         } else {
             own
-        }
+        };
+        (folders, core.keeping.clone())
     };
     let asked = asked.clone();
-    let found = tokio::task::spawn_blocking(move || find(&folders, &asked)).await;
+    // Copied before the agent hears back, as it can change the file then.
+    let found = tokio::task::spawn_blocking(move || {
+        let shown = find(&folders, &asked)?;
+        let copy = keeping.map(|keeping| keeping::copy(folders, &shown.file, keeping.max_bytes()));
+        Ok((shown, copy))
+    });
+    let found = found.await;
     let shown = found
         .unwrap_or_else(|_| Err("Labby could not look at the file".to_owned()))
-        .and_then(|shown| dispatcher.lock().show_canvas(session, shown));
+        .and_then(|(shown, copy)| {
+            let mut core = dispatcher.lock();
+            let about = core.about(session, &shown);
+            core.show_canvas(session, shown)?;
+            match copy {
+                Some(Ok(copy)) => core.keep(about, copy),
+                Some(Err(why)) => keeping::not_kept(session, &why),
+                None => {}
+            }
+            Ok(())
+        });
     match &shown {
         Ok(()) => tracing::info!(
             surface = "agent_host",
@@ -203,7 +223,19 @@ impl Dispatcher {
                 }),
             },
         };
-        let shown = self.lock().show_canvas(&uri, shown);
+        // Opened now, as the run can be deleted while others wait to be kept.
+        let keeping = self.lock().keeping.clone();
+        let opened = keeping.map(|keeping| keeping::open(&shown.file, keeping.max_bytes()));
+        let shown = {
+            let mut core = self.lock();
+            // Also when the chat has no room to show it.
+            match opened {
+                Some(Ok(content)) => core.keep(core.about(&uri, &shown), content),
+                Some(Err(why)) => keeping::not_kept(&uri, &why),
+                None => {}
+            }
+            core.show_canvas(&uri, shown)
+        };
         tracing::info!(
             surface = "agent_host",
             %session,
@@ -218,6 +250,35 @@ fn new_address() -> String {
 }
 
 impl Core {
+    /// What a keeper hears of an artifact that a session's agent shows.
+    fn about(&self, session: &str, shown: &Shown) -> Option<About> {
+        self.keeping.as_ref()?;
+        let entry = self.sessions.get(session)?;
+        let path = match &shown.file.saved {
+            Some(saved) => PathBuf::from(&saved.path),
+            None => uri_path(&shown.file.uri)?,
+        };
+        Some(About {
+            owner: entry.owner.clone(),
+            id: keeping::id_of(session, &shown.file),
+            session: entry.parent.clone().unwrap_or_else(|| session.to_owned()),
+            chat: entry.state.default_chat.clone()?,
+            agent: entry.provider.as_str(),
+            title: shown.title.clone(),
+            name: path.file_name()?.to_string_lossy().into_owned(),
+            content_type: match &shown.file.saved {
+                Some(saved) => Some(saved.content_type),
+                None => content_type(&shown.file.uri),
+            },
+        })
+    }
+
+    fn keep(&self, about: Option<About>, content: Content) {
+        if let (Some(keeping), Some(about)) = (&self.keeping, about) {
+            keeping.hand_over(Waiting { about, content });
+        }
+    }
+
     /// Show a file in the chat of a session's agent, or its new version.
     fn show_canvas(&mut self, session: &str, shown: Shown) -> Result<(), String> {
         let entry = self.sessions.get(session).ok_or("the session is gone")?;
@@ -267,7 +328,8 @@ impl Core {
         };
         let id = uuid::Uuid::new_v4().to_string();
         let uri = format!("{PREFIX}{id}");
-        let state = json!({"instanceId": id, "extensionId": "labby", "extensionName": "Labby",
+        let artifact = keeping::id_of(session, &shown.file);
+        let state = json!({"instanceId": artifact, "extensionId": "labby", "extensionName": "Labby",
             "canvasId": "artifact", "title": shown.title, "status": shown.status,
             "uri": new_address()});
         let canvas = CanvasEntry {

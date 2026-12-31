@@ -864,12 +864,29 @@ impl CustomAgent {
 
     /// The params of every message with this method, in order.
     pub(super) fn sent(&self, method: &str) -> Vec<Value> {
-        recorded(&self.transcript)
-            .iter()
-            .map(|line| serde_json::from_str::<Value>(line).expect("the host writes JSON"))
+        let messages = self.messages().into_iter();
+        messages
             .filter(|message| message["method"] == method)
             .map(|message| message["params"].clone())
             .collect()
+    }
+
+    /// Every message the agent was sent, in order.
+    pub(super) fn messages(&self) -> Vec<Value> {
+        recorded(&self.transcript)
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("the host writes JSON"))
+            .collect()
+    }
+
+    /// The next action the client is sent.
+    pub(super) async fn next_action(&mut self) -> Value {
+        loop {
+            let message = self.receive().await;
+            if message["method"] == "action" {
+                return message["params"]["action"].clone();
+            }
+        }
     }
 }
 
@@ -1117,7 +1134,7 @@ async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
 
 /// A client of a new host over `store`, with session folders under `dir`. A
 /// `store` used before is a Labby restart.
-async fn connect_over(
+pub(super) async fn connect_over(
     dir: &std::path::Path,
     store: SqliteSessionStore,
     custom: BTreeMap<String, LaunchSpec>,
@@ -1195,7 +1212,7 @@ pub(super) async fn open_chat(agent: &mut CustomAgent) -> Value {
 }
 
 /// Create a session that names no folder, and wait until it is ready.
-async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
+pub(super) async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
     let created = agent
         .call(
             "createSession",
@@ -1706,7 +1723,7 @@ async fn a_session_of_a_removed_agent_says_why_it_cannot_run() {
 }
 
 /// Opens nothing while its flag is set, as with the wrong key.
-struct FlakySealer(Arc<AtomicBool>);
+pub(super) struct FlakySealer(pub(super) Arc<AtomicBool>);
 
 impl SecretSealer for FlakySealer {
     fn seal(&self, _: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -2007,10 +2024,17 @@ async fn a_message_that_was_not_sent_is_not_the_first() {
 
 #[tokio::test]
 async fn a_message_s_model_is_checked_once_the_agent_runs_after_a_host_restart() {
-    for (model, says) in [("small", "All done."), ("large", "modelChanged")] {
+    for (model, says) in [
+        ("small", "All done."),
+        ("large", "All done."),
+        ("huge", "does not offer the model"),
+    ] {
         let (_dir, mut agent, _) = restarted_before_the_first_message(Value::Null).await;
         let turn = said_to(&mut agent, "t1", Some(model)).await;
         assert!(turn.contains(says), "{model}: {turn}");
+        assert_eq!(turn.contains("modelChanged"), model == "huge", "{turn}");
+        let set = agent.sent("session/set_config_option");
+        assert_eq!(set.len(), usize::from(model == "large"), "{set:?}");
     }
 }
 

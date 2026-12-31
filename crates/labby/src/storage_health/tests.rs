@@ -18,6 +18,7 @@ fn a_normal_directory_has_space_and_takes_a_file() {
 fn full_and_read_only_volumes_are_problems() {
     let space = |available_bytes, read_only| Space {
         available_bytes,
+        total_bytes: u64::MAX,
         used_percent: 99,
         read_only,
     };
@@ -83,6 +84,7 @@ fn strict_probe_refuses_missing_unknown_read_only_and_full_storage() {
                 available_bytes,
                 read_only,
                 used_percent: 90,
+                total_bytes: available_bytes,
             })))
             .is_some(),
             refused
