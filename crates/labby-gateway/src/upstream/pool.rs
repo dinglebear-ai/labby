@@ -62,6 +62,9 @@ mod discover;
 mod ensure;
 pub mod entries;
 pub mod extensions;
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
+mod fleet_cap_tests;
 mod health;
 mod helpers;
 mod http_cancellation;
