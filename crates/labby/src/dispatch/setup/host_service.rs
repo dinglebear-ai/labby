@@ -12,10 +12,10 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
-#[cfg_attr(
-    not(target_os = "linux"),
-    path = "host_service/in_place_unsupported.rs"
-)]
+#[cfg(target_os = "linux")]
+mod in_place;
+#[cfg(not(target_os = "linux"))]
+#[path = "host_service/in_place_unsupported.rs"]
 mod in_place;
 #[cfg(target_os = "macos")]
 mod launchd;

@@ -1062,6 +1062,10 @@ async fn run_draft_command(args: DraftArgs, format: OutputFormat) -> Result<()> 
 
 #[cfg(test)]
 #[allow(clippy::panic)]
+mod wait_tests;
+
+#[cfg(test)]
+#[allow(clippy::panic)]
 mod tests {
     use super::*;
     use clap::Parser as _;
