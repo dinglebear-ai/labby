@@ -117,8 +117,10 @@ of a Labby messaging tool through qualified aliases. Keep unrelated upstream
 tools visible. Enforce the same predicate in listing, catalog hash and calls.
 
 - Maximums: 16,384 UTF-8 bytes per body, 160 bytes per optional summary,
-  64 bytes per nonempty label, 128 bytes per idempotency key, 32 retained
-  sessions per owner and 512 total, 64 retained messages per owner and 256 total,
+  64 bytes per nonempty label, 128 bytes per idempotency key, 32 open
+  sessions per owner and 512 total (512 and 1,024 with closed ones), 64 messages
+  not yet acknowledged by all recipients per owner and 256 total (256 and 512
+  with acknowledged ones),
   24-hour message/receipt retention, 128 KiB for a complete serialized message
   tool result. Preserve newlines and tabs in bodies; reject other controls
   except CR. Validate a complete serialized result before committing a message

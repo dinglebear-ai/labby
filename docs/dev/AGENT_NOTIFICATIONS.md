@@ -269,6 +269,12 @@ same idempotency key and payload if the inbox is busy or a send times out. Labby
 original recipient list on replay. A changed payload with the same key is a
 conflict.
 
+An owner can have 32 open sessions and 64 messages that someone still has to
+acknowledge, 32 of them for one session. Acknowledge messages after handling them
+to make room. Closed sessions and acknowledged messages are kept for up to 24
+hours without counting there; at most 512 sessions and 256 messages are kept per
+owner. Beyond a limit, `register` or `send` answers `rate_limited`.
+
 Only the addressed session can read or acknowledge a message. Bearer and OAuth
 sessions use their verified owner identity and the private session key. A
 bridged stdio connection requires a daemon at a literal loopback address,

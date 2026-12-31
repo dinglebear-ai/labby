@@ -16,6 +16,9 @@ pub(crate) const MAX_NOTICE_BATCH_BYTES: usize = 1024;
 pub(crate) const MAX_ACKS: usize = 32;
 const MAX_PENDING: i64 = 2_000;
 const MAX_PER_RECIPIENT: i64 = 32;
+/// Acknowledged notices, kept until they expire, count only here.
+const MAX_KEPT: i64 = 4_000;
+const MAX_KEPT_PER_RECIPIENT: i64 = 256;
 const MAX_INBOXES: i64 = 2_000;
 const MAX_BATCH: usize = 3;
 const INBOX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -954,13 +957,22 @@ pub(super) fn admit_notice_targets(
     if ids.len() != inboxes.len() {
         return Err(NoticeError::Invalid);
     }
-    let total: i64 = tx.query_row("SELECT count(*) FROM agent_notices", [], |r| r.get(0))?;
-    if total.saturating_add(ids.len() as i64) > MAX_PENDING {
+    let counts = |r: &rusqlite::Row<'_>| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
+    let (kept, pending) = tx.query_row(
+        "SELECT count(*),count(*) FILTER (WHERE acknowledged=0) FROM agent_notices",
+        [],
+        counts,
+    )?;
+    let added = ids.len() as i64;
+    if pending.saturating_add(added) > MAX_PENDING || kept.saturating_add(added) > MAX_KEPT {
         return Err(NoticeError::Full);
     }
-    let mut owned = tx.prepare("SELECT count(*) FROM agent_notices WHERE inbox_id=?")?;
+    let mut owned = tx.prepare(
+        "SELECT count(*),count(*) FILTER (WHERE acknowledged=0) FROM agent_notices WHERE inbox_id=?",
+    )?;
     for inbox in &ids {
-        if owned.query_row([inbox], |r| r.get::<_, i64>(0))? >= MAX_PER_RECIPIENT {
+        let (kept, pending) = owned.query_row([inbox], counts)?;
+        if pending >= MAX_PER_RECIPIENT || kept >= MAX_KEPT_PER_RECIPIENT {
             return Err(NoticeError::Full);
         }
     }
