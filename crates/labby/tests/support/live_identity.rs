@@ -520,21 +520,17 @@ impl LiveIdentity {
         &self,
         token: &str,
     ) -> Result<StatusCode, String> {
-        let response = self
+        let request = self
             .client
             .post(format!("{}/operator", self.base()))
-            .header(header::HOST, "mcp.example.test")
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::CONTENT_TYPE, "application/json")
-            .bearer_auth(token)
-            .json(&json!({
-                "jsonrpc":"2.0", "id":1, "method":"initialize",
-                "params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"live-identity","version":"1"}}
-            }))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        checked_identity_response(response, "protected MCP initialize").await
+            .header(header::HOST, "mcp.example.test");
+        initialize(request, token, "protected MCP initialize").await
+    }
+
+    /// Present the credential at Labby's own `/mcp` instead of its route.
+    pub(crate) async fn main_mcp_initialize(&self) -> Result<StatusCode, String> {
+        let request = self.client.post(format!("{}/mcp", self.base()));
+        initialize(request, &self.credential, "main MCP initialize").await
     }
 
     pub(crate) async fn introspect_token(&self, token: &str) -> Result<StatusCode, String> {
@@ -813,6 +809,25 @@ impl LiveIdentity {
             Err(failures.join("; "))
         }
     }
+}
+
+async fn initialize(
+    request: reqwest::RequestBuilder,
+    token: &str,
+    operation: &str,
+) -> Result<StatusCode, String> {
+    let response = request
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .bearer_auth(token)
+        .json(&json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"live-identity","version":"1"}}
+        }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    checked_identity_response(response, operation).await
 }
 
 async fn checked_identity_response(

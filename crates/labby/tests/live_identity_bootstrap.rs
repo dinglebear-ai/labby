@@ -187,6 +187,26 @@ async fn public_tokens_sessions_and_cross_project_authority_fail_closed() {
 }
 
 #[tokio::test]
+async fn a_project_credential_is_accepted_at_its_own_route_only() {
+    let identity = LiveIdentity::bootstrap("owner-own-route@example.test")
+        .await
+        .unwrap();
+    assert_eq!(
+        identity.protected_mcp_initialize().await.unwrap(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        identity.main_mcp_initialize().await.unwrap(),
+        StatusCode::UNAUTHORIZED,
+        "the main address is not the resource of this credential"
+    );
+    // The routes that manage the credential itself keep accepting it.
+    assert_eq!(identity.introspect().await.unwrap().0, StatusCode::OK);
+    assert_eq!(identity.revoke().await.unwrap(), StatusCode::OK);
+    assert!(identity.cleanup().await.unwrap().is_clean());
+}
+
+#[tokio::test]
 async fn protected_mcp_denies_wrong_project_scope_and_issuer_shaped_tokens() {
     let mut wrong_project = LiveIdentity::bootstrap("wrong-project@example.test")
         .await
