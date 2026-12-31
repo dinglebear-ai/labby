@@ -1864,6 +1864,9 @@ async fn finish_code_mode_runs(runs: impl Future<Output = ()>, stop: impl Future
 #[cfg(all(test, feature = "gateway"))]
 mod finish_code_mode_runs_tests;
 
+#[cfg(all(test, feature = "gateway"))]
+mod protected_route_scopes_tests;
+
 async fn prune_resource_leases(
     registry: labby_auth::resource_registry::ResourceRegistry,
 ) -> std::convert::Infallible {
