@@ -317,6 +317,10 @@ fn validation_failure_message(error: &anyhow::Error) -> &'static str {
 #[path = "watch_validation_test.rs"]
 mod validation_tests;
 
+#[cfg(test)]
+#[path = "watch_env_test.rs"]
+mod env_tests;
+
 /// Whether the files can be reloaded. `config.toml` is optional, so one that
 /// never existed counts as empty, as at startup. One that has gone is refused:
 /// reloading it as empty would remove every configured server.
