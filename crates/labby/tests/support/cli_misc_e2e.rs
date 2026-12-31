@@ -144,6 +144,10 @@ async fn run_snippet_workflow(root: &Path) {
             vec!["snippet", "validate", name, "--json"],
         ),
         (
+            "snippets:snippets.set_agent_access",
+            vec!["snippet", "enable", name, "--json"],
+        ),
+        (
             "snippets:snippets.exec",
             vec!["snippet", "run", name, "--json"],
         ),

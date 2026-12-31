@@ -182,6 +182,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `skill_sources` | `skill_sources.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.read` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skill*: string` | `SkillSourceSkill` | mcp, api |
 | `skill_sources` | `skill_sources.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.set_agent_access` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skill*: string`<br>`allowed*: boolean` | `SourceSkill` | mcp, api |
 | `skill_sources` | `skill_sources.sync` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name: string` | `SkillSourceList` | mcp, api |
 | `snippets` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `snippets` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
@@ -197,6 +198,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `snippets` | `snippets.receipt` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `execution_id*: string` | `SnippetExecutionReceipt` | mcp, api |
 | `snippets` | `snippets.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string` | `SnippetRemoveResult` | cli, mcp, api |
 | `snippets` | `snippets.replay` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `execution_id*: string`<br>`params*: object`<br>`expected_preview_fingerprint*: string`<br>`acknowledged_drift*: array` | `CodeModeExecutionResponse` | mcp, api |
+| `snippets` | `snippets.set_agent_access` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`allowed*: boolean` | `SnippetAccess` | cli, mcp, api |
 | `snippets` | `snippets.test` | false | false | false |  | `transport` | `-` | `-` | `fixture: object`<br>`live: boolean`<br>`name: string`<br>`params: object`<br>`all: boolean` | `SnippetTestResult` | cli, mcp, api |
 | `snippets` | `snippets.validate` | false | false | false |  | `transport` | `-` | `-` | `name: string`<br>`body: string` | `SnippetValidation` | cli, mcp, api |
 | `stash` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |

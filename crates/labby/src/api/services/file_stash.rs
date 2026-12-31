@@ -1621,7 +1621,7 @@ impl Drop for DownloadObservation {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn blob_body(
     opened: crate::file_stash::OpenedBlob,
     file_id: String,
