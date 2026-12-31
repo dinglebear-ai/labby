@@ -99,6 +99,30 @@ fn full_result_helper_exposes_both_success_channels_in_quickjs() {
     );
 }
 
+/// Evaluate `code` in the real wrapper and return its answer.
+fn answer(code: &str) -> Value {
+    let runtime = js::Runtime::new(js::Config::default()).expect("QuickJS runtime");
+    runtime
+        .run(|cx| cx.eval::<(), _>(wrap_code_mode(code, "")))
+        .expect("wrapped script");
+    runtime.resolve_pending_jobs().expect("settled script");
+    match js_main_promise_state(&runtime).expect("settled state") {
+        JsMainPromiseState::Resolved(result) => result.expect("an answer"),
+        JsMainPromiseState::Rejected(message) => panic!("the script failed: {message}"),
+        JsMainPromiseState::Pending => panic!("the script is still pending"),
+    }
+}
+
+#[test]
+fn half_an_emoji_does_not_lose_the_answer() {
+    assert_eq!(
+        answer(
+            r"async () => ({ id: 7, preview: 'Party 🎉🎉'.slice(0, 7), ['k\ud83c']: ['\udf89', '\\ud83c'] })"
+        ),
+        serde_json::json!({"id": 7, "preview": "Party \u{FFFD}", "k\u{FFFD}": ["\u{FFFD}", "\\ud83c"]})
+    );
+}
+
 /// Run `code` with saved snippets: each `codemode.run` resolves to the source in
 /// `snippets`, in the order the script asks for them.
 fn answer_with_snippets(code: &str, snippets: &[(&str, &str)]) -> Value {
