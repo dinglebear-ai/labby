@@ -226,3 +226,18 @@ fn a_slash_is_told_apart_as_regex_or_division() {
         assert_answers(code, expected);
     }
 }
+
+#[test]
+fn a_source_at_the_size_limit_made_of_export_default_is_normalized() {
+    for part in ["; export default ", "export default "] {
+        let code = part.repeat(crate::config::MAX_SOURCE_BYTES / part.len());
+        // One call for each repetition would not fit on this stack.
+        let normalized = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || super::normalize_user_code(&code))
+            .unwrap()
+            .join()
+            .expect("normalized");
+        assert!(normalized.starts_with("async () =>"), "{part}");
+    }
+}
