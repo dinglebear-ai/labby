@@ -705,7 +705,12 @@ impl GatewayManager {
                     .first()
                     .is_none_or(|(first, _)| upstream.name < *first)
                     && let Some(check) = self.code_mode_upstream_checks.in_progress(&pool, upstream)
-                    && pool.catalog_knowledge(upstream, None).await == CatalogKnowledge::Unknown
+                    && match pool.catalog_knowledge(upstream, None).await {
+                        CatalogKnowledge::Unknown => true,
+                        // Down before, and maybe back now.
+                        CatalogKnowledge::Failed => matches.is_empty(),
+                        _ => false,
+                    }
                 {
                     loading.push(check);
                 }

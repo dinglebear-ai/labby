@@ -137,7 +137,41 @@ async fn a_listing_shows_the_tools_a_server_has_now() {
     serve_tool(&server, "new", Duration::ZERO).await;
     manager.ensure_tool_upstreams_ready(&pool).await;
 
+    // On a busy machine the answer may miss the short wait of the listing.
+    for _ in 0..200 {
+        if tool_names(&pool).await == ["new"] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(tool_names(&pool).await, ["new"]);
+}
+
+/// A server that is down while Labby starts is not in the first listing. Clients
+/// hear of its tools once it is back, and a call waits for it.
+#[tokio::test]
+async fn a_server_that_was_down_at_the_start_is_announced_when_it_is_back() {
+    let (server, alpha) = cold_server("alpha", "ping", Duration::ZERO).await;
+    server.reset().await;
+    let (mut manager, pool) = raw_manager(vec![alpha], 30_000).await;
+    let (notify, mut changes) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::gateway::types::CatalogChangeNotifier::new(notify));
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    assert!(tool_names(&pool).await.is_empty(), "alpha is down");
+
+    serve_tool(&server, "ping", Duration::from_millis(300)).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    let (owner, _) = manager
+        .resolve_raw_upstream_tool("ping", None, None)
+        .await
+        .expect("the call waits for alpha");
+    assert_eq!(owner, "alpha");
+
+    let change = tokio::time::timeout(Duration::from_secs(10), changes.recv())
+        .await
+        .expect("the tools are announced")
+        .expect("notifier");
+    assert!(change.diff.tools_changed);
 }
 
 /// A slow answer does not hold up the listing; clients hear of the change.

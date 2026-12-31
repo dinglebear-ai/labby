@@ -80,7 +80,8 @@ impl GatewayManager {
     }
 
     /// Check each shared upstream without usable tools, unless it failed a
-    /// moment ago, and return the checks of those never contacted before.
+    /// moment ago, and return the checks of those never contacted before. The
+    /// tools of the others are announced when they are back.
     async fn start_first_contacts(
         &self,
         pool: &Arc<UpstreamPool>,
@@ -90,6 +91,7 @@ impl GatewayManager {
             config.gateway.upstream_discovery_concurrency,
         )));
         let first_contacts = FuturesUnordered::new();
+        let retries = FuturesUnordered::new();
         for upstream in shared_upstreams(config) {
             let knowledge = pool.catalog_knowledge(upstream, None).await;
             if matches!(
@@ -107,7 +109,12 @@ impl GatewayManager {
             );
             if knowledge == CatalogKnowledge::Unknown {
                 first_contacts.push(check);
+            } else {
+                retries.push(check);
             }
+        }
+        if !retries.is_empty() {
+            self.announce_late_tools(retries);
         }
         first_contacts
     }
@@ -129,14 +136,14 @@ impl GatewayManager {
             {
                 continue;
             }
-            let before = exposed_tools(pool, &upstream.name).await;
+            let before = tool_contracts(pool, &upstream.name).await;
             let (check, _) = self
                 .code_mode_upstream_checks
                 .start(pool, upstream, None, None, None);
             let pool = Arc::clone(pool);
             let name = upstream.name.clone();
             rechecks.push(async move {
-                check.await.is_ok() && exposed_tools(&pool, &name).await != before
+                check.await.is_ok() && tool_contracts(&pool, &name).await != before
             });
         }
         if rechecks.is_empty() {
@@ -177,7 +184,16 @@ impl GatewayManager {
     }
 }
 
-async fn exposed_tools(pool: &UpstreamPool, upstream: &str) -> Vec<rmcp::model::Tool> {
+/// What a client has to know to call the tools of `upstream`. Not their texts:
+/// a server that writes the time into them would have every listing announce a
+/// change, and so lead to the next listing.
+async fn tool_contracts(pool: &UpstreamPool, upstream: &str) -> Vec<impl PartialEq + use<>> {
     let tools = pool.healthy_tools_for_upstream(upstream).await;
-    tools.into_iter().map(|tool| tool.tool).collect()
+    tools
+        .into_iter()
+        .map(|tool| {
+            let tool = tool.tool;
+            (tool.name, tool.input_schema, tool.output_schema)
+        })
+        .collect()
 }
