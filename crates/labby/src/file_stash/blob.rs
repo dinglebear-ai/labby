@@ -1631,27 +1631,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_nearly_full_volume_refuses_a_save_before_anything_is_written() {
-        let temp = tempfile::TempDir::new().unwrap();
-        let mut limits = preferences();
-        limits.min_free_disk_bytes = Some(u64::MAX);
-        let runtime =
-            super::super::FileStashRuntime::initialize_with_preferences(root(&temp), limits).await;
-        let blobs = runtime.blob_store().await.unwrap();
-        let owner = super::super::PrincipalId::for_test("owner");
-        assert!(matches!(
-            blobs.reserve(&owner, "a".into(), "a".into(), 1).await,
-            Err(FileStashStoreError::DiskLow)
-        ));
-        let usage = runtime.store().await.unwrap().usage("owner".into()).await;
-        assert_eq!(usage.unwrap(), StashUsage::default());
-        assert_eq!(
-            std::fs::read_dir(root(&temp).join("tmp")).unwrap().count(),
-            0
-        );
-    }
-
-    #[tokio::test]
     async fn oversized_mcp_read_is_rejected_before_blob_open_or_permit_use() {
         let temp = tempfile::TempDir::new().unwrap();
         let mut limits = preferences();

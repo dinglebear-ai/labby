@@ -394,6 +394,23 @@ async fn an_agent_sees_a_picture_and_a_run_reads_any_file() {
     let shown = crate::mcp::codemode_native::take_pictures(guard.token());
     assert_eq!(shown.len(), 0);
 
+    // Two pictures near the size limit are more than one answer can carry.
+    let large = [&b"\x89PNG\r\n\x1a\n"[..], &vec![0; 3_700_000]].concat();
+    let large = base64::engine::general_purpose::STANDARD.encode(large);
+    let (_, saved) = fixture
+        .call("stash.save_file", json!({"filename":"b.png","data":large}))
+        .await;
+    let view = json!({"file_id":found(&saved, "file_id")});
+    let view = async || {
+        let request = Fixture::request("stash.view", &view);
+        provider.call(guard.token(), request, false, None).await
+    };
+    view().await.unwrap();
+    assert_eq!(view().await.unwrap_err().kind(), "quota_exceeded");
+    look().await.unwrap();
+    let shown = crate::mcp::codemode_native::take_pictures(guard.token());
+    assert_eq!(shown.len(), 2);
+
     let read = provider.read_resource(guard.token(), uri).await.unwrap();
     let read = serde_json::to_value(read).unwrap();
     assert_eq!(read["contents"][0]["blob"], PNG);

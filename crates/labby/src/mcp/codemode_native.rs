@@ -45,6 +45,11 @@ struct NativeRequest {
 /// model reads in one request.
 const MAX_PICTURES_PER_RUN: usize = 4;
 
+/// How much base64 those pictures hold together. HTTP clients such as the stdio
+/// bridge take JSON bodies of at most 16 MiB, and the text of a result can be
+/// 8 MiB of that, since a 4 MiB envelope goes out twice.
+const MAX_PICTURE_BYTES_PER_RUN: usize = 7 * 1024 * 1024;
+
 impl NativeRequest {
     async fn tools(&self) -> &[Tool] {
         self.tools
@@ -72,11 +77,17 @@ impl NativeRequest {
             .pictures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if kept.len() + pictures.len() > MAX_PICTURES_PER_RUN {
+        let bytes: usize = kept
+            .iter()
+            .chain(&pictures)
+            .filter_map(ContentBlock::as_image)
+            .map(|picture| picture.data.len())
+            .sum();
+        if kept.len() + pictures.len() > MAX_PICTURES_PER_RUN || bytes > MAX_PICTURE_BYTES_PER_RUN {
             return Err(ToolError::Sdk {
                 sdk_kind: "quota_exceeded".to_owned(),
                 message: format!(
-                    "one Code Mode run can look at {MAX_PICTURES_PER_RUN} pictures; look at the others in another run"
+                    "one Code Mode run can look at {MAX_PICTURES_PER_RUN} pictures of 7 MiB together as base64; look at the others in another run"
                 ),
             });
         }

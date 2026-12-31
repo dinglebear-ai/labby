@@ -7057,7 +7057,7 @@
         "name": "file_ids",
         "ty": "string[]",
         "required": false,
-        "description": "Files to delete together, at most 10000; all or nothing"
+        "description": "Files to delete together; all or nothing"
       },
       {
         "name": "folder",

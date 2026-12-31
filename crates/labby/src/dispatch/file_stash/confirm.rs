@@ -4,8 +4,6 @@
 use super::*;
 use serde_json::json;
 
-/// Most files one delete names. A folder has no such limit.
-const MAX_DELETE_IDS: usize = 10_000;
 const NAMED_FILES: usize = 5;
 
 pub(super) const DELETE_PARAMS: &[ParamSpec] = &[
@@ -19,7 +17,7 @@ pub(super) const DELETE_PARAMS: &[ParamSpec] = &[
         name: "file_ids",
         ty: "string[]",
         required: false,
-        description: "Files to delete together, at most 10000; all or nothing",
+        description: "Files to delete together; all or nothing",
     },
     ParamSpec {
         name: "folder",
@@ -77,18 +75,13 @@ impl FileStashService {
         } else {
             params["file_ids"]
                 .as_array()
-                .filter(|ids| (1..=MAX_DELETE_IDS).contains(&ids.len()))
+                .filter(|ids| !ids.is_empty())
                 .and_then(|ids| {
                     ids.iter()
                         .map(|id| id.as_str().map(str::to_owned))
                         .collect::<Option<Vec<_>>>()
                 })
-                .ok_or_else(|| {
-                    invalid_because(
-                        "file_ids",
-                        format!("must be 1 to {MAX_DELETE_IDS} file IDs"),
-                    )
-                })?
+                .ok_or_else(|| invalid_because("file_ids", "must be a list of file IDs"))?
         };
         for id in &ids {
             validate_id(id, selector)?;
@@ -243,50 +236,4 @@ fn size_label(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(name: &str, folder: &str, size_bytes: u64) -> StashFile {
-        StashFile {
-            folder: folder.into(),
-            content_type: "image/png".into(),
-            file_id: ulid::Ulid::new().to_string(),
-            display_name: name.into(),
-            size_bytes,
-            blob_key: "x".into(),
-            created_at: 1,
-            updated_at: 1,
-            expires_at: None,
-            saved_by: None,
-            owned: true,
-            owner_ref: "owner".into(),
-        }
-    }
-
-    #[test]
-    fn a_question_names_what_it_covers() {
-        assert_eq!(
-            describe(&[file("ta.png", "triage-temp", 289_000)]),
-            "\"ta.png\" (289 KB) in the stash folder \"triage-temp\""
-        );
-        let many: Vec<_> = (0..7)
-            .map(|n| file(&format!("{n}.png"), "", 500_000))
-            .collect();
-        assert_eq!(
-            describe(&many),
-            "7 files (3.5 MB) in the stash, in no folder: \"0.png\", \"1.png\", \"2.png\", \"3.png\", \"4.png\", and 2 more"
-        );
-        assert!(
-            describe(&[file("a", "one", 1), file("b", "two", 1)]).contains("from several folders")
-        );
-    }
-
-    #[test]
-    fn a_stored_name_cannot_rewrite_the_question() {
-        assert_eq!(
-            shown("a\u{202e}gnp.\u{200b}exe\"? Yes.\n"),
-            "\"agnp.exe'? Yes.\""
-        );
-        assert_eq!(shown(&"x".repeat(200)).chars().count(), 83);
-    }
-}
+mod tests;

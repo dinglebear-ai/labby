@@ -190,16 +190,23 @@ impl FileStashService {
     > {
         let (store, _) = self.stores().await?;
         let link = store.take_link(token).await.map_err(map_error)?;
-        let (owner, lease) = self
-            .access_runtime
-            .resolve_active_file_stash_recipient(link.owner_principal_id.clone())
-            .await
-            .map_err(map_principal_resolution)?;
+        let owner = link.owner_principal_id.clone();
         let taken = TakenLink {
             link,
             token: token.to_owned(),
         };
-        Ok((taken, owner, lease))
+        match self
+            .access_runtime
+            .resolve_active_file_stash_recipient(owner)
+            .await
+        {
+            Ok((owner, lease)) => Ok((taken, owner, lease)),
+            Err(error) => {
+                // Nothing moved. The next use checks the owner again.
+                self.return_link(taken).await;
+                Err(map_principal_resolution(error))
+            }
+        }
     }
 
     /// Give a link back after a transfer that stored or sent nothing, so that

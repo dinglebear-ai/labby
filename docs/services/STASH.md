@@ -227,8 +227,9 @@ first bytes, not from its name or stored type: PNG, JPEG, GIF, or WebP of at mos
 3.75 MB. HTTP answers `file`, `mime_type`, and the base64 `data`.
 
 Inside Code Mode a script's result is text, so pictures that the run looks at are
-added after that result, at most four per run, and do not count against its size
-limit. The script gets the file's metadata:
+added after that result, at most four per run and 7 MiB together as base64, and do
+not count against the size limit of its text. One too many is refused with
+`quota_exceeded`. The script gets the file's metadata:
 
 ```js
 await callTool("labby::stash", { action: "stash.view", params: { file_id } });
@@ -410,8 +411,8 @@ finishes that check even if its requesting transport disconnects. Authority
 validation spans separate Access and Stash stores; this is not a cross-database
 transaction.
 
-Delete is destructive. It takes exactly one of `file_id`, `file_ids` (at most
-10,000), and `folder` (the files the owner has in exactly that folder), and
+Delete is destructive. It takes exactly one of `file_id`, `file_ids`, and
+`folder` (the files the owner has in exactly that folder), and
 atomically removes the metadata rows and their cascade-owned grants in one
 metadata transaction, for all of the files or none. Delete and revoke prevent all new opens immediately.
 Authorization is snapshot-on-open: a stream whose authorized regular-file handle
