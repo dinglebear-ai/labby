@@ -61,13 +61,23 @@ export async function listFolders(cursor?: string, signal?: AbortSignal): Promis
   return page
 }
 
-export async function moveFile(fileId: string, folder: string): Promise<StashFile> {
+/** Run a File Stash action that has no route of its own, in the active workspace. */
+async function runAction<T>({ action, params }: { action: string; params: Record<string, unknown> }): Promise<T> {
   const resolution = resolveStashOwner(getSessionAuthority())
   if (!resolution.ok) throw new StashError(stashOwnerUnsupportedMessage(resolution.reason), 0, STASH_WORKSPACE_UNSUPPORTED)
   const owner = resolution.owner
   return parse(await request('', { method: 'POST', headers: csrfHeaders(true), body: JSON.stringify({
-    action: 'stash.move', params: { file_id: fileId, folder, owner_kind: owner?.kind || 'personal', ...(owner ? { owner_id: owner.id } : {}) },
+    action, params: { ...params, owner_kind: owner?.kind || 'personal', ...(owner ? { owner_id: owner.id } : {}) },
   }) }))
+}
+
+export async function moveFile(fileId: string, folder: string): Promise<StashFile> {
+  return runAction({ action: 'stash.move', params: { file_id: fileId, folder } })
+}
+
+/** Delete every file the workspace owns in exactly this folder. */
+export async function deleteFolder(folder: string): Promise<number> {
+  return (await runAction<{ deleted_count: number }>({ action: 'stash.delete', params: { folder } })).deleted_count
 }
 
 export async function getStats(signal?: AbortSignal): Promise<StashStats> {

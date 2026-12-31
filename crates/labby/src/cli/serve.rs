@@ -325,7 +325,8 @@ async fn initialize_selected_file_stash_runtime(
                     root,
                     config.file_stash.clone(),
                 )
-                .await,
+                .await
+                .with_public_url(config.public_urls().app.as_deref()),
             );
             if let crate::file_stash::FileStashStatus::Blocked(reason) = runtime.status().await {
                 health.record_degraded(

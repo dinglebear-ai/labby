@@ -638,6 +638,9 @@ impl CodeModeHost for GatewayManager {
         if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
             return super::resources::read_local_resource(self, &uri, caller, scope).await;
         }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
+        }
         if !scope.allows_resources() {
             return Err(ToolError::Sdk {
                 sdk_kind: "forbidden".into(),
@@ -1366,7 +1369,12 @@ impl GatewayManager {
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
-                .call(token, request.clone(), scope.is_scoped())
+                .call(
+                    token,
+                    request.clone(),
+                    scope.is_scoped(),
+                    ctx.artifacts.clone(),
+                )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {

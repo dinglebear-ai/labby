@@ -8,6 +8,10 @@
   "policy_action": "stash.delete",
   "workflow": [
     "stash.save_text",
+    "stash.save_file",
+    "stash.upload_link",
+    "stash.download_link",
+    "stash.view",
     "stash.read_text",
     "stash.folders",
     "stash.move",
@@ -26,6 +30,9 @@
     "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
     "filename": "matrix-context.md",
     "content": "# Matrix context\nExact café 🦀 handoff\n",
+    "data": "iVBORw0KGgo=",
+    "picture_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+    "picture": "matrix-picture.png",
     "format": "markdown",
     "folder": "matrix/context",
     "uri": "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV"

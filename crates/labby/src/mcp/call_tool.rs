@@ -808,7 +808,7 @@ impl LabMcpServer {
         let atomic_target = self.registry.resolve_atomic_action(&wire_name);
         // An atomic tool's arguments are the action's own, not an envelope.
         let has_envelope = atomic_target.is_none();
-        let (service, action, params) = match atomic_target {
+        let (service, action, mut params) = match atomic_target {
             Some((service, action)) => (
                 service.name.to_string(),
                 action.name.to_string(),
@@ -2091,7 +2091,26 @@ impl LabMcpServer {
 
         // Try built-in dispatch first.
         if let Some(entry) = svc {
-            if let Some(response) =
+            // The stash says which files it is about to delete or share.
+            if service == "stash" {
+                match Box::pin(self.file_stash_question(&action, &params, &context)).await {
+                    Ok(None) => {}
+                    Ok(Some(question)) => {
+                        if let Some(response) =
+                            self.confirm_with_person(&upstream_request, &context, Some(&question))
+                        {
+                            return Ok(response);
+                        }
+                        params = question.params;
+                    }
+                    Err(error) => {
+                        return Ok(error_result_from_envelope(tool_error_envelope(
+                            &service, &action, &error,
+                        ))
+                        .into());
+                    }
+                }
+            } else if let Some(response) =
                 Box::pin(self.destructive_confirmation_response(&upstream_request, &context)).await
             {
                 return Ok(response);
@@ -2441,10 +2460,19 @@ impl LabMcpServer {
             } else {
                 (entry.dispatch)(action.clone(), params).await
             };
-            let result = result.map_err(anyhow::Error::from);
+            let mut result = result.map_err(anyhow::Error::from);
+            // A picture goes out as one, not as text inside the envelope.
+            let picture = if service == "stash" && action == "stash.view" {
+                result
+                    .as_mut()
+                    .ok()
+                    .and_then(crate::dispatch::file_stash::take_picture)
+            } else {
+                None
+            };
             let elapsed_ms = start.elapsed().as_millis();
             let input_tokens = estimate_tokens_args(&args);
-            let (result, outcome) = format_dispatch_result(
+            let (mut result, outcome) = format_dispatch_result(
                 result,
                 &service,
                 &action,
@@ -2453,6 +2481,9 @@ impl LabMcpServer {
                 actor_key,
                 input_tokens,
             );
+            if let Some((mime_type, data)) = picture {
+                result.content.push(ContentBlock::image(data, mime_type));
+            }
             self.trace_dispatch_outcome(&context, &service, &action, elapsed_ms, outcome);
             return Ok(result.into());
         }
@@ -2513,13 +2544,17 @@ impl LabMcpServer {
             return None;
         }
 
-        self.confirm_destructive_request(request, context)
+        self.confirm_with_person(request, context, None)
     }
 
-    pub(super) fn confirm_destructive_request(
+    /// Ask the person behind the client before `request` runs. `None` means
+    /// they said yes. An answer counts only for the question it was given to:
+    /// what `question` says and covers must still be the same.
+    fn confirm_with_person(
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
+        question: Option<&crate::dispatch::file_stash::Question>,
     ) -> Option<CallToolResponse> {
         let service = request.name.as_ref();
         let action = request
@@ -2554,6 +2589,7 @@ impl LabMcpServer {
             // would reject the protocol-mandated input_required retry.
             "mcp_session": (self.transport_label != "http").then_some(self.relay_session_id),
             "route": format!("{:?}", self.route_scope), "catalog": catalog,
+            "question": question.map(|question| (&question.text, &question.params)),
         });
         let binding = labby_runtime::artifacts::canonical_json::digest(&material)
             .unwrap_or_else(|_| "invalid-confirmation-binding".to_string());
@@ -2567,9 +2603,11 @@ impl LabMcpServer {
         });
         let owner = labby_runtime::artifacts::canonical_json::digest(&owner_material)
             .unwrap_or_else(|_| "invalid-confirmation-owner".to_string());
-        match crate::mcp::elicitation::destructive_confirmation(
-            request, service, action, &binding, &owner,
-        ) {
+        let text = question.map_or_else(
+            || crate::mcp::elicitation::default_question(service, action),
+            |question| question.text.clone(),
+        );
+        match crate::mcp::elicitation::destructive_confirmation(request, &text, &binding, &owner) {
             crate::mcp::elicitation::DestructiveConfirmation::Proceed => None,
             crate::mcp::elicitation::DestructiveConfirmation::InputRequired(result) => {
                 Some(CallToolResponse::InputRequired(result))
@@ -2588,7 +2626,13 @@ impl LabMcpServer {
                     service,
                     action,
                     "confirmation_required",
-                    &format!("action `{action}` is destructive — confirm to proceed"),
+                    &if question.is_some() {
+                        format!(
+                            "`{action}` needs a yes from the person, and either did not get one or what it covers has changed since it asked; nothing was done"
+                        )
+                    } else {
+                        format!("action `{action}` is destructive — confirm to proceed")
+                    },
                 );
                 Some(error_result_from_envelope(envelope).into())
             }

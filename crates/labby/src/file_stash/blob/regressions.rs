@@ -103,8 +103,7 @@ async fn releasing_a_reservation_waits_for_a_busy_metadata_writer() {
     store
         .set_upload_metadata(
             reservation.upload_id.clone(),
-            String::new(),
-            "text/plain".into(),
+            crate::file_stash::UploadMetadata::default(),
         )
         .await
         .expect("describing an admitted upload waits its turn");
@@ -357,4 +356,26 @@ async fn damaged_blobs_and_stray_entries_do_not_stop_cleanup() {
         assert!(directory.join("not_ours").exists());
         assert!(directory.join("01J00000000000000000000009").exists());
     }
+}
+
+#[tokio::test]
+async fn a_nearly_full_volume_refuses_a_save_before_anything_is_written() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let mut limits = preferences();
+    limits.min_free_disk_bytes = Some(u64::MAX);
+    let runtime =
+        super::super::super::FileStashRuntime::initialize_with_preferences(root(&temp), limits)
+            .await;
+    let blobs = runtime.blob_store().await.unwrap();
+    let owner = super::super::super::PrincipalId::for_test("owner");
+    assert!(matches!(
+        blobs.reserve(&owner, "a".into(), "a".into(), 1).await,
+        Err(FileStashStoreError::DiskLow)
+    ));
+    let usage = runtime.store().await.unwrap().usage("owner".into()).await;
+    assert_eq!(usage.unwrap(), StashUsage::default());
+    assert_eq!(
+        std::fs::read_dir(root(&temp).join("tmp")).unwrap().count(),
+        0
+    );
 }

@@ -884,6 +884,15 @@
       "personal_no_membership": "deny",
       "platform_admin": "allow"
     },
+    "stash:stash.download_link": {
+      "required_capability": "scope.read",
+      "team_member": "allow",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
     "stash:stash.folders": {
       "required_capability": "scope.read",
       "team_member": "allow",
@@ -965,6 +974,15 @@
       "personal_no_membership": "deny",
       "platform_admin": "allow"
     },
+    "stash:stash.save_file": {
+      "required_capability": "scope.create",
+      "team_member": "allow",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
     "stash:stash.save_text": {
       "required_capability": "scope.create",
       "team_member": "allow",
@@ -984,6 +1002,24 @@
       "platform_admin": "allow"
     },
     "stash:stash.stats": {
+      "required_capability": "scope.read",
+      "team_member": "allow",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
+    "stash:stash.upload_link": {
+      "required_capability": "scope.create",
+      "team_member": "allow",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
+    "stash:stash.view": {
       "required_capability": "scope.read",
       "team_member": "allow",
       "team_admin": "allow",

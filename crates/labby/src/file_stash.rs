@@ -13,6 +13,7 @@ pub(crate) use runtime::{FileStashBlockedReason, FileStashRuntime, FileStashStat
 pub(crate) use schema::SCHEMA_VERSION;
 #[allow(unused_imports)]
 pub(crate) use store::{
-    FileStashStore, FileStashStoreError, MetadataMutation, MetadataReceipt, StashCursor, StashFile,
-    StashGrant, StashUsage, UploadReservation,
+    FileStashStore, FileStashStoreError, LinkTarget, MetadataMutation, MetadataReceipt,
+    StashCursor, StashFile, StashGrant, StashLink, StashUsage, UploadMetadata, UploadReservation,
+    is_temp_folder,
 };
