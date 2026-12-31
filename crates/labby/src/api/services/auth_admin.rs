@@ -437,7 +437,7 @@ async fn revoke_durable_allowlist_authority(
 /// Returns 204 (idempotent — returns 204 even if the email was not present).
 /// Besides signing the identity out, removal revokes the durable Initial Team
 /// membership, default-Project membership, and platform administration that
-/// ordinary allowlist admission created, or the original automatic Member
+/// ordinary allowlist admission created, and the original automatic Member
 /// grant from opt-in MCP Team onboarding; the Principal row is kept.
 async fn delete_allowed_email(
     State(state): State<AppState>,

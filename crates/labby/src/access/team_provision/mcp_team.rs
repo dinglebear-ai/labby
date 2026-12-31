@@ -136,8 +136,8 @@ pub(in crate::access) fn revoke(
     now: i64,
 ) -> AccessStoreResult<bool> {
     // Only the exact server-generated grant, still a Member. Never revoke a
-    // manually promoted/demoted grant, another Team, a direct Project grant, or
-    // a separately assigned platform role.
+    // manually promoted/demoted grant or another Team. The caller ends the
+    // Initial Team, default Project, and platform grants.
     let candidate: Option<(String, String)> = tx
         .query_row(
             "SELECT membership_id,team_id FROM team_memberships

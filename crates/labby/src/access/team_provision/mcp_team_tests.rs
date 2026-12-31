@@ -272,7 +272,7 @@ async fn removed_member_cannot_return_under_another_subject_with_same_address() 
 }
 
 #[tokio::test]
-async fn automatic_revocation_preserves_independent_direct_project_and_platform_grants() {
+async fn allowlist_removal_ends_default_project_and_platform_grants() {
     let (_dir, store, owner) = fixture().await;
     store
         .create_team(CreateTeamInput::new(owner.clone(), "selected", "Selected").unwrap())
@@ -296,24 +296,61 @@ async fn automatic_revocation_preserves_independent_direct_project_and_platform_
             VALUES('independent-project-grant','bootstrap-local','bootstrap-default',?1,'viewer','active','bootstrap-owner',1,1)",[principal]).map_err(map_sqlite_error)?;
         Ok(())
     }).await.unwrap();
-    assert!(
-        store
-            .revoke_allowlisted(identity.clone(), "fixture".into())
-            .await
-            .unwrap()
-            .team_membership
-    );
+    let outcome = store
+        .revoke_allowlisted(identity.clone(), "fixture".into())
+        .await
+        .unwrap();
+    assert!(outcome.team_membership);
+    assert!(outcome.project_membership);
+    assert!(outcome.platform_administrator);
+    let snapshot = store.session_authority(identity.clone()).await.unwrap();
+    assert!(!snapshot.platform_administrator);
+    assert_eq!(snapshot.projects, []);
+    assert_eq!(snapshot.teams, []);
+    // An administrator passes the sign-in gate, so an address in an allowed
+    // domain could sign in again if that grant had stayed.
+    let refusal = store
+        .sign_in_refusal(identity, "member@example.test".into())
+        .await
+        .unwrap();
+    assert!(refusal.is_some());
+}
+
+/// Ordinary admission can follow onboarding at the store level, and removal
+/// must undo that too.
+#[tokio::test]
+async fn allowlist_removal_ends_an_ordinary_admission_after_onboarding() {
+    let (_dir, store, owner) = fixture().await;
+    store
+        .create_team(CreateTeamInput::new(owner, "selected", "Selected").unwrap())
+        .await
+        .unwrap();
+    let identity = member("new");
+    grant(&store, identity.clone(), "selected").await.unwrap();
+    store
+        .revoke_allowlisted(identity.clone(), "fixture".into())
+        .await
+        .unwrap();
+    store
+        .provision_allowlisted(
+            identity.clone(),
+            "member@example.test".into(),
+            AllowedUserRole::Admin,
+            allowed(),
+        )
+        .await
+        .unwrap();
+    let outcome = store
+        .revoke_allowlisted(identity.clone(), "fixture".into())
+        .await
+        .unwrap();
+    assert!(outcome.team_membership);
+    assert!(outcome.project_membership);
+    assert!(outcome.platform_administrator);
     let snapshot = store.session_authority(identity).await.unwrap();
-    assert!(snapshot.platform_administrator);
-    assert_eq!(
-        snapshot.projects,
-        vec![(bootstrap::PROJECT_ID.into(), ProjectRole::Viewer)]
-    );
-    assert_eq!(
-        snapshot.teams,
-        [],
-        "automatic Team membership must be absent while independent grants remain"
-    );
+    assert!(!snapshot.platform_administrator);
+    assert_eq!(snapshot.projects, []);
+    assert_eq!(snapshot.teams, []);
 }
 
 #[tokio::test]

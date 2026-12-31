@@ -974,7 +974,7 @@
           "auth"
         ],
         "summary": "Remove an allowlisted email and revoke what it granted",
-        "description": "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. For optional MCP Team onboarding, only the original automatic Member grant is revoked (audited as access.mcp_team_onboarding.revoke); separately assigned grants and manually changed Team roles remain. The Principal row is kept; Team owner authority is never touched.",
+        "description": "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. For optional MCP Team onboarding, the original automatic Member grant is revoked too (audited as access.mcp_team_onboarding.revoke); other Teams and manually changed Team roles remain. The Principal row is kept; Team owner authority is never touched.",
         "parameters": [
           {
             "name": "email",

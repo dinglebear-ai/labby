@@ -484,8 +484,10 @@ assignment blocks automatic onboarding. This applies only with the effective
 accounts, or grant a direct default Project or platform administration.
 Configured or allowlist administrators use the existing admission path.
 A new member receives only this Team membership and its configured Project
-access. Removing the email from the allowlist revokes only that automatic Member
-grant; other manual grants and manually changed Team roles are preserved.
+access. Removing the email from the allowlist revokes that automatic Member
+grant and, as for everyone else, any Initial Team membership, default-Project
+membership, and platform administrator grant. Other Teams and manually changed
+Team roles are preserved.
 Disabling or retargeting the table does not migrate prior members. The existing
 Team management actions remain the way to change their memberships.
 

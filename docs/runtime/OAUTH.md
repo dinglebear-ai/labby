@@ -1353,9 +1353,9 @@ the Initial Team membership, default-Project membership, and platform
 administrator grant that allowlist admission created for every
 provider-verified identity of the email (audited as
 `access.allowlist.revoke`; see [Access](../services/ACCESS.md#onboard-a-teammate-no-access-yet)).
-For the optional MCP Team onboarding policy, only its original automatic Member
-grant is revoked (audited as `access.mcp_team_onboarding.revoke`); grants assigned
-separately and manually changed Team roles remain. Labby then resolves every subject associated with the email and atomically removes
+For the optional MCP Team onboarding policy, its original automatic Member grant
+is revoked too (audited as `access.mcp_team_onboarding.revoke`); other Teams and
+manually changed Team roles remain. Labby then resolves every subject associated with the email and atomically removes
 the allowlist entry, browser sessions, local refresh grants, pending
 authorization codes, and central Google provider credentials while advancing
 the provider revocation epochs. Before the request succeeds, Labby also evicts

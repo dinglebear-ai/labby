@@ -205,7 +205,8 @@ pub(super) fn provision_allowlisted(
 /// What allowlist removal revoked for one identity.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct AllowlistRevocationOutcome {
-    /// The Initial Team membership is now `revoked`.
+    /// The Initial Team membership, or the automatic Member grant from MCP Team
+    /// onboarding, is now `revoked`.
     pub(crate) team_membership: bool,
     /// The default-Project membership is now `disabled`.
     pub(crate) project_membership: bool,
@@ -264,23 +265,17 @@ pub(super) fn revoke_sign_in(
         transaction.commit().map_err(map_sqlite_error)?;
         return Ok(AllowlistRevocationOutcome::default());
     };
-    // New opt-in admissions never owned the legacy Initial Team/default Project
-    // or platform grants. Even if the host policy changed later, only the
-    // independently identifiable automatic member grant may be revoked.
-    if mcp_team::is_onboarded_principal(&principal_id) {
-        let team_membership = mcp_team::revoke(
+    // Opt-in onboarding grants a Member role on its own Team. It goes first;
+    // then the grants below end as they do for everyone else, whoever made
+    // them. An administrator grant that stayed would also pass the sign-in gate.
+    let onboarded_team_membership = mcp_team::is_onboarded_principal(&principal_id)
+        && mcp_team::revoke(
             &transaction,
             &organization_id,
             &principal_id,
             revoked_by_fingerprint,
             now,
         )?;
-        transaction.commit().map_err(map_sqlite_error)?;
-        return Ok(AllowlistRevocationOutcome {
-            team_membership,
-            ..Default::default()
-        });
-    }
     let team_owner: bool = transaction
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM team_memberships
@@ -291,7 +286,10 @@ pub(super) fn revoke_sign_in(
         .map_err(map_sqlite_error)?;
     if team_owner {
         transaction.commit().map_err(map_sqlite_error)?;
-        return Ok(AllowlistRevocationOutcome::default());
+        return Ok(AllowlistRevocationOutcome {
+            team_membership: onboarded_team_membership,
+            ..Default::default()
+        });
     }
     let team_membership = transaction
         .execute(
@@ -325,7 +323,10 @@ pub(super) fn revoke_sign_in(
     };
     if !outcome.revoked_anything() {
         transaction.commit().map_err(map_sqlite_error)?;
-        return Ok(outcome);
+        return Ok(AllowlistRevocationOutcome {
+            team_membership: onboarded_team_membership,
+            ..outcome
+        });
     }
     if team_membership {
         // Mirrors `team::advance_team_membership_epoch`: a missing or deleted
@@ -382,7 +383,10 @@ pub(super) fn revoke_sign_in(
         )
         .map_err(map_sqlite_error)?;
     transaction.commit().map_err(map_sqlite_error)?;
-    Ok(outcome)
+    Ok(AllowlistRevocationOutcome {
+        team_membership: team_membership || onboarded_team_membership,
+        ..outcome
+    })
 }
 
 /// End the default-Project membership that came with allowlist admission once

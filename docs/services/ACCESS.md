@@ -114,7 +114,8 @@ a different active local Team for new individually allowlisted ordinary members
 of the verified MCP Team login; see [host-only onboarding](../runtime/CONFIG.md#inbound-oauth-configuration).
 That path grants only its selected Team Member role and inherited Project access,
 not a direct default-Project or platform grant. Removing the allowlist entry revokes
-only the automatic grant, not later manual role changes or separate manual grants.
+the automatic grant and, as for everyone else, any Initial Team, default-Project,
+and platform administrator grant. Other Teams and manual role changes remain.
 
 
 1. **Add the email.** In **Settings → Authentication → Allowed users**, enter
