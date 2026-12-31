@@ -807,10 +807,8 @@ impl CodeModeHost for GatewayManager {
             });
         }
 
-        let exposure = crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(
-            upstream,
-            config.expose_prompts.clone(),
-        );
+        let exposure =
+            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
         if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
             return Err(ToolError::Sdk {
                 sdk_kind: "not_found".into(),

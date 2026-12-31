@@ -316,8 +316,7 @@ pub(in crate::api::router) fn protected_route_exposure_decision(
             let Some(item) = params.get("name").and_then(serde_json::Value::as_str) else {
                 return ProtectedRouteExposureDecision::Malformed { capability };
             };
-            let policy =
-                resolve_request_prompt_exposure_policy(&config.name, config.expose_prompts.clone());
+            let policy = resolve_request_prompt_exposure_policy(config);
             ("prompts", item, prompt_exposed(&policy, &config.name, item))
         }
         "completion/complete" => {
@@ -334,10 +333,7 @@ pub(in crate::api::router) fn protected_route_exposure_decision(
                     else {
                         return ProtectedRouteExposureDecision::Malformed { capability };
                     };
-                    let policy = resolve_request_prompt_exposure_policy(
-                        &config.name,
-                        config.expose_prompts.clone(),
-                    );
+                    let policy = resolve_request_prompt_exposure_policy(config);
                     ("prompts", item, prompt_exposed(&policy, &config.name, item))
                 }
                 "ref/resource" => {
@@ -478,8 +474,7 @@ pub(super) fn filter_protected_route_list_result(
         "prompts/list" => {
             let policy =
                 labby_gateway::upstream::pool::entries::resolve_request_prompt_exposure_policy(
-                    &config.name,
-                    config.expose_prompts.clone(),
+                    config,
                 );
             let name = config.name.clone();
             (

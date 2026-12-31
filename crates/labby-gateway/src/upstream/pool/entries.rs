@@ -41,10 +41,7 @@ pub(super) fn lazy_upstream_entry(config: &UpstreamConfig, name: Arc<str>) -> Up
             &config.name,
             config.expose_resources.clone(),
         ),
-        prompt_exposure_policy: resolve_prompt_exposure_policy(
-            &config.name,
-            config.expose_prompts.clone(),
-        ),
+        prompt_exposure_policy: resolve_config_prompt_exposure_policy(config),
         skill_exposure_policy: resolve_skill_exposure_policy(
             &config.name,
             config.expose_skills.clone(),
@@ -233,7 +230,7 @@ pub(super) fn resolve_upstream_exposure_policies(
     UpstreamExposurePolicies {
         tools: resolve_exposure_policy(&config.name, config.expose_tools.clone()),
         resources: resolve_resource_exposure_policy(&config.name, config.expose_resources.clone()),
-        prompts: resolve_prompt_exposure_policy(&config.name, config.expose_prompts.clone()),
+        prompts: resolve_config_prompt_exposure_policy(config),
         skills: resolve_skill_exposure_policy(&config.name, config.expose_skills.clone()),
     }
 }
@@ -276,17 +273,27 @@ pub(super) fn resolve_prompt_exposure_policy(
     resolve_named_exposure_policy(upstream_name, "expose_prompts", "prompts", expose_prompts)
 }
 
-/// Request-path counterpart to `resolve_prompt_exposure_policy`.
-pub fn resolve_request_prompt_exposure_policy(
-    upstream_name: &str,
-    expose_prompts: Option<Vec<String>>,
-) -> ToolExposurePolicy {
-    resolve_request_named_exposure_policy(
-        upstream_name,
-        "expose_prompts",
-        "prompts",
-        expose_prompts,
-    )
+fn resolve_config_prompt_exposure_policy(config: &UpstreamConfig) -> ToolExposurePolicy {
+    if config.proxy_prompts {
+        resolve_prompt_exposure_policy(&config.name, config.expose_prompts.clone())
+    } else {
+        ToolExposurePolicy::Off
+    }
+}
+
+/// What `proxy_prompts` and `expose_prompts` allow, for paths that run once per
+/// request.
+pub fn resolve_request_prompt_exposure_policy(config: &UpstreamConfig) -> ToolExposurePolicy {
+    if config.proxy_prompts {
+        resolve_request_named_exposure_policy(
+            &config.name,
+            "expose_prompts",
+            "prompts",
+            config.expose_prompts.clone(),
+        )
+    } else {
+        ToolExposurePolicy::Off
+    }
 }
 
 /// Compile `expose_skills` into the shared exposure policy (catalog-build).

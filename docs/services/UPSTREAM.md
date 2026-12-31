@@ -204,7 +204,7 @@ with `SIGKILL` cannot do this.
 | `secret_env` | table | no | Stdio only. Child environment variable names mapped to the credential-file variable that holds each value. Values are write-only; see [secret stdio environment values](#secret-stdio-environment-values). |
 | `bearer_token_env` | string | no | Required credential reference when configured: bearer auth for HTTP/WebSocket/Unix socket, or injection into a stdio child. Not the token itself. |
 | `proxy_resources` | bool | no | Whether to proxy resources from this upstream. Default: `true`. Also gates direct `lab://upstream/<name>/...` reads; a tools-only upstream's resources read as unknown. |
-| `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. |
+| `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. When `false`, its prompts are neither listed nor readable, on the root endpoint and on protected routes. |
 | `proxy_skills` | bool | no | Whether to aggregate this upstream's Agent Skills (SEP-2640). Default: **`false`**, unlike the other `proxy_*` flags — see below. |
 | `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
 | `share_with_members` | bool | no | Whether people who are not administrators may use an upstream that runs with the installation's own access. Default: `false`. Refused on an upstream where each person signs in on their own. See [Who may use an upstream](#who-may-use-an-upstream). |

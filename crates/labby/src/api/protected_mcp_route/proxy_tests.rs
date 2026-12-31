@@ -274,3 +274,27 @@ async fn a_server_that_cannot_list_its_tools_says_why() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await, refused);
 }
+
+/// The prompts switch of a server also counts on a route in front of it.
+#[test]
+fn a_route_follows_the_prompts_switch_of_its_server() {
+    use super::super::policy::{
+        ProtectedRouteExposureDecision as Decision, filter_protected_route_list_response,
+        protected_route_exposure_decision,
+    };
+    let mut server = protected_named_upstream_config("http://127.0.0.1:9").upstream[0].clone();
+    server.expose_prompts = None;
+    let get = serde_json::json!({"method": "prompts/get", "id": 1, "params": {"name": "brief"}});
+    let list = serde_json::json!({"method": "prompts/list", "id": 1, "params": {}});
+    let answer = br#"{"id": 1, "result": {"prompts": [{"name": "brief"}]}}"#;
+
+    for on in [true, false] {
+        server.proxy_prompts = on;
+        let decision = protected_route_exposure_decision(&server, &get);
+        let allowed = matches!(decision, Decision::Allowed);
+        let listed = filter_protected_route_list_response(&server, &list, answer).unwrap();
+        let listed: Value = serde_json::from_slice(&listed).unwrap();
+        let count = listed["result"]["prompts"].as_array().unwrap().len();
+        assert_eq!((allowed, count), (on, usize::from(on)));
+    }
+}

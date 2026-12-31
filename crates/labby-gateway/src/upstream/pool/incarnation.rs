@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
-use super::super::types::UpstreamEntry;
+use super::super::types::{ToolExposurePolicy, UpstreamEntry};
 use super::{UpstreamConnection, UpstreamPool};
 
 static NEXT_CONNECTION_INCARNATION: AtomicU64 = AtomicU64::new(1);
@@ -153,9 +153,8 @@ impl UpstreamPool {
             .iter()
             .filter(|(name, entry)| {
                 allowed.is_none_or(|allowed| allowed.contains(*name))
-                    && entry
-                        .health_for(super::super::types::UpstreamCapability::Prompts)
-                        .is_routable()
+                    && entry.prompt_exposure_policy != ToolExposurePolicy::Off
+                    && entry.prompt_health.is_routable()
             })
             .filter_map(|(upstream, _)| {
                 let connection = connections.get(upstream)?;

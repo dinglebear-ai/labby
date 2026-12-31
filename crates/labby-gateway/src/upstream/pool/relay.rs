@@ -1920,7 +1920,7 @@ impl UpstreamPool {
         // downstream advertises an MRTR input capability), so it needs the same
         // `expose_prompts` gate as `get_prompt` and `subject_scoped_get_prompt`.
         if !prompt_exposed(
-            &resolve_request_prompt_exposure_policy(&config.name, config.expose_prompts.clone()),
+            &resolve_request_prompt_exposure_policy(config),
             &config.name,
             &prompt_name,
         ) {
@@ -3650,7 +3650,10 @@ mod tests {
         C: ClientHandler,
     {
         let pool = UpstreamPool::new();
-        let config = super::super::testsupport::resource_proxying_test_upstream_config();
+        let config = UpstreamConfig {
+            proxy_prompts: true,
+            ..super::super::testsupport::resource_proxying_test_upstream_config()
+        };
         pool.register_upstream_config_for_tests(&config);
 
         let (gateway_transport, agent_transport) = tokio::io::duplex(IN_PROCESS_PEER_BUFFER_BYTES);
@@ -4630,7 +4633,8 @@ mod tests {
     #[tokio::test]
     async fn upstream_prompt_and_resource_input_required_are_preserved_for_downstream() {
         let pool = UpstreamPool::new();
-        let config = super::super::testsupport::resource_proxying_test_upstream_config();
+        let mut config = super::super::testsupport::resource_proxying_test_upstream_config();
+        config.proxy_prompts = true;
         pool.register_upstream_config_for_tests(&config);
         let capabilities = relay_test_capabilities();
         let session_id = 41;
@@ -5727,7 +5731,8 @@ mod tests {
                 .await
                 .expect("usage store opens"),
         );
-        let config = super::super::testsupport::resource_proxying_test_upstream_config();
+        let mut config = super::super::testsupport::resource_proxying_test_upstream_config();
+        config.proxy_prompts = true;
         let downstream = relay_test_downstream().await;
 
         let capabilities = [

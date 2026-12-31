@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 
+use super::super::types::ToolExposurePolicy;
 use super::helpers::{
     COLD_SNAPSHOT_WAIT, RESOURCE_SNAPSHOT_MAX_AGE, upstream_discovery_concurrency,
 };
@@ -47,9 +48,8 @@ impl UpstreamPool {
             .iter()
             .filter(|(name, entry)| {
                 allowed.is_none_or(|allowed| allowed.contains(*name))
-                    && entry
-                        .health_for(super::super::types::UpstreamCapability::Prompts)
-                        .is_routable()
+                    && entry.prompt_exposure_policy != ToolExposurePolicy::Off
+                    && entry.prompt_health.is_routable()
             })
             .filter_map(|(name, _)| {
                 let incarnation = connections.get(name)?.incarnation?;
