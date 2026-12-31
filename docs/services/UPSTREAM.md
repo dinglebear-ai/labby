@@ -851,6 +851,8 @@ Upstream responses are subject to a size cap to prevent oversized payloads from 
 HTTP bodies, WebSocket messages, and stdio JSON lines are capped before MCP
 deserialization. The capability-specific semantic check still runs after parsing;
 in-process transports rely on that semantic guard.
+A stdio answer above the cap is dropped and only its own caller gets an error;
+the server and its other requests go on.
 Because one transport connection multiplexes ordinary and Skills calls,
 its transport ceiling uses the larger 24 MiB default allowance, even without
 Skills support compiled; ordinary capabilities are still rejected at 10 MiB after parsing.

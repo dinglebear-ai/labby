@@ -307,6 +307,25 @@ fn bridge_error(action: &str, error: ServiceError) -> ErrorData {
             "The canonical Labby daemon closed the bridge before returning a response. The request may have been accepted or may still be finishing; inspect the daemon trace before retrying.",
             "bridge_transport_closed",
         )
+    } else if let ServiceError::ResponseTooLarge { max_line_length } = error {
+        // The SDK's own text is advice for whoever builds this program.
+        tracing::warn!(
+            surface = "mcp",
+            service = "labby",
+            action = format!("bridge.{action}"),
+            subsystem = "mcp_bridge",
+            error_kind = "response_too_large",
+            max_line_length,
+            "bridged answer was dropped"
+        );
+        return internal_agent_error(
+            "response_too_large",
+            format!(
+                "The answer is larger than the {max_line_length} bytes that Labby reads at once, so it was dropped. Ask for less, or raise `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` and restart."
+            ),
+            None,
+            &bridge_context(action),
+        );
     } else {
         (
             "The Labby MCP bridge could not complete the request against the canonical daemon.",
