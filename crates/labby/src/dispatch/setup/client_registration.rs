@@ -294,10 +294,60 @@ fn plan_connection(
     })
 }
 
+/// Claude Code's own lock on its configuration: a folder that it creates beside
+/// the file and removes again. Labby holds it while it writes, so neither
+/// overwrites a change of the other.
+struct ClaudeCodeLock(PathBuf);
+
+impl ClaudeCodeLock {
+    fn acquire(config_path: &Path) -> Result<Self> {
+        let mut path = config_path.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        // An older Labby left an empty file here, which Claude Code cannot lock.
+        if std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_file() && found.len() == 0) {
+            std::fs::remove_file(&path)?;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(error).context("lock the Claude Code configuration");
+                }
+                Err(_) if std::time::Instant::now() >= deadline => bail!(
+                    "Claude Code is writing its configuration; try again. If no Claude Code runs, remove {}",
+                    path.display()
+                ),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+}
+
+impl Drop for ClaudeCodeLock {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir(&self.0));
+    }
+}
+
+/// Labby's lock on a client's configuration, and the client's own if it has one.
+fn lock_configuration(
+    client: ExternalClient,
+    config_path: &Path,
+) -> Result<(HostConfigLock, Option<ClaudeCodeLock>)> {
+    let lock = HostConfigLock::acquire_foreign(config_path)?;
+    let own = match client {
+        ExternalClient::Codex => None,
+        ExternalClient::ClaudeCode => Some(ClaudeCodeLock::acquire(lock.path())?),
+    };
+    Ok((lock, own))
+}
+
 /// Apply a reviewed snapshot. Existing unrelated entries survive and an existing
 /// conflicting `lab` entry requires user reconciliation rather than replacement.
 /// The lock serializes Labby writers; the second snapshot check catches client
-/// edits observed before publication. Clients do not honor Labby's advisory lock.
+/// edits observed before publication. Codex does not honor Labby's advisory lock.
 fn register(
     home: &Path,
     client: ExternalClient,
@@ -316,7 +366,7 @@ fn register_connection(
 ) -> Result<RegistrationResult> {
     let bridge_verified = bridge.is_some();
     let mut plan = plan_connection(home, client, gateway, bridge)?;
-    let lock = HostConfigLock::acquire(&plan.config_path)?;
+    let (lock, _client_lock) = lock_configuration(client, &plan.config_path)?;
     let raw = lock.read_raw()?;
     if version(&raw) != expected_version {
         bail!("Client configuration changed. Review a new registration plan before retrying.");
