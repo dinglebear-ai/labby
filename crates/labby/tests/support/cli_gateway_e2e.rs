@@ -9,6 +9,9 @@ use crate::action_scenarios::{self, ActionOutcome};
 const UPSTREAM: &str = "matrix-owned-gateway";
 const LOADOUT: &str = "matrix-owned-loadout";
 const ROUTE: &str = "matrix-owned-route";
+/// A route forwards HTTP, which the owned stdio upstream does not speak. Nothing
+/// is sent there.
+const BACKEND: &str = "https://backend.test/mcp";
 
 pub(crate) async fn run() {
     let guard = crate::live_labby::LiveLabbyBuilder::new()
@@ -414,9 +417,8 @@ fn route_args(command: &'static str, host: &'static str, path: &'static str) -> 
             host,
             "--public-path",
             path,
-            "--gateway-subset",
-            "--target-upstream",
-            UPSTREAM,
+            "--backend-url",
+            BACKEND,
             "--json",
         ],
         "update" => vec![
@@ -427,9 +429,8 @@ fn route_args(command: &'static str, host: &'static str, path: &'static str) -> 
             host,
             "--public-path",
             path,
-            "--gateway-subset",
-            "--target-upstream",
-            UPSTREAM,
+            "--backend-url",
+            BACKEND,
             "--enabled",
             "true",
             "--json",
