@@ -175,6 +175,10 @@ impl GatewayManager {
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
         let _mutation_guard = self.acquire_config_mutation().await?;
+        let env_path = self.env_path();
+        tokio::task::spawn_blocking(move || refuse_invalid_dotenv(&env_path))
+            .await
+            .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))??;
         self.reload_with_origin_unlocked(origin, owner).await
     }
 
@@ -1241,8 +1245,10 @@ async fn file_change_reconcile(
         }
     };
     let path = manager.path.clone();
+    let env_path = manager.env_path();
     let (host, snapshot) = tokio::task::spawn_blocking(move || {
         let snapshot = read_config_snapshot(&path).and_then(|raw| {
+            refuse_invalid_dotenv(&env_path)?;
             host.prepare(&raw).map_err(|message| ToolError::Sdk {
                 sdk_kind: "invalid_param".to_string(),
                 message,
@@ -1263,6 +1269,20 @@ async fn file_change_reconcile(
     let result = reconcile_snapshot(&manager, &origin, &credentials_changed, snapshot).await;
     host.finish(result.is_ok());
     result
+}
+
+/// Refuse to reload while the `.env` beside `config.toml` does not parse, as
+/// startup does. Every credential from its first broken line on would read as
+/// missing, and the reload would drop the servers that use them.
+fn refuse_invalid_dotenv(path: &std::path::Path) -> Result<(), ToolError> {
+    let parsed = match dotenvy::from_path_iter(path) {
+        Err(error) if error.not_found() => return Ok(()),
+        parsed => parsed.and_then(|mut entries| entries.try_for_each(|entry| entry.map(drop))),
+    };
+    parsed.map_err(|error| ToolError::Sdk {
+        sdk_kind: "invalid_param".to_string(),
+        message: labby_runtime::dotenv::describe_file_error(path, &error),
+    })
 }
 
 fn read_config_snapshot(path: &std::path::Path) -> Result<String, ToolError> {

@@ -219,8 +219,10 @@ A file-save reload first validates the whole file exactly as startup does. If
 any section is invalid, nothing is applied, the running configuration stays in
 force, and the warning names the key and line without its value. A valid file
 then reconciles the gateway, reconnecting only the upstreams whose settings or
-resolved credentials changed. Without a `config.toml`, a saved `.env` still
-reloads. Deleting the file while Labby runs applies nothing, so its servers stay.
+resolved credentials changed. Every reload, `SIGUSR1` and `gateway.reload`
+included, also refuses a `.env` that does not parse, so that one missing quote
+cannot drop the servers whose credentials follow it. Without a `config.toml`, a
+saved `.env` still reloads. Deleting the file while Labby runs applies nothing, so its servers stay.
 
 | Applies on reload | Needs a restart |
 | --- | --- |
