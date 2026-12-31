@@ -255,3 +255,17 @@ fn snippets_that_nest_too_deep_or_call_themselves_are_still_refused() {
         "snippet_depth_exceeded"
     );
 }
+
+#[test]
+fn a_snippet_that_ends_in_a_comment_runs() {
+    assert_eq!(
+        answer_with_snippets(
+            "async () => await codemode.run('noted', {})",
+            &[(
+                "noted",
+                "async () => { return { ok: true }; } // returns { ok }"
+            )],
+        ),
+        serde_json::json!({"ok": true})
+    );
+}
