@@ -734,6 +734,28 @@ annotations declare `readOnlyHint: true` without `destructiveHint: true`), and
 Code Mode's `destructive_permitted` check still treat a tool without
 annotations as destructive.
 
+### Servers that keep state
+
+With Code Mode off, Labby gives a client's calls a relay connection of their own,
+so that progress, cancellation, and the questions a server asks reach that
+client. Over HTTP, and over stdio when a `labby serve` already runs, that
+connection lasts for one request: each call starts a new process of a stdio
+upstream, or a new session of an HTTP one. A server that keeps state between
+calls, such as an open browser or a selected project, starts empty every time.
+
+Set `MCP_UPSTREAM_RELAY_MODE` to `pooled` in the upstream's `env` to keep one
+connection for all calls:
+
+```toml
+[[upstream]]
+name = "browser"
+command = "browser-mcp"
+env = { MCP_UPSTREAM_RELAY_MODE = "pooled" }
+```
+
+All callers then share that connection and its state, and the server cannot use
+elicitation, sampling, or roots.
+
 ## Tool Collision Handling
 
 When upstream tools are merged into the lab tool catalog:
