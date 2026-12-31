@@ -105,8 +105,7 @@ pub(super) fn check_schema_with_budget(
                         .ok_or_else(|| {
                             invalid("fixture schemas support only local JSON Pointer references")
                         })?;
-                    let target = root
-                        .pointer(&reference[1..])
+                    let target = crate::schema::resolve_local_ref(root, reference)
                         .ok_or_else(|| invalid("unresolved fixture schema reference"))?;
                     if !references.insert(reference.to_owned()) {
                         return Err(invalid("cyclic fixture schema reference"));
@@ -249,8 +248,7 @@ pub fn generate_response(schema: &Value, variant: FixtureVariant) -> Result<Valu
             return Err(invalid("false schema has no valid response"));
         }
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-            let target = root
-                .pointer(&reference[1..])
+            let target = crate::schema::resolve_local_ref(root, reference)
                 .ok_or_else(|| invalid("unresolved response schema reference"))?;
             return sample(target, root, variant, depth + 1, visits);
         }

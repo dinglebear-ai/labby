@@ -76,6 +76,37 @@ fn canonical_json(value: &Value) -> String {
     out
 }
 
+/// Whether two JSON values are equal to JavaScript, which has one number type:
+/// `1` is `1.0`.
+pub(crate) fn json_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => {
+            a == b || (a.is_f64() || b.is_f64()) && a.as_f64() == b.as_f64()
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| json_equal(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| json_equal(a, b)))
+        }
+        _ => left == right,
+    }
+}
+
+/// The schema that a local `$ref` such as `#/$defs/name` points to. It is a URI
+/// fragment, so a key's special characters may be percent-encoded.
+pub(crate) fn resolve_local_ref<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    let pointer = reference.strip_prefix('#')?;
+    root.pointer(pointer).or_else(|| {
+        let decoded = percent_encoding::percent_decode_str(pointer)
+            .decode_utf8()
+            .ok()?;
+        root.pointer(&decoded)
+    })
+}
+
 /// Validate Code Mode tool parameters against an optional JSON Schema.
 pub fn validate_code_mode_params_against_schema(
     params: &Value,

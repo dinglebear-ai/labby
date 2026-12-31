@@ -1,4 +1,5 @@
 use super::*;
+use crate::schema::json_equal;
 
 pub(super) fn evaluate(
     name: &str,
@@ -79,7 +80,11 @@ pub(super) fn evaluate(
         failures.push("tool_calls budget exceeded".into());
     }
     for (pointer, expected) in &fixture.expect {
-        if raw.result.pointer(pointer) != Some(expected) {
+        if !raw
+            .result
+            .pointer(pointer)
+            .is_some_and(|actual| json_equal(actual, expected))
+        {
             failures.push(format!("assertion failed at {pointer}"));
         }
     }
@@ -99,7 +104,7 @@ pub(super) fn evaluate(
                 *v = Value::Null;
             }
         }
-        if actual != expected {
+        if !json_equal(&actual, &expected) {
             failures.push("normalized snapshot mismatch".into());
         }
     }
