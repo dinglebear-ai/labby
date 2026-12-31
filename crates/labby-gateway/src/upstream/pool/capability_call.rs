@@ -186,6 +186,12 @@ impl CapabilityCallError {
             | rmcp::ServiceError::TransportClosed
             | rmcp::ServiceError::SubscriptionLagged { .. } => Self::Transport { message },
             rmcp::ServiceError::UnexpectedResponse => Self::Protocol { message },
+            // The SDK's own text is advice for whoever builds this program.
+            rmcp::ServiceError::ResponseTooLarge { max_line_length } => Self::ResponseTooLarge {
+                message: format!(
+                    "upstream response too large (above the {max_line_length} bytes that Labby reads at once); it was dropped. Ask for less, or raise `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` and restart."
+                ),
+            },
             rmcp::ServiceError::Cancelled { .. } => Self::Cancelled { message },
             rmcp::ServiceError::InputRequiredRoundsExceeded { .. } => {
                 Self::InputRequiredRoundsExceeded { message }
@@ -473,8 +479,14 @@ pub(super) fn classify_timeout_result<R>(
 /// Evicting or quarantining on it made the next caller open a new session (one
 /// more request against the same limit) and dropped the upstream's catalog,
 /// so every Code Mode run then failed at catalog refresh.
+///
+/// Nor does an answer above the transport's limit: it was dropped, and the
+/// connection goes on with everybody else's requests.
 pub(super) fn service_error_affects_connection_health(error: &rmcp::ServiceError) -> bool {
-    !matches!(error, rmcp::ServiceError::McpError(_)) && !service_error_is_rate_limit(error)
+    !matches!(
+        error,
+        rmcp::ServiceError::McpError(_) | rmcp::ServiceError::ResponseTooLarge { .. }
+    ) && !service_error_is_rate_limit(error)
 }
 
 /// Whether a transport-level failure is the upstream's HTTP 429. Only the
@@ -1041,6 +1053,23 @@ mod tests {
             std::any::TypeId::of::<()>(),
             Box::new(std::io::Error::other(text.to_owned())),
         ))
+    }
+
+    #[test]
+    fn an_answer_above_the_limit_keeps_the_connection_and_says_what_to_do() {
+        let dropped = rmcp::ServiceError::ResponseTooLarge {
+            max_line_length: 1000,
+        };
+        assert!(!service_error_affects_connection_health(&dropped));
+
+        let error = CapabilityCallError::from_service_error(dropped, "failed".to_owned());
+        assert!(
+            matches!(&error, CapabilityCallError::ResponseTooLarge { message }
+                if message.contains("1000 bytes")
+                    && message.contains("LABBY_UPSTREAM_MAX_RESPONSE_BYTES")
+                    && !message.contains("AsyncRwTransport")),
+            "{error:?}"
+        );
     }
 
     #[test]
