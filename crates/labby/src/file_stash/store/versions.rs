@@ -71,11 +71,11 @@ pub(in crate::file_stash) fn keep_current(c: &Connection, file_id: &str) -> Resu
 }
 
 /// Count what the file holds now as the next version of its artifact, if it is
-/// one. No agent's content has a marked digest, so what the agent shows next is
-/// always a new version. Each save adds one mark, which undoing it takes away.
+/// one. The digest is marked with the version it belongs to. No agent's content
+/// has a marked one, so what the agent shows next is always a new version.
 fn next_artifact_version(c: &Connection, file_id: &str) -> Result<()> {
     c.execute(
-        "UPDATE artifacts SET version=version+1,digest=char(1)||digest,saved_at=unixepoch() WHERE file_id=?1",
+        "UPDATE artifacts SET version=version+1,digest=CASE substr(digest,1,1) WHEN char(1) THEN digest ELSE char(1)||version||':'||digest END,saved_at=unixepoch() WHERE file_id=?1",
         [file_id],
     )
     .map(|_| ())
@@ -187,10 +187,14 @@ impl FileStashStore {
                     &[&file_id, &owner, &blob_key],
                 )?;
                 if undone > 0 {
-                    // An artifact counts its versions itself: it is at the one it
-                    // holds again, with the digest from before the save's mark.
+                    // An artifact counts its versions itself: it is at the one it holds again.
                     run(
-                        "UPDATE artifacts SET (version,saved_at)=(SELECT version,created_at FROM file_versions WHERE file_id=?1 ORDER BY version DESC LIMIT 1),digest=CASE substr(digest,1,1) WHEN char(1) THEN substr(digest,2) ELSE digest END WHERE file_id=?1",
+                        "UPDATE artifacts SET (version,saved_at)=(SELECT version,created_at FROM file_versions WHERE file_id=?1 ORDER BY version DESC LIMIT 1) WHERE file_id=?1",
+                        &[&file_id],
+                    )?;
+                    // Its digest counts again if it belongs to that version.
+                    run(
+                        "UPDATE artifacts SET digest=substr(digest,length(version)+3) WHERE file_id=?1 AND substr(digest,1,length(version)+2)=char(1)||version||':'",
                         &[&file_id],
                     )?;
                     run(

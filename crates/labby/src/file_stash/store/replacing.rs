@@ -430,6 +430,14 @@ async fn undoing_an_owners_save_gives_an_artifact_its_agents_content_back() {
     assert_eq!(file(&store, "owner", &id).await, before);
     assert!(held().await.unwrap());
 
+    // Also when two are undone, the older one first.
+    let (first, second) = (save(5).await, save(6).await);
+    undo(first).await.unwrap();
+    assert!(!held().await.unwrap());
+    undo(second).await.unwrap();
+    assert_eq!(file(&store, "owner", &id).await, before);
+    assert!(held().await.unwrap());
+
     // An earlier save of the owner's still counts after a later one is undone.
     save(8).await;
     let refused = save(9).await;
