@@ -519,6 +519,7 @@ pub(super) async fn timed_capability_call<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -557,6 +558,7 @@ pub(super) async fn timed_capability_call_with_timeout<R, Fut, SizeFn>(
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -601,6 +603,7 @@ pub(super) async fn timed_task_call<R, Fut, SizeFn>(
     dispatched: &std::sync::atomic::AtomicBool,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -641,6 +644,7 @@ pub(super) async fn timed_capability_call_with_response_limit<R, Fut, SizeFn>(
     response_limit: usize,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -683,6 +687,7 @@ async fn timed_capability_call_with_timeout_and_limit<R, Fut, SizeFn>(
     dispatched: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -864,7 +869,7 @@ where
                 pool,
                 event,
                 subject,
-                "ok",
+                super::usage_record::answered_outcome(&result),
                 start.elapsed().as_millis(),
                 Some(response_size),
             );
@@ -994,6 +999,7 @@ pub(super) async fn timed_capability_call_str<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, String>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {

@@ -1778,7 +1778,7 @@ impl UpstreamPool {
                             self,
                             event,
                             caller_subject,
-                            "ok",
+                            super::usage_record::answered_outcome(&result),
                             started.elapsed().as_millis(),
                         );
                         Some(Ok(result))
@@ -2081,6 +2081,13 @@ impl UpstreamPool {
                         None,
                         None,
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_error",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::Other { message: error }));
                 }
                 RelayPermitOutcome::Cancelled => {
@@ -2088,6 +2095,13 @@ impl UpstreamPool {
                         event,
                         started.elapsed().as_millis(),
                         "cancelled",
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "cancelled",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::Cancelled {
                         message: downstream_cancelled("downstream request cancelled while queued"),
@@ -2101,6 +2115,13 @@ impl UpstreamPool {
                         None,
                         None,
                         None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_saturated",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::QueueSaturated {
                         message: format!(
@@ -2194,6 +2215,13 @@ impl UpstreamPool {
                             None,
                             None,
                         );
+                        super::usage_record::record_usage_call(
+                            self,
+                            event,
+                            subject,
+                            "protocol_error",
+                            started.elapsed().as_millis(),
+                        );
                         return Some(Err(super::CapabilityCallError::Protocol { message }));
                     }
                 };
@@ -2217,6 +2245,13 @@ impl UpstreamPool {
                         Some(response_size),
                         Some(max_bytes),
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "response_too_large",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::ResponseTooLarge {
                         message,
                     }));
@@ -2228,10 +2263,24 @@ impl UpstreamPool {
                     started.elapsed().as_millis(),
                     Some(response_size),
                 );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "ok",
+                    started.elapsed().as_millis(),
+                );
                 Some(Ok(result))
             }
             Err(error @ ServiceError::Cancelled { .. }) => {
                 log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "cancelled",
+                    started.elapsed().as_millis(),
+                );
                 Some(Err(super::CapabilityCallError::Cancelled {
                     message: error.to_string(),
                 }))
@@ -2271,6 +2320,13 @@ impl UpstreamPool {
                     Some(&error),
                     None,
                     None,
+                );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    kind,
+                    started.elapsed().as_millis(),
                 );
                 Some(Err(
                     super::capability_call::capability_error_with_passthrough(
@@ -2535,6 +2591,13 @@ impl UpstreamPool {
                         None,
                         None,
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_error",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::Other { message: error }));
                 }
                 RelayPermitOutcome::Cancelled => {
@@ -2542,6 +2605,13 @@ impl UpstreamPool {
                         event,
                         started.elapsed().as_millis(),
                         "cancelled",
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "cancelled",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::Cancelled {
                         message: downstream_cancelled("downstream request cancelled while queued"),
@@ -2555,6 +2625,13 @@ impl UpstreamPool {
                         None,
                         None,
                         None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_saturated",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::QueueSaturated {
                         message: format!(
@@ -2650,6 +2727,13 @@ impl UpstreamPool {
                             None,
                             None,
                         );
+                        super::usage_record::record_usage_call(
+                            self,
+                            event,
+                            subject,
+                            "protocol_error",
+                            started.elapsed().as_millis(),
+                        );
                         return Some(Err(super::CapabilityCallError::Protocol { message }));
                     }
                 };
@@ -2681,6 +2765,13 @@ impl UpstreamPool {
                         Some(response_size),
                         Some(max_bytes),
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "response_too_large",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::ResponseTooLarge {
                         message,
                     }));
@@ -2699,10 +2790,24 @@ impl UpstreamPool {
                     started.elapsed().as_millis(),
                     Some(response_size),
                 );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "ok",
+                    started.elapsed().as_millis(),
+                );
                 Some(Ok(result))
             }
             Err(error @ ServiceError::Cancelled { .. }) => {
                 log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "cancelled",
+                    started.elapsed().as_millis(),
+                );
                 Some(Err(super::CapabilityCallError::Cancelled {
                     message: error.to_string(),
                 }))
@@ -2742,6 +2847,13 @@ impl UpstreamPool {
                     Some(&error),
                     None,
                     None,
+                );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    kind,
+                    started.elapsed().as_millis(),
                 );
                 Some(Err(
                     super::capability_call::capability_error_with_passthrough(
