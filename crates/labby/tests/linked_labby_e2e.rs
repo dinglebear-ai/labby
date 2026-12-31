@@ -14,9 +14,10 @@ use std::time::Duration;
 use labby_gateway::upstream::http_client::BodyCappedHttpClient;
 use live_labby::{LiveLabbyBuilder, LiveLabbyGuard};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ElicitRequestParams,
-    ElicitResult, ElicitationAction, ElicitationCapability, ErrorData, FormElicitationCapability,
-    Implementation, ProtocolVersion, ReadResourceRequestParams, ResourceContents,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ClientRequest,
+    CustomRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability,
+    ErrorData, FormElicitationCapability, Implementation, ProtocolVersion,
+    ReadResourceRequestParams, ResourceContents,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RequestContext, RunningService};
 use rmcp::transport::streamable_http_client::{
@@ -486,9 +487,9 @@ async fn an_app_behind_a_link_opens_and_calls_back() {
     finish(vec![near, leaf]).await;
 }
 
-/// Two Labbys linked to each other list each other's tools, once, and quickly.
-#[tokio::test(flavor = "multi_thread")]
-async fn two_labbys_linked_to_each_other_do_not_loop() {
+/// Two Labbys with an upstream each and a link to the other. EDIT changes the
+/// link.
+async fn linked_both_ways(edit: impl Fn(String) -> String) -> (LiveLabbyGuard, LiveLabbyGuard) {
     let port = || {
         std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|socket| socket.local_addr())
@@ -496,11 +497,7 @@ async fn two_labbys_linked_to_each_other_do_not_loop() {
             .port()
     };
     let (left_port, right_port) = (port(), port());
-    // Prompts and resources stay off: this is about tools, and a Labby lists
-    // prompts by asking every upstream anew.
-    let to = |name: &str, port: u16| {
-        link(name, &format!("http://127.0.0.1:{port}"), "").replace("= true", "= false")
-    };
+    let to = |name: &str, port: u16| edit(link(name, &format!("http://127.0.0.1:{port}"), ""));
     let left = builder(code_mode() + &fixture("tracker") + &to("right", right_port))
         .port(left_port)
         .start()
@@ -511,6 +508,14 @@ async fn two_labbys_linked_to_each_other_do_not_loop() {
         .start()
         .await
         .expect("right starts");
+    (left, right)
+}
+
+/// Two Labbys linked to each other list each other's tools, once, and quickly.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_labbys_linked_to_each_other_do_not_loop() {
+    // Prompts and resources stay off: this is about tools.
+    let (left, right) = linked_both_ways(|link| link.replace("= true", "= false")).await;
     let (on_left, on_right) = (connect(&left).await, connect(&right).await);
 
     let started = std::time::Instant::now();
@@ -546,6 +551,119 @@ async fn two_labbys_linked_to_each_other_do_not_loop() {
     )
     .await;
     assert_eq!(answer, "forge.safe");
+
+    // Two snippets that run each other end too.
+    for (labby, name, other) in [(&left, "ping", "pong"), (&right, "pong", "ping")] {
+        let snippets = labby.root().join("labby-home/snippets");
+        std::fs::create_dir_all(&snippets).expect("snippets folder");
+        std::fs::write(
+            snippets.join(format!("{name}.md")),
+            format!("---\nname: {name}\ndescription: Runs {other}\n---\n\n```js\nasync () => await codemode.run('{other}', {{}})\n```\n"),
+        )
+        .expect("snippet");
+    }
+    for (client, name) in [(&on_left, "pong"), (&on_right, "ping")] {
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            seen = search_ids(client, name).await;
+            if seen.iter().any(|id| id.contains(name)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(seen.iter().any(|id| id.contains(name)), "{seen:?}");
+    }
+    let started = std::time::Instant::now();
+    let error = failure(&on_left, "async () => await codemode.run('ping', {})").await;
+    assert!(error.contains("check them for a loop"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(25), "{error}");
+
+    on_left.cancel().await.expect("client stops");
+    on_right.cancel().await.expect("client stops");
+    finish(vec![left, right]).await;
+}
+
+/// Every list ends when each of two Labbys asks the other for it, and no row
+/// comes back to the Labby it started from.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_labbys_linked_to_each_other_answer_every_list() {
+    let (left, right) = linked_both_ways(|link| link + "proxy_skills = true\n").await;
+    let (on_left, on_right) = (connect(&left).await, connect(&right).await);
+    let list = |client: &Client, method: &str| {
+        let (peer, method) = (client.peer().clone(), method.to_owned());
+        async move {
+            let started = std::time::Instant::now();
+            let (mut rows, mut params) = (String::new(), json!({}));
+            loop {
+                let request = CustomRequest::new(method.clone(), Some(params));
+                let page = match peer
+                    .send_request(ClientRequest::CustomRequest(request))
+                    .await
+                {
+                    Ok(page) => serde_json::to_value(&page).expect("rows"),
+                    Err(error) => json!(format!("failed: {error}")),
+                };
+                rows += &page.to_string();
+                match page["nextCursor"].as_str() {
+                    Some(next) => params = json!({ "cursor": next }),
+                    None => break,
+                }
+            }
+            (started.elapsed(), rows)
+        }
+    };
+    let mut problems = Vec::new();
+    // Both at once, before either knows anything of the other.
+    let first = tokio::join!(
+        list(&on_left, "skills/list"),
+        list(&on_right, "skills/list")
+    );
+    for (took, rows) in [first.0, first.1] {
+        if took > Duration::from_secs(4) || rows.contains("failed: ") {
+            problems.push(format!("first skills/list: {took:?}, {} bytes", rows.len()));
+        }
+    }
+    // The first Labby started before the second was there to connect to.
+    for _ in 0..60 {
+        let ids = search_ids(&on_left, "safe primitive forge tool").await;
+        if ids.contains(&"notes::forge.safe".to_owned()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    // Each round takes what the round before left in the caches.
+    for round in 0..4 {
+        for (client, own, link, theirs, back) in [
+            (&on_left, "tracker", "right", "notes", "left"),
+            (&on_right, "notes", "left", "tracker", "right"),
+        ] {
+            for method in [
+                "prompts/list",
+                "resources/list",
+                "resources/templates/list",
+                "skills/list",
+            ] {
+                let (took, rows) = list(client, method).await;
+                let through = |name: &str| {
+                    rows.contains(&format!("{link}/{name}/"))
+                        || rows.contains(&format!("upstream/{link}/lab://upstream/{name}/"))
+                };
+                let missing = round > 0
+                    && matches!(method, "prompts/list" | "resources/list")
+                    && !(rows.contains(&format!("{own}/")) && through(theirs));
+                if took > Duration::from_secs(4) || missing || through(back) {
+                    problems.push(format!(
+                        "round {round}, {method} on the Labby with {own}: {took:?}, missing {missing}, back {}, {} bytes",
+                        through(back),
+                        rows.len()
+                    ));
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
 
     on_left.cancel().await.expect("client stops");
     on_right.cancel().await.expect("client stops");

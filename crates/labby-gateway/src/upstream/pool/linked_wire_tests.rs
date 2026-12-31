@@ -9,7 +9,7 @@ fn a_tool_entry_round_trips_with_its_descriptor() {
         "Find things",
         std::sync::Arc::new(schema.as_object().unwrap().clone()),
     );
-    tool.meta = Some(rmcp::model::MetaObject(serde_json::Map::from_iter([(
+    tool.meta = Some(MetaObject(serde_json::Map::from_iter([(
         "ui".to_owned(),
         json!({"resourceUri": "ui://tracker/board.html"}),
     )])));
@@ -54,4 +54,22 @@ fn names_that_would_break_an_id_are_refused() {
     for name in ["tracker", "main.tracker", "forge.safe", "a:b", "ünï"] {
         assert!(usable_name(name), "{name:?}");
     }
+}
+
+#[test]
+fn a_row_does_not_go_back_or_too_far_and_agents_do_not_see_its_path() {
+    let near = ["near".to_owned()];
+    let mut meta = None;
+    assert!(pass_on(&mut meta, &near));
+    set_behind(&mut meta, "far");
+    set_behind(&mut meta, "middle");
+    assert!(pass_on(&mut meta, &near));
+    assert!(!pass_on(&mut meta, &["far".to_owned()]));
+    assert!(pass_on(&mut meta, &[]));
+    assert_eq!(meta, None);
+    for hop in 0..MAX_LINK_HOPS {
+        assert!(pass_on(&mut meta, &near));
+        set_behind(&mut meta, &hop.to_string());
+    }
+    assert!(!pass_on(&mut meta, &near));
 }

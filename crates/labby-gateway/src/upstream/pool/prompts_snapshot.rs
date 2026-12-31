@@ -47,6 +47,7 @@ impl UpstreamPool {
             .iter()
             .filter(|(name, entry)| {
                 allowed.is_none_or(|allowed| allowed.contains(*name))
+                    && self.proxies_prompts(name)
                     && entry
                         .health_for(super::super::types::UpstreamCapability::Prompts)
                         .is_routable()

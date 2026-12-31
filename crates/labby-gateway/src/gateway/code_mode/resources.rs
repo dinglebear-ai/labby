@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::manager::linked::resource_prefix;
+use crate::upstream::pool::linked_wire::pass_on;
 
 use super::code_mode_host::{oauth_subject, runtime_owner};
 use super::native::CodeModeNativeProvider;
@@ -264,6 +265,10 @@ pub(super) async fn list_resources(
             behind
                 .as_ref()
                 .is_none_or(|prefix| resource.uri.starts_with(prefix.as_str()))
+        })
+        .map(|mut resource| {
+            pass_on(&mut resource.meta, &[]);
+            resource
         })
         .collect::<Vec<_>>();
     Ok(json!({ "resources": resources }))
