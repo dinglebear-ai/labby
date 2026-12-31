@@ -233,6 +233,9 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
 }
 
 #[cfg(test)]
+mod helper_tests;
+
+#[cfg(test)]
 mod proxy_budget_tests {
     use super::*;
 
