@@ -25,6 +25,7 @@ pub(super) const UPLOAD_LINK_PARAMS: &[ParamSpec] = &[
     documents::FOLDER_PARAM,
     files::CONTENT_TYPE_PARAM,
     files::EXPIRES_IN_PARAM,
+    files::SAVED_BY_PARAM,
     ParamSpec {
         name: "max_bytes",
         ty: "integer",
@@ -63,9 +64,8 @@ impl FileStashService {
         &self,
         owner: &PrincipalId,
         filename: &str,
-        folder: Option<&str>,
         content_type: Option<&str>,
-        retain_seconds: Option<u32>,
+        filing: UploadMetadata,
         max_bytes: Option<u64>,
         valid_for: Option<u64>,
     ) -> Result<LinkView, ToolError> {
@@ -85,8 +85,9 @@ impl FileStashService {
                     .map(|named| stored_type(Some(named), &display_name))
                     .transpose()?,
                 display_name,
-                folder: normalize_folder(folder.unwrap_or_default())?,
-                retain_seconds,
+                folder: normalize_folder(&filing.folder)?,
+                retain_seconds: filing.retain_seconds,
+                saved_by: filing.saved_by,
                 max_bytes,
             },
             valid_for,
@@ -234,6 +235,7 @@ impl FileStashService {
             folder,
             content_type,
             retain_seconds,
+            saved_by,
             ..
         } = &link.target
         else {
@@ -252,6 +254,7 @@ impl FileStashService {
                     folder: folder.clone(),
                     content_type,
                     retain_seconds: *retain_seconds,
+                    saved_by: saved_by.clone(),
                 },
             )
             .await?;

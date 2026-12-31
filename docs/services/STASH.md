@@ -170,7 +170,10 @@ files and their file counts, with a bounded continuation cursor.
 `stash.list` and `stash.search` accept an exact `folder` filter. Omission searches
 all visible folders; `""` selects only Unfiled. `stash.move` accepts `file_id` and a
 destination `folder`, including `""`. The web UI offers folder selection, uploads
-into the selected folder, and moving owned files through their Manage dialog.
+into the selected folder, moving owned files through their Manage dialog,
+deleting a chosen folder's files after one confirmation, picture thumbnails and
+previews, and how much of the quota is used. Thumbnails and previews are ordinary
+downloads drawn from a local blob; SVG files are never drawn.
 HTTP listing accepts `?folder=...`; folder enumeration is `GET /v1/stash/folders`.
 Binary HTTP uploads accept the percent-encoded `X-Labby-Stash-Folder` header.
 
@@ -181,7 +184,7 @@ ChatGPT can use a repository or folder named in the conversation. Without that
 context, use Unfiled and move the document later. Folder organization and saved
 content survive a Labby restart. The schema v3 migration retains existing files,
 reservations, quotas, and grants as Unfiled binary objects. The schema v4 migration
-adds expiry and one-time links; no existing file gets an expiry. Older binaries
+adds expiry, one-time links, and who saved a file; no existing file gets an expiry. Older binaries
 cannot open the upgraded database, so rollback requires a matching backup.
 
 ## Pictures and other files
@@ -216,6 +219,36 @@ are kept only for UTF-8 of at most 512 KiB and stored as
 `Content-Type` header by the same rule, but never as a text document. HTTP
 downloads always answer `application/octet-stream` as an attachment.
 
+### Looking at a picture and reading any file
+
+`stash.view` with a `file_id` shows an agent the picture itself. Over MCP the
+result carries it as an image content block, and its type comes from the file's
+first bytes, not from its name or stored type: PNG, JPEG, GIF, or WebP of at most
+3.75 MB. HTTP answers `file`, `mime_type`, and the base64 `data`.
+
+Inside Code Mode a script's result is text, so pictures that the run looks at are
+added after that result, at most four per run, and do not count against its size
+limit. The script gets the file's metadata:
+
+```js
+await callTool("labby::stash", { action: "stash.view", params: { file_id } });
+```
+
+`codemode.readResource("stash://me/files/{id}")` reads any file into the script, as
+`contents[0].text` for a document and as base64 in `contents[0].blob` otherwise.
+One answer to a script holds at most 8 MiB, so a binary file can have about 6 MB. It is the same MCP resource read, with the caller's
+own authority, and needs the same access as `labby::stash`; a read-only run has
+neither.
+
+### Who saved a file
+
+`saved_by` on `stash.save_text`, `stash.save_file`, and `stash.upload_link`, or the
+percent-encoded `X-Labby-Stash-Saved-By` header of an HTTP upload, names the
+agent, chat, or task a file is from, in at most 200 bytes. MCP adds the name of
+the client that saves, if it gave one, as in `triage (codex)`. File metadata returns it to the
+owner only, since it can tell what the owner is working on. It is a label the
+saver chose: nothing checks it, and nothing is decided by it.
+
 ## Temporary files
 
 `expires_in_seconds` on `stash.save_text`, `stash.save_file`, and
@@ -223,6 +256,12 @@ downloads always answer `application/octet-stream` as an attachment.
 makes a file delete itself that long after it is stored: 60 seconds to 365 days.
 File metadata then carries `expires_at` in Unix seconds. It can be set only while
 saving, because setting it later would be a delete that nobody confirmed.
+
+A file saved to a temp folder without a lifetime of its own goes after 7 days. A
+temp folder is one whose name, or the name of a folder it is in, is `temp` or
+ends in `-temp`, in any case: `triage-temp` or `vml/temp`. Moving a file from a
+temp folder to another kind of folder keeps it. The rule applies while saving, so
+files that were there before it, or that are moved in, stay.
 
 An expired file is gone for its owner and every grantee at once: it is not
 listed, read, shared, or counted in a folder, and its name is free again. The
@@ -355,7 +394,9 @@ matches and a null cursor means there are no more. The stats response defines:
 - `owned_shared_file_count`: those owned files with at least one currently
   active, non-expired grant (one file counts once regardless of grant count);
 - `owned_committed_bytes`: persisted bytes of committed, non-deleted owned files;
-- `owned_reserved_bytes`: declared bytes held by the caller's pending uploads.
+- `owned_reserved_bytes`: declared bytes held by the caller's pending uploads;
+- `quota_used_bytes` and `quota_bytes`: what counts against the caller's quota,
+  including 8 KiB per file, and that quota.
 
 The mock's **Shared** summary card is `owned_shared_file_count`, not grant count
 or files shared with the caller. All stats come from one authoritative snapshot,
@@ -415,8 +456,8 @@ Defaults are intentionally conservative for a local operator service:
 Bytes, not a file count, bound a Stash. Set `max_live_files_per_principal` or
 `max_live_files_per_instance` only if you want a count limit as well. Each stored
 file also counts as 8 KiB against both quotas, for its metadata and the rest of
-its last disk block, so many tiny files cannot outgrow them. `stash.stats` shows
-the files' own bytes only.
+its last disk block, so many tiny files cannot outgrow them.
+`quota_used_bytes` in `stash.stats` includes that.
 
 A save must also leave free space on the volume that holds the Stash, whatever
 the quotas still allow: 5 GiB or a tenth of the volume, whichever is smaller.

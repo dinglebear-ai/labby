@@ -756,3 +756,95 @@ async fn one_time_stash_links_move_a_real_file_with_curl_alone() {
     let cleanup = identity.cleanup().await.expect("cleanup");
     assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
 }
+
+/// A real Code Mode run reads a picture's bytes into the script and hands the
+/// picture itself to the model.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_code_mode_run_opens_stash_files_and_shows_a_picture() {
+    let identity = live_identity::LiveIdentity::bootstrap_with_scopes(
+        "stash-run-owner",
+        live_identity::AUTHORITY_SCOPES,
+    )
+    .await
+    .expect("run owner bootstrap");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(action_scenarios::CHILD_DEADLINE)
+        .build()
+        .unwrap();
+    // A picture larger than the whole text budget of a run's answer.
+    let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    picture.extend((0..=255_u8).cycle().take(1_500_000));
+    let picture = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(picture)
+    };
+    let saved = context_api(
+        &client,
+        &identity,
+        "stash.save_file",
+        serde_json::json!({"filename": "shot.png", "folder": "triage-temp", "data": picture}),
+    )
+    .await;
+    assert_eq!(
+        saved["expires_at"].as_i64().expect("temp folder expiry"),
+        saved["created_at"].as_i64().expect("creation") + 7 * 24 * 60 * 60
+    );
+    let code = r#"
+        const file = FILE;
+        const read = await codemode.readResource(file.uri);
+        const saved = await callTool("labby::stash", { action: "stash.save_text", params: {
+            filename: "note.md", content: "hello", saved_by: "triage" } });
+        const note = await codemode.readResource((saved.data ?? saved).uri);
+        const seen = await callTool("labby::stash", { action: "stash.view", params: { file_id: file.file_id } });
+        const strange = await codemode.readResource("stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            .then(() => { throw new Error("read a file that is not there"); }, error => String(error.message ?? error));
+        return {
+            type: read.contents[0].mimeType, length: read.contents[0].blob.length,
+            note: note.contents[0].text, saver: (saved.data ?? saved).saved_by,
+            seen: JSON.stringify(seen), strange,
+        };
+    "#
+    .replace("FILE", &serde_json::json!({"uri": saved["uri"], "file_id": saved["file_id"]}).to_string());
+    let result = context_rpc(
+        &client,
+        &identity,
+        "tools/call",
+        serde_json::json!({"name": "codemode", "arguments": {"code": format!("async () => {{{code}}}")}}),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let content = result["content"].as_array().expect("content");
+    let pictures: Vec<_> = content
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .collect();
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pictures[0]["mimeType"], "image/png");
+    assert!(
+        pictures[0]["data"] == picture.as_str(),
+        "the picture arrives whole"
+    );
+    let text: String = content
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    for expected in [
+        r#""type":"image/png""#,
+        &format!(r#""length":{}"#, picture.len()),
+        r#""note":"hello""#,
+        r#""saver":"triage""#,
+        r#""strange":"#,
+        "shot.png",
+    ] {
+        assert!(
+            text.replace(": ", ":").contains(expected),
+            "{expected}: {text}"
+        );
+    }
+    assert!(text.len() < 24_576, "{}", text.len());
+
+    let cleanup = identity.cleanup().await.expect("cleanup");
+    assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
+}

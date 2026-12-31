@@ -15,8 +15,17 @@ pub(crate) const EXPIRES_IN_PARAM: ParamSpec = ParamSpec {
     name: "expires_in_seconds",
     ty: "integer",
     required: false,
-    description: "Delete the file by itself this long after saving, from 60 to 31536000; omit to keep it. Set only when saving",
+    description: "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving",
 };
+pub(crate) const SAVED_BY_PARAM: ParamSpec = ParamSpec {
+    name: "saved_by",
+    ty: "string",
+    required: false,
+    description: "The agent, chat, or task this file is from, so that its owner can tell files apart",
+};
+/// How long a file stays in a temp folder when its saver did not say.
+pub(crate) const TEMP_FOLDER_SECONDS: u32 = 7 * 24 * 60 * 60;
+const MAX_SAVER_BYTES: usize = 200;
 pub(super) const CONTENT_TYPE_PARAM: ParamSpec = ParamSpec {
     name: "content_type",
     ty: "string",
@@ -45,6 +54,7 @@ pub(super) const SAVE_FILE_PARAMS: &[ParamSpec] = &[
     CONTENT_TYPE_PARAM,
     documents::FOLDER_PARAM,
     EXPIRES_IN_PARAM,
+    SAVED_BY_PARAM,
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -66,6 +76,29 @@ pub(crate) fn lifetime(seconds: Option<u64>, param: &str) -> Result<Option<u32>,
                 })
         })
         .transpose()
+}
+
+/// Who a file is from: what the saver calls itself and the app it saved with,
+/// as far as either is known. Only a label; nothing is decided by it.
+pub(crate) fn saver(named: Option<&str>, app: Option<&str>) -> Result<Option<String>, ToolError> {
+    let named = named.map(str::trim).filter(|named| !named.is_empty());
+    if named
+        .is_some_and(|named| named.len() > MAX_SAVER_BYTES || named.chars().any(char::is_control))
+    {
+        return Err(invalid_because(
+            "saved_by",
+            format!("must be one line of at most {MAX_SAVER_BYTES} bytes"),
+        ));
+    }
+    let app = app.map(str::trim).filter(|app| {
+        !app.is_empty() && app.len() <= MAX_SAVER_BYTES && !app.chars().any(char::is_control)
+    });
+    Ok(match (named, app) {
+        (Some(named), Some(app)) => Some(format!("{named} ({app})"))
+            .filter(|both| both.len() <= MAX_SAVER_BYTES)
+            .or_else(|| Some(named.to_owned())),
+        (named, app) => named.or(app).map(str::to_owned),
+    })
 }
 
 /// `raw` as a bare lowercase `type/subtype`, without parameters.
@@ -127,8 +160,7 @@ impl FileStashService {
         filename: &str,
         bytes: &[u8],
         content_type: Option<&str>,
-        folder: Option<&str>,
-        retain_seconds: Option<u32>,
+        filing: UploadMetadata,
     ) -> Result<FileView, ToolError> {
         if bytes.len() > MAX_INLINE_FILE_BYTES {
             return Err(service_error(
@@ -160,9 +192,8 @@ impl FileStashService {
                 filename,
                 bytes.len() as u64,
                 UploadMetadata {
-                    folder: folder.unwrap_or_default().to_owned(),
                     content_type,
-                    retain_seconds,
+                    ..filing
                 },
             )
             .await?;
@@ -178,21 +209,13 @@ impl FileStashService {
         filename: &str,
         data: &str,
         content_type: Option<&str>,
-        folder: Option<&str>,
-        retain_seconds: Option<u32>,
+        filing: UploadMetadata,
     ) -> Result<FileView, ToolError> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|_| invalid_because("data", "must be standard base64"))?;
-        self.save_bytes(
-            principal,
-            filename,
-            &bytes,
-            content_type,
-            folder,
-            retain_seconds,
-        )
-        .await
+        self.save_bytes(principal, filename, &bytes, content_type, filing)
+            .await
     }
 }
 

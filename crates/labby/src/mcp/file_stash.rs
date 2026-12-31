@@ -203,6 +203,17 @@ impl LabMcpServer {
                 if action == "stash.save_file" {
                     params = with_run_artifact(params, context).await?;
                 }
+                if crate::dispatch::file_stash::saves_a_file(action)
+                    || action == "stash.upload_link"
+                {
+                    // A client that named itself nowhere in a sessionless
+                    // request gets the SDK's own name, which says nothing.
+                    let app = context
+                        .client_info()
+                        .filter(|app| *app != rmcp::model::Implementation::default())
+                        .map(|app| app.name);
+                    params = with_saver(params, app.as_deref())?;
+                }
                 if crate::dispatch::file_stash::saves_a_file(action) {
                     let action = action.to_owned();
                     return tokio::spawn(async move {
@@ -418,6 +429,28 @@ fn grantee(params: &serde_json::Value) -> Result<&str, ToolError> {
             param: "grantee_principal_id".into(),
             message: "invalid File Stash parameter".into(),
         })
+}
+
+/// Add the app that saves to whatever `saved_by` says.
+fn with_saver(
+    mut params: serde_json::Value,
+    app: Option<&str>,
+) -> Result<serde_json::Value, ToolError> {
+    if let Some(params) = params.as_object_mut() {
+        let named = params
+            .get("saved_by")
+            .map(|named| {
+                named.as_str().ok_or_else(|| ToolError::InvalidParam {
+                    param: "saved_by".into(),
+                    message: "must be a string".into(),
+                })
+            })
+            .transpose()?;
+        if let Some(saver) = crate::dispatch::file_stash::saver(named, app)? {
+            params.insert("saved_by".into(), saver.into());
+        }
+    }
+    Ok(params)
 }
 
 /// Replace `stash.save_file`'s `artifact` with the artifact's bytes. Only a

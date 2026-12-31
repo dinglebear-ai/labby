@@ -257,6 +257,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             expires_at: None,
+            saved_by: None,
             owned: true,
             owner_ref: "owner".into(),
         }

@@ -15,4 +15,5 @@ pub(crate) use schema::SCHEMA_VERSION;
 pub(crate) use store::{
     FileStashStore, FileStashStoreError, LinkTarget, MetadataMutation, MetadataReceipt,
     StashCursor, StashFile, StashGrant, StashLink, StashUsage, UploadMetadata, UploadReservation,
+    is_temp_folder,
 };

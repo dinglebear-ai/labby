@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react'
-import { Copy, Download, File, FileArchive, FileCode2, FileJson, FileText, MoreHorizontal, Image, Inbox, Pencil, RefreshCw, Trash2, Upload, X } from 'lucide-react'
+import { Copy, Download, Eye, File, FileArchive, FileCode2, FileJson, FileText, MoreHorizontal, Image, Inbox, Pencil, RefreshCw, Trash2, Upload, X } from 'lucide-react'
 
 import { AppHeader } from '@/components/app-header'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
-import { OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
+import { OrbitBanner, OrbitButton, OrbitCellName, OrbitMeter, OrbitPageHead, OrbitToolbar } from '@/components/orbit/orbit-page'
+import { StashPreviewDialog, StashThumbnail, canPreview } from '@/components/orbit/pages/workspace/stash-preview'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -76,7 +77,7 @@ function addedLabel(seconds: number) {
 /**
  * The prototype's Workspace › Stash table: files with size, access and age,
  * an Upload action, folder controls and a drop target. The service reports
- * no saver or per-file share count, so Access shows ownership instead.
+ * no per-file share count, so Access shows ownership instead.
  */
 export function StashPage() {
   const [files, setFiles] = useState<StashFile[]>([])
@@ -104,6 +105,8 @@ export function StashPage() {
   }), [files, chip, sort, ascending])
   const [uploads, setUploads] = useState<UploadState[]>([])
   const [deleteTarget, setDeleteTarget] = useState<StashFile>()
+  const [deletingFolder, setDeletingFolder] = useState(false)
+  const [previewTarget, setPreviewTarget] = useState<StashFile>()
   const [busyDelete, setBusyDelete] = useState(false)
   const [deleteError, setDeleteError] = useState<unknown>()
   const [manageTarget, setManageTarget] = useState<StashFile>()
@@ -172,6 +175,8 @@ export function StashPage() {
     setError(undefined)
     setManageTarget(undefined)
     setDeleteTarget(undefined)
+    setDeletingFolder(false)
+    setPreviewTarget(undefined)
     setDeleteError(undefined)
     setFolder(next)
   }, [folder, cancelFolderLoad])
@@ -320,9 +325,20 @@ export function StashPage() {
     } catch (reason) { setDeleteError(reason) } finally { setBusyDelete(false) }
   }
 
+  const removeFolder = async () => {
+    if (!folder) return
+    setBusyDelete(true); setError(undefined)
+    setDeleteError(undefined)
+    try {
+      const count = await api.deleteFolder(folder)
+      setAnnouncement(`${count} ${count === 1 ? 'file' : 'files'} deleted from ${folder}.`); setDeletingFolder(false); await load(query.trim(), undefined, true)
+    } catch (reason) { setDeleteError(reason) } finally { setBusyDelete(false) }
+  }
+
   const failure = error ? errorCopy(error) : undefined
   const statsFailure = statsError ? errorCopy(statsError) : undefined
   const statsReady = !loading && !statsFailure && statsLoaded.current && stats
+  const folderCount = folders.find(item => item.folder === folder)?.file_count
   const copy = async (file: StashFile) => { const result = await copyUri(value => navigator.clipboard.writeText(value), file.uri); if (result.ok) setAnnouncement(result.announcement); else setError(result.error) }
   const sortHeader = (key: SortKey, label: string) => <button type="button" className="ws-sort" onClick={() => { if (sort === key) setAscending((value) => !value); else { setSort(key); setAscending(true) } }} aria-label={`Sort loaded files by ${label.toLowerCase()}`}>{label}{sort === key ? ascending ? ' ↑' : ' ↓' : ''}</button>
   return <>
@@ -335,12 +351,14 @@ export function StashPage() {
     {statsFailure ? <OrbitBanner title="Storage statistics unavailable." action={<OrbitButton icon={<RefreshCw />} onClick={() => void load(query.trim(), undefined, true)}>Retry stats</OrbitButton>}>{unread ? null : 'Your files remain usable. '}{statsFailure.detail}</OrbitBanner> : null}
     <OrbitToolbar search={query} onSearch={setQuery} placeholder="Search the stash" chips={[{ id: 'all', label: 'All' }, { id: 'shared', label: 'Shared' }]} active={chip} onChip={(id) => setChip(id as StashChip)}>
       {statsReady ? <span className="orbit-muted" style={{ fontSize: 12.5 }} data-stash-stats><span data-stash-stat="files" data-value={stats.owned_file_count}>{stats.owned_file_count} {stats.owned_file_count === 1 ? 'file' : 'files'}</span> · <span data-stash-stat="size">{bytes(stats.owned_committed_bytes)}</span> · <span data-stash-stat="shared">{stats.owned_shared_file_count} shared</span></span> : null}
+      {statsReady && stats.quota_bytes ? <StashUsage used={stats.quota_used_bytes ?? stats.owned_committed_bytes} quota={stats.quota_bytes}/> : null}
     </OrbitToolbar>
     <div className="ws-folders">
       <label>Folder<select aria-label="Document folder" value={folder === undefined ? 'all' : `folder:${folder}`} onChange={event => selectFolder(event.target.value === 'all' ? undefined : event.target.value.slice(7))}><option value="all">All files</option><option value="folder:">Unfiled</option>{folders.filter(item => item.folder).map(item => <option key={item.folder} value={`folder:${item.folder}`}>{item.folder} ({item.file_count})</option>)}{folder && !folders.some(item => item.folder === folder) ? <option value={`folder:${folder}`}>{folder}</option> : null}</select></label>
       <form onSubmit={event => { event.preventDefault(); selectFolder(folderDraft.trim()); setFolderDraft('') }}><label>Open a repo or folder<input value={folderDraft} onChange={event => setFolderDraft(event.target.value)} placeholder="dinglebear-ai/labby" maxLength={1024}/></label><OrbitButton type="submit" disabled={!folderDraft.trim()}>Open folder</OrbitButton></form>
       {folderCursor !== null ? <OrbitButton tone="ghost" disabled={loadingFolders} onClick={loadMoreFolders}>More folders</OrbitButton> : null}
       {folderError ? <span role="status" style={{ color: 'var(--aurora-warn)' }}>Folder catalog unavailable. <OrbitButton tone="ghost" onClick={() => void load(query.trim(), undefined, true)}>Retry folders</OrbitButton></span> : null}
+      {folder && (folderCount || files.some(file => file.owned)) ? <OrbitButton icon={<Trash2 />} onClick={() => setDeletingFolder(true)}>Delete folder</OrbitButton> : null}
       {folder !== undefined ? <span style={{ flexBasis: '100%' }}>Uploads go to {folder || 'Unfiled'}. Folders appear in the catalog once they contain a file.</span> : null}
     </div>
     <button type="button" onClick={() => input.current?.click()} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={event => { event.preventDefault(); acceptFiles(event.dataTransfer.files) }} className="ws-dropzone">
@@ -350,24 +368,35 @@ export function StashPage() {
     <section className="orbit-card orbit-table-wrap">
       <div className="orbit-tbl" style={{ minWidth: 640 }}>
         <div className="orbit-th" style={{ gridTemplateColumns: COLUMNS }}>{sortHeader('name', 'File')}{sortHeader('size', 'Size')}<span>Access</span>{sortHeader('added', 'When')}<span/></div>
-        {loading ? <div role="status" className="orbit-empty">Loading your files…</div> : unread && files.length === 0 ? <div className="orbit-empty">Your files could not be read.</div> : visibleFiles.length === 0 ? <div className="orbit-empty"><Inbox className="mx-auto size-8"/><strong className="mt-3 block text-aurora-text-primary">{query || chip !== 'all' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1">{query || chip !== 'all' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or filter.') : 'Upload a file to make it available to your agents.'}</p></div> : visibleFiles.map(file => <FileRow key={file.file_id} file={file} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={() => copy(file)}/>)}
+        {loading ? <div role="status" className="orbit-empty">Loading your files…</div> : unread && files.length === 0 ? <div className="orbit-empty">Your files could not be read.</div> : visibleFiles.length === 0 ? <div className="orbit-empty"><Inbox className="mx-auto size-8"/><strong className="mt-3 block text-aurora-text-primary">{query || chip !== 'all' ? 'No matches on this page' : 'Your Stash is empty'}</strong><p className="mt-1">{query || chip !== 'all' ? (nextCursor ? 'More files are available to search.' : 'Try another filename or filter.') : 'Upload a file to make it available to your agents.'}</p></div> : visibleFiles.map(file => <FileRow key={file.file_id} file={file} onDelete={() => setDeleteTarget(file)} onManage={() => setManageTarget(file)} onDownload={() => download(file)} onCopy={() => copy(file)} onPreview={() => setPreviewTarget(file)}/>)}
       </div>
     </section>
     {nextCursor && !loading ? <OrbitButton className="mx-auto" disabled={loadingMore} onClick={() => void load(query.trim(), nextCursor)}>{loadingMore ? 'Loading…' : 'Load more'}</OrbitButton> : null}
     </div>
     <ActionConfirmationDialog open={Boolean(deleteTarget)} onOpenChange={open => { if (!open) { setDeleteTarget(undefined); setDeleteError(undefined) } }} title="Delete this file?" description={`This permanently deletes ${deleteTarget?.display_name || 'the file'} and revokes all of its grants. This cannot be undone.`} confirmLabel="Delete file" busy={busyDelete} error={deleteError ? errorCopy(deleteError) : undefined} onConfirm={() => void remove()}/>
+    <ActionConfirmationDialog open={deletingFolder} onOpenChange={open => { if (!open) { setDeletingFolder(false); setDeleteError(undefined) } }} title={`Delete everything in ${folder}?`} description={`This permanently deletes every file you own in this folder${folderCount ? `, which holds ${folderCount} ${folderCount === 1 ? 'file' : 'files'}` : ''}, and revokes their grants. Files in folders below it, and files others shared with you, stay. This cannot be undone.`} confirmLabel="Delete folder" busy={busyDelete} error={deleteError ? errorCopy(deleteError) : undefined} onConfirm={() => void removeFolder()}/>
+    <StashPreviewDialog file={previewTarget} onClose={() => setPreviewTarget(undefined)} onDownload={file => void download(file)}/>
     <ManageDialog file={manageTarget} onClose={() => setManageTarget(undefined)} onChanged={async message => { setAnnouncement(message); await load(query.trim(), undefined, true) }} onError={setError}/>
   </>
 }
 
-function FileRow({ file, onDelete, onManage, onDownload, onCopy }: { file: StashFile; onDelete: () => void; onManage: () => void; onDownload: () => Promise<void>; onCopy: () => Promise<void> }) {
+/** How much of the storage quota is used, and whether that is a lot. */
+function StashUsage({ used, quota }: { used: number; quota: number }) {
+  const share = used / quota
+  const percent = share > 0 && share < 0.01 ? 'Under 1%' : `${Math.min(100, Math.floor(share * 100))}%`
+  return <span className="orbit-muted ws-usage" data-stash-stat="quota"><span className="w-24 shrink-0"><OrbitMeter value={used} max={quota} tone={share >= 0.95 ? 'error' : share >= 0.8 ? 'warn' : 'accent'}/></span>{percent} of {bytes(quota)} used</span>
+}
+
+function FileRow({ file, onDelete, onManage, onDownload, onCopy, onPreview }: { file: StashFile; onDelete: () => void; onManage: () => void; onDownload: () => Promise<void>; onCopy: () => Promise<void>; onPreview: () => void }) {
   const added = new Date(file.created_at * 1000)
+  const picture = canPreview(file)
+  const origin = [file.folder, file.saved_by && `Saved by ${file.saved_by}`].filter(Boolean).join(' · ')
   return <article className="orbit-tr" style={{ gridTemplateColumns: COLUMNS, cursor: 'default' }} aria-label={file.display_name}>
-    <span className="orbit-td"><OrbitCellName icon={fileIcon(file.display_name)}><span className="ws-name-stack"><span>{file.display_name}</span>{file.folder ? <span className="orbit-muted" style={{ fontSize: 11, fontWeight: 500 }}>{file.folder}</span> : null}<button type="button" aria-label={`Copy URI for ${file.display_name}`} onClick={() => void onCopy()} title="Copy canonical URI" className="ws-uri"><code>{file.uri}</code><Copy size={10} aria-hidden="true"/></button></span></OrbitCellName></span>
+    <span className="orbit-td"><OrbitCellName icon={picture ? <StashThumbnail file={file} icon={fileIcon(file.display_name)}/> : fileIcon(file.display_name)}><span className="ws-name-stack">{picture ? <button type="button" className="ws-open" onClick={onPreview} aria-label={`Preview ${file.display_name}`}>{file.display_name}</button> : <span>{file.display_name}</span>}{origin ? <span className="orbit-muted" style={{ fontSize: 11, fontWeight: 500 }} title={origin}>{origin}</span> : null}<button type="button" aria-label={`Copy URI for ${file.display_name}`} onClick={() => void onCopy()} title="Copy canonical URI" className="ws-uri"><code>{file.uri}</code><Copy size={10} aria-hidden="true"/></button></span></OrbitCellName></span>
     <span className="orbit-td orbit-muted">{bytes(file.size_bytes)}</span>
     <span className="orbit-td" style={{ color: file.owned ? 'var(--aurora-text-muted)' : 'var(--aurora-success)' }}>{file.owned ? 'Owner' : 'Shared with you'}</span>
     <time className="orbit-td orbit-muted" dateTime={added.toISOString()} title={file.expires_at ? `${added.toLocaleString()}, deletes itself ${new Date(file.expires_at * 1000).toLocaleString()}` : added.toLocaleString()}>{addedLabel(file.created_at)}{file.expires_at ? ' · temporary' : ''}</time>
-    <span className="orbit-td orbit-td-trail"><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label={`Actions for ${file.display_name}`}><MoreHorizontal size={16} aria-hidden="true"/></button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><a aria-label={`Download ${file.display_name}`} href={api.downloadUrl(file.file_id)} download={file.display_name} onClick={(event) => { event.preventDefault(); void onDownload() }}><Download size={13}/>Download</a></DropdownMenuItem><DropdownMenuItem onClick={() => void onCopy()}><Copy size={13}/>Copy URI</DropdownMenuItem>{file.owned ? <><DropdownMenuItem onClick={onManage}><Pencil size={13}/>Manage file</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onClick={onDelete} variant="destructive"><Trash2 size={13}/>Delete</DropdownMenuItem></> : null}</DropdownMenuContent></DropdownMenu></span>
+    <span className="orbit-td orbit-td-trail"><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label={`Actions for ${file.display_name}`}><MoreHorizontal size={16} aria-hidden="true"/></button></DropdownMenuTrigger><DropdownMenuContent align="end">{picture ? <DropdownMenuItem onClick={onPreview}><Eye size={13}/>Preview</DropdownMenuItem> : null}<DropdownMenuItem asChild><a aria-label={`Download ${file.display_name}`} href={api.downloadUrl(file.file_id)} download={file.display_name} onClick={(event) => { event.preventDefault(); void onDownload() }}><Download size={13}/>Download</a></DropdownMenuItem><DropdownMenuItem onClick={() => void onCopy()}><Copy size={13}/>Copy URI</DropdownMenuItem>{file.owned ? <><DropdownMenuItem onClick={onManage}><Pencil size={13}/>Manage file</DropdownMenuItem><DropdownMenuSeparator/><DropdownMenuItem onClick={onDelete} variant="destructive"><Trash2 size={13}/>Delete</DropdownMenuItem></> : null}</DropdownMenuContent></DropdownMenu></span>
   </article>
 }
 

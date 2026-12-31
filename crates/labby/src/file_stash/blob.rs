@@ -1884,7 +1884,7 @@ mod tests {
                 crate::file_stash::UploadMetadata {
                     folder: "repo".into(),
                     content_type: "text/markdown".into(),
-                    retain_seconds: None,
+                    ..crate::file_stash::UploadMetadata::default()
                 },
             )
             .await

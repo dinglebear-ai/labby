@@ -98,11 +98,11 @@ fn validate_generation(
 const SCHEMA: &str = r"
 CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
 CREATE TABLE name_claims(owner_principal_id TEXT NOT NULL,collision_key TEXT NOT NULL,record_kind TEXT NOT NULL CHECK(record_kind IN('pending','file')),record_id TEXT NOT NULL,PRIMARY KEY(owner_principal_id,collision_key),UNIQUE(record_kind,record_id)) STRICT;
-CREATE TABLE pending_uploads(upload_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,reserved_bytes INTEGER NOT NULL CHECK(reserved_bytes>=0),state TEXT NOT NULL CHECK(state IN('pending','blob_published')),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream',retain_seconds INTEGER CHECK(retain_seconds>0)) STRICT;
+CREATE TABLE pending_uploads(upload_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,reserved_bytes INTEGER NOT NULL CHECK(reserved_bytes>=0),state TEXT NOT NULL CHECK(state IN('pending','blob_published')),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream',retain_seconds INTEGER CHECK(retain_seconds>0),saved_by TEXT) STRICT;
 CREATE UNIQUE INDEX stash_pending_owner_name ON pending_uploads(owner_principal_id,collision_key); CREATE INDEX stash_pending_janitor ON pending_uploads(expires_at,upload_id);
 CREATE TRIGGER stash_pending_claim_insert AFTER INSERT ON pending_uploads BEGIN INSERT INTO name_claims VALUES(NEW.owner_principal_id,NEW.collision_key,'pending',NEW.upload_id); END;
 CREATE TRIGGER stash_pending_claim_delete AFTER DELETE ON pending_uploads BEGIN DELETE FROM name_claims WHERE record_kind='pending' AND record_id=OLD.upload_id; END;
-CREATE TABLE files(file_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),blob_key TEXT NOT NULL UNIQUE,ready INTEGER NOT NULL CHECK(ready IN(0,1)),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream',expires_at INTEGER) STRICT;
+CREATE TABLE files(file_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),blob_key TEXT NOT NULL UNIQUE,ready INTEGER NOT NULL CHECK(ready IN(0,1)),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream',expires_at INTEGER,saved_by TEXT) STRICT;
 CREATE UNIQUE INDEX stash_files_owner_name ON files(owner_principal_id,collision_key); CREATE INDEX stash_files_owner_list ON files(owner_principal_id,ready,created_at DESC,file_id DESC);
 CREATE TRIGGER stash_file_claim_insert AFTER INSERT ON files BEGIN INSERT INTO name_claims VALUES(NEW.owner_principal_id,NEW.collision_key,'file',NEW.file_id); END;
 CREATE TRIGGER stash_file_claim_delete AFTER DELETE ON files BEGIN DELETE FROM name_claims WHERE record_kind='file' AND record_id=OLD.file_id; END;
@@ -112,7 +112,7 @@ CREATE UNIQUE INDEX stash_grants_active_unique ON grants(file_id,grantee_princip
 CREATE INDEX stash_grants_active_page ON grants(file_id,grant_id) WHERE state='active';
 CREATE INDEX stash_grants_grantee_files ON grants(grantee_principal_id,state,file_id);
 CREATE INDEX stash_files_expiry ON files(expires_at,file_id) WHERE expires_at IS NOT NULL;
-CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('upload','download')),owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),file_id TEXT REFERENCES files(file_id) ON DELETE CASCADE,display_name TEXT NOT NULL,folder TEXT NOT NULL,content_type TEXT,retain_seconds INTEGER CHECK(retain_seconds>0),max_bytes INTEGER CHECK(max_bytes>=0),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,CHECK((kind='download')=(file_id IS NOT NULL))) STRICT;
+CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('upload','download')),owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),file_id TEXT REFERENCES files(file_id) ON DELETE CASCADE,display_name TEXT NOT NULL,folder TEXT NOT NULL,content_type TEXT,retain_seconds INTEGER CHECK(retain_seconds>0),max_bytes INTEGER CHECK(max_bytes>=0),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,saved_by TEXT,CHECK((kind='download')=(file_id IS NOT NULL))) STRICT;
 CREATE INDEX stash_links_owner ON links(owner_principal_id,expires_at); CREATE INDEX stash_links_expiry ON links(expires_at); CREATE INDEX stash_links_file ON links(file_id);
 CREATE TRIGGER stash_grant_not_owner BEFORE INSERT ON grants WHEN EXISTS(SELECT 1 FROM files WHERE file_id=NEW.file_id AND owner_principal_id=NEW.grantee_principal_id) BEGIN SELECT RAISE(ABORT,'owner cannot be grantee'); END;
 CREATE TRIGGER stash_grant_update_not_owner BEFORE UPDATE OF file_id,grantee_principal_id ON grants WHEN EXISTS(SELECT 1 FROM files WHERE file_id=NEW.file_id AND owner_principal_id=NEW.grantee_principal_id) BEGIN SELECT RAISE(ABORT,'owner cannot be grantee'); END;
@@ -159,7 +159,8 @@ ALTER TABLE pending_uploads ADD COLUMN content_type TEXT NOT NULL DEFAULT 'appli
 ";
 
 // Files can delete themselves (`files.expires_at`, set at commit from
-// `pending_uploads.retain_seconds`), and one-time links live in `links`.
+// `pending_uploads.retain_seconds`), say who saved them (`saved_by`), and move
+// through one-time links (`links`).
 const MIGRATE_V3_TO_V4: &str = r"
 ALTER TABLE stash_metadata RENAME TO stash_metadata_v3;
 CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
@@ -167,8 +168,10 @@ INSERT INTO stash_metadata SELECT * FROM stash_metadata_v3;
 DROP TABLE stash_metadata_v3;
 ALTER TABLE pending_uploads ADD COLUMN retain_seconds INTEGER CHECK(retain_seconds>0);
 ALTER TABLE files ADD COLUMN expires_at INTEGER;
+ALTER TABLE pending_uploads ADD COLUMN saved_by TEXT;
+ALTER TABLE files ADD COLUMN saved_by TEXT;
 CREATE INDEX stash_files_expiry ON files(expires_at,file_id) WHERE expires_at IS NOT NULL;
-CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('upload','download')),owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),file_id TEXT REFERENCES files(file_id) ON DELETE CASCADE,display_name TEXT NOT NULL,folder TEXT NOT NULL,content_type TEXT,retain_seconds INTEGER CHECK(retain_seconds>0),max_bytes INTEGER CHECK(max_bytes>=0),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,CHECK((kind='download')=(file_id IS NOT NULL))) STRICT;
+CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('upload','download')),owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),file_id TEXT REFERENCES files(file_id) ON DELETE CASCADE,display_name TEXT NOT NULL,folder TEXT NOT NULL,content_type TEXT,retain_seconds INTEGER CHECK(retain_seconds>0),max_bytes INTEGER CHECK(max_bytes>=0),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,saved_by TEXT,CHECK((kind='download')=(file_id IS NOT NULL))) STRICT;
 CREATE INDEX stash_links_owner ON links(owner_principal_id,expires_at); CREATE INDEX stash_links_expiry ON links(expires_at); CREATE INDEX stash_links_file ON links(file_id);
 ";
 
@@ -198,8 +201,8 @@ PRAGMA user_version=1;
     /// The current schema without what v4 added.
     fn schema_v3() -> String {
         SCHEMA
-            .replace(",retain_seconds INTEGER CHECK(retain_seconds>0)) STRICT;\nCREATE UNIQUE INDEX stash_pending", ") STRICT;\nCREATE UNIQUE INDEX stash_pending")
-            .replace(",expires_at INTEGER) STRICT;", ") STRICT;")
+            .replace(",retain_seconds INTEGER CHECK(retain_seconds>0),saved_by TEXT) STRICT;\nCREATE UNIQUE INDEX stash_pending", ") STRICT;\nCREATE UNIQUE INDEX stash_pending")
+            .replace(",expires_at INTEGER,saved_by TEXT) STRICT;", ") STRICT;")
             .replace("IN(1,2,3,4)", "IN(1,2,3)")
             .lines()
             .filter(|line| !line.contains("links(") && !line.contains("stash_files_expiry"))

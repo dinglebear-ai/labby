@@ -373,6 +373,8 @@ async fn a_populated_stash_from_an_older_schema_keeps_its_blobs() {
     const TO_V3: &str = "
 DROP TABLE links; DROP INDEX stash_files_expiry; ALTER TABLE files DROP COLUMN expires_at;
 ALTER TABLE pending_uploads DROP COLUMN retain_seconds;
+ALTER TABLE pending_uploads DROP COLUMN saved_by;
+ALTER TABLE files DROP COLUMN saved_by;
 UPDATE stash_metadata SET schema_version=3,schema_fingerprint='labby-file-stash-v3-context-folders';
 PRAGMA user_version=3;";
     const TO_V2: &str = "

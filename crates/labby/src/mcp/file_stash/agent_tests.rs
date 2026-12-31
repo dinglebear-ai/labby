@@ -51,12 +51,23 @@ async fn fixture() -> Fixture {
     let runtime = Arc::new(
         crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash")).await,
     );
+    let manager = Arc::new(
+        crate::dispatch::gateway::config_store::test_gateway_manager(
+            directory.path().join("config.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ),
+    );
+    let mut config = crate::config::LabConfig::default();
+    config.code_mode.enabled = true;
+    manager
+        .seed_config_unchecked_for_tests(config.to_gateway_config())
+        .await;
     let server = LabMcpServer {
         registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime: Arc::clone(&access),
         installation_id: None,
         file_stash_runtime: Arc::clone(&runtime),
-        gateway_manager: None,
+        gateway_manager: Some(manager),
         peers: Default::default(),
         code_mode_app_state: Default::default(),
         last_listed_tool_contract: Default::default(),
@@ -120,9 +131,11 @@ impl Fixture {
     }
 
     async fn send(&self, request: CallToolRequestParams) -> CallToolResponse {
+        let mut context = self.context();
+        context.meta = request.meta.clone().unwrap_or_default();
         self.running
             .service()
-            .boxed_call_tool_response_impl(request, self.context())
+            .boxed_call_tool_response_impl(request, context)
             .await
             .unwrap()
     }
@@ -300,6 +313,100 @@ async fn sharing_asks_first_and_names_the_file_and_the_person() {
         )
         .await;
     assert!(failed);
+    fixture.close().await;
+}
+
+/// A picture's first bytes are enough to be one.
+const PNG: &str = "iVBORw0KGgo=";
+
+#[tokio::test]
+async fn a_saved_file_says_who_saved_it() {
+    let fixture = fixture().await;
+    for (saved_by, label) in [
+        (None, "test-client"),
+        (Some("triage"), "triage (test-client)"),
+    ] {
+        let mut params = json!({"filename":format!("{label}.png"),"data":PNG});
+        if let Some(saved_by) = saved_by {
+            params["saved_by"] = saved_by.into();
+        }
+        let (failed, saved) = fixture.call("stash.save_file", params).await;
+        assert!(!failed, "{saved}");
+        assert_eq!(found(&saved, "saved_by"), label);
+    }
+    let wrong = json!({"filename":"a.png","data":PNG,"saved_by":7});
+    assert!(fixture.call("stash.save_file", wrong).await.0);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_agent_sees_a_picture_and_a_run_reads_any_file() {
+    use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider as _;
+    let fixture = fixture().await;
+    let (_, saved) = fixture
+        .call("stash.save_file", json!({"filename":"a.png","data":PNG}))
+        .await;
+    let look = json!({"file_id":found(&saved, "file_id")});
+    let uri = found(&saved, "uri").as_str().unwrap();
+    let pictures = |content: &[rmcp::model::ContentBlock]| {
+        content
+            .iter()
+            .filter_map(|block| block.as_image())
+            .map(|image| (image.mime_type.clone(), image.data.clone()))
+            .collect::<Vec<_>>()
+    };
+    let png = ("image/png".to_owned(), PNG.to_owned());
+
+    let CallToolResponse::Complete(seen) =
+        fixture.send(Fixture::request("stash.view", &look)).await
+    else {
+        panic!("expected a completed call");
+    };
+    assert_eq!(pictures(&seen.content), std::slice::from_ref(&png));
+    // The picture is in the answer once, and not as text.
+    assert!(!seen.content[0].as_text().unwrap().text.contains(PNG));
+    assert!(
+        !seen
+            .structured_content
+            .unwrap_or_default()
+            .to_string()
+            .contains(PNG)
+    );
+
+    let provider = crate::mcp::codemode_native::CanonicalNativeProvider;
+    let context = fixture.context();
+    let guard =
+        crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
+    let look = async || {
+        let request = Fixture::request("stash.view", &look);
+        provider.call(guard.token(), request, false, None).await
+    };
+    for _ in 0..4 {
+        let CallToolResponse::Complete(result) = look().await.unwrap() else {
+            panic!("expected a completed call");
+        };
+        assert_eq!(pictures(&result.content).len(), 0);
+        assert_eq!(result.content.len(), 1);
+    }
+    assert_eq!(look().await.unwrap_err().kind(), "quota_exceeded");
+    let shown = crate::mcp::codemode_native::take_pictures(guard.token());
+    assert_eq!(pictures(&shown), vec![png; 4]);
+    let shown = crate::mcp::codemode_native::take_pictures(guard.token());
+    assert_eq!(shown.len(), 0);
+
+    let read = provider.read_resource(guard.token(), uri).await.unwrap();
+    let read = serde_json::to_value(read).unwrap();
+    assert_eq!(read["contents"][0]["blob"], PNG);
+    let unknown = "stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    assert!(
+        provider
+            .read_resource(guard.token(), unknown)
+            .await
+            .is_err()
+    );
+    let token = guard.token().to_owned();
+    drop(guard);
+    assert!(provider.read_resource(&token, uri).await.is_err());
     fixture.close().await;
 }
 

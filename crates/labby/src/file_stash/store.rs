@@ -113,6 +113,17 @@ pub(crate) struct UploadMetadata {
     pub(crate) content_type: String,
     /// Delete the file this many seconds after it is stored.
     pub(crate) retain_seconds: Option<u32>,
+    /// The agent or task the file is from, as its saver put it.
+    pub(crate) saved_by: Option<String>,
+}
+
+/// Whether files in `folder` are leftovers by its name: the folder, or one it
+/// is in, is called `temp` or something ending in `-temp`.
+pub(crate) fn is_temp_folder(folder: &str) -> bool {
+    folder.split('/').any(|part| {
+        let part = part.to_lowercase();
+        part == "temp" || part.ends_with("-temp")
+    })
 }
 
 /// One use of the Stash by whoever holds the link. Consuming it removes it.
@@ -133,6 +144,7 @@ pub(crate) enum LinkTarget {
         /// The type to store; `None` takes it from the upload.
         content_type: Option<String>,
         retain_seconds: Option<u32>,
+        saved_by: Option<String>,
         max_bytes: u64,
     },
 }
@@ -176,6 +188,15 @@ pub(crate) struct StashUsage {
     pub(crate) owned_shared_file_count: u64,
 }
 
+impl StashUsage {
+    /// What counts against the owner's quota.
+    pub(crate) fn charged_bytes(&self) -> u64 {
+        self.committed_bytes
+            .saturating_add(self.reserved_bytes)
+            .saturating_add(self.live_files.saturating_mul(FILE_OVERHEAD_BYTES))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct StashFile {
     pub(crate) folder: String,
@@ -187,6 +208,7 @@ pub(crate) struct StashFile {
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
     pub(crate) expires_at: Option<i64>,
+    pub(crate) saved_by: Option<String>,
     pub(crate) owned: bool,
     pub(crate) owner_ref: String,
 }
@@ -228,6 +250,8 @@ impl OwnerRefs {
             folder: row.get(7)?,
             content_type: row.get(8)?,
             expires_at: row.get(9)?,
+            // Whoever a file is shared with learns nothing of its owner's work.
+            saved_by: if owner == viewer { row.get(10)? } else { None },
         })
     }
 
@@ -255,7 +279,7 @@ fn link_token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type,f.expires_at";
+const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type,f.expires_at,f.saved_by";
 
 impl StashFile {
     pub(crate) fn uri(&self) -> String {
@@ -614,7 +638,7 @@ impl FileStashStore {
         metadata: UploadMetadata,
     ) -> Result<()> {
         self.with_settling_connection(move |connection| {
-            let changed = connection.execute("UPDATE pending_uploads SET folder=?2,content_type=?3,retain_seconds=?4 WHERE upload_id=?1 AND state='pending'", params![upload_id,metadata.folder,metadata.content_type,metadata.retain_seconds]).map_err(FileStashStoreError::sqlite)?;
+            let changed = connection.execute("UPDATE pending_uploads SET folder=?2,content_type=?3,retain_seconds=?4,saved_by=?5 WHERE upload_id=?1 AND state='pending'", params![upload_id,metadata.folder,metadata.content_type,metadata.retain_seconds,metadata.saved_by]).map_err(FileStashStoreError::sqlite)?;
             if changed == 1 { Ok(()) } else { Err(FileStashStoreError::Integrity) }
         }).await
     }
@@ -632,18 +656,20 @@ impl FileStashStore {
     pub(crate) async fn commit_upload(&self, upload_id: String) -> Result<String> {
         self.with_settling_connection(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(FileStashStoreError::sqlite)?;
-            let pending: Option<(String,String,String,i64,String,String,String,Option<i64>)> = tx.query_row(
-                "SELECT owner_principal_id,display_name,collision_key,reserved_bytes,state,folder,content_type,retain_seconds FROM pending_uploads WHERE upload_id=?1",
+            let state: Option<String> = tx
+                .query_row("SELECT state FROM pending_uploads WHERE upload_id=?1", [&upload_id], |r| r.get(0))
+                .optional()
+                .map_err(FileStashStoreError::sqlite)?;
+            if state.as_deref() != Some("blob_published") { return Err(FileStashStoreError::Integrity); }
+            // Delete pending first so its cross-table name claim is released in this transaction.
+            let (owner,name,key,size,folder,content_type,retain_seconds,saved_by): (String,String,String,i64,String,String,Option<i64>,Option<String>) = tx.query_row(
+                "DELETE FROM pending_uploads WHERE upload_id=?1 RETURNING owner_principal_id,display_name,collision_key,reserved_bytes,folder,content_type,retain_seconds,saved_by",
                 [&upload_id],
                 |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
-            ).optional().map_err(FileStashStoreError::sqlite)?;
-            let Some((owner,name,key,size,state,folder,content_type,retain_seconds)) = pending else { return Err(FileStashStoreError::Integrity) };
-            if state != "blob_published" { return Err(FileStashStoreError::Integrity); }
-            // Delete pending first so its cross-table name claim is released in this transaction.
-            tx.execute("DELETE FROM pending_uploads WHERE upload_id=?1", [&upload_id]).map_err(FileStashStoreError::sqlite)?;
+            ).map_err(FileStashStoreError::sqlite)?;
             tx.execute(
-                "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,expires_at) VALUES(?1,?2,?3,?4,?5,?1,1,unixepoch(),unixepoch(),?6,?7,unixepoch()+?8)",
-                params![upload_id,owner,name,key,size,folder,content_type,retain_seconds],
+                "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,expires_at,saved_by) VALUES(?1,?2,?3,?4,?5,?1,1,unixepoch(),unixepoch(),?6,?7,unixepoch()+?8,?9)",
+                params![upload_id,owner,name,key,size,folder,content_type,retain_seconds,saved_by],
             ).map_err(map_constraint)?;
             tx.commit().map_err(FileStashStoreError::sqlite)?;
             Ok(upload_id)
@@ -1214,7 +1240,7 @@ fn unix_now() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-const LINK_COLUMNS: &str = "owner_principal_id,file_id,display_name,folder,content_type,retain_seconds,max_bytes,expires_at";
+const LINK_COLUMNS: &str = "owner_principal_id,file_id,display_name,folder,content_type,retain_seconds,max_bytes,expires_at,saved_by";
 
 fn link_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StashLink> {
     let target = match row.get::<_, Option<String>>(1)? {
@@ -1224,6 +1250,7 @@ fn link_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StashLink> {
             folder: row.get(3)?,
             content_type: row.get(4)?,
             retain_seconds: row.get(5)?,
+            saved_by: row.get(8)?,
             max_bytes: row.get::<_, Option<i64>>(6)?.unwrap_or_default() as u64,
         },
     };
@@ -1246,10 +1273,11 @@ fn insert_link(c: &Connection, token_hash: &str, link: &StashLink) -> Result<()>
             folder,
             content_type,
             retain_seconds,
+            saved_by,
             max_bytes,
         } => c.execute(
-            "INSERT INTO links(token_hash,kind,owner_principal_id,display_name,folder,content_type,retain_seconds,max_bytes,expires_at,created_at) VALUES(?1,'upload',?2,?3,?4,?5,?6,?7,?8,unixepoch())",
-            params![token_hash, owner, display_name, folder, content_type, retain_seconds, i64::try_from(*max_bytes).unwrap_or(i64::MAX), link.expires_at],
+            "INSERT INTO links(token_hash,kind,owner_principal_id,display_name,folder,content_type,retain_seconds,max_bytes,expires_at,created_at,saved_by) VALUES(?1,'upload',?2,?3,?4,?5,?6,?7,?8,unixepoch(),?9)",
+            params![token_hash, owner, display_name, folder, content_type, retain_seconds, i64::try_from(*max_bytes).unwrap_or(i64::MAX), link.expires_at, saved_by],
         ),
     }
     .map(|_| ())
@@ -1306,7 +1334,17 @@ fn stage_metadata_mutation(
         }
         MetadataMutation::Move { folder } => {
             release_expired_names(c, owner)?;
-            let changed = c.execute(&format!("UPDATE files SET collision_key=(CASE WHEN ?3='' THEN '' ELSE ?3||'/' END)||(CASE WHEN folder='' THEN collision_key ELSE substr(collision_key,length(folder)+2) END),folder=?3,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE}"), params![owner,file_id,folder]).map_err(map_constraint)?;
+            let from: Option<String> = c
+                .query_row(
+                    "SELECT folder FROM files WHERE file_id=?2 AND owner_principal_id=?1",
+                    params![owner, file_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(FileStashStoreError::sqlite)?;
+            // Taking a file out of a temp folder is how to keep it.
+            let keeps = !is_temp_folder(&folder) && from.is_some_and(|from| is_temp_folder(&from));
+            let changed = c.execute(&format!("UPDATE files SET collision_key=(CASE WHEN ?3='' THEN '' ELSE ?3||'/' END)||(CASE WHEN folder='' THEN collision_key ELSE substr(collision_key,length(folder)+2) END),folder=?3,expires_at=CASE WHEN ?4 THEN NULL ELSE expires_at END,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE}"), params![owner,file_id,folder,keeps]).map_err(map_constraint)?;
             if changed != 1 {
                 return Err(FileStashStoreError::NotFound);
             }
@@ -1767,6 +1805,7 @@ mod tests {
             folder: folder.into(),
             content_type: "image/png".into(),
             retain_seconds,
+            saved_by: Some("triage (test-app)".into()),
         };
         store
             .set_upload_metadata(pending.upload_id.clone(), metadata)
@@ -1856,6 +1895,63 @@ mod tests {
         let usage = store.usage(owner()).await.unwrap();
         assert_eq!((usage.live_files, usage.committed_bytes), (1, 1));
         store.authorized_file(owner(), kept).await.unwrap();
+    }
+
+    #[test]
+    fn a_temp_folder_is_known_by_a_whole_part_of_its_name() {
+        for folder in [
+            "temp",
+            "triage-temp",
+            "Triage-Temp",
+            "vml/temp/x",
+            "a-temp/b",
+        ] {
+            assert!(is_temp_folder(folder), "{folder}");
+        }
+        for folder in ["", "attempt", "templates", "temp-notes", "mytemp", "tmp"] {
+            assert!(!is_temp_folder(folder), "{folder}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_moved_out_of_a_temp_folder_is_kept() {
+        let (_temp, store) = store().await;
+        let move_to = async |id: &str, folder: &str| {
+            store
+                .move_file("owner".into(), id.into(), folder.into())
+                .await
+                .unwrap()
+                .expires_at
+                .is_some()
+        };
+        let id = stored(&store, "owner", "triage-temp", "a.png", Some(60)).await;
+        assert!(move_to(&id, "other-temp").await);
+        assert!(!move_to(&id, "triage").await);
+        // One saved as temporary elsewhere keeps its end wherever it goes.
+        let id = stored(&store, "owner", "triage", "b.png", Some(60)).await;
+        assert!(move_to(&id, "vml").await);
+        assert!(move_to(&id, "vml-temp").await);
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_sees_who_saved_a_file() {
+        let (_temp, store) = store().await;
+        let id = stored(&store, "owner", "work", "a.png", None).await;
+        store
+            .create_grant("owner".into(), id.clone(), "reader".into())
+            .await
+            .unwrap();
+        let saver = async |who: &str| {
+            store
+                .authorized_file(who.into(), id.clone())
+                .await
+                .unwrap()
+                .saved_by
+        };
+        assert_eq!(saver("owner").await.as_deref(), Some("triage (test-app)"));
+        assert_eq!(saver("reader").await, None);
+        let listed = store.list_files("reader".into(), None, 5).await.unwrap();
+        assert_eq!(listed[0].saved_by, None);
     }
 
     #[tokio::test]

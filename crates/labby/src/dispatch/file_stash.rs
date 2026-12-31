@@ -6,9 +6,11 @@ mod confirm;
 mod documents;
 mod files;
 mod links;
+mod pictures;
 pub(crate) use confirm::Question;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
-pub(crate) use files::{lifetime, stored_type, uploaded_type, with_artifact};
+pub(crate) use files::{lifetime, saver, stored_type, uploaded_type, with_artifact};
+pub(crate) use pictures::take_picture;
 
 use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{
@@ -197,6 +199,13 @@ pub const ACTIONS: &[ActionSpec] = &[
         false,
         documents::READ_PARAMS,
         "TextPage",
+    ),
+    action(
+        "stash.view",
+        "Look at a saved PNG, JPEG, GIF, or WebP picture; it arrives as a picture beside the result",
+        false,
+        FILE_PARAM,
+        "StashPicture",
     ),
     action(
         "stash.folders",
@@ -450,6 +459,9 @@ pub(crate) struct FileView {
     /// When the file deletes itself; absent for a file that stays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// The agent or task the file is from, for its owner only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_by: Option<String>,
     pub owned: bool,
     /// Same code on every file of one owner, as this caller sees them. It
     /// never says who the owner is.
@@ -478,6 +490,9 @@ pub(crate) struct StatsView {
     pub owned_shared_file_count: u64,
     pub owned_committed_bytes: u64,
     pub owned_reserved_bytes: u64,
+    /// What counts against the owner's quota, the files' overhead included.
+    pub quota_used_bytes: u64,
+    pub quota_bytes: u64,
 }
 
 impl From<StashFile> for FileView {
@@ -492,6 +507,7 @@ impl From<StashFile> for FileView {
             created_at: file.created_at,
             updated_at: file.updated_at,
             expires_at: file.expires_at,
+            saved_by: file.saved_by,
             owned: file.owned,
             owner_ref: file.owner_ref,
         }
@@ -507,9 +523,11 @@ impl From<StashGrant> for GrantView {
         }
     }
 }
-impl From<StashUsage> for StatsView {
-    fn from(s: StashUsage) -> Self {
+impl StatsView {
+    fn new(s: StashUsage, quota_bytes: u64) -> Self {
         Self {
+            quota_used_bytes: s.charged_bytes(),
+            quota_bytes,
             owned_file_count: s.live_files,
             owned_shared_file_count: s.owned_shared_file_count,
             owned_committed_bytes: s.committed_bytes,
@@ -617,7 +635,7 @@ impl FileStashService {
         store
             .usage(principal.as_str().to_owned())
             .await
-            .map(Into::into)
+            .map(|usage| StatsView::new(usage, self.runtime.principal_quota_bytes()))
             .map_err(map_error)
     }
     pub(crate) async fn metadata(
@@ -800,6 +818,7 @@ pub(crate) fn required_capability(action: &str) -> Option<labby_primitives::acce
         | "stash.download"
         | "stash.resources.read"
         | "stash.read_text"
+        | "stash.view"
         | "stash.folders"
         | "stash.download_link" => Capability::ScopeRead,
         "stash.upload" | "stash.save_text" | "stash.save_file" | "stash.upload_link" => {
@@ -945,7 +964,15 @@ pub(crate) async fn dispatch_for_principal(
             .map(|value| usize::try_from(value).map_err(|_| invalid("limit")))
             .transpose()
     };
-    let expires_in = || lifetime(optional_number("expires_in_seconds")?, "expires_in_seconds");
+    // How a save files what it stores; the save itself finds the type.
+    let filing = || {
+        Ok::<_, ToolError>(crate::file_stash::UploadMetadata {
+            folder: optional_string("folder")?.unwrap_or_default().to_owned(),
+            content_type: String::new(),
+            retain_seconds: lifetime(optional_number("expires_in_seconds")?, "expires_in_seconds")?,
+            saved_by: saver(optional_string("saved_by")?, None)?,
+        })
+    };
     // Observation belongs to the transport adapter. MCP's generic tool
     // dispatcher already emits one terminal dispatch event after formatting
     // and notification delivery, while HTTP must also include adapter-level
@@ -960,8 +987,7 @@ pub(crate) async fn dispatch_for_principal(
                     string("filename")?,
                     string("content")?,
                     optional_string("format")?,
-                    optional_string("folder")?,
-                    expires_in()?,
+                    filing()?,
                 )
                 .await?,
         ),
@@ -980,8 +1006,7 @@ pub(crate) async fn dispatch_for_principal(
                         string("filename")?,
                         string("data")?,
                         optional_string("content_type")?,
-                        optional_string("folder")?,
-                        expires_in()?,
+                        filing()?,
                     )
                     .await?,
             )
@@ -991,9 +1016,8 @@ pub(crate) async fn dispatch_for_principal(
                 .upload_link(
                     principal,
                     string("filename")?,
-                    optional_string("folder")?,
                     optional_string("content_type")?,
-                    expires_in()?,
+                    filing()?,
                     optional_number("max_bytes")?,
                     optional_number("valid_for_seconds")?,
                 )
@@ -1008,6 +1032,7 @@ pub(crate) async fn dispatch_for_principal(
                 )
                 .await?,
         ),
+        "stash.view" => serde_json::to_value(service.view(principal, string("file_id")?).await?),
         "stash.read_text" => serde_json::to_value(
             service
                 .read_text(principal, string("uri")?, optional_string("cursor")?)
@@ -1390,6 +1415,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             expires_at: None,
+            saved_by: None,
             owned: true,
             owner_ref: "owner".into(),
         };

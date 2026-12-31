@@ -638,6 +638,9 @@ impl CodeModeHost for GatewayManager {
         if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
             return super::resources::read_local_resource(self, &uri, caller, scope).await;
         }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
+        }
         if !scope.allows_resources() {
             return Err(ToolError::Sdk {
                 sdk_kind: "forbidden".into(),

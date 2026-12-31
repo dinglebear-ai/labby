@@ -9,6 +9,8 @@ export interface StashFile {
   updated_at: number
   /** When the file deletes itself, in Unix seconds; absent for one that stays. */
   expires_at?: number
+  /** The agent or task that saved the file; only its owner is told. */
+  saved_by?: string
   owned: boolean
   owner_ref?: string
 }
@@ -23,6 +25,9 @@ export interface StashStats {
   owned_shared_file_count: number
   owned_committed_bytes: number
   owned_reserved_bytes: number
+  /** What counts against the quota, a little more than the files themselves. */
+  quota_used_bytes?: number
+  quota_bytes?: number
 }
 
 export interface StashGrant {

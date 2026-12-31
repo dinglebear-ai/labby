@@ -1,7 +1,7 @@
 //! Passive context documents and virtual folders over the canonical Stash store.
 
 use super::*;
-use crate::file_stash::UploadMetadata;
+use crate::file_stash::{UploadMetadata, is_temp_folder};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt as _;
@@ -36,6 +36,7 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
     },
     FOLDER_PARAM,
     files::EXPIRES_IN_PARAM,
+    files::SAVED_BY_PARAM,
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -66,7 +67,7 @@ pub(crate) const MOVE_PARAMS: &[ParamSpec] = &[
         name: "folder",
         ty: "string",
         required: true,
-        description: "Destination virtual folder; empty moves to Unfiled",
+        description: "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept",
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -140,6 +141,9 @@ impl FileStashService {
         mut metadata: UploadMetadata,
     ) -> Result<(UploadReservation, UploadAdmission), ToolError> {
         metadata.folder = normalize_folder(&metadata.folder)?;
+        if metadata.retain_seconds.is_none() && is_temp_folder(&metadata.folder) {
+            metadata.retain_seconds = Some(files::TEMP_FOLDER_SECONDS);
+        }
         let (name, key) = normalize_name(name)?;
         let key = if metadata.folder.is_empty() {
             key
@@ -171,7 +175,11 @@ impl FileStashService {
         format: Option<&str>,
         folder: Option<&str>,
     ) -> Result<FileView, ToolError> {
-        self.save_document(principal, filename, content, format, folder, None)
+        let filing = UploadMetadata {
+            folder: folder.unwrap_or_default().to_owned(),
+            ..UploadMetadata::default()
+        };
+        self.save_document(principal, filename, content, format, filing)
             .await
     }
 
@@ -181,8 +189,7 @@ impl FileStashService {
         filename: &str,
         content: &str,
         format: Option<&str>,
-        folder: Option<&str>,
-        retain_seconds: Option<u32>,
+        filing: UploadMetadata,
     ) -> Result<FileView, ToolError> {
         if content.len() > MAX_DOCUMENT_BYTES {
             return Err(service_error(
@@ -201,9 +208,8 @@ impl FileStashService {
                 filename,
                 content.len() as u64,
                 UploadMetadata {
-                    folder: folder.unwrap_or_default().to_owned(),
                     content_type: content_type.to_owned(),
-                    retain_seconds,
+                    ..filing
                 },
             )
             .await?;
@@ -244,7 +250,10 @@ impl FileStashService {
         };
         let (file, mut blob) = self.open_download(principal, &file_id, true).await?;
         if !is_document_type(&file.content_type) {
-            return Err(invalid("uri"));
+            return Err(invalid_because(
+                "uri",
+                "is not a text document; look at a picture with stash.view, or read any file with codemode.readResource(uri)",
+            ));
         }
         if file.size_bytes > MAX_DOCUMENT_BYTES as u64 {
             return Err(service_error(
@@ -1164,6 +1173,103 @@ mod tests {
         blobs.cleanup_expired().await.unwrap();
         assert!(!blob.exists());
         assert_eq!(service.stats(&owner).await.unwrap().owned_file_count, 0);
+        runtime.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn files_in_a_temp_folder_go_after_a_week_unless_their_saver_said_otherwise() {
+        let (service, runtime, _temp) = fixture().await;
+        let owner = PrincipalId::for_test("owner");
+        for (name, folder, asked, lasts) in [
+            ("a.md", "triage-temp", None, Some(604_800)),
+            ("b.md", "vml/temp", None, Some(604_800)),
+            ("c.md", "triage-temp", Some(3_600), Some(3_600)),
+            ("d.md", "triage-temp", Some(31_536_000), Some(31_536_000)),
+            ("e.md", "attempts", None, None),
+        ] {
+            let mut params = serde_json::json!({
+                "filename":name,"folder":folder,"content":"x","saved_by":" triage "
+            });
+            if let Some(asked) = asked {
+                params["expires_in_seconds"] = asked.into();
+            }
+            let saved = call(&service, &owner, "stash.save_text", params)
+                .await
+                .unwrap();
+            let left = saved["expires_at"]
+                .as_i64()
+                .map(|at| at - saved["created_at"].as_i64().unwrap());
+            assert_eq!(left, lasts, "{name}");
+            assert_eq!(saved["saved_by"], "triage");
+        }
+        let stats = service.stats(&owner).await.unwrap();
+        assert!(stats.quota_used_bytes > stats.owned_committed_bytes);
+        assert_eq!(stats.quota_bytes, runtime.principal_quota_bytes());
+        runtime.shutdown().await;
+    }
+
+    #[test]
+    fn a_saver_is_a_short_label_with_its_app() {
+        let label = |named, app| saver(named, app).unwrap();
+        assert_eq!(label(None, None), None);
+        assert_eq!(label(Some(" "), Some("app")).as_deref(), Some("app"));
+        let both = label(Some("triage"), Some("app"));
+        assert_eq!(both.as_deref(), Some("triage (app)"));
+        let long = "x".repeat(200);
+        assert_eq!(label(Some(&long), Some("app")), Some(long.clone()));
+        assert_eq!(label(None, Some("a\nb")), None);
+        for wrong in ["a\nb".to_owned(), long + "x"] {
+            assert_eq!(
+                saver(Some(&wrong), None).unwrap_err().kind(),
+                "invalid_param"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_a_real_picture_can_be_looked_at() {
+        let (service, runtime, _temp) = fixture().await;
+        let owner = PrincipalId::for_test("owner");
+        for (name, bytes, seen) in [
+            // What a file is called or was said to be does not count.
+            ("a.bin", &b"\x89PNG\r\n\x1a\n.."[..], Some("image/png")),
+            ("b.jpg", &b"\xff\xd8\xff\xe0"[..], Some("image/jpeg")),
+            ("c.gif", &b"GIF89a.."[..], Some("image/gif")),
+            ("d.webp", &b"RIFF\0\0\0\0WEBPVP8 "[..], Some("image/webp")),
+            ("e.png", &b"<svg/>"[..], None),
+            ("f.png", &b""[..], None),
+        ] {
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let params = serde_json::json!({"filename":name,"data":data});
+            let saved = call(&service, &owner, "stash.save_file", params)
+                .await
+                .unwrap();
+            let look = serde_json::json!({"file_id":saved["file_id"]});
+            match (call(&service, &owner, "stash.view", look).await, seen) {
+                (Ok(view), Some(seen)) => {
+                    assert_eq!(view["mime_type"], seen);
+                    assert_eq!(view["data"], data);
+                    assert_eq!(view["file"]["display_name"], name);
+                }
+                (Err(error), None) => assert_eq!(error.kind(), "invalid_param", "{name}"),
+                (view, _) => panic!("{name}: {view:?}"),
+            }
+        }
+        let big = [&b"\x89PNG\r\n\x1a\n"[..], &vec![0; 3_750_000]].concat();
+        let filing = UploadMetadata::default();
+        let big = service
+            .save_bytes(&owner, "big.png", &big, None, filing)
+            .await
+            .unwrap();
+        let look = serde_json::json!({"file_id":big.file_id});
+        let refused = call(&service, &owner, "stash.view", look).await;
+        assert_eq!(refused.unwrap_err().kind(), "quota_exceeded");
+        let stranger = PrincipalId::for_test("stranger");
+        let look = serde_json::json!({"file_id":big.file_id});
+        let refused = call(&service, &stranger, "stash.view", look).await;
+        assert_eq!(refused.unwrap_err().kind(), "not_found");
         runtime.shutdown().await;
     }
 

@@ -408,6 +408,7 @@ mod tests {
             "request('/stats'",
             "request(`/folders?${query}`",
             "action: 'stash.move'",
+            "action: 'stash.delete'",
             "method: 'PATCH'",
             "method: 'DELETE'",
             "/grants?${query}`",

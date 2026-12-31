@@ -63,7 +63,7 @@ async fn a_file_goes_up_and_down_without_signing_in_and_each_link_works_once() {
     let up = link(
         &router,
         "stash.upload_link",
-        serde_json::json!({"filename":"shot.png","folder":"vml","expires_in_seconds":600}),
+        serde_json::json!({"filename":"shot.png","folder":"vml","expires_in_seconds":600,"saved_by":"triage"}),
     )
     .await;
     assert_eq!(up["method"], "PUT");
@@ -101,6 +101,7 @@ async fn a_file_goes_up_and_down_without_signing_in_and_each_link_works_once() {
     );
     assert_eq!(file.content_type, "image/png");
     assert!(file.expires_at.is_some());
+    assert_eq!(file.saved_by.as_deref(), Some("triage"));
     assert_eq!(
         send(&router, "PUT", &up, &png).await.status(),
         StatusCode::NOT_FOUND

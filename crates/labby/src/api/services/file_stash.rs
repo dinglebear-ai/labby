@@ -1035,6 +1035,8 @@ async fn revoke_grant_impl(
 
 /// `POST /uploads`: delete the file by itself this many seconds after storing.
 const EXPIRES_IN_HEADER: &str = "x-labby-stash-expires-in";
+/// `POST /uploads`: the agent or task the file is from, percent-encoded.
+const SAVED_BY_HEADER: &str = "x-labby-stash-saved-by";
 
 fn content_type_header(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -1086,6 +1088,17 @@ async fn upload_impl(
         })
         .transpose()?
         .flatten();
+    let saved_by = headers
+        .get(SAVED_BY_HEADER)
+        .map(|value| {
+            let value = value.to_str().map_err(|_| stable("invalid_param"))?;
+            let named = percent_encoding::percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|_| stable("invalid_param"))?;
+            crate::dispatch::file_stash::saver(Some(&named), None).map_err(ApiError::from)
+        })
+        .transpose()?
+        .flatten();
     let content_type = crate::dispatch::file_stash::stored_type(
         crate::dispatch::file_stash::uploaded_type(content_type_header(&headers)).as_deref(),
         &display_name,
@@ -1113,6 +1126,7 @@ async fn upload_impl(
                     folder,
                     content_type,
                     retain_seconds,
+                    saved_by,
                 },
             )
             .await?;

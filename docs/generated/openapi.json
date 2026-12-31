@@ -8587,6 +8587,7 @@
               "stash.upload_link",
               "stash.download_link",
               "stash.read_text",
+              "stash.view",
               "stash.folders",
               "stash.move",
               "stash.list",
@@ -9108,6 +9109,9 @@
               "personal",
               "team"
             ]
+          },
+          "saved_by": {
+            "type": "string"
           }
         }
       },
@@ -9146,6 +9150,9 @@
               "personal",
               "team"
             ]
+          },
+          "saved_by": {
+            "type": "string"
           }
         }
       },
@@ -9215,8 +9222,32 @@
           "max_bytes": {
             "type": "integer"
           },
+          "saved_by": {
+            "type": "string"
+          },
           "valid_for_seconds": {
             "type": "integer"
+          }
+        }
+      },
+      "StashStashViewParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
           }
         }
       },

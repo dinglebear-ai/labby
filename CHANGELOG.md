@@ -18,6 +18,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   Files can delete themselves (`expires_in_seconds`), and `stash.upload_link` and
   `stash.download_link` make one-time addresses that move a file with plain
   `curl`. One `stash.delete` covers several files or a whole folder.
+  New files in a folder named `temp` or ending in `-temp` go after 7 days unless
+  their saver says otherwise. `stash.view` shows an agent a picture itself,
+  `codemode.readResource` opens `stash://` files, and `saved_by` tells the owner
+  which agent or task a file is from. The Stash page shows picture previews and
+  how much of the quota is used, and deletes a whole folder.
   The Stash database moves to schema v4, which older binaries cannot open; back up
   the whole Stash root first.
 

@@ -53,6 +53,7 @@ pub(crate) struct FileStashRuntime {
     page_limit: usize,
     max_query_bytes: usize,
     max_file_bytes: u64,
+    principal_quota_bytes: u64,
     /// Labby's public address without a trailing slash, for one-time links.
     public_url: Option<String>,
 }
@@ -71,6 +72,7 @@ impl FileStashRuntime {
             page_limit: usize::from(FileStashPreferences::default().page_size),
             max_query_bytes: FileStashPreferences::default().max_query_bytes,
             max_file_bytes: FileStashPreferences::default().max_file_bytes,
+            principal_quota_bytes: FileStashPreferences::default().principal_quota_bytes,
             public_url: None,
         }
     }
@@ -95,6 +97,7 @@ impl FileStashRuntime {
         let page_limit = usize::from(preferences.page_size);
         let max_query_bytes = preferences.max_query_bytes;
         let max_file_bytes = preferences.max_file_bytes;
+        let principal_quota_bytes = preferences.principal_quota_bytes;
         #[cfg(not(target_os = "linux"))]
         {
             drop(preferences);
@@ -112,6 +115,7 @@ impl FileStashRuntime {
                 page_limit,
                 max_query_bytes,
                 max_file_bytes,
+                principal_quota_bytes,
                 public_url: None,
             }
         }
@@ -156,6 +160,7 @@ impl FileStashRuntime {
                 page_limit,
                 max_query_bytes,
                 max_file_bytes,
+                principal_quota_bytes,
                 public_url: None,
             }
         }
@@ -172,6 +177,9 @@ impl FileStashRuntime {
     }
     pub(crate) fn max_file_bytes(&self) -> u64 {
         self.max_file_bytes
+    }
+    pub(crate) fn principal_quota_bytes(&self) -> u64 {
+        self.principal_quota_bytes
     }
     pub(crate) fn page_limit(&self) -> usize {
         self.page_limit
