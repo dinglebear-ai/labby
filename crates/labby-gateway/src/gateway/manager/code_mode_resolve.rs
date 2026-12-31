@@ -8,7 +8,8 @@ use labby_runtime::gateway_config::UpstreamConfig;
 
 use crate::gateway::code_mode::split_namespaced_id;
 use crate::upstream::pool::{
-    UpstreamPool, tool_is_mcp_app_host_visible_for_config, upstream_has_mcp_app_ui_owner_for_config,
+    CatalogKnowledge, UpstreamPool, tool_is_mcp_app_host_visible_for_config,
+    upstream_has_mcp_app_ui_owner_for_config,
 };
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
 use labby_runtime::error::ToolError;
@@ -677,12 +678,6 @@ impl GatewayManager {
             });
         }
 
-        let mut matches = pool
-            .find_exposed_tool_candidates_allowed(&selector.tool_name, allowed_upstreams)
-            .await;
-        matches.retain(|(upstream, _)| {
-            is_routable(priority_by_upstream.get(upstream).copied().unwrap_or(1.0))
-        });
         let visible = cfg.upstream.iter().filter(|upstream| {
             upstream.enabled
                 && is_routable(upstream.priority)
@@ -691,8 +686,46 @@ impl GatewayManager {
                     .starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
                 && allowed_upstreams.is_none_or(|allowed| allowed.contains(&upstream.name))
         });
+        // Shared upstreams that may offer this tool.
+        let mut possible = visible.clone().filter(|upstream| {
+            upstream.oauth.is_none()
+                && crate::upstream::pool::entries::resolve_request_exposure_policy(
+                    &upstream.name,
+                    upstream.expose_tools.clone(),
+                )
+                .matches(&selector.tool_name)
+        });
+        // Right after a start an upstream that is still loading may be the one
+        // the name was listed for. Wait for it as long as a listing would.
+        let deadline =
+            tokio::time::Instant::now() + super::super::runtime::mcp_runtime_warm_timeout(&cfg);
+        let (mut matches, loading) = loop {
+            let mut matches = pool
+                .find_exposed_tool_candidates_allowed(&selector.tool_name, allowed_upstreams)
+                .await;
+            matches.retain(|(upstream, _)| {
+                is_routable(priority_by_upstream.get(upstream).copied().unwrap_or(1.0))
+            });
+            let mut loading = Vec::new();
+            for upstream in possible.clone() {
+                if matches.is_empty()
+                    && let Some(check) = self.code_mode_upstream_checks.in_progress(&pool, upstream)
+                    && pool.catalog_knowledge(upstream, None).await == CatalogKnowledge::Unknown
+                {
+                    loading.push(check);
+                }
+            }
+            let still_loading = !loading.is_empty();
+            if !still_loading
+                || tokio::time::timeout_at(deadline, futures::future::select_all(loading))
+                    .await
+                    .is_err()
+            {
+                break (matches, still_loading);
+            }
+        };
         if let Some(subject) = oauth_subject {
-            let private = visible.clone().filter(|upstream| upstream.oauth.is_some());
+            let private = visible.filter(|upstream| upstream.oauth.is_some());
             matches.extend(
                 pool.cached_subject_tool_candidates(private, subject, &selector.tool_name)
                     .await,
@@ -702,14 +735,6 @@ impl GatewayManager {
         // Before the first tools/list, a bare call can still have exactly one
         // possible shared owner. Never probe a fleet to guess the owner.
         if matches.is_empty() {
-            let mut possible = visible.filter(|upstream| {
-                upstream.oauth.is_none()
-                    && crate::upstream::pool::entries::resolve_request_exposure_policy(
-                        &upstream.name,
-                        upstream.expose_tools.clone(),
-                    )
-                    .matches(&selector.tool_name)
-            });
             if let Some(upstream) = possible.next()
                 && possible.next().is_none()
             {
@@ -723,6 +748,14 @@ impl GatewayManager {
                 {
                     matches.push((upstream.name.clone(), tool));
                 }
+            } else if loading {
+                return Err(ToolError::Sdk {
+                    sdk_kind: "upstream_connect_error".to_string(),
+                    message: format!(
+                        "tool `{}` was not found on the servers that are ready, and others are still connecting",
+                        selector.display_name()
+                    ),
+                });
             }
         }
 

@@ -3042,6 +3042,7 @@ async fn build_gateway_runtime(
         .context("loaded gateway config failed validation")?;
     install_gateway_manager(Arc::clone(&gateway_manager));
     if !suppress_upstream_runtime {
+        gateway_manager.start_raw_tool_discovery().await;
         // A saved edit to config.toml or .env reloads this gateway, with no
         // SIGUSR1 needed. Recursive stdio children leave that to their parent.
         crate::config::watch::spawn(

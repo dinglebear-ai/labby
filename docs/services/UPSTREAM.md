@@ -629,6 +629,12 @@ code mode, exact tool execution, or Code Mode upstream call connects only the
 needed upstream. Background search-index refreshes use the same bounded
 discovery concurrency as bulk discovery paths.
 
+With Code Mode off (`[code_mode] enabled = false`) upstream tools are listed by
+name, so `labby serve` starts to connect every enabled non-OAuth upstream in the
+background as soon as it is up. A call to a tool of an upstream that is still
+loading waits for it as long as a listing would, then fails with the retryable
+`upstream_connect_error`, not `unknown_tool`.
+
 Live discovery uses the larger of the configured request timeout and the transport floor (15 seconds for network upstreams, 60 seconds for stdio). With the default 30-second request timeout, the effective limits are 30 and 60 seconds respectively. They bound every pooled
 connect, including heartbeat recovery, `gateway.mcp.restart`, and OAuth subject
 connections. A connect still in progress when a configuration change replaces,
