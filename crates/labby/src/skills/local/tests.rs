@@ -347,3 +347,52 @@ fn a_git_source_over_a_limit_is_refused_whole_and_every_other_root_loads() {
         "aggregate_bytes"
     );
 }
+
+#[test]
+fn a_file_that_is_not_text_is_left_out_and_the_skill_stays() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("tool");
+    write(&dir, "SKILL.md", &valid_skill_md("tool"));
+    write(&dir, "scripts/main.py", "import util\n");
+    for file in [
+        "assets/logo.png",
+        "scripts/__pycache__/util.cpython-313.pyc",
+        ".DS_Store",
+    ] {
+        write(&dir, file, "");
+        fs::write(dir.join(file), [0x89, 0x50, 0xff, 0x00]).expect("write");
+    }
+
+    let skill = load_test_skill("tool", &dir).expect("loads");
+    let served: Vec<&str> = skill.files.keys().map(String::as_str).collect();
+    assert_eq!(
+        served,
+        [
+            "skill://labby/tool/SKILL.md",
+            "skill://labby/tool/scripts/main.py"
+        ]
+    );
+    assert_eq!(skill.entry.resources.as_ref().expect("manifest").len(), 2);
+
+    fs::write(dir.join("SKILL.md"), [0xff, 0xfe]).expect("write");
+    let error = load_test_skill("tool", &dir).expect_err("refused");
+    assert!(matches!(error, SkillLoadError::Invalid(reason) if reason.contains("UTF-8")));
+}
+
+#[test]
+fn folders_and_files_that_tools_leave_behind_are_not_part_of_a_skill() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("tool");
+    write(&dir, "SKILL.md", &valid_skill_md("tool"));
+    for file in [".git/config", "scripts/__pycache__/notes.txt", ".DS_Store"] {
+        write(&dir, file, "left behind");
+    }
+    // Many of them do not use up the skill's file limit either.
+    for index in 0..=limits::MAX_RESOURCES_PER_SKILL {
+        write(&dir, &format!(".git/objects/{index}"), "x");
+    }
+
+    let skill = load_test_skill("tool", &dir).expect("loads");
+    let served: Vec<&str> = skill.files.keys().map(String::as_str).collect();
+    assert_eq!(served, ["skill://labby/tool/SKILL.md"]);
+}
