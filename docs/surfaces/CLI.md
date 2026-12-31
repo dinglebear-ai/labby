@@ -126,7 +126,8 @@ labby server restart docs --timeout 30s
 
 `server auth login --wait` exits successfully only when authentication completes.
 With `--json`, it writes one final result containing `authenticated` and
-`timed_out`; a timeout returns a nonzero exit status. For URL-only waiting,
+`timed_out`; a timeout returns a nonzero exit status. When no browser could be
+opened, the command prints the authorization URL instead. For URL-only waiting,
 `--no-browser` prints the authorization URL to stderr immediately.
 
 ## Offline cached completion
