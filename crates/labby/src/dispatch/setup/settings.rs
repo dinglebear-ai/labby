@@ -1722,6 +1722,41 @@ pub fn validate_env_previous(
     Ok(())
 }
 
+/// Refuse `.env` values with which the next start would refuse the sign-in
+/// settings, by the check that the start itself runs. Settings that are already
+/// refused do not block the change: it may be one of the repairs they need.
+pub(super) fn ensure_sign_in_still_starts(
+    config: &crate::config::LabConfig,
+    env_path: &std::path::Path,
+    changes: &[crate::dispatch::setup::DraftEntry],
+) -> Result<(), ToolError> {
+    // As the next start reads them: the file, except where the environment of
+    // the process was set outside it. The first of two assignments counts.
+    let mut saved = BTreeMap::new();
+    for (key, value) in labby_runtime::dotenv::valid_assignments(env_path) {
+        saved.entry(key).or_insert(value);
+    }
+    saved.retain(|key, _| !crate::dispatch::helpers::env_set_outside_dotenv(key));
+    let mut env: BTreeMap<_, _> = std::env::vars().collect();
+    env.extend(saved);
+    let before = crate::config::resolve_auth_for_config_with_env(config, env.clone());
+    env.extend(
+        changes
+            .iter()
+            .map(|entry| (entry.key.clone(), entry.value.clone())),
+    );
+    match crate::config::resolve_auth_for_config_with_env(config, env) {
+        Err(error) if before.is_ok() => Err(ToolError::InvalidParam {
+            message: format!("not saved, because Labby would not start with it: {error:#}"),
+            param: changes
+                .first()
+                .map(|entry| entry.key.clone())
+                .unwrap_or_default(),
+        }),
+        _ => Ok(()),
+    }
+}
+
 fn require_previous(entry: &SettingsUpdateEntry) -> Result<(), ToolError> {
     if entry.previous_present {
         return Ok(());

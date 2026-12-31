@@ -322,6 +322,11 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
     let env = env_path();
     let expected_mtime = snapshot_mtime(&env);
     super::settings::validate_env_previous(&entries, &env)?;
+    let config = config_toml_path()
+        .ok()
+        .and_then(|path| load_settings_config(&path).ok())
+        .unwrap_or_default();
+    super::settings::ensure_sign_in_still_starts(&config, &env, &env_entries)?;
     let outcome = env_merge::merge(
         &env,
         MergeRequest {
