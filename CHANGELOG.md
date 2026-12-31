@@ -9,7 +9,7 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Upgrade notes
 
-- **file stash:** the metadata database moves to schema v4 at the first start.
+- **file stash:** the metadata database moves to schema v5 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
 
@@ -25,6 +25,16 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `?version=N`). Items name their session and chat, and a canvas's `instanceId`
   finds its item. They start off for agents: MCP callers do not see them until the
   owner allows it with `stash.set_agent_access`.
+- **stash:** `stash.save_file` stores a picture or any other file as it is, from a
+  Code Mode artifact or base64, and MCP reads return it with its own media type.
+  Files can delete themselves (`expires_in_seconds`), and `stash.upload_link` and
+  `stash.download_link` make one-time addresses that move a file with plain
+  `curl`. One `stash.delete` covers several files or a whole folder.
+  New files in a folder named `temp` or ending in `-temp` go after 7 days unless
+  their saver says otherwise. `stash.view` shows an agent a picture itself,
+  `codemode.readResource` opens `stash://` files, and `saved_by` tells the owner
+  which agent or task a file is from. The Stash page shows picture previews and
+  how much of the quota is used, and deletes a whole folder.
 
 - **mcp/codemode:** an upstream tool's MCP elicitation (`input_required`)
   raised inside a Code Mode run is now forwarded to the caller over HTTP and
@@ -82,6 +92,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   coverage with drift tests.
 
 ### Fixed
+
+- **stash:** the number of files is no longer limited; bytes bound a Stash, and
+  `max_live_files_per_principal` and `max_live_files_per_instance` limit a count
+  only if they are set. Each file also counts as 8 KiB, and a save that would
+  leave less than 5 GiB or a tenth of the volume free, whichever is smaller, is
+  refused (`min_free_disk_bytes`). Search covers every file instead of one page at a time.
+  The MCP question before a delete names the files, and sharing a file asks
+  first. A page size that is too large is answered with the largest one.
 
 - **config:** an enabled protected route that still lists a built-in service
   removed in this release (`agents`, `artifact_publish`, `bundles`,

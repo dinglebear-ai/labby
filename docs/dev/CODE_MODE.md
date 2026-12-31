@@ -141,6 +141,9 @@ Inside the sandbox:
 - `await callTool("github::list_pull_requests", params)` calls the raw bridge.
 - `await codemode.listResources("upstream-name")` lists that upstream's exposed
   MCP resources as `{ resources: [...] }`, including each exact read-ready `uri`.
+- `await codemode.readResource("stash://me/files/<id>")` reads a File Stash file as
+  the caller, wherever `labby::stash` can be called; see
+  [File Stash](../services/STASH.md#looking-at-a-picture-and-reading-any-file).
 - `await codemode.readResource("lab://upstream/<name>/<uri>")` reads an
   upstream MCP resource and returns its normal `ReadResourceResult` object.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an

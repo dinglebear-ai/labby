@@ -8592,7 +8592,11 @@
             "type": "string",
             "enum": [
               "stash.save_text",
+              "stash.save_file",
+              "stash.upload_link",
+              "stash.download_link",
               "stash.read_text",
+              "stash.view",
               "stash.folders",
               "stash.move",
               "stash.list",
@@ -8887,11 +8891,17 @@
       },
       "StashStashDeleteParams": {
         "type": "object",
-        "required": [
-          "file_id"
-        ],
         "properties": {
           "file_id": {
+            "type": "string"
+          },
+          "file_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "folder": {
             "type": "string"
           },
           "owner_id": {
@@ -8903,6 +8913,20 @@
               "personal",
               "team"
             ]
+          }
+        }
+      },
+      "StashStashDownload_linkParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "valid_for_seconds": {
+            "type": "integer"
           }
         }
       },
@@ -9126,6 +9150,42 @@
           }
         }
       },
+      "StashStashSave_fileParams": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "saved_by": {
+            "type": "string"
+          }
+        }
+      },
       "StashStashSave_textParams": {
         "type": "object",
         "required": [
@@ -9135,6 +9195,9 @@
         "properties": {
           "content": {
             "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
           },
           "filename": {
             "type": "string"
@@ -9158,6 +9221,9 @@
               "personal",
               "team"
             ]
+          },
+          "saved_by": {
+            "type": "string"
           }
         }
       },
@@ -9231,7 +9297,57 @@
           }
         }
       },
+      "StashStashUpload_linkParams": {
+        "type": "object",
+        "required": [
+          "filename"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "max_bytes": {
+            "type": "integer"
+          },
+          "saved_by": {
+            "type": "string"
+          },
+          "valid_for_seconds": {
+            "type": "integer"
+          }
+        }
+      },
       "StashStashVersionsParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashViewParams": {
         "type": "object",
         "required": [
           "file_id"

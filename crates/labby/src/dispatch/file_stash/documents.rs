@@ -1,6 +1,7 @@
 //! Passive context documents and virtual folders over the canonical Stash store.
 
 use super::*;
+use crate::file_stash::{UploadMetadata, is_temp_folder};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt as _;
@@ -34,6 +35,8 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
         description: "Document format; defaults to markdown",
     },
     FOLDER_PARAM,
+    files::EXPIRES_IN_PARAM,
+    files::SAVED_BY_PARAM,
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -64,7 +67,7 @@ pub(crate) const MOVE_PARAMS: &[ParamSpec] = &[
         name: "folder",
         ty: "string",
         required: true,
-        description: "Destination virtual folder; empty moves to Unfiled",
+        description: "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept",
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -80,7 +83,7 @@ pub(crate) const FOLDERS_PARAMS: &[ParamSpec] = &[
         name: "limit",
         ty: "integer",
         required: false,
-        description: "Page size, at most 200",
+        description: PAGE_SIZE,
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -111,6 +114,11 @@ struct TextCursor {
     offset: usize,
 }
 
+/// Whether a stored type marks a UTF-8 document that `stash.read_text` reads.
+pub(super) fn is_document_type(content_type: &str) -> bool {
+    matches!(content_type, "text/markdown" | "text/plain")
+}
+
 /// Folder paths are display metadata, never filesystem paths or URI segments.
 pub(crate) fn normalize_folder(raw: &str) -> Result<String, ToolError> {
     let folder: String = raw.nfc().collect();
@@ -132,15 +140,17 @@ impl FileStashService {
         principal: &PrincipalId,
         name: &str,
         bytes: u64,
-        folder: &str,
-        content_type: &str,
+        mut metadata: UploadMetadata,
     ) -> Result<(UploadReservation, UploadAdmission), ToolError> {
-        let folder = normalize_folder(folder)?;
+        metadata.folder = normalize_folder(&metadata.folder)?;
+        if metadata.retain_seconds.is_none() && is_temp_folder(&metadata.folder) {
+            metadata.retain_seconds = Some(files::TEMP_FOLDER_SECONDS);
+        }
         let (name, key) = normalize_name(name)?;
-        let key = if folder.is_empty() {
+        let key = if metadata.folder.is_empty() {
             key
         } else {
-            format!("{folder}/{key}")
+            format!("{}/{key}", metadata.folder)
         };
         let (store, blobs) = self.stores().await?;
         let (reservation, admission) = blobs
@@ -148,11 +158,7 @@ impl FileStashService {
             .await
             .map_err(map_error)?;
         if let Err(error) = store
-            .set_upload_metadata(
-                reservation.upload_id.clone(),
-                folder,
-                content_type.to_owned(),
-            )
+            .set_upload_metadata(reservation.upload_id.clone(), metadata)
             .await
         {
             // No bytes have been published, and the admission guard still owns
@@ -171,6 +177,22 @@ impl FileStashService {
         format: Option<&str>,
         folder: Option<&str>,
     ) -> Result<FileView, ToolError> {
+        let filing = UploadMetadata {
+            folder: folder.unwrap_or_default().to_owned(),
+            ..UploadMetadata::default()
+        };
+        self.save_document(principal, filename, content, format, filing)
+            .await
+    }
+
+    pub(crate) async fn save_document(
+        &self,
+        principal: &PrincipalId,
+        filename: &str,
+        content: &str,
+        format: Option<&str>,
+        filing: UploadMetadata,
+    ) -> Result<FileView, ToolError> {
         if content.len() > MAX_DOCUMENT_BYTES {
             return Err(service_error(
                 "quota_exceeded",
@@ -187,8 +209,10 @@ impl FileStashService {
                 principal,
                 filename,
                 content.len() as u64,
-                folder.unwrap_or_default(),
-                content_type,
+                UploadMetadata {
+                    content_type: content_type.to_owned(),
+                    ..filing
+                },
             )
             .await?;
         let file_id = self
@@ -238,8 +262,11 @@ impl FileStashService {
                 ));
             }
         };
-        if !matches!(file.content_type.as_str(), "text/markdown" | "text/plain") {
-            return Err(invalid("uri"));
+        if !is_document_type(&file.content_type) {
+            return Err(invalid_because(
+                "uri",
+                "is not a text document; look at a picture with stash.view, or read any file with codemode.readResource(uri)",
+            ));
         }
         if file.size_bytes > MAX_DOCUMENT_BYTES as u64 {
             return Err(service_error(
@@ -334,7 +361,10 @@ impl FileStashService {
 }
 
 #[cfg(test)]
+#[path = "documents"]
 mod tests {
+    mod files;
+
     use super::*;
 
     #[test]
@@ -637,7 +667,10 @@ mod tests {
             .create_grant_validated(&owner, &saved.file_id, &reader)
             .await
             .unwrap();
-        let params = serde_json::json!({"file_id":saved.file_id,"folder":"moved","display_name":"renamed.md","grant_id":grant.grant_id});
+        let mut params = serde_json::json!({"file_id":saved.file_id,"display_name":"renamed.md","grant_id":grant.grant_id});
+        if action == "stash.move" {
+            params["folder"] = "moved".into();
+        }
         let error = dispatch_with_final_check(
             &service,
             &owner,

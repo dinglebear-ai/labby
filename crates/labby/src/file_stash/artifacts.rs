@@ -10,7 +10,7 @@ use unicode_casefold::UnicodeCaseFold as _;
 use unicode_normalization::UnicodeNormalization as _;
 
 use super::store::{
-    Committed, FileStashStore, FileStashStoreError, Result, map_constraint, unix_now,
+    Committed, FileStashStore, FileStashStoreError, LIVE, Result, map_constraint, unix_now,
 };
 
 /// The folder a new artifact goes to. Its owner can move it.
@@ -134,8 +134,8 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
     let Some((file_id, version)) = known else {
         let (name, key) = free_name(c, &upload)?;
         c.execute(
-            "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,agent_access) VALUES(?1,?2,?3,?4,?5,?1,1,?6,?6,?7,?8,0)",
-            params![upload.blob_key, upload.owner, name, key, upload.size, now, upload.folder, upload.content_type],
+            "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,saved_by,agent_access) VALUES(?1,?2,?3,?4,?5,?1,1,?6,?6,?7,?8,?9,0)",
+            params![upload.blob_key, upload.owner, name, key, upload.size, now, upload.folder, upload.content_type, new.agent],
         )
         .map_err(map_constraint)?;
         c.execute(
@@ -154,13 +154,14 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
     )
     .map_err(FileStashStoreError::sqlite)?;
     c.execute(
-        "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,updated_at=?5 WHERE file_id=?1",
+        "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,updated_at=?5,saved_by=?6 WHERE file_id=?1",
         params![
             file_id,
             upload.blob_key,
             upload.size,
             upload.content_type,
-            now
+            now,
+            new.agent
         ],
     )
     .map_err(FileStashStoreError::sqlite)?;
@@ -310,10 +311,10 @@ impl FileStashStore {
     ) -> Result<Vec<StashVersion>> {
         self.with_read_connection(move |connection| {
             let mut statement = connection
-                .prepare(
-                    "SELECT COALESCE(a.version,1),f.size_bytes,f.content_type,COALESCE(a.saved_at,f.created_at),f.blob_key FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND f.ready=1 AND (?3=0 OR f.agent_access=1) \
-                     UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND f.ready=1 AND (?3=0 OR f.agent_access=1) ORDER BY 1 DESC",
-                )
+                .prepare(&format!(
+                    "SELECT COALESCE(a.version,1),f.size_bytes,f.content_type,COALESCE(a.saved_at,f.created_at),f.blob_key FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) \
+                     UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) ORDER BY 1 DESC",
+                ))
                 .map_err(FileStashStoreError::sqlite)?;
             let rows = statement
                 .query_map(

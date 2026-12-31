@@ -103,6 +103,8 @@ async fn an_artifact_is_off_for_agents_until_it_is_turned_on() {
     for (action, extra) in [
         ("stash.metadata", None),
         ("stash.versions", None),
+        ("stash.view", None),
+        ("stash.download_link", None),
         ("stash.delete", None),
         ("stash.grants.list", None),
         ("stash.move", Some(("folder", "x".into()))),
@@ -118,6 +120,21 @@ async fn an_artifact_is_off_for_agents_until_it_is_turned_on() {
     }
     let refused = desk.ask(&desk.agents, "stash.read_text", uri.clone());
     assert_eq!(refused.await.unwrap_err().kind(), "not_found");
+
+    for selector in ["file_ids", "folder"] {
+        let value = match selector {
+            "file_ids" => serde_json::json!([id]),
+            _ => "artifacts".into(),
+        };
+        let params = serde_json::json!({selector: value});
+        let refused = desk.ask(&desk.agents, "stash.delete", params.clone());
+        assert_eq!(refused.await.unwrap_err().kind(), "not_found");
+        // Nobody is asked about it either.
+        let asked = desk.agents.delete_question(&desk.owner, params);
+        assert_eq!(asked.await.unwrap_err().kind(), "not_found");
+    }
+    let asked = desk.agents.share_question(&desk.owner, file.clone(), "Eli");
+    assert_eq!(asked.await.unwrap_err().kind(), "not_found");
 
     let mut on = file.clone();
     on["allowed"] = true.into();
@@ -226,5 +243,65 @@ async fn a_text_is_never_read_on_into_another_version() {
     desk.save(&"b".repeat(40_000), Ok(())).await.unwrap();
     let next = desk.person.read_text(&desk.owner, &uri, Some(&cursor));
     assert_eq!(next.await.err().unwrap().kind(), "conflict");
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_agent_deletes_only_what_it_sees_in_a_folder() {
+    let desk = desk().await;
+    let folder = "artifacts";
+    let off = desk.save("one", Ok(())).await.unwrap().unwrap();
+    desk.save("two", Ok(())).await.unwrap();
+    let seen = desk
+        .person
+        .save_text(&desk.owner, "notes.md", "seen", None, Some(folder))
+        .await
+        .unwrap();
+    let params = serde_json::json!({"folder": folder});
+    let asked = desk
+        .agents
+        .delete_question(&desk.owner, params.clone())
+        .await
+        .unwrap();
+    assert_eq!(asked.params["file_ids"], serde_json::json!([seen.file_id]));
+    let deleted = desk.ask(&desk.agents, "stash.delete", params.clone()).await;
+    assert_eq!(deleted.unwrap()["deleted_count"], 1);
+    desk.person.metadata(&desk.owner, &off).await.unwrap();
+    // One file, whatever number of versions goes with it.
+    let deleted = desk.ask(&desk.person, "stash.delete", params).await;
+    assert_eq!(deleted.unwrap()["deleted_count"], 1);
+    let stats = desk.person.stats(&desk.owner).await.unwrap();
+    assert_eq!((stats.owned_file_count, stats.quota_used_bytes), (0, 0));
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn turning_a_file_off_ends_its_unused_download_links() {
+    let desk = desk().await;
+    let owner = desk.owner.as_str().to_owned();
+    let file = desk
+        .person
+        .save_text(&desk.owner, "notes.md", "text", None, None)
+        .await
+        .unwrap();
+    let store = desk.runtime.store().await.unwrap();
+    let token = store
+        .create_link(crate::file_stash::StashLink {
+            owner_principal_id: owner,
+            target: crate::file_stash::LinkTarget::Download {
+                file_id: file.file_id.clone(),
+            },
+            expires_at: i64::MAX,
+        })
+        .await
+        .unwrap();
+    for (allowed, works) in [(true, true), (false, false)] {
+        let mut params = json(&file.file_id);
+        params["allowed"] = allowed.into();
+        desk.ask(&desk.person, "stash.set_agent_access", params)
+            .await
+            .unwrap();
+        assert_eq!(store.find_link(&token).await.is_ok(), works);
+    }
     desk.runtime.shutdown().await;
 }

@@ -15,9 +15,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use labby_codemode::file_handles::RunArtifacts;
 use labby_codemode::{CodeModeSurface, ToolScope};
 use labby_runtime::error::ToolError;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, ReadResourceResult, Tool};
 
 use crate::upstream::types::UpstreamTool;
 
@@ -41,13 +42,29 @@ pub trait CodeModeNativeProvider: Send + Sync {
     /// says the calling run is narrowed (namespaces, tools, read-only, or a
     /// snippet's declared tools): the host must then refuse any native action
     /// that starts a nested Code Mode execution, because that execution would
-    /// rebuild its scope from the route and escape the narrowing.
+    /// rebuild its scope from the route and escape the narrowing. `artifacts`
+    /// opens the artifacts of the calling run, for an action that takes one.
     fn call<'a>(
         &'a self,
         token: &'a str,
         request: CallToolRequestParams,
         scope_restricted: bool,
+        artifacts: Option<RunArtifacts>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>;
+
+    /// Read a resource that one of Labby's own services serves, with the
+    /// registered request's own authority. A host that serves none keeps this answer.
+    fn read_resource<'a>(
+        &'a self,
+        token: &'a str,
+        uri: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<ReadResourceResult, ToolError>> + Send + 'a>> {
+        let _ = (token, uri);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Labby's own services serve no resources here".to_owned(),
+        })))
+    }
 }
 
 /// Whether `name` names the native namespace under Code Mode's usual
@@ -147,7 +164,10 @@ impl crate::gateway::manager::GatewayManager {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // fixtures construct rmcp Tool values directly
+#[path = "native"]
 mod tests {
+    mod stash;
+
     use super::*;
     use crate::gateway::manager::GatewayManager;
     use crate::gateway::runtime::GatewayRuntimeHandle;
@@ -213,6 +233,7 @@ mod tests {
             token: &'a str,
             request: CallToolRequestParams,
             _scope_restricted: bool,
+            _artifacts: Option<RunArtifacts>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async move {
@@ -360,6 +381,7 @@ mod tests {
                 _: &'a str,
                 _: CallToolRequestParams,
                 _: bool,
+                _: Option<RunArtifacts>,
             ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
             {
                 Box::pin(async {

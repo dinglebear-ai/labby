@@ -1,4 +1,5 @@
 use super::*;
+use crate::file_stash::store::{FILE_OVERHEAD_BYTES, UploadLimits};
 use crate::file_stash::{FileStashRuntime, PrincipalId, Reader};
 use std::os::unix::fs::PermissionsExt as _;
 use tokio_util::sync::CancellationToken;
@@ -85,7 +86,7 @@ async fn versions_stay_under_one_item_and_the_oldest_goes() {
 
     // Deleting the item deletes them all.
     let keys = store.delete_file("owner".into(), first).await.unwrap();
-    runtime.blob_store().await.unwrap().reclaim(&keys);
+    runtime.blob_store().await.unwrap().remove_blobs(keys).await;
     assert_eq!(stored(&temp), 0);
     assert_eq!(
         store.usage("owner".into()).await.unwrap().committed_bytes,
@@ -167,32 +168,44 @@ async fn a_restart_keeps_versions_and_finishes_the_one_that_was_written() {
     after.shutdown().await;
 }
 
-/// Another version is no other file, so only the bytes can refuse it.
+/// Another version is no other file, so only the bytes can refuse it. Those of
+/// the versions kept beside the newest one count, and so does their overhead.
 #[tokio::test]
 async fn a_full_stash_still_takes_versions() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = runtime(&temp).await;
     save(&runtime, "one", "a.html", "first").await;
     let store = runtime.store().await.unwrap();
-    let reserve = |id: &str, bytes: u64| {
+    let reserve = |id: &str, bytes: u64, file_overhead: u64| {
         let key = pending_name_key(id);
-        store.reserve_upload_with_instance_limit(
+        store.reserve_upload_within(
             "owner".into(),
             "a.html".into(),
             key,
             bytes,
             i64::MAX,
-            100,
-            100,
-            1,
-            1,
+            UploadLimits {
+                principal_quota: 100,
+                instance_quota: 1_000,
+                file_overhead,
+                max_live_files: Some(1),
+                max_instance_live_files: Some(1),
+                disk: None,
+            },
             Some(id.into()),
         )
     };
     for (id, bytes) in [("two", 1), ("one", 96)] {
-        let refused = reserve(id, bytes).await;
+        let refused = reserve(id, bytes, 0).await;
         assert!(matches!(refused, Err(FileStashStoreError::QuotaExceeded)));
     }
-    reserve("one", 95).await.unwrap();
+    // "first" and "2nd" are 8 bytes, with two times the overhead.
+    save(&runtime, "one", "a.html", "2nd").await;
+    let usage = store.usage("owner".into()).await.unwrap();
+    assert_eq!((usage.live_files, usage.kept_versions), (1, 1));
+    assert_eq!(usage.charged_bytes(), 8 + 2 * FILE_OVERHEAD_BYTES);
+    let refused = reserve("one", 73, 10).await;
+    assert!(matches!(refused, Err(FileStashStoreError::QuotaExceeded)));
+    reserve("one", 72, 10).await.unwrap();
     runtime.shutdown().await;
 }
