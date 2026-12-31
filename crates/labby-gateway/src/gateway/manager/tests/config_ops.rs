@@ -1236,6 +1236,35 @@ async fn staged_loadout_patch_merges_after_writer_lease() {
     patch_observes_latest_loadout_after_waiting_for_writer(true).await;
 }
 
+#[tokio::test]
+async fn loadout_patch_clears_the_description_with_null_and_keeps_an_omitted_one() {
+    use labby_runtime::gateway_config::GatewayLoadoutConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let cfg = GatewayConfig {
+        loadouts: vec![GatewayLoadoutConfig {
+            name: "ops".into(),
+            description: Some("old".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    crate::gateway::config::write_gateway_config(&path, &cfg).unwrap();
+    let manager = GatewayManager::new(path, GatewayRuntimeHandle::default());
+    manager.seed_config(cfg).await;
+    for (patch, expected) in [
+        (serde_json::json!({"expose_tools": false}), Some("old")),
+        (serde_json::json!({"description": null}), None),
+    ] {
+        manager
+            .loadout_patch("ops", serde_json::from_value(patch.clone()).unwrap())
+            .await
+            .unwrap();
+        let saved = manager.loadout_get("ops").await.unwrap();
+        assert_eq!(saved.description.as_deref(), expected, "{patch}");
+    }
+}
+
 struct FailBearerReconcileStore {
     inner: crate::gateway::config_store::FsGatewayConfigStore,
     path: PathBuf,
