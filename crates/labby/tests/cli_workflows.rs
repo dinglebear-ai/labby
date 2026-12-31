@@ -769,6 +769,58 @@ async fn daemon() -> MockServer {
     server
 }
 
+/// A gateway that gives `answer` to `action`.
+#[cfg(feature = "gateway")]
+async fn daemon_answering(action: &str, answer: Value) -> MockServer {
+    let gateway = daemon().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/gateway"))
+        .and(body_partial_json(json!({"action": action})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .mount(&gateway)
+        .await;
+    gateway
+}
+
+#[cfg(all(unix, feature = "gateway"))]
+#[tokio::test]
+async fn oauth_login_shows_the_link_when_no_browser_opened() {
+    const LINK: &str = "https://authorize.example.test/session";
+    let gateway = daemon_answering("gateway.oauth.start", json!({"authorization_url": LINK})).await;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let args = [
+        "--server",
+        &gateway.uri(),
+        "server",
+        "auth",
+        "login",
+        "fixture",
+    ];
+    for launcher in ["missing", "failing", "working"] {
+        if launcher != "missing" {
+            let exit = i32::from(launcher == "failing");
+            for name in ["open", "xdg-open"] {
+                use std::os::unix::fs::PermissionsExt as _;
+                let script = bin.join(name);
+                std::fs::write(&script, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let output = command(home.path(), &args)
+            .env("PATH", &bin)
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{launcher}: {stderr}");
+        let opened = launcher == "working";
+        assert_eq!(stderr.contains(LINK), !opened, "{launcher}: {stderr}");
+        assert_eq!(stderr.contains("Opened"), opened, "{launcher}: {stderr}");
+    }
+}
+
 #[cfg(feature = "gateway")]
 #[tokio::test]
 async fn context_pins_daemon_and_team_without_forwarding_another_targets_token() {
