@@ -98,7 +98,7 @@ Create, save, and import store a revision but never activate it. Activate and
 rollback publish an exact revision as a new generation. Deactivate removes a
 Skill from the active generation without deleting its revisions. Archive is a
 recoverable catalog state transition and retains immutable revision storage for
-the owner or an administrator.
+the owner or an administrator; activating a revision brings the Skill back.
 
 Every successful mutation returns the committed and published library versions,
 generation facts, the library digest, and explicit re-list guidance. Labby does

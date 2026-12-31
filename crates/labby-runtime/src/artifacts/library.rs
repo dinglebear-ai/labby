@@ -2151,14 +2151,9 @@ fn apply_mutation(
             revision_id,
             updated_at,
         } => {
-            let (name, archived) = {
-                let record =
-                    authorized_record(state, authorization, target_ownership, &artifact_id)?;
-                (record.name.clone(), record.archived)
-            };
-            if archived {
-                return Err(ArtifactError::Conflict("archived_skill"));
-            }
+            let name = authorized_record(state, authorization, target_ownership, &artifact_id)?
+                .name
+                .clone();
             state.check_activation_capacity(&state.records[&artifact_id])?;
             let active_key = LibrarySnapshot::active_name_key(target_ownership, &name)?;
             if state
@@ -2170,6 +2165,7 @@ fn apply_mutation(
             }
             let record = authorized_record(state, authorization, target_ownership, &artifact_id)?;
             record.active_revision_id = Some(revision_id);
+            record.archived = false;
             record.updated_at = updated_at;
             state.active_names.insert(active_key, artifact_id);
         }
