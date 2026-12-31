@@ -264,7 +264,7 @@ test('guidance that the host refuses while another chat is still opening is not 
 })
 
 /** A stash with `files`, and what was asked of it. */
-function serveStash(t: TestContext, files: Array<{ display_name: string; content_type?: string }>, content: () => Response = () => new Response('bytes')) {
+function serveStash(t: TestContext, files: Array<{ display_name: string; content_type?: string }>, content: () => Response | Promise<Response> = () => new Response('bytes')) {
   const had = { fetch: globalThis.fetch, FileReader: globalThis.FileReader, File: globalThis.File }
   t.after(() => { Object.assign(globalThis, had) })
   const asked: string[] = []
@@ -323,6 +323,37 @@ test('a file of the stash that cannot be read gives the message back with its na
   await chat.settle(100)
   assert.match(chat.alert(), /could not read notes\.md from the stash/)
   assert.deepEqual([chat.field().value, chat.chips(), chat.host.dispatched.length], ['read @notes.md', ['notes.md'], 0])
+})
+
+test('a message whose chat is left while its file is read is not sent, and is there again with the chat', async (t) => {
+  let answer: (response: Response) => void = () => {}
+  serveStash(t, [{ display_name: 'notes.md' }], () => new Promise((resolve) => { answer = resolve }))
+  const chat = await openChat(t, { items: [] })
+  await chat.write('read @notes')
+  await chat.settle(250)
+  await chat.enter()
+  await chat.enter()
+  await chat.press('Switch Phoenix thread')
+  await chat.press('+New')
+  await act(async () => answer(new Response('bytes')))
+  await chat.settle(100)
+  assert.deepEqual([chat.host.dispatched.length, chat.field().value], [0, ''])
+  await chat.press('Switch Phoenix thread')
+  await chat.press('Shared chat')
+  assert.match(chat.alert(), /left before the message could go/)
+  assert.deepEqual([chat.field().value, chat.chips()], ['read @notes.md', ['notes.md']])
+})
+
+test('the first message of a chat can name a file of the stash', async (t) => {
+  serveStash(t, [{ display_name: 'the plan.pdf', content_type: 'application/pdf' }])
+  const chat = await openChat(t)
+  await chat.press('Switch Phoenix thread')
+  await chat.press('+New')
+  await chat.write('read @the')
+  await chat.settle(250)
+  assert.equal(chat.options().length, 1, 'the host offers nothing without a chat')
+  await chat.enter()
+  assert.deepEqual([chat.field().value, chat.chips()], ['read @"the plan.pdf" ', ['the plan.pdf']])
 })
 
 test('a stash that fails leaves what the host offers as it is, and one that is not there is asked once', async (t) => {

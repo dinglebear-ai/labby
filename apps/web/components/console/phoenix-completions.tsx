@@ -37,7 +37,7 @@ export interface PhoenixCompletions {
   moved: (field: HTMLTextAreaElement) => void
 }
 
-/** What the agent host, and after it the stash, offers for the word at the cursor of `message`, in the chat `sessionId`. */
+/** What the agent host, and after it the stash, offers for the word at the cursor of `message`, in the chat `sessionId`. Before there is a chat, only the stash does. */
 export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: string | undefined, message: string, mentions: PhoenixMention[], onInsert: (item: PhoenixCompletion) => void): PhoenixCompletions {
   const field = useRef<HTMLTextAreaElement>(null)
   const [typed, setTyped] = useState<TypedMessage>()
@@ -58,10 +58,11 @@ export function usePhoenixCompletions(host: PhoenixHost | undefined, sessionId: 
   }, [host, sessionId, now])
 
   // The stash answers for itself, so it never holds back or replaces what the host offers.
-  const [stashed, setStashed] = useState<{ sessionId: string; asked: TypedMessage; items: PhoenixCompletion[] }>()
+  // It needs no chat either, so the first message of one can already name its files.
+  const [stashed, setStashed] = useState<{ sessionId?: string; asked: TypedMessage; items: PhoenixCompletion[] }>()
   const withoutStash = useRef(false)
   useEffect(() => {
-    if (!sessionId || !now || withoutStash.current || !stashWord(now)) return
+    if (!now || withoutStash.current || !stashWord(now)) return
     const controller = new AbortController()
     const answered = (items: PhoenixCompletion[]) => { if (!controller.signal.aborted) setStashed({ sessionId, asked: now, items }) }
     const timer = window.setTimeout(() => {

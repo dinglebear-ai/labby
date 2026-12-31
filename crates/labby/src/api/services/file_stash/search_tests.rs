@@ -61,7 +61,7 @@ async fn an_uploaded_markdown_file_is_found_by_a_word_inside_it() {
     }
     let (status, page) = list(&router, "query=river&in=content&folder=elsewhere").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page["files"].as_array().unwrap().is_empty());
+    assert_eq!(page["files"].as_array().unwrap().len(), 0);
 
     for refused in [
         "in=content",

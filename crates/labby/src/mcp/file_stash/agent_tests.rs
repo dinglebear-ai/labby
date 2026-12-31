@@ -595,7 +595,7 @@ async fn an_agent_sees_two_pictures_side_by_side_before_first() {
         else {
             panic!("expected a completed call");
         };
-        assert!(images(&result.content).is_empty());
+        assert_eq!(images(&result.content).len(), 0);
     }
     assert_eq!(
         run("stash.compare", &compare).await.unwrap_err().kind(),

@@ -118,6 +118,50 @@ test('a search that could not be read never shows the files of the search before
   await view.unmount()
 })
 
+test('a search in contents asks for them and shows the text around the match', async () => {
+  document.body.replaceChildren()
+  const previousFetch = globalThis.fetch
+  const [{ StashPage }, { renderClient }] = await Promise.all([
+    import('./stash-page.tsx'),
+    import('@/lib/testing/dom-test-utils.tsx'),
+  ])
+  const asked: string[] = []
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), 'http://labby.test')
+    if (url.pathname.endsWith('/stats')) return Response.json({ owned_file_count: 1, owned_shared_file_count: 0, owned_committed_bytes: 1, owned_reserved_bytes: 0 })
+    if (url.pathname.endsWith('/folders')) return Response.json({ folders: [], next_cursor: null })
+    asked.push(url.search)
+    const query = url.searchParams.get('query')
+    if (url.searchParams.get('in') === 'content') return Response.json({ files: query === 'quota' ? [{ ...file('notes'), snippet: 'raise the <b>quota</b> first' }] : [], next_cursor: null })
+    return Response.json({ files: query ? [] : [file('initial')], next_cursor: null })
+  }
+  const view = await renderClient(<StashPage />)
+  try {
+    const text = () => view.container.textContent || ''
+    const choice = (label: string) => [...view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Search in"] button')].find(item => item.textContent === label)!
+    const search = async (value: string) => act(async () => {
+      const field = view.container.querySelector('input[aria-label="Search the stash"]') as HTMLInputElement
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(field, value)
+      field.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: value }) as unknown as Event)
+    })
+    await waitFor(() => assert.match(text(), /initial\.txt/))
+    await act(async () => choice('Contents').click())
+    assert.equal(choice('Contents').getAttribute('aria-pressed'), 'true')
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+    assert.deepEqual(asked, [''], 'without words the choice reads nothing again')
+    await search('quota')
+    await waitFor(() => assert.equal(view.container.querySelector('.ws-snippet')?.textContent, 'raise the <b>quota</b> first'))
+    assert.equal(asked.at(-1), '?query=quota&in=content')
+    await act(async () => choice('Names').click())
+    await waitFor(() => assert.match(text(), /No matches on this page/))
+    assert.equal(asked.at(-1), '?query=quota')
+    await act(async () => choice('Contents').click())
+    await waitFor(() => assert.match(text(), /notes\.txt/))
+    await search('nothing')
+    await waitFor(() => assert.match(text(), /No file contains these words/))
+  } finally { await view.unmount(); globalThis.fetch = previousFetch }
+})
+
 test('a failed refresh keeps the files already listed', async () => {
   document.body.replaceChildren()
   const [{ StashPage }, { renderClient }] = await Promise.all([

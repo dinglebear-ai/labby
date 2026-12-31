@@ -31,8 +31,8 @@ fn watching_again_extends_and_expired_watches_are_dropped() {
     watches.watch("owner", "vml", "other", 150, 160).unwrap();
     assert_eq!(watches.watchers("owner", "vml", 150).len(), 2);
     assert_eq!(watches.watchers("owner", "vml", 160).len(), 1);
-    assert!(watches.watchers("owner", "elsewhere", 150).is_empty());
-    assert!(watches.watchers("stranger", "vml", 150).is_empty());
+    assert_eq!(watches.watchers("owner", "elsewhere", 150).len(), 0);
+    assert_eq!(watches.watchers("stranger", "vml", 150).len(), 0);
     assert!(watches.any("owner", 399));
     assert!(!watches.any("owner", 400));
     assert!(!watches.any("stranger", 150));

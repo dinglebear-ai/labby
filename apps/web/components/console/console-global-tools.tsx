@@ -88,6 +88,9 @@ const namedContent = (mentions: PhoenixMention[]): Promise<PhoenixSent[]> => Pro
   return type ? encodedAttachment(file, type) : mention
 }))
 
+/** Said of a message whose chat was left while its files were still read. */
+const LEFT_BEFORE_SENT = 'This chat was left before the message could go, so it was not sent'
+
 /** What Phoenix keeps of one machine while it shows the chats of another. */
 interface KeptPanel extends KeptPicks {
   sessionId?: string
@@ -96,7 +99,7 @@ interface KeptPanel extends KeptPicks {
   draft?: MarkedMessage
   attachments?: PhoenixAttachment[]
   newThreadOnSend?: boolean
-  /** Guidance that was refused after its chat was left, by that chat. */
+  /** What was refused or not sent after its chat was left, by that chat. */
   refused?: Map<string, { message: MarkedMessage; attachments: PhoenixAttachment[]; reason: string }>
 }
 
@@ -529,8 +532,16 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setMarked((current) => messageAhead(message, current))
   }, [])
 
-  // Guidance that was refused after its chat was left comes back with that chat.
+  // What was refused or not sent after its chat was left comes back with that chat.
   const [, setRefusals] = useState(0)
+  const keepRefused = (id: string, sends: number, message: MarkedMessage, sentAttachments: PhoenixAttachment[], reason: string) => {
+    // A newer message to this chat took its place.
+    if (sends !== sendsRef.current.get(id)) return
+    kept.refused ??= new Map()
+    kept.refused.set(id, { message, attachments: sentAttachments, reason })
+    // The chat may be open again already.
+    setRefusals((count) => count + 1)
+  }
   // The request that opens another chat now. The composer is that one's already.
   const [opening, setOpening] = useState<number>()
   const back = status?.available && sessionId && opening === undefined ? kept.refused?.get(sessionId) : undefined
@@ -561,12 +572,17 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     }
     setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
-    if (activeSessionId) countSend(activeSessionId)
+    const sends = activeSessionId ? countSend(activeSessionId) : 0
     const pending = { generation: requestGeneration, sessionId, starting: !activeSessionId }
     pendingSendRef.current = pending
     try {
       // Read first, so that no chat starts for a message that cannot go.
       const named = outgoing.mentions.some(({ stash }) => stash) ? await namedContent(outgoing.mentions) : outgoing.mentions
+      // Whoever left the chat meanwhile wants no turn there.
+      if (requestGeneration !== requestGenerationRef.current) {
+        if (activeSessionId) keepRefused(activeSessionId, sends, outgoing, outgoingAttachments, LEFT_BEFORE_SENT)
+        return
+      }
       if (!activeSessionId) {
         const started = await agentHost.start(model || undefined, undefined, undefined, agentChoices.picks)
         if (requestGeneration !== requestGenerationRef.current) {
@@ -659,6 +675,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     try {
       const named = outgoing.mentions.some(({ stash }) => stash) ? await namedContent(outgoing.mentions) : outgoing.mentions
+      if (!isCurrent()) throw new Error(LEFT_BEFORE_SENT)
       const updated = await agentHost.steer(sessionId, text, [...outgoingAttachments, ...named])
       if (!isCurrent()) return
       const refreshed = await agentHost.read(sessionId).catch(() => undefined)
@@ -668,12 +685,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     } catch (reason) {
       const why = reason instanceof Error ? reason.message : 'Phoenix could not steer the active turn'
       if (!isCurrent()) {
-        // A newer message to this chat took its place.
-        if (sends !== sendsRef.current.get(sessionId)) return
-        kept.refused ??= new Map()
-        kept.refused.set(sessionId, { message: outgoing, attachments: outgoingAttachments, reason: why })
-        // The chat may be open again already.
-        setRefusals((count) => count + 1)
+        keepRefused(sessionId, sends, outgoing, outgoingAttachments, why)
         return
       }
       giveBack(outgoing)

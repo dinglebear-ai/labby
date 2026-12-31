@@ -184,6 +184,40 @@ async fn a_watcher_is_told_once_about_each_file_that_lands_in_its_folder_or_belo
     fixture.runtime.shutdown().await;
 }
 
+/// Two saves of one name can fall in the same second.
+#[tokio::test]
+async fn every_save_of_the_same_name_is_told_and_a_file_that_is_off_is_not() {
+    let fixture = fixture().await;
+    let owner = PrincipalId::for_test("owner");
+    let waiter = agent("waiter");
+    let mine = fixture.agent_service(&waiter).await;
+    call(
+        &mine,
+        &owner,
+        "stash.watch",
+        serde_json::json!({"folder":"vml"}),
+    )
+    .await
+    .unwrap();
+    let id = save(&fixture.service, &owner, "plan.md", "vml").await;
+    for told in 2..=3 {
+        assert_eq!(save(&fixture.service, &owner, "plan.md", "vml").await, id);
+        assert_eq!(fixture.waiting(&waiter).await.0, told);
+    }
+    // Its owner turns the file off for agents and goes on saving it.
+    call(
+        &fixture.service,
+        &owner,
+        "stash.set_agent_access",
+        serde_json::json!({"file_id":id,"allowed":false}),
+    )
+    .await
+    .unwrap();
+    save(&fixture.service, &owner, "plan.md", "vml").await;
+    assert_eq!(fixture.waiting(&waiter).await.0, 3);
+    fixture.runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn only_a_save_that_stays_and_a_move_into_the_folder_tell_the_watcher() {
     let fixture = fixture().await;

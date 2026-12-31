@@ -233,6 +233,7 @@ impl FileStashService {
             return;
         }
         let message = landed_message(&file);
+        let landing = ulid::Ulid::new();
         for watcher in self
             .runtime
             .watches()
@@ -246,9 +247,8 @@ impl FileStashService {
                 source: SOURCE.to_owned(),
                 level: NoticeLevel::Info,
                 message: message.clone(),
-                // One notice for each time the file lands, however often the
-                // publish itself is tried.
-                dedupe_key: format!("landed:{}:{}", file.file_id, file.updated_at),
+                // Times are whole seconds, and two saves can fall in one.
+                dedupe_key: format!("landed:{landing}"),
                 ttl_seconds: u32::try_from(watcher.remaining_seconds.clamp(1, MAX_NOTICE_SECONDS))
                     .unwrap_or(1),
             };

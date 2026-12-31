@@ -151,8 +151,8 @@ fn pictures_are_taken_out_of_a_result_in_order() {
         viewed,
         serde_json::json!({"mime_type":"image/png","file":{}})
     );
-    assert!(take_pictures(&mut serde_json::json!({"files":[]})).is_empty());
-    assert!(take_pictures(&mut serde_json::json!(null)).is_empty());
+    assert_eq!(take_pictures(&mut serde_json::json!({"files":[]})).len(), 0);
+    assert_eq!(take_pictures(&mut serde_json::json!(null)).len(), 0);
     assert!(shows_pictures("stash.view") && shows_pictures("stash.compare"));
     assert!(!shows_pictures("stash.metadata"));
 }

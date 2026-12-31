@@ -281,7 +281,7 @@ async fn a_refused_replace_gives_the_file_back_what_it_held() {
     let after = serde_json::to_value(service.metadata(&owner, id).await.unwrap()).unwrap();
     assert_eq!(after, kept);
     assert_eq!(text(&service, &owner, &kept).await, "kept");
-    assert!(versions_of(&service, &owner, &kept).await.is_empty());
+    assert_eq!(versions_of(&service, &owner, &kept).await.len(), 0);
     assert_eq!(blobs_on_disk(&temp), 1);
     assert_eq!(
         service.stats(&owner).await.unwrap().owned_committed_bytes,

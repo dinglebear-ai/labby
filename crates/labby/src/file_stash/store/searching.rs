@@ -133,12 +133,13 @@ async fn indexed_text_is_found_only_by_those_who_may_read_the_file() {
     index(&store, &other, Some("nothing to see")).await;
     index(&store, &binary, None).await;
     index(&store, &theirs, Some("a stranger's heron")).await;
-    assert!(
+    assert_eq!(
         store
             .files_without_text(String::new(), 10)
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(indexed_rows(&store).await, (3, 4));
 
@@ -152,26 +153,23 @@ async fn indexed_text_is_found_only_by_those_who_may_read_the_file() {
         find(&store, "owner", None, "\"HER\"* \"riv\"*").await.len(),
         1
     );
-    assert!(
+    assert_eq!(
         find(&store, "owner", None, "\"heron\"* \"absent\"*")
             .await
-            .is_empty()
+            .len(),
+        0
     );
-    assert!(find(&store, "owner", None, "\"eron\"*").await.is_empty());
+    assert_eq!(find(&store, "owner", None, "\"eron\"*").await.len(), 0);
     assert_eq!(
         find(&store, "owner", Some("birds"), "\"heron\"*")
             .await
             .len(),
         1
     );
-    assert!(
-        find(&store, "owner", Some(""), "\"heron\"*")
-            .await
-            .is_empty()
-    );
+    assert_eq!(find(&store, "owner", Some(""), "\"heron\"*").await.len(), 0);
 
     // A reader finds a file once it is shared, and never another owner's.
-    assert!(find(&store, "reader", None, "\"heron\"*").await.is_empty());
+    assert_eq!(find(&store, "reader", None, "\"heron\"*").await.len(), 0);
     store
         .create_grant("owner".into(), notes.clone(), "reader".into())
         .await
@@ -183,7 +181,7 @@ async fn indexed_text_is_found_only_by_those_who_may_read_the_file() {
 
     // An expired file is gone at once; a deleted one leaves no text behind.
     store.expire_file_now(notes.clone()).await;
-    assert!(find(&store, "owner", None, "\"heron\"*").await.is_empty());
+    assert_eq!(find(&store, "owner", None, "\"heron\"*").await.len(), 0);
     store.delete_expired(10).await.unwrap();
     store.delete_file("owner".into(), other).await.unwrap();
     assert_eq!(indexed_rows(&store).await, (1, 2));
@@ -200,7 +198,7 @@ async fn text_of_replaced_content_never_matches() {
 
     assert_eq!(replacing(&store, "owner", "", "a.md", true).await, id);
     // Stale at once, before anything indexed the new content.
-    assert!(find(&store, "owner", None, "\"heron\"*").await.is_empty());
+    assert_eq!(find(&store, "owner", None, "\"heron\"*").await.len(), 0);
     let stale = store.files_without_text(String::new(), 10).await.unwrap();
     assert_eq!(stale.len(), 1);
     assert_ne!(stale[0].blob_key, old_blob);
@@ -209,9 +207,9 @@ async fn text_of_replaced_content_never_matches() {
         .set_file_text(id.clone(), old_blob, Some("an old heron".into()))
         .await
         .unwrap();
-    assert!(find(&store, "owner", None, "\"heron\"*").await.is_empty());
+    assert_eq!(find(&store, "owner", None, "\"heron\"*").await.len(), 0);
     index(&store, &id, Some("a new owl")).await;
-    assert!(find(&store, "owner", None, "\"heron\"*").await.is_empty());
+    assert_eq!(find(&store, "owner", None, "\"heron\"*").await.len(), 0);
     assert_eq!(find(&store, "owner", None, "\"owl\"*").await.len(), 1);
     assert_eq!(indexed_rows(&store).await, (1, 1));
 }

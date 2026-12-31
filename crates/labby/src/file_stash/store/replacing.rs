@@ -150,7 +150,7 @@ async fn a_replace_keeps_the_file_its_grants_and_links_and_counts_the_older_copy
 
     let (replaced, second_blob, pruned) = save(&store, "work", "plan.md", 5, true).await.unwrap();
     assert_eq!(replaced, id);
-    assert!(pruned.is_empty());
+    assert_eq!(pruned.len(), 0);
     let current = file(&store, "owner", &id).await;
     assert_eq!(
         (
@@ -510,7 +510,7 @@ async fn undoing_a_replace_gives_the_file_back_exactly_what_it_held() {
         [refused.clone()]
     );
     assert_eq!(file(&store, "owner", &id).await, before);
-    assert!(sizes(&store, &id).await.is_empty());
+    assert_eq!(sizes(&store, &id).await.len(), 0);
     assert_eq!(counted(&store).await, (3, 1, 3, 1));
     assert!(
         store
@@ -520,12 +520,13 @@ async fn undoing_a_replace_gives_the_file_back_exactly_what_it_held() {
             .is_empty()
     );
     // Undoing it twice changes nothing.
-    assert!(
+    assert_eq!(
         store
             .undo_save("owner".into(), id.clone(), refused)
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(file(&store, "owner", &id).await, before);
 

@@ -151,10 +151,9 @@ mod stored {
             found(&service, &owner, content("RIV her")).await,
             [notes.clone()]
         );
-        assert!(
-            found(&service, &owner, content("heron absent"))
-                .await
-                .is_empty()
+        assert_eq!(
+            found(&service, &owner, content("heron absent")).await.len(),
+            0
         );
         // The name search is what it was: names only, and no snippet.
         let by_name = call(
@@ -177,10 +176,11 @@ mod stored {
             .await,
             [binary]
         );
-        assert!(
+        assert_eq!(
             found(&service, &owner, serde_json::json!({"query":"river"}))
                 .await
-                .is_empty()
+                .len(),
+            0
         );
 
         // The folder filter applies to content matches too.
@@ -190,10 +190,10 @@ mod stored {
             found(&service, &owner, in_folder("birds")).await,
             [notes.clone()]
         );
-        assert!(found(&service, &owner, in_folder("fish")).await.is_empty());
+        assert_eq!(found(&service, &owner, in_folder("fish")).await.len(), 0);
 
         // Sharing a file shares what a search finds in it, and nothing else.
-        assert!(found(&service, &reader, content("heron")).await.is_empty());
+        assert_eq!(found(&service, &reader, content("heron")).await.len(), 0);
         service
             .create_grant_validated(&owner, &notes, &reader)
             .await
@@ -249,7 +249,7 @@ mod stored {
             .await,
             notes
         );
-        assert!(found(&service, &owner, content("heron")).await.is_empty());
+        assert_eq!(found(&service, &owner, content("heron")).await.len(), 0);
         assert_eq!(
             found(&service, &owner, content("owl")).await,
             [notes.clone()]
@@ -275,12 +275,12 @@ mod stored {
             found(&service, &reader, content("heron")).await,
             [notes.clone()]
         );
-        assert!(found(&service, &owner, content("owl")).await.is_empty());
+        assert_eq!(found(&service, &owner, content("owl")).await.len(), 0);
 
         // An expired file and a deleted file are not found.
         let (store, _) = service.stores().await.unwrap();
         store.expire_file_now(notes.clone()).await;
-        assert!(found(&service, &owner, content("heron")).await.is_empty());
+        assert_eq!(found(&service, &owner, content("heron")).await.len(), 0);
         let gone = document(&service, &owner, "gone.md", "", "a heron, briefly", false).await;
         assert_eq!(
             found(&service, &owner, content("heron")).await,
@@ -294,7 +294,7 @@ mod stored {
         )
         .await
         .unwrap();
-        assert!(found(&service, &owner, content("heron")).await.is_empty());
+        assert_eq!(found(&service, &owner, content("heron")).await.len(), 0);
         runtime.shutdown().await;
     }
 
@@ -343,7 +343,7 @@ mod stored {
                 .unwrap();
         }
         let all = serde_json::json!({"query":"heron","in":"content"});
-        assert!(found(&service, &owner, all.clone()).await.is_empty());
+        assert_eq!(found(&service, &owner, all.clone()).await.len(), 0);
         assert_eq!(
             blobs
                 .index_missing_text(&CancellationToken::new())
