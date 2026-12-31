@@ -590,3 +590,53 @@ fn owner_and_global_quotas_are_independent() {
     );
     assert_eq!(fixture.counts(), (256, 65, 0));
 }
+
+#[test]
+fn closed_sessions_do_not_keep_new_ones_out() {
+    let mut fixture = Fixture::new();
+    let open = identity("owner", "open", SessionKind::Http);
+    let open_id = fixture.register(&open, "zz open", 100);
+    for n in 0..40 {
+        let session = identity("owner", &format!("run-{n}"), SessionKind::Stdio);
+        fixture
+            .request(&session, "register", json!({"label":"run"}), 101)
+            .unwrap_or_else(|error| panic!("session {n}: {error:?}"));
+        let tx = fixture.db.transaction().unwrap();
+        renew_in(&tx, &session, true, 102).unwrap();
+        tx.commit().unwrap();
+    }
+    // The open session is still listed among the closed ones.
+    let listed = fixture.request(&open, "sessions", json!({}), 103).unwrap();
+    assert_eq!(listed["sessions"][0]["session_id"], open_id);
+}
+
+#[test]
+fn acknowledged_messages_make_room_for_new_ones() {
+    let mut fixture = Fixture::new();
+    let a = identity("owner", "a", SessionKind::Http);
+    let b = identity("owner", "b", SessionKind::Http);
+    fixture.register(&a, "sender", 100);
+    let b_id = fixture.register(&b, "reader", 100);
+    let mut first = None;
+    for n in 0..70 {
+        let sent = fixture
+            .request(
+                &a,
+                "send",
+                send(target(&b_id), &format!("m-{n}"), "hi"),
+                200,
+            )
+            .unwrap_or_else(|error| panic!("message {n}: {error:?}"));
+        let id = receipt_id(&sent);
+        fixture
+            .request(&b, "ack", json!({"message_ids":[id]}), 201)
+            .unwrap();
+        first.get_or_insert(id);
+    }
+    // A late retry of an acknowledged message still gets its first receipt.
+    let retried = fixture
+        .request(&a, "send", send(target(&b_id), "m-0", "hi"), 202)
+        .unwrap();
+    assert_eq!(retried["duplicate"], true);
+    assert_eq!(Some(receipt_id(&retried)), first);
+}
