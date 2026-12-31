@@ -18,10 +18,10 @@ export interface AgentSessionMove {
   step: 'stopping' | 'copying' | 'finishing'
   copied_bytes: number
   total_bytes: number
-  error?: { kind: string; message: string }
+  error?: { kind: string; message: string } & Partial<AccountToPick>
 }
 
-/** What a move that did not begin needs to know: the account a chat goes on with, because the other machine does not have the one it runs on. */
+/** What a move that did not begin, or did not end, needs to know: the account a chat goes on with, because the other machine does not have the one it runs on or cannot use it. */
 export interface AccountToPick {
   /** The agent whose chats need one. */
   provider: string
@@ -32,11 +32,16 @@ export interface AccountToPick {
 
 export function accountToPick(reason: unknown): AccountToPick | undefined {
   if (!(reason instanceof AgentAccountsApiError) || reason.code !== 'agent_host_move_account') return undefined
-  const { provider, account, choices } = (reason.body ?? {}) as Partial<AccountToPick>
+  return accountChoices(reason.body)
+}
+
+/** The accounts to pick from that an ERROR of a move has. */
+export function accountChoices(error: unknown): AccountToPick | undefined {
+  const { provider, account, choices } = (error ?? {}) as Partial<AccountToPick>
   return provider && account && choices?.length ? { provider, account, choices } : undefined
 }
 
-/** What to ask for. `accounts` names one on the other machine by agent; without it each chat keeps its own. */
+/** What to ask for. `accounts` names one on the other machine by agent, for the chats that cannot keep their own there. */
 export interface WantedMove {
   session: string
   to?: string

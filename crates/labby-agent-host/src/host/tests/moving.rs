@@ -1396,6 +1396,45 @@ async fn a_session_keeps_the_account_it_was_first_finished_with() {
 }
 
 #[tokio::test]
+async fn only_a_chat_whose_account_is_gone_gets_the_one_picked_for_its_agent() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    // One of them is removed there before the end of the move.
+    let file = mac.root.path().join("state/incoming/6d31/session.json");
+    let mut note: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut records = note["records"].as_array_mut().unwrap().iter_mut();
+    let gone = records.find(|record| record["id"] == json!(id_of(&two)));
+    gone.unwrap()["account"] = json!("gone");
+    std::fs::write(&file, note.to_string()).unwrap();
+
+    let asked = |accounts| json!({"channel": URI, "move": id["move"], "agentSession": AGENT, "accounts": accounts});
+    for accounts in [json!({}), json!({"codex": "work"})] {
+        let refused = there.call("_labby/move/finish", asked(accounts)).await;
+        assert_eq!(
+            refused["error"]["data"],
+            json!({"provider": "claude", "account": "gone"}),
+            "{refused}"
+        );
+        assert!(!mac.knows(), "it still waits");
+    }
+    let done = there
+        .call("_labby/move/finish", asked(json!({"claude": "work"})))
+        .await;
+    assert!(done.get("error").is_none(), "{done}");
+    for (id, record) in &*mac.store.0.lock().unwrap() {
+        let account = if *id == id_of(&two) {
+            "work"
+        } else {
+            "default"
+        };
+        assert_eq!(record.account, Some(AccountId::new(account)), "{id}");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_session_leaves_no_folders_behind() {
     let (den, mac) = (Machine::new(), Machine::new());
     let (mut here, ..) = several(&den).await;

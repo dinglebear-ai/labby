@@ -19,7 +19,14 @@ async fn one_sign_in_is_enough_for_the_labby_on_this_computer() {
     if let Some(case) = std::env::var_os(CASE) {
         return run_case(case.to_str().unwrap()).await;
     }
-    let cases = ["found", "named", "exported", "mcp-client", "ended"];
+    let cases = [
+        "found",
+        "named",
+        "exported",
+        "mcp-client",
+        "ended",
+        "signed-out",
+    ];
     let children = cases.map(|case| async move {
         let home = tempfile::tempdir().unwrap();
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
@@ -28,6 +35,11 @@ async fn one_sign_in_is_enough_for_the_labby_on_this_computer() {
             .args(["--exact", TEST, "--nocapture"])
             .env(CASE, case)
             .env("LABBY_HOME", home.path().join("installation"))
+            // Nothing listens there: a proxy does not get to see the credential.
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("http_proxy", "http://127.0.0.1:9")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
             .env_remove("LABBY_SERVER_URL")
             .env_remove("LABBY_MCP_HTTP_TOKEN")
             .env_remove("CLAUDE_PLUGIN_OPTION_SERVER_URL")
@@ -46,9 +58,45 @@ async fn one_sign_in_is_enough_for_the_labby_on_this_computer() {
     futures::future::join_all(children).await;
 }
 
+/// A Labby that asks nobody to sign in stays usable after a sign-in to it was
+/// ended, or never finished: both leave the folder without a sign-in.
+async fn signed_out(server: &MockServer) {
+    let origin = server.uri().replace("127.0.0.1", "localhost");
+    Mock::given(path("/health"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "ok"})))
+        .mount(server)
+        .await;
+    Mock::given(path("/v1/gateway/actions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"name": "gateway.reload"}])))
+        .mount(server)
+        .await;
+    let paths = crate::installation::InstallationPaths::resolve().unwrap();
+    paths.prepare_root().unwrap();
+    labby_runtime::secure_atomic_file::write_secure_atomic(
+        &paths.root().join(".env"),
+        format!("LABBY_SERVER_URL={origin}\n").as_bytes(),
+    )
+    .unwrap();
+    crate::config::load_dotenv().unwrap();
+    let url = Url::parse(&origin).unwrap();
+    crate::oauth::cli_session::test_support::seed_bridge_test_profile(paths.root(), &url)
+        .await
+        .unwrap();
+    assert!(crate::oauth::cli_session::logout(&url).await.unwrap());
+    let left = std::fs::read_dir(paths.root().join("cli-sessions")).unwrap();
+    assert_eq!(left.count(), 1, "the folder stays");
+    let found = detect(&LabConfig::default(), "cli").await.unwrap().unwrap();
+    assert_eq!((found.token, found.saved_cli_session), (None, None));
+    let bound = detect_bound_saved_cli_target(paths.root(), &origin).await;
+    assert_eq!(bound.err().unwrap().kind(), "auth_required");
+}
+
 async fn run_case(case: &str) {
     drop(rustls::crypto::ring::default_provider().install_default());
     let server = MockServer::start().await;
+    if case == "signed-out" {
+        return signed_out(&server).await;
+    }
     let origin = server.uri();
     let get = |at: &'static str, body: Value| {
         Mock::given(method("GET"))

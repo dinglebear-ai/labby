@@ -1456,45 +1456,10 @@ fn read_bool(vars: &HashMap<String, String>, key: &str) -> Result<Option<bool>, 
 }
 
 #[cfg(test)]
+mod browser_url_tests;
+
+#[cfg(test)]
 mod tests {
-
-    #[test]
-    fn browser_url_follows_the_login_callback() {
-        let url = |text: &str| Some(reqwest::Url::parse(text).unwrap());
-        let mut config = AuthConfig {
-            public_url: url("https://gateway.example/labby/"),
-            ..AuthConfig::default()
-        };
-        config.google.callback_path = super::GOOGLE_CALLBACK_PATH.into();
-        let login = |config: &AuthConfig| config.browser_url("/auth/login");
-        assert_eq!(
-            login(&config),
-            url("https://gateway.example/labby/auth/login")
-        );
-        assert!(!config.browser_uses_another_address());
-
-        config.google.callback_url = url("https://web.example/ui/auth/google/callback");
-        assert_eq!(login(&config), url("https://web.example/ui/auth/login"));
-        assert!(config.browser_uses_another_address());
-
-        config.google.callback_url = url("https://gateway.example/labby/auth/google/callback");
-        assert_eq!(
-            login(&config),
-            url("https://gateway.example/labby/auth/login")
-        );
-        assert!(!config.browser_uses_another_address());
-
-        // The Google callback says nothing about another provider's logins.
-        config.google.callback_url = url("https://web.example/auth/google/callback");
-        config.inbound_provider = Some(InboundProviderKind::Oidc);
-        assert_eq!(
-            login(&config),
-            url("https://gateway.example/labby/auth/login")
-        );
-
-        config.public_url = None;
-        assert_eq!(login(&config), None);
-    }
 
     #[test]
     fn personal_oauth_return_origins_accept_only_bare_https_origins() {

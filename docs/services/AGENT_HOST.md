@@ -1034,7 +1034,9 @@ Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` f
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
 In the web UI, Phoenix shows the chats of a linked Labby or [device](#devices) once you pick it
-under **Threads**; the choice is there only when there is such a machine. Each machine has a
+under **Threads**; the choice is there only when there is such a machine. Give each a name of its
+own: Labby opens none where a link and a device, or a link and a machine that
+[joined it](#share-accounts-with-your-other-machines) and opens its chats, have the same. Each machine has a
 connection of its own, and its chats, drafts, agent settings and working folder stay apart. The
 connection closes when you go to another machine, and the agents there go on. When a machine
 cannot be opened, Phoenix says why. For a device this Labby knows the reason. A browser does not
@@ -1054,7 +1056,7 @@ same id, title, history, options, instructions and MCP servers. Only the Labby t
 | `to` or `from` | the name of the link, device or machine; give one of the two |
 | `working_directory` | an existing folder on the machine that gets the session. Without it, the same path below the home folder there, else the same path |
 | `account_id` | your account there for the chats of the session's own agent. Without it, the account the session runs on now. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
-| `accounts` | the same by agent, such as `{"codex": "…"}`, for a session whose [other chats](#several-chats-in-a-session) run other agents |
+| `accounts` | by agent, such as `{"codex": "…"}`, your account there for those of the session's [chats](#several-chats-in-a-session) whose own account the other machine does not have or cannot use. The others keep theirs |
 
 A session keeps its account. Machines that share an account know it by the same id, so it is found
 there also when it is not your default. Where the other machine does not have it, or cannot use it,
@@ -1084,7 +1086,9 @@ then copied and checked, the first Labby gives it up, and only then can the othe
 two agents never go on with one session. If anything fails before it is given up, the session
 goes on where it was. If something fails after that, the error is
 `agent_host_move_unfinished`: the session may be on neither Labby until you ask for the same move
-again, which finishes it.
+again, which finishes it. Where the account it came for is gone or signed out by then, this error
+has `choices` too: ask again with one of them in `accounts`. A Labby there from before it knew that
+says no choices and takes only `account_id`.
 
 A Codex fork needs the chat it was forked from. A copy of that chat, up to where the fork begins,
 goes along, and the chat itself stays. Codex there lists that copy too; go on with the chat where
