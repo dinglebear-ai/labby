@@ -1595,6 +1595,10 @@ async fn run_http(
             .write(true)
             .open(&lock_path)
             .with_context(|| format!("open master lock file {}", lock_path.display()))?;
+        if let Some(root) = std::env::var_os("LABBY_HOME") {
+            keep_master_lock_private(Path::new(&root))
+                .with_context(|| format!("restrict master lock {}", lock_path.display()))?;
+        }
         match lock_file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
@@ -1991,6 +1995,30 @@ async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
 #[cfg(all(unix, feature = "gateway"))]
 async fn reload_on_signal() {
     reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await;
+}
+
+/// Take write access to the lock and its folders in an installation root away
+/// from everybody else. The process umask, or an older Labby, can leave them
+/// group-writable, and `labby state export` refuses a root with such files.
+fn keep_master_lock_private(root: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for path in [
+        ".local",
+        ".local/state",
+        ".local/state/labby",
+        ".local/state/labby/master.lock",
+    ] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = root.join(path);
+        let mut permissions = std::fs::metadata(&path)?.permissions();
+        if permissions.mode() & 0o022 != 0 {
+            permissions.set_mode(permissions.mode() & !0o022);
+            std::fs::set_permissions(&path, permissions)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    Ok(())
 }
 
 /// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
