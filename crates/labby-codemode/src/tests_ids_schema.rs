@@ -904,3 +904,42 @@ fn snippet_catalog_preserves_explicit_nullability() {
         serde_json::json!({"type":"null"})
     );
 }
+
+#[test]
+fn a_whole_number_matches_enum_and_const_however_it_is_written() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "scale": { "enum": [0.5, 1.0, 2.0] },
+            "version": { "const": 1.0 },
+            "range": { "const": { "from": 0.0, "to": [10] } },
+            "big": { "const": 9_007_199_254_740_993_u64 }
+        }
+    });
+    let check = |params| validate_code_mode_params_against_schema(&params, Some(&schema));
+    // JavaScript has one number type, so 1.0 always arrives as 1.
+    check(json!({"scale": 1})).expect("1 is 1.0");
+    check(json!({"version": 1})).expect("1 is 1.0");
+    check(json!({"range": {"from": 0, "to": [10.0]}})).expect("nested numbers too");
+    check(json!({"scale": 3})).expect_err("3 is not listed");
+    check(json!({"version": true})).expect_err("true is not 1.0");
+    check(json!({"range": {"from": 0}})).expect_err("a key is missing");
+    check(json!({"big": 9_007_199_254_740_992_u64})).expect_err("integers compare exactly");
+}
+
+#[test]
+fn a_percent_encoded_local_ref_resolves() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "note": { "$ref": "#/$defs/Note%3Cstr%3E" },
+            "plain": { "$ref": "#/$defs/50%" }
+        },
+        "$defs": { "Note<str>": { "type": "string" }, "50%": { "type": "string" } }
+    });
+    let check = |params| validate_code_mode_params_against_schema(&params, Some(&schema));
+    check(json!({"note": "text"})).expect("the reference resolves");
+    check(json!({"plain": "text"})).expect("a bare percent sign stands for itself");
+    let error = check(json!({"note": 5})).expect_err("and its schema applies");
+    assert!(error.to_string().contains("wrong type"), "{error}");
+}
