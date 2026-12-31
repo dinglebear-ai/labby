@@ -122,3 +122,49 @@ fn an_unfinished_save_of_an_earlier_text_is_finished_at_the_next_start() {
         save(&reopened, "demo", "three", None).unwrap();
     }
 }
+
+#[test]
+fn a_file_and_a_folder_cannot_have_the_same_name() {
+    for (file, nested) in [
+        ("notes", "notes/more.md"),
+        ("a/b", "a/b/c/d.md"),
+        ("Notes", "notes/more.md"),
+    ] {
+        let skill_md = "---\nname: demo\ndescription: Test\n---\nBody\n";
+        let result = materialize_logical_skill(
+            "demo",
+            vec![
+                LogicalSkillFile::new("SKILL.md", skill_md),
+                LogicalSkillFile::new(file, "file"),
+                LogicalSkillFile::new(nested, "nested"),
+            ],
+            ArtifactProvenance::default(),
+        )
+        .map(|_| "accepted");
+        assert!(
+            matches!(result, Err(ArtifactError::LogicalSkillFile { .. })),
+            "{file} and {nested}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_skill_that_cannot_be_stored_leaves_the_library_as_it_was() {
+    let root = tempdir().unwrap();
+    let store = ArtifactStore::new(root.path()).unwrap();
+    let skill = materialized("demo", "one");
+    let artifact_id = skill.interchange.descriptor.id.clone();
+    // Something else already sits where the skill's revisions go.
+    let obstacle = store.artifact_dir(&artifact_id).unwrap().join("revisions");
+    std::fs::create_dir_all(obstacle.parent().unwrap()).unwrap();
+    std::fs::write(&obstacle, "in the way").unwrap();
+
+    create(&store, skill.clone()).unwrap_err();
+    let reopened = ArtifactStore::new(root.path()).unwrap();
+    let snapshot = reopened.library_snapshot().unwrap();
+    assert_eq!((snapshot.version, snapshot.records.len()), (0, 0));
+
+    std::fs::remove_file(&obstacle).unwrap();
+    create(&reopened, skill).unwrap();
+    assert_eq!(reopened.library_snapshot().unwrap().version, 1);
+}
