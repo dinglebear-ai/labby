@@ -1564,3 +1564,155 @@ exit 2
             .contains("released:54000")
     );
 }
+
+/// Every signal that ends a program in the ordinary way: Ctrl+C, `kill` or a
+/// service manager, and a terminal that closes.
+#[cfg(unix)]
+const STOP_SIGNALS: [nix::sys::signal::Signal; 3] = [
+    nix::sys::signal::Signal::SIGINT,
+    nix::sys::signal::Signal::SIGTERM,
+    nix::sys::signal::Signal::SIGHUP,
+];
+
+#[cfg(unix)]
+fn send(child: &tokio::process::Child, signal: nix::sys::signal::Signal) {
+    let pid = i32::try_from(child.id().unwrap()).unwrap();
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal).unwrap();
+}
+
+/// Wait until `path` holds a process ID, and return it.
+#[cfg(unix)]
+async fn written_pid(path: &std::path::Path) -> i32 {
+    tokio::time::timeout(PROCESS_DEADLOCK_WATCHDOG, async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the server started")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_removes_what_it_published_whichever_signal_stops_it() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::process::Command;
+
+    for signal in STOP_SIGNALS {
+        let temp = tempfile::tempdir().unwrap();
+        // `serve` keeps its mapping while it runs, as the real one does.
+        let mapping = temp.path().join("mapping");
+        let fake_tailscale = temp.path().join("tailscale");
+        std::fs::write(
+            &fake_tailscale,
+            format!(
+                r#"#!/usr/bin/env bash
+mapping='{mapping}'
+case "$*" in
+  version) echo 1.98.10 ;;
+  "status --json") echo '{{"BackendState":"Running","Self":{{"Online":true,"DNSName":"node.example.ts.net."}}}}' ;;
+  "serve status --json")
+    if [[ -f "$mapping" ]]; then
+      printf '{{"Web":{{"node.example.ts.net:54000":{{"Handlers":{{"/":{{"Proxy":"%s"}}}}}}}}}}\n' "$(cat "$mapping")"
+    else echo '{{}}'; fi ;;
+  serve*)
+    trap 'rm -f "$mapping"; exit 0' TERM INT
+    echo "${{@: -1}}" > "$mapping"
+    while :; do sleep 0.05; done ;;
+esac
+"#,
+                mapping = mapping.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The proxy keeps the settings of these servers in a temporary folder.
+        let pid_file = temp.path().join("server.pid");
+        std::fs::write(
+            temp.path().join(".mcp.json"),
+            serde_json::json!({"mcpServers": {"one": {
+                "command": env!("CARGO_BIN_EXE_stdio-mcp-fixture"),
+                "args": ["--pid-file", pid_file],
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let temporary_files = temp.path().join("tmp");
+        std::fs::create_dir(&temporary_files).unwrap();
+        let settings_folders = || {
+            std::fs::read_dir(&temporary_files)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|name| name != "labby-spawn-locks")
+                .count()
+        };
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_labby"))
+            .args(["--json", "proxy", "--port", "54000", "--auth", "tailnet"])
+            .env("LABBY_HOME", temp.path())
+            .env("LABBY_TAILSCALE_BIN", &fake_tailscale)
+            .env("TMPDIR", &temporary_files)
+            .current_dir(temp.path())
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        wait_for_readiness_or_exit(&mut child, stdout, "published proxy")
+            .await
+            .unwrap();
+        assert!(mapping.exists());
+        assert_eq!(settings_folders(), 1);
+
+        send(&child, signal);
+        let status = tokio::time::timeout(PROCESS_DEADLOCK_WATCHDOG, child.wait())
+            .await
+            .expect("the proxy stops")
+            .unwrap();
+        assert!(!mapping.exists(), "{signal}: still published");
+        assert_eq!(settings_folders(), 0, "{signal}: settings are left");
+        assert!(status.success(), "{signal}: {status}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_stops_its_server_when_a_signal_arrives_during_the_start() {
+    use tokio::process::Command;
+
+    for signal in STOP_SIGNALS {
+        let temp = tempfile::tempdir().unwrap();
+        let pid_file = temp.path().join("server.pid");
+        // A server that never answers keeps the proxy starting.
+        let mut child = Command::new(env!("CARGO_BIN_EXE_labby"))
+            .args(["proxy", "--local", "--auth", "none", "--", "sh", "-c"])
+            .arg("echo $$ > \"$0\"; exec sleep 300")
+            .arg(&pid_file)
+            .env("LABBY_HOME", temp.path())
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = nix::unistd::Pid::from_raw(written_pid(&pid_file).await);
+
+        send(&child, signal);
+        let status = tokio::time::timeout(PROCESS_DEADLOCK_WATCHDOG, child.wait())
+            .await
+            .expect("the proxy stops")
+            .unwrap();
+        let left = nix::sys::signal::kill(server, None).is_ok();
+        if left {
+            let _ = nix::sys::signal::kill(server, nix::sys::signal::Signal::SIGKILL);
+        }
+        assert!(!left, "{signal}: the server still runs");
+        assert!(status.success(), "{signal}: {status}");
+    }
+}
