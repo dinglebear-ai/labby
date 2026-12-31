@@ -1,3 +1,4 @@
+#![allow(clippy::panic)]
 use super::*;
 
 #[test]
@@ -95,5 +96,138 @@ fn full_result_helper_exposes_both_success_channels_in_quickjs() {
     assert_eq!(
         result,
         Some(serde_json::json!({"data":[1],"notice":"Independent advisory"}))
+    );
+}
+
+/// Run `code` with saved snippets: each `codemode.run` resolves to the source in
+/// `snippets`, in the order the script asks for them.
+fn answer_with_snippets(code: &str, snippets: &[(&str, &str)]) -> Value {
+    let runtime = js::Runtime::new(js::Config::default()).expect("QuickJS runtime");
+    let proxy = crate::preamble::generate_discovery_js(&[], 0.5, &[]).unwrap();
+    runtime
+        .run(|cx| {
+            cx.eval::<(), _>(
+                "globalThis.asked = [];
+                globalThis.seq = 0;
+                globalThis.ticks = [];
+                globalThis.tick = () => new Promise((resolve) => ticks.push(resolve));
+                globalThis.__labEmitSnippetResolve = (name, input) => {
+                  asked.push({ seq, name, input });
+                  return seq++;
+                };",
+            )?;
+            cx.eval::<(), _>(wrap_code_mode(code, &proxy))
+        })
+        .expect("wrapped script");
+    for _ in 0..200 {
+        runtime.resolve_pending_jobs().expect("queued work");
+        let asked: String = runtime
+            .run(|cx| cx.eval("JSON.stringify(asked.splice(0))"))
+            .expect("asked snippets");
+        let asked: Vec<Value> = serde_json::from_str(&asked).expect("asked snippets");
+        if asked.is_empty() {
+            match js_main_promise_state(&runtime).expect("state") {
+                JsMainPromiseState::Resolved(result) => return result.expect("an answer"),
+                JsMainPromiseState::Rejected(message) => panic!("the script failed: {message}"),
+                JsMainPromiseState::Pending => runtime
+                    .run(|cx| cx.eval::<(), _>("ticks.splice(0).forEach((resolve) => resolve());"))
+                    .expect("tick"),
+            }
+            continue;
+        }
+        for request in asked {
+            let name = request["name"].as_str().expect("snippet name");
+            let (_, source) = snippets
+                .iter()
+                .find(|(known, _)| *known == name)
+                .expect("a known snippet");
+            js_settle_tool_promise(
+                &runtime,
+                &CodeModeRunnerInput::SnippetResolved {
+                    seq: request["seq"].as_u64().expect("seq"),
+                    code: (*source).to_string(),
+                    input: request["input"].clone(),
+                },
+            )
+            .expect("settled snippet");
+        }
+    }
+    panic!("the script never finished");
+}
+
+const ECHO: (&str, &str) = (
+    "echo",
+    "async ({ text }) => { await tick(); return 'echo ' + text; }",
+);
+const USES_ECHO: (&str, &str) = (
+    "uses-echo",
+    "async ({ text }) => { await tick(); return 'outer ' + await codemode.run('echo', { text }); }",
+);
+
+#[test]
+fn snippets_side_by_side_are_not_taken_as_nested() {
+    assert_eq!(
+        answer_with_snippets(
+            "async () => {
+              const items = ['a', 'b', 'c', 'd'], out = [];
+              const worker = async () => {
+                while (items.length) out.push(await codemode.run('echo', { text: items.shift() }));
+              };
+              await Promise.all([worker(), worker()]);
+              return out;
+            }",
+            &[ECHO],
+        ),
+        serde_json::json!(["echo a", "echo b", "echo c", "echo d"])
+    );
+    assert_eq!(
+        answer_with_snippets(
+            "async () => {
+              const many = Array.from({ length: 9 }, (_, i) => codemode.run('echo', { text: i }));
+              await tick();
+              const late = await codemode.run('uses-echo', { text: 'late' });
+              return [(await Promise.all(many)).length, late];
+            }",
+            &[ECHO, USES_ECHO],
+        ),
+        serde_json::json!([9, "outer echo late"])
+    );
+}
+
+#[test]
+fn snippets_that_nest_too_deep_or_call_themselves_are_still_refused() {
+    let caught = "async () => { try { await codemode.run('a', {}); } catch (e) { return JSON.parse(e.message).kind; } }";
+    assert_eq!(
+        answer_with_snippets(
+            caught,
+            &[
+                (
+                    "a",
+                    "async () => { await tick(); return codemode.run('b', {}); }"
+                ),
+                (
+                    "b",
+                    "async () => { await tick(); return codemode.run('a', {}); }"
+                ),
+            ],
+        ),
+        "snippet_recursion_limit"
+    );
+    let chain: Vec<(String, String)> = ('a'..='j')
+        .map(|name| {
+            let next = char::from(name as u8 + 1);
+            (
+                name.to_string(),
+                format!("async () => {{ await tick(); return codemode.run('{next}', {{}}); }}"),
+            )
+        })
+        .collect();
+    let chain: Vec<(&str, &str)> = chain
+        .iter()
+        .map(|(name, code)| (name.as_str(), code.as_str()))
+        .collect();
+    assert_eq!(
+        answer_with_snippets(caught, &chain),
+        "snippet_depth_exceeded"
     );
 }
