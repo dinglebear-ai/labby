@@ -1767,6 +1767,8 @@ mod snippet_source_compat;
 
 #[cfg(test)]
 mod codemode_error_tests;
+#[cfg(test)]
+mod codemode_logs_tests;
 
 #[cfg(test)]
 #[path = "live_gateway"]
