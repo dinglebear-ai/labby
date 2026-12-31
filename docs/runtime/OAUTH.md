@@ -1762,6 +1762,10 @@ initializing HTTP MCP session handler ... route_scope=protected:<route-name>
 tool list ok
 ```
 
+On a `gateway_subset` route, `mcp:read` counts as `lab:read` and `mcp:write` as
+`lab`, so a token with the default route scopes can list and run the tools the
+route exposes. At Labby's main MCP address these two scopes give no tools.
+
 In Code Mode visibility, ChatGPT sees the small Labby-owned synthetic surface
 instead of one action per upstream tool. `codemode_read` accepts `lab:read`,
 `lab`, or `lab:admin` and can invoke only tools whose live descriptor explicitly
