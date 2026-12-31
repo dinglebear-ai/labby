@@ -1,5 +1,6 @@
 //! Runs normalized scripts in QuickJS: every script must make its calls and
 //! hand back its answer, whatever its layout.
+#![allow(clippy::panic)]
 
 use serde_json::{Value, json};
 
