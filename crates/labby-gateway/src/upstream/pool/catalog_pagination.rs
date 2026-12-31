@@ -470,6 +470,17 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// Some servers send an empty cursor instead of leaving it out.
+    #[tokio::test]
+    async fn an_empty_cursor_ends_the_catalog() {
+        let result = collect_bounded(Duration::from_secs(1), 10, |_| async {
+            Ok::<_, ServiceError>((vec!["only"], Some(String::new())))
+        })
+        .await;
+
+        assert_eq!(result.expect("the catalog is complete"), ["only"]);
+    }
+
     #[tokio::test]
     async fn item_limit_stops_fetching_before_an_endless_catalog_materializes() {
         let calls = Arc::new(AtomicUsize::new(0));
