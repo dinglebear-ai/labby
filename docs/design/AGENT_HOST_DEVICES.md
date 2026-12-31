@@ -1,7 +1,7 @@
 ---
 title: "Add a Device over SSH"
 created: "2026-12-25"
-updated: "2026-12-29"
+updated: "2026-12-31"
 ---
 
 # Add a Device over SSH
@@ -127,6 +127,7 @@ absent
 labby ID
 wants PLATFORM [labby] [kit]
 unreleased PLATFORM
+unusable PLATFORM
 error KIND MESSAGE
 ```
 
@@ -146,7 +147,9 @@ device needs no way to nodejs.org, npm or GitHub, and the second device does not
 download anything again.
 
 1. `install` with `ask` checks the device and ends in `wants PLATFORM labby kit`,
-   with only what it lacks. It has changed nothing by then. `PLATFORM` is `linux-x64`,
+   with only what it lacks. It has installed nothing by then. It may have let the user's
+   services run without a login (`loginctl enable-linger`), which it needs to check them,
+   and deleted what a setup that was cut off left. `PLATFORM` is `linux-x64`,
    `linux-arm64` or `darwin-arm64`.
 2. This Labby gets what is missing. A device of its own platform gets the program
    this Labby runs. For another one it downloads the release of its version, or the
@@ -164,8 +167,8 @@ list says why until the device is ready.
 Downloads are in `agent-host/device-downloads/`, each with its SHA-256, which is checked
 again before every use. A kit is about 400 MB and is named after the versions in it; one of
 other versions is deleted when Labby starts or downloads the next. A device gets new
-versions when it is set up again. There is never more than 2 GiB: what was used longest
-ago goes first. `downloads` in the list has the size and the limit. Everything there can
+versions when it is set up again. After each download what was used longest ago goes, until
+the rest is at most 2 GiB. While a kit is being made it needs up to 2.5 GB more. `downloads` in the list has the size and the limit. Everything there can
 be deleted at any time, and needs no backup.
 
 Claude Code may not be passed on, so a kit is only ever made by a Labby for its owner's
@@ -176,7 +179,9 @@ Docker image.
 
 This Labby can be a build that was never released, or one that is newer than the
 release of the same version, which lacks the agent host. A device of the same platform
-gets this very program, so that does not matter to it. Another one, such as a Mac added
+gets this very program, so that does not matter to it. If the program does not run there,
+as one that was built on a newer system may not, the script prints `unusable PLATFORM` and
+the device gets the release after all. Another one, such as a Mac added
 from Linux, gets the newest release of the same channel in place of it. The device's
 `version` then differs from this Labby's, as it can when a device already has a Labby. If
 that release has no agent host, the setup ends in `unsupported`.

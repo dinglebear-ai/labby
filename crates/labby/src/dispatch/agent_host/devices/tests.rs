@@ -470,6 +470,32 @@ async fn a_release_without_the_agent_host_is_the_last_one_instead() {
 }
 
 #[tokio::test]
+async fn a_device_that_cannot_run_this_program_gets_the_released_one() {
+    let Some(own) = own_platform() else { return };
+    // Its system can be older than the one this Labby was built on.
+    let refuse = "case \"$*\" in *' ask ask') ;; *) [ \"$(cat \"$d/.labby-device/.sent-labby\")\" = released ] || { echo unusable x; exit 1; } ;; esac";
+    let makes = "case $1 in release) printf released ;; *) printf kit ;; esac >\"$file\"";
+    let bare = Bare::add(own, refuse, makes).await;
+    assert_eq!(bare.device["state"], "ready", "{}", bare.device);
+    assert_eq!(bare.asked.len(), 4, "{:?}", bare.asked);
+    assert_eq!(told(&bare.asked[2]), [ASK, ASK]);
+    assert_eq!(told(&bare.asked[3]), [sha256(b"released"), sha256(b"kit")]);
+    assert!(
+        bare.asked[3].starts_with(&format!("install {VERSION} ")),
+        "{:?}",
+        bare.asked
+    );
+
+    // The release does not run there either.
+    let refuse = "case \"$*\" in *' ask ask') ;; *) echo unusable x; exit 1 ;; esac";
+    let bare = Bare::add(own, refuse, makes).await;
+    assert_eq!(bare.device["error"]["kind"], "device_unsupported");
+    let why = bare.device["error"]["message"].as_str().unwrap();
+    assert!(why.contains("system libraries"), "{why}");
+    assert_eq!(bare.asked.len(), 4, "{:?}", bare.asked);
+}
+
+#[tokio::test]
 async fn a_device_downloads_what_this_labby_cannot() {
     let makes = "echo 'error download_failed this Labby is offline'; exit 1";
     // The device cannot either.

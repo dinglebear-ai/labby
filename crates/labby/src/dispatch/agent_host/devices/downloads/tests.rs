@@ -113,22 +113,19 @@ async fn a_release_that_is_not_there_is_none() {
         "case $2 in latest) printf last >\"$file\" ;; *) echo unreleased darwin-arm64; exit 1 ;; esac",
     );
     let downloads = &fixture.downloads;
-    let own = downloads.labby(VERSION, "dev", "darwin-arm64").await;
+    let own = downloads.labby(VERSION, "darwin-arm64").await;
     assert!(own.unwrap().is_none());
     for _ in 0..2 {
-        let last = downloads.labby(LATEST, "dev", "darwin-arm64").await;
+        let last = downloads.labby(LATEST, "darwin-arm64").await;
         assert_eq!(last.unwrap().unwrap().digest, sha256(b"last"));
     }
     assert_eq!(fixture.asked().len(), 2);
     // After a day there can be a newer one.
-    let digest = digest_of(&fixture.path(&labby_name(LATEST, "darwin-arm64")));
+    let digest = digest_of(&fixture.path(&labby_name(LATEST, CHANNEL, "darwin-arm64")));
     let long_ago = SystemTime::now() - NEWEST_FOR - Duration::from_secs(1);
     let digest = File::options().append(true).open(digest).unwrap();
     digest.set_modified(long_ago).unwrap();
-    downloads
-        .labby(LATEST, "dev", "darwin-arm64")
-        .await
-        .unwrap();
+    downloads.labby(LATEST, "darwin-arm64").await.unwrap();
     assert_eq!(fixture.asked().len(), 3);
 }
 
@@ -142,8 +139,51 @@ async fn old_versions_and_what_was_cut_off_go() {
         std::fs::write(digest_of(&fixture.path(name)), "digest").unwrap();
     }
     std::fs::write(digest_of(&fixture.path(&kit_name("linux-arm64"))), "alone").unwrap();
+    std::fs::create_dir(part_of(&fixture.path(&kit))).unwrap();
     drop(Downloads::open(fixture.downloads.directory.clone()));
     assert_eq!(fixture.kept(), [kit.clone(), format!("{kit}.sha256")]);
+}
+
+#[tokio::test]
+async fn one_kind_of_device_does_not_wait_for_another() {
+    let fixture = Fixture::new(
+        "mkdir \"$file.part\"\ncase $2 in linux-x64) until [ -e \"$d/go\" ]; do sleep 0.05; done ;; esac\n[ -d \"$file.part\" ] || exit 1\nrmdir \"$file.part\"\nprintf \"$2\" >\"$file\"",
+    );
+    let downloads = &fixture.downloads;
+    let slow = downloads.kit("linux-x64");
+    let other = async {
+        while !fixture.asked().contains(&"kit linux-x64".to_string()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kit = tokio::time::timeout(Duration::from_secs(10), downloads.kit("darwin-arm64"));
+        let kit = kit.await.expect("it waited").unwrap();
+        std::fs::write(fixture.directory.path().join("go"), "").unwrap();
+        kit
+    };
+    let (slow, other) = tokio::join!(slow, other);
+    // Nor did the one that was done first tidy away what the other works in.
+    assert_eq!(slow.unwrap().digest, sha256(b"linux-x64"));
+    assert_eq!(other.digest, sha256(b"darwin-arm64"));
+}
+
+#[tokio::test]
+async fn a_download_that_takes_too_long_ends_with_all_it_started() {
+    let mut fixture = Fixture::new(
+        "mkdir \"$file.part\"\n(sleep 2; echo late >\"$d/late\") &\nsleep 20\nprintf x >\"$file\"",
+    );
+    fixture.downloads.limit = Duration::from_secs(1);
+    let error = fixture.downloads.kit("linux-x64").await.unwrap_err();
+    assert_eq!(error.kind(), "device_unreachable");
+    assert!(fixture.kept().is_empty(), "{:?}", fixture.kept());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!fixture.directory.path().join("late").exists());
+}
+
+#[test]
+fn a_last_release_is_of_one_channel() {
+    let [stable, dev] = ["stable", "dev"].map(|it| labby_name(LATEST, it, "linux-x64"));
+    assert_ne!(stable, dev);
+    assert!(names("linux-x64").contains(&labby_name(LATEST, CHANNEL, "linux-x64")));
 }
 
 #[tokio::test]

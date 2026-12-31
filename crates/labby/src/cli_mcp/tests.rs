@@ -5,14 +5,16 @@ use rmcp::model::{
 
 use super::*;
 
-/// Stands in for `ssh`: `up` is this machine, `bare` has no command at all.
+/// Stands in for `ssh`: `up` is this machine, `bare` has no command at all and
+/// `cut` loses the connection right after the command ended.
 const SSH: &str = r#"#!/bin/sh
 while [ "$1" != -- ]; do shift; done
 host=$2
 shift 2
 case $host in
 up*) exec sh -c "$*" ;;
-bare) exit 97 ;;
+bare) sed 's/^program=.*/went none/' | sh -c "$*" ;;
+cut) sh -c "$*" 2>/dev/null; exit 255 ;;
 *) echo "ssh: connect to host $host port 22: Connection refused" >&2; exit 255 ;;
 esac
 "#;
@@ -135,6 +137,10 @@ fn a_manifest_says_what_its_tools_do() {
         ("executable = \"/usr/bin/printf\"", "command = \"docker\""),
         ("read_only = true", "read_only = true\ntimeout_seconds = 61"),
         (
+            "read_only = true",
+            "read_only = true\nworking_directory = \"/no-such-directory\"",
+        ),
+        (
             "[tools.choices]",
             "values = { name = { description = \"A name\", list = [\"a\"] } }\n[tools.choices]",
         ),
@@ -144,6 +150,29 @@ fn a_manifest_says_what_its_tools_do() {
         assert!(load(&directory, &manifest).is_err(), "{manifest}");
     }
     load(&directory, HELLO).unwrap();
+
+    let losing = HELLO.replace("read_only = true", "effect = \"destroy\"");
+    load(&directory, &losing).unwrap();
+    // A person's answer would come at another time than the question's.
+    for (from, to) in [("%s", "%s{now}"), ("Hello world", "Hello {now}")] {
+        let error = load(&directory, &losing.replace(from, to)).err().unwrap();
+        assert!(error.to_string().contains("exact command"), "{error}");
+    }
+}
+
+#[test]
+fn a_value_is_never_read_for_places_itself() {
+    let places = [("{now}", "12"), ("{a}", "{b}{now}"), ("{b}", "x")]
+        .map(|(place, value)| (place.to_owned(), value.to_owned()));
+    assert_eq!(fill("{a}-{b}-{now}-{c}", &places), "{b}{now}-x-12-{c}");
+}
+
+#[test]
+fn a_person_sees_where_each_word_ends() {
+    assert_eq!(shown("pool/a@b"), "pool/a@b");
+    assert_eq!(shown("a b"), "'a b'");
+    assert_eq!(shown("it's"), r"'it'\''s'");
+    assert_eq!(shown(""), "''");
 }
 
 #[cfg(feature = "gateway")]
@@ -158,6 +187,98 @@ fn a_device_has_a_name_and_a_destination_of_its_own() {
         let manifest = format!("devices = [{devices}]\n{HELLO}");
         assert!(load(&directory, &manifest).is_err(), "{devices}");
     }
+    let manifest: Manifest = toml::from_str(&format!("{DEVICES}{HELLO}")).unwrap();
+    check_devices(&manifest.devices, false).unwrap();
+    // No key or setting of SSH can be read there.
+    let error = check_devices(&manifest.devices, true).unwrap_err();
+    assert!(error.to_string().contains("file isolation"), "{error}");
+    check_devices(&[], true).unwrap();
+}
+
+/// A program on `up`, and the manifest of a tool that runs it there.
+#[cfg(feature = "gateway")]
+fn with_program(program: &str) -> (tempfile::TempDir, CliMcp) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("program");
+    let done = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$0\" && chmod 700 \"$0\"",
+        ])
+        .args([path.as_os_str(), program.as_ref()])
+        .status()
+        .unwrap();
+    assert!(done.success());
+    let manifest = format!(
+        r#"
+devices = [{{ name = "up", ssh = "up" }}, {{ name = "cut", ssh = "cut" }}]
+[[tools]]
+name = "act"
+description = "Act."
+executable = {path:?}
+args = ['back\', "it's"]
+working_directory = {:?}
+effect = "change"
+timeout_seconds = 1
+"#,
+        directory.path().canonicalize().unwrap()
+    );
+    let (stand_in, mut server) = server(&manifest);
+    // `ssh` stands beside the program, and goes with it.
+    let ssh = directory.path().join("ssh");
+    std::fs::rename(&server.ssh.program, &ssh).unwrap();
+    server.ssh.program = ssh;
+    drop(stand_in);
+    (directory, server)
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn how_a_command_ended_is_never_taken_for_the_machine() {
+    for status in [1, 97, 98, 255] {
+        let (_directory, server) = with_program(&format!("echo did; echo no >&2; exit {status}"));
+        let (error, answer) = done(call(&server, &request(json!({"device": "up"}))).await);
+        assert!(error);
+        assert_eq!(answer["failed"]["up"], "no", "{status}: {answer}");
+    }
+    // It ran there, and nobody knows how it went.
+    let (_directory, server) = with_program("echo did");
+    let (error, answer) = done(call(&server, &request(json!({"device": "cut"}))).await);
+    assert!(error);
+    let said = answer["failed"]["cut"].as_str().unwrap();
+    assert!(said.contains("may have done"), "{said}");
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn a_command_gets_its_words_in_its_directory_or_does_not_run() {
+    let (directory, server) = with_program("pwd; printf '%s|' \"$@\"; echo ran >>ran");
+    let ask = request(json!({"device": "up"}));
+    let (error, answer) = done(call(&server, &ask).await);
+    assert!(!error, "{answer}");
+    let at = directory.path().canonicalize().unwrap();
+    assert_eq!(
+        answer["devices"]["up"],
+        format!("{}\nback\\|it's|", at.display())
+    );
+    let mut server = server;
+    server.tools[0].working_directory = at.join("gone");
+    let (error, answer) = done(call(&server, &ask).await);
+    assert!(error);
+    let said = answer["failed"]["up"].as_str().unwrap();
+    assert!(said.contains("it has no directory"), "{said}");
+    let ran = std::fs::read_to_string(at.join("ran")).unwrap();
+    assert_eq!(ran, "ran\n");
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn what_a_command_started_ends_at_its_deadline() {
+    let (directory, server) = with_program("(sleep 3; echo late >late) & sleep 20");
+    let (_, answer) = done(call(&server, &request(json!({"device": "up"}))).await);
+    assert_eq!(answer["failed"]["up"], "it took longer than 1 seconds");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!directory.path().join("late").exists());
 }
 
 #[cfg(feature = "gateway")]
@@ -325,7 +446,10 @@ async fn what_loses_data_asks_the_person_each_time() {
             panic!("expected a question: {question:?}");
         };
         let text = serde_json::to_string(&question).unwrap();
-        assert!(text.contains("Run `printf did %s thing` on one?"), "{text}");
+        assert!(
+            text.contains("Run `printf 'did %s' thing` on one?"),
+            "{text}"
+        );
         let mut answer = asked.clone();
         answer.request_state = question.request_state;
         answer.input_responses = Some(BTreeMap::from([(

@@ -19,90 +19,273 @@ pub(super) enum Effect {
     Destroy,
 }
 
+/// One thing a command can do.
 struct Known {
     command: &'static str,
-    /// Its subcommands, as the words that start the arguments.
-    read: &'static [&'static str],
-    change: &'static [&'static str],
-    destroy: &'static [&'static str],
+    /// The words that start its arguments, and other words for the same.
+    words: &'static [&'static str],
+    effect: Effect,
+    /// The options it may have. One with a value ends in `=`.
+    options: &'static str,
 }
 
-/// Everything else these commands can do is refused.
+const fn known(
+    command: &'static str,
+    words: &'static [&'static str],
+    effect: Effect,
+    options: &'static str,
+) -> Known {
+    Known {
+        command,
+        words,
+        effect,
+        options,
+    }
+}
+
+const UNIT_CHANGE: &str = "--user --system --no-block";
+const UNIT_LIST: &str = "--user --system -a --all -r --recursive -l --full --failed --plain --no-legend --no-pager -t= --type= --state= -o= --output=";
+const PRUNE: &str = "-a --all -f --force --filter=";
+
+/// Everything else these commands can do, and every other option, is refused.
 const KNOWN: &[Known] = &[
     // Whoever reaches Docker's socket has the whole machine, so these lists are
-    // the only guard. `inspect`, `logs` and `top` can print secrets.
-    Known {
-        command: "docker",
-        read: &[
-            "ps",
-            "container ls",
-            "images",
-            "image ls",
-            "volume ls",
-            "network ls",
-            "stats",
-            "system df",
-            "version",
-        ],
-        change: &[
+    // the only guard. `inspect`, `logs`, `top`, `start --attach` and
+    // `system df --verbose` can print secrets.
+    known(
+        "docker",
+        &["ps", "container ls"],
+        Effect::Read,
+        "-a --all -l --latest --no-trunc -q --quiet -s --size -f= --filter= --format= -n= --last=",
+    ),
+    known(
+        "docker",
+        &["images", "image ls"],
+        Effect::Read,
+        "-a --all --digests --no-trunc -q --quiet --tree -f= --filter= --format=",
+    ),
+    known(
+        "docker",
+        &["volume ls", "network ls"],
+        Effect::Read,
+        "--no-trunc -q --quiet -f= --filter= --format=",
+    ),
+    known(
+        "docker",
+        &["stats"],
+        Effect::Read,
+        "-a --all --no-stream --no-trunc --format=",
+    ),
+    known("docker", &["system df"], Effect::Read, "--format="),
+    known("docker", &["version"], Effect::Read, ""),
+    known(
+        "docker",
+        &[
             "start",
-            "stop",
-            "restart",
             "pause",
             "unpause",
             "container start",
-            "container stop",
-            "container restart",
             "container pause",
             "container unpause",
         ],
-        destroy: &[
-            "rm",
-            "rmi",
-            "container rm",
+        Effect::Change,
+        "",
+    ),
+    // A container that was started with `--rm` goes when it stops. Nothing in
+    // the arguments says so, and the guide does.
+    known(
+        "docker",
+        &["stop", "restart", "container stop", "container restart"],
+        Effect::Change,
+        "-s= --signal= -t= --time= --timeout=",
+    ),
+    known(
+        "docker",
+        &["rm", "container rm"],
+        Effect::Destroy,
+        "-f --force -l --link -v --volumes",
+    ),
+    known(
+        "docker",
+        &["rmi", "image rm"],
+        Effect::Destroy,
+        "-f --force --no-prune --platform=",
+    ),
+    known(
+        "docker",
+        &["volume rm", "network rm"],
+        Effect::Destroy,
+        "-f --force",
+    ),
+    known(
+        "docker",
+        &[
             "container prune",
-            "image rm",
             "image prune",
-            "volume rm",
             "volume prune",
-            "network rm",
             "network prune",
             "builder prune",
-            "system prune",
         ],
-    },
-    Known {
-        command: "zfs",
-        read: &["list", "get", "version"],
-        change: &["snapshot"],
-        destroy: &["rollback", "destroy"],
-    },
-    Known {
-        command: "zpool",
-        read: &["list", "status", "get", "iostat", "version"],
-        change: &["scrub", "trim"],
-        destroy: &[],
-    },
-    Known {
-        command: "systemctl",
-        read: &[
-            "show",
-            "list-units",
-            "list-unit-files",
-            "list-timers",
-            "list-dependencies",
-            "is-active",
-            "is-enabled",
-            "is-failed",
-        ],
-        change: &["start", "stop", "restart", "reload"],
-        destroy: &[],
-    },
+        Effect::Destroy,
+        PRUNE,
+    ),
+    known(
+        "docker",
+        &["system prune"],
+        Effect::Destroy,
+        "-a --all -f --force --filter= --volumes",
+    ),
+    known(
+        "zfs",
+        &["list"],
+        Effect::Read,
+        "-H -j -p -r -d= -o= -s= -S= -t=",
+    ),
+    known("zfs", &["get"], Effect::Read, "-H -j -p -r -d= -o= -s= -t="),
+    known("zfs", &["version"], Effect::Read, "-j"),
+    known("zfs", &["snapshot"], Effect::Change, "-r -o="),
+    known("zfs", &["rollback"], Effect::Destroy, "-f -r -R"),
+    known("zfs", &["destroy"], Effect::Destroy, "-d -f -n -p -r -R -v"),
+    // Its `-c` runs scripts.
+    known(
+        "zpool",
+        &["list"],
+        Effect::Read,
+        "-g -H -j -L -p -P -v -o= -T=",
+    ),
+    known(
+        "zpool",
+        &["status"],
+        Effect::Read,
+        "-d -D -e -g -i -j -L -p -P -s -t -v -x -T=",
+    ),
+    known("zpool", &["get"], Effect::Read, "-H -j -p -o="),
+    known(
+        "zpool",
+        &["iostat"],
+        Effect::Read,
+        "-g -H -l -L -n -p -P -q -r -v -w -y -T=",
+    ),
+    known("zpool", &["version"], Effect::Read, "-j"),
+    known("zpool", &["scrub"], Effect::Change, "-C -e -p -s -w"),
+    known("zpool", &["trim"], Effect::Change, "-c -s -w -r="),
+    known(
+        "systemctl",
+        &["show"],
+        Effect::Read,
+        "--user --system --no-pager --value -p= --property=",
+    ),
+    known(
+        "systemctl",
+        &["list-units", "list-unit-files", "list-timers"],
+        Effect::Read,
+        UNIT_LIST,
+    ),
+    known(
+        "systemctl",
+        &["list-dependencies"],
+        Effect::Read,
+        "--user --system -a --all -l --full --after --before --reverse --plain --no-pager",
+    ),
+    known(
+        "systemctl",
+        &["is-active", "is-enabled", "is-failed"],
+        Effect::Read,
+        "--user --system -q --quiet",
+    ),
+    known(
+        "systemctl",
+        &["start", "stop", "restart", "reload"],
+        Effect::Change,
+        UNIT_CHANGE,
+    ),
 ];
 
 /// Words that lose data in most commands.
 const LOSES_DATA: &[&str] = &[
     "delete", "destroy", "erase", "format", "prune", "purge", "remove", "rm", "rollback", "wipe",
+];
+
+/// Programs that do nothing else, besides those named as the words above.
+const LOSING_PROGRAMS: &[&str] = &[
+    "blkdiscard",
+    "dd",
+    "mke2fs",
+    "mkswap",
+    "rmdir",
+    "shred",
+    "truncate",
+    "unlink",
+    "wipefs",
+];
+
+fn loses_data(name: &str, args: &[&str]) -> bool {
+    LOSES_DATA.contains(&name)
+        || LOSING_PROGRAMS.contains(&name)
+        || name.starts_with("mkfs")
+        || args.iter().any(|arg| {
+            let option = arg.trim_start_matches('-');
+            if option.len() == arg.len() {
+                return LOSES_DATA.contains(arg);
+            }
+            // `--delete-after` is one too, but `--format=json` only prints.
+            let word = option.split(['-', '=']).next().unwrap_or(option);
+            word != "format" && LOSES_DATA.contains(&word)
+        })
+}
+
+/// What `systemctl show` may say of a unit: not its environment, its command
+/// lines or its credentials.
+const UNIT_PROPERTIES: &[&str] = &[
+    "ActiveEnterTimestamp",
+    "ActiveExitTimestamp",
+    "ActiveState",
+    "After",
+    "Before",
+    "CPUUsageNSec",
+    "Conflicts",
+    "ControlGroup",
+    "Description",
+    "ExecMainCode",
+    "ExecMainExitTimestamp",
+    "ExecMainPID",
+    "ExecMainStartTimestamp",
+    "ExecMainStatus",
+    "FragmentPath",
+    "Group",
+    "Id",
+    "InactiveEnterTimestamp",
+    "InactiveExitTimestamp",
+    "LastTriggerUSec",
+    "LoadState",
+    "MainPID",
+    "MemoryCurrent",
+    "MemoryMax",
+    "MemoryPeak",
+    "NRestarts",
+    "Names",
+    "NeedDaemonReload",
+    "NextElapseUSecMonotonic",
+    "NextElapseUSecRealtime",
+    "PartOf",
+    "RequiredBy",
+    "Requires",
+    "Restart",
+    "RestartUSec",
+    "Result",
+    "Slice",
+    "StateChangeTimestamp",
+    "SubState",
+    "TasksCurrent",
+    "TasksMax",
+    "TriggeredBy",
+    "Triggers",
+    "Type",
+    "UnitFilePreset",
+    "UnitFileState",
+    "User",
+    "WantedBy",
+    "Wants",
 ];
 
 /// The fields a `docker ... --format` template may show. Labels, the command
@@ -145,88 +328,112 @@ fn starts_with(args: &[&str], words: &str) -> bool {
     args.starts_with(&words)
 }
 
+/// The options in ARGS with their values, or the first argument that ALLOWED
+/// does not have. A value is never one that could be an option.
+fn options<'a>(args: &[&'a str], allowed: &str) -> Result<Vec<(&'a str, &'a str)>, &'a str> {
+    let has = |option: &str| allowed.split(' ').any(|known| known == option);
+    let mut found = Vec::new();
+    let mut rest = args.iter();
+    while let Some(&arg) = rest.next() {
+        if !arg.starts_with('-') || has(arg) {
+            continue;
+        }
+        let (option, value) = arg.split_once('=').unzip();
+        if let (Some(option), Some(value)) = (option, value)
+            && arg.starts_with("--")
+            && has(&format!("{option}="))
+        {
+            found.push((option, value));
+        } else if has(&format!("{arg}=")) {
+            let value = rest.next().filter(|value| !value.starts_with('-'));
+            found.push((arg, value.ok_or(arg)?));
+        } else {
+            // `-Hp` is `-H` and `-p`.
+            let letters = arg[1..].chars().all(|c| has(&format!("-{c}")));
+            if arg.len() < 2 || arg.starts_with("--") || !letters {
+                return Err(arg);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Check that ARGS of PROGRAM do no more than EFFECT says.
 pub(super) fn check(program: &str, args: &[&str], effect: Effect) -> Result<()> {
     let name = Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(program);
-    let Some(known) = KNOWN.iter().find(|known| known.command == name) else {
+    if !KNOWN.iter().any(|known| known.command == name) {
         ensure!(
-            effect == Effect::Destroy || !args.iter().any(|arg| LOSES_DATA.contains(arg)),
+            effect == Effect::Destroy || !loses_data(name, args),
             "`{name} {}` looks like it loses data: give the tool effect = \"destroy\"",
             args.join(" ")
         );
         return Ok(());
-    };
-    let is = |list: &[&str]| list.iter().any(|words| starts_with(args, words));
-    let real = if is(known.destroy) {
-        Effect::Destroy
-    } else if is(known.change) {
-        Effect::Change
-    } else if is(known.read) {
-        Effect::Read
-    } else {
+    }
+    let first = args.first().unwrap_or(&"");
+    let found = KNOWN
+        .iter()
+        .filter(|known| known.command == name)
+        .find_map(|known| {
+            let words = known.words.iter().find(|words| starts_with(args, words))?;
+            Some((known, &args[words.split(' ').count()..]))
+        });
+    let Some((known, rest)) = found else {
         anyhow::bail!(
-            "`{name} {}` is not supported: it can show secrets or do more than one approved thing",
-            args.first().unwrap_or(&"")
+            "`{name} {first}` is not supported: it can show secrets or do more than one approved thing"
         );
     };
     ensure!(
-        real == effect,
-        "`{name} {}` needs effect = \"{}\"",
-        args.first().unwrap_or(&""),
-        match real {
+        known.effect == effect,
+        "`{name} {first}` needs effect = \"{}\"",
+        match known.effect {
             Effect::Read => "read",
             Effect::Change => "change",
             Effect::Destroy => "destroy",
         }
     );
-    if name == "docker" && real == Effect::Read {
-        docker_output(args)?;
+    let options = options(rest, known.options).map_err(|option| {
+        anyhow::anyhow!(
+            "`{name} {first}` cannot have `{option}` here. It can have: {}",
+            if known.options.is_empty() {
+                "no options"
+            } else {
+                known.options
+            }
+        )
+    })?;
+    if name == "docker" {
+        docker_output(args, &options)?;
     }
-    if name == "systemctl" && args.first() == Some(&"show") {
-        unit_properties(args)?;
+    if name == "systemctl" && *first == "show" {
+        unit_properties(&options)?;
     }
     Ok(())
 }
 
 /// `systemctl show` prints a unit's environment unless it is told what to print.
-fn unit_properties(args: &[&str]) -> Result<()> {
-    let mut properties = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if matches!(*arg, "-p" | "--property") {
-            properties.extend(rest.next().copied());
-        } else if let Some(list) = arg
-            .strip_prefix("--property=")
-            .or_else(|| arg.strip_prefix("-p"))
-        {
-            properties.push(list);
-        }
-    }
+fn unit_properties(options: &[(&str, &str)]) -> Result<()> {
     ensure!(
-        !properties.is_empty()
-            && !properties
+        !options.is_empty()
+            && options
                 .iter()
-                .flat_map(|list| list.split(','))
-                .any(|name| name.contains("Environment") || name.starts_with("Exec")),
-        "`systemctl show` needs --property with what to show, and no environment or command line"
+                .flat_map(|(_, list)| list.split(','))
+                .all(|name| UNIT_PROPERTIES.contains(&name)),
+        "`systemctl show` needs --property with some of: {}",
+        UNIT_PROPERTIES.join(", ")
     );
     Ok(())
 }
 
 /// `docker` prints command lines and labels unless it is told what to print.
-fn docker_output(args: &[&str]) -> Result<()> {
-    let mut formats = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if *arg == "--format" {
-            formats.extend(rest.next().copied());
-        } else if let Some(format) = arg.strip_prefix("--format=") {
-            formats.push(format);
-        }
-    }
+fn docker_output(args: &[&str], options: &[(&str, &str)]) -> Result<()> {
+    let formats = options
+        .iter()
+        .filter(|(option, _)| *option == "--format")
+        .map(|(_, format)| *format)
+        .collect::<Vec<_>>();
     for format in &formats {
         // `table` and text between the fields print nothing of a container.
         let mut fields = format.split("{{").skip(1).peekable();
@@ -258,70 +465,4 @@ fn docker_output(args: &[&str]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn check_line(line: &str, effect: Effect) -> Result<()> {
-        let words = line.split(' ').collect::<Vec<_>>();
-        check(words[0], &words[1..], effect)
-    }
-
-    #[test]
-    fn a_tool_is_what_it_says() {
-        for (line, effect) in [
-            ("docker ps -a --format {{.Names}}", Effect::Read),
-            ("docker images", Effect::Read),
-            ("docker system df", Effect::Read),
-            ("docker stats --no-stream", Effect::Read),
-            ("docker restart web", Effect::Change),
-            ("docker system prune -f", Effect::Destroy),
-            ("zfs list -H", Effect::Read),
-            ("/usr/sbin/zfs snapshot pool@a", Effect::Change),
-            ("zfs rollback pool@a", Effect::Destroy),
-            ("zpool scrub pool", Effect::Change),
-            ("systemctl show -p Id docker.service", Effect::Read),
-            ("systemd-analyze blame", Effect::Read),
-            ("anything purge", Effect::Destroy),
-        ] {
-            check_line(line, effect).unwrap_or_else(|error| panic!("{line}: {error}"));
-            for other in [Effect::Read, Effect::Change] {
-                if other != effect && !line.starts_with("systemd-analyze") {
-                    assert!(check_line(line, other).is_err(), "{line} as {other:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn what_can_show_secrets_or_do_anything_is_refused() {
-        for line in [
-            "docker inspect web",
-            "docker logs web",
-            "docker exec web env",
-            "docker run image",
-            "docker -H tcp://other ps",
-            "docker compose down",
-            "docker ps",
-            "docker ps -a",
-            "docker ps --format json",
-            "docker ps --format {{json .}}",
-            "docker ps --format {{.}}",
-            "docker ps --format {{.Names}}{{.Labels}}",
-            "docker ps --format={{.Command}}",
-            "docker images --format {{json .}}",
-            "docker stats",
-            "zfs send pool@a",
-            "zpool destroy pool",
-            "zpool export pool",
-            "systemctl edit web",
-            "systemctl",
-            "systemctl status web",
-            "systemctl show web",
-            "systemctl show --property=Id,Environment web",
-        ] {
-            for effect in [Effect::Read, Effect::Change, Effect::Destroy] {
-                assert!(check_line(line, effect).is_err(), "{line} as {effect:?}");
-            }
-        }
-    }
-}
+mod tests;

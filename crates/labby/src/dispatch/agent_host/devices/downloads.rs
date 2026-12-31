@@ -8,17 +8,18 @@
 //! license does not let anybody pass its program on in a release, so none of
 //! this is ever part of one.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Seek as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
 use super::ssh::{self, failed};
-use super::{INSTALL, INSTALL_LIMIT, LATEST, SERVICE, SETUP, VERSION, said_error};
+use super::{CHANNEL, INSTALL, INSTALL_LIMIT, LATEST, SERVICE, SETUP, VERSION, said_error};
 use crate::dispatch::error::ToolError;
 
 /// The systems a device can have, as the setup script calls them.
@@ -74,8 +75,10 @@ pub(super) struct Downloads {
     directory: PathBuf,
     /// Runs the setup script here.
     pub(super) shell: PathBuf,
-    /// Held while something is looked up or downloaded, so it is so only once.
-    one: Arc<tokio::sync::Mutex<()>>,
+    /// For each file, held while it is looked up or downloaded, so it is so
+    /// only once. Others need not wait for it.
+    busy: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    limit: Duration,
 }
 
 impl Downloads {
@@ -83,9 +86,16 @@ impl Downloads {
         let this = Self {
             directory,
             shell: "sh".into(),
-            one: Arc::default(),
+            busy: Arc::default(),
+            limit: INSTALL_LIMIT,
         };
-        // An older Labby's, or of a download that was cut off.
+        // An older Labby's, or of a download that was cut off. Only now is none
+        // under way.
+        for platform in PLATFORMS {
+            for name in names(platform) {
+                delete(&part_of(&this.directory.join(name)));
+            }
+        }
         this.tidy(LIMIT, None);
         this
     }
@@ -107,13 +117,17 @@ impl Downloads {
     pub(super) async fn labby(
         &self,
         version: &str,
-        channel: &str,
         platform: &str,
     ) -> Result<Option<Parcel>, ToolError> {
         let fresh = (version == LATEST).then_some(NEWEST_FOR);
-        let args = ["release", version, channel, platform];
-        self.get(labby_name(version, platform), fresh, INSTALL, &args)
-            .await
+        let args = ["release", version, CHANNEL, platform];
+        self.get(
+            labby_name(version, CHANNEL, platform),
+            fresh,
+            INSTALL,
+            &args,
+        )
+        .await
     }
 
     /// The file NAME, which SCRIPT makes with ARGS and its path unless it is
@@ -125,7 +139,11 @@ impl Downloads {
         script: &str,
         args: &[&str],
     ) -> Result<Option<Parcel>, ToolError> {
-        let _one = self.one.lock().await;
+        let one = {
+            let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+            busy.entry(name.clone()).or_default().clone()
+        };
+        let _one = one.lock().await;
         let path = self.directory.join(&name);
         let kept = path.clone();
         if let Some(parcel) = blocking(move || Ok(kept_whole(&kept, fresh))).await? {
@@ -144,11 +162,16 @@ impl Downloads {
         let (mut said, mut missing) = (None, false);
         let path_arg = path.to_string_lossy();
         let args: Vec<&str> = args.iter().copied().chain([&*path_arg]).collect();
-        let done = ssh::run_here(&self.shell, script, &args, INSTALL_LIMIT, |line| {
+        let done = ssh::run_here(&self.shell, script, &args, self.limit, |line| {
             missing |= line.starts_with("unreleased ");
             said = said_error(line).or(said.take());
         })
         .await;
+        if done.is_err() {
+            // A shell that was stopped leaves what it worked with.
+            let part = part_of(&path);
+            blocking(move || Ok(delete(&part))).await?;
+        }
         if missing {
             return Ok(None);
         }
@@ -174,16 +197,7 @@ impl Downloads {
     /// Delete what this Labby has no use for, and then what was used longest
     /// ago until LIMIT holds the rest. NEW stays.
     fn tidy(&self, limit: u64, new: Option<&Path>) {
-        let useful: Vec<String> = PLATFORMS
-            .iter()
-            .flat_map(|platform| {
-                [
-                    kit_name(platform),
-                    labby_name(VERSION, platform),
-                    labby_name(LATEST, platform),
-                ]
-            })
-            .collect();
+        let useful: Vec<String> = PLATFORMS.into_iter().flat_map(names).collect();
         let Ok(entries) = std::fs::read_dir(&self.directory) else {
             return;
         };
@@ -194,7 +208,11 @@ impl Downloads {
             let is_digest = name
                 .strip_suffix(DIGEST)
                 .is_some_and(|of| useful.iter().any(|name| name == of));
-            if is_digest && path.with_extension("").exists() {
+            // Another download that is under way.
+            let is_part = name
+                .strip_suffix(PART)
+                .is_some_and(|of| useful.iter().any(|name| name == of));
+            if is_part || (is_digest && path.with_extension("").exists()) {
                 continue;
             }
             match entry.metadata() {
@@ -234,19 +252,38 @@ impl Downloads {
 }
 
 const DIGEST: &str = ".sha256";
+/// What the setup script works in, beside the file it makes.
+const PART: &str = ".part";
 
 fn kit_name(platform: &str) -> String {
     format!("kit-{}-{platform}", *KIT)
 }
 
-fn labby_name(version: &str, platform: &str) -> String {
-    format!("labby-{version}-{platform}")
+fn labby_name(version: &str, channel: &str, platform: &str) -> String {
+    format!("labby-{version}-{channel}-{platform}")
+}
+
+/// The files that this Labby can use for a device of PLATFORM.
+fn names(platform: &str) -> [String; 3] {
+    [
+        kit_name(platform),
+        labby_name(VERSION, CHANNEL, platform),
+        labby_name(LATEST, CHANNEL, platform),
+    ]
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
 }
 
 fn digest_of(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(DIGEST);
-    name.into()
+    beside(path, DIGEST)
+}
+
+fn part_of(path: &Path) -> PathBuf {
+    beside(path, PART)
 }
 
 /// PATH as it was downloaded, no longer than FRESH ago, or nothing.
