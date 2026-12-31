@@ -56,3 +56,53 @@ async fn a_public_url_that_the_next_start_accepts_is_saved() {
         assert!(saved.contains(value), "{saved}");
     }
 }
+
+/// The same address, where `config.toml` holds it.
+#[tokio::test]
+async fn a_public_url_in_the_configuration_file_is_checked_too() {
+    for (value, starts) in [
+        ("http://lab.example.com", false),
+        ("https://new.example.com", true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(".env"), OAUTH).unwrap();
+        let config = temp.path().join("config.toml");
+        std::fs::write(&config, format!("[public_urls]\napp = \"{PUBLIC_URL}\"\n")).unwrap();
+        let _home = crate::dispatch::helpers::TestLabHomeGuard::set(temp.path().to_path_buf());
+        let result = dispatch_for_caller(
+            SetupCaller::Operator,
+            "settings.config.update",
+            json!({
+                "section": "surfaces",
+                "confirm": true,
+                "entries": [{"key": "public_urls.app", "value": value, "previous": PUBLIC_URL}]
+            }),
+        )
+        .await;
+        let saved = std::fs::read_to_string(&config).unwrap();
+        assert_eq!(result.is_ok(), starts, "{value}: {result:?}");
+        assert_eq!(saved.contains(PUBLIC_URL), !starts, "{saved}");
+    }
+}
+
+/// The same address, as a draft that is committed.
+#[tokio::test]
+async fn a_public_url_in_a_draft_is_checked_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = temp.path().join(".env");
+    std::fs::write(&env, format!("{OAUTH}LABBY_PUBLIC_URL={PUBLIC_URL}\n")).unwrap();
+    std::fs::write(
+        temp.path().join(".env.draft"),
+        "LABBY_PUBLIC_URL=http://lab.example.com\n",
+    )
+    .unwrap();
+    let _home = crate::dispatch::helpers::TestLabHomeGuard::set(temp.path().to_path_buf());
+    let error = draft_commit_with_audit(SetupCaller::Operator, &json!({"force": true}), async {
+        panic!("refused before the audit")
+    })
+    .await
+    .expect_err("the next start would refuse this address");
+    assert!(error.to_string().contains("LABBY_PUBLIC_URL"), "{error}");
+    let saved = std::fs::read_to_string(&env).unwrap();
+    assert!(saved.contains(PUBLIC_URL), "{saved}");
+}
