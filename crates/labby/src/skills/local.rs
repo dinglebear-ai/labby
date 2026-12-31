@@ -24,6 +24,10 @@
 //! directory name does not match its frontmatter `name`. A rejected skill is
 //! skipped with a logged reason; it never degrades the rest of the tree.
 //!
+//! Skills are served as text. A file that is not UTF-8, such as a picture, is
+//! left out with a logged warning, and the rest of the skill is served.
+//! `.git`, `__pycache__`, and desktop files are not read at all.
+//!
 //! The shared limits are spent in root order. A git skill source that breaks
 //! one is refused whole and gives its room back, so a source never costs the
 //! operator directory, or a source listed before it, anything. The operator
@@ -138,7 +142,15 @@ pub(crate) struct LocalLoadLimit {
     pub(crate) counters: LocalLoadCounters,
 }
 
-/// Collect every readable file under `dir`, relative to it.
+/// Whether tools leave entries of this name behind: caches, version control,
+/// and desktop files. They are no part of a skill.
+fn is_leftover(name: &std::ffi::OsStr) -> bool {
+    [".git", "__pycache__", ".DS_Store", "Thumbs.db"]
+        .iter()
+        .any(|leftover| name == *leftover)
+}
+
+/// Collect every readable file under `dir`, relative to it, without leftovers.
 ///
 /// Refuses symlinks at any depth rather than resolving them: a link inside an
 /// operator's skill directory could point anywhere on the host, and the content
@@ -152,6 +164,9 @@ fn collect_files(
     let entries = std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
+        if is_leftover(&entry.file_name()) {
+            continue;
+        }
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -336,9 +351,23 @@ fn load_skill(
                 counters: *counters,
             }));
         }
-        let body = String::from_utf8(bytes).map_err(|_| {
-            SkillLoadError::Invalid(format!("{} is not valid UTF-8", path.display()))
-        })?;
+        let body = match String::from_utf8(bytes) {
+            Ok(body) => body,
+            Err(_) if relative == SKILL_MD_FILE => {
+                return Err(SkillLoadError::Invalid(format!(
+                    "{} is not valid UTF-8",
+                    path.display()
+                )));
+            }
+            Err(_) => {
+                tracing::warn!(
+                    skill = %name,
+                    file = %relative,
+                    "leaving out a skill file that is not text"
+                );
+                continue;
+            }
+        };
         retained_bytes += body.len();
         let uri = first_party_skill_uri(name, &relative);
         // Digest computed from the same bytes that will be served.
