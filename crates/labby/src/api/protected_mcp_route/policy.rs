@@ -258,19 +258,30 @@ pub(in crate::api::router) fn filter_protected_route_sse_event(
             output.push_str(line);
         }
     }
-    if !data_lines.is_empty() {
-        let data = data_lines.join("\n");
-        let filtered = filter_protected_route_list_response(config, request, data.as_bytes())
-            .ok_or_else(|| std::io::Error::other("invalid protected MCP SSE JSON payload"))?;
-        output = output.trim_end_matches(['\r', '\n']).to_string();
-        if !output.is_empty() {
-            output.push('\n');
-        }
-        output.push_str("data: ");
-        output.push_str(std::str::from_utf8(&filtered).map_err(std::io::Error::other)?);
-        output.push_str("\n\n");
+    let data = data_lines.join("\n");
+    if !may_answer_a_request(&data) {
+        return Ok(bytes::Bytes::copy_from_slice(event));
     }
+    let filtered = filter_protected_route_list_response(config, request, data.as_bytes())
+        .ok_or_else(|| std::io::Error::other("invalid protected MCP SSE JSON payload"))?;
+    output = output.trim_end_matches(['\r', '\n']).to_string();
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    output.push_str("data: ");
+    output.push_str(std::str::from_utf8(&filtered).map_err(std::io::Error::other)?);
+    output.push_str("\n\n");
     Ok(bytes::Bytes::from(output))
+}
+
+/// Whether the data of an event may be an answer, which has to be filtered.
+/// A server may open the stream with an event without data, and send messages
+/// of its own before the answer. Anything else counts as an answer.
+fn may_answer_a_request(data: &str) -> bool {
+    !data.trim().is_empty()
+        && serde_json::from_str::<serde_json::Value>(data).map_or(true, |message| {
+            message.get("method").is_none() || message.get("result").is_some()
+        })
 }
 
 pub(in crate::api::router) fn protected_route_exposure_decision(
@@ -437,7 +448,10 @@ pub(super) fn filter_protected_route_list_result(
         return false;
     };
     let Some(result) = response.get_mut("result") else {
-        return false;
+        // A server that refuses the list says why, and names no items to filter.
+        return response
+            .get("error")
+            .is_some_and(serde_json::Value::is_object);
     };
     let (key, policy): (&str, Box<dyn Fn(&serde_json::Value) -> bool>) = match method {
         "tools/list" => {

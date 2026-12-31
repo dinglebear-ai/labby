@@ -1029,7 +1029,10 @@ scopes = ["mcp:read", "mcp:write"]
 When `upstream` is set, the protected route does not need `backend_url`. Labby
 resolves the target URL and auth mode from the named `[[upstream]]` entry. For
 OAuth upstreams, Labby uses the upstream OAuth credential stored for the shared
-Gateway subject `gateway`.
+Gateway subject `gateway`. Requests also carry the upstream's `headers` and
+`headers_env`. The upstream needs an HTTP address: Labby refuses to add or test
+such a route to a stdio, WebSocket or Unix-socket upstream, which a
+`gateway_subset` route can publish instead.
 
 The Protected route field of the Add Server and Edit Server forms creates such
 a route on the host of the public MCP address: `LABBY_MCP_GATEWAY_URL` or

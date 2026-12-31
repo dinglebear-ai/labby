@@ -298,3 +298,38 @@ fn a_route_follows_the_prompts_switch_of_its_server() {
         assert_eq!((allowed, count), (on, usize::from(on)));
     }
 }
+
+#[tokio::test]
+async fn an_event_that_may_hold_a_list_is_filtered_or_refused() {
+    for (data, arrives) in [
+        // A list is filtered whatever else the message claims to be.
+        (
+            r#"{"jsonrpc":"2.0","method":"x","id":1,"result":{"tools":[{"name":"safe.search"},{"name":"danger.delete"}]}}"#,
+            true,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"result":{"tools":"danger.delete"}}"#,
+            false,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"tools":["danger.delete"]}"#,
+            false,
+        ),
+        ("danger.delete", false),
+    ] {
+        let response = tool_list_from(
+            ResponseTemplate::new(200)
+                .set_body_raw(format!("data: {data}\n\n"), "text/event-stream"),
+        )
+        .await;
+        match axum::body::to_bytes(response.into_body(), usize::MAX).await {
+            Ok(body) => {
+                let body = std::str::from_utf8(&body).unwrap();
+                assert!(arrives, "{body}");
+                assert!(body.contains("safe.search"), "{body}");
+                assert!(!body.contains("danger.delete"), "{body}");
+            }
+            Err(error) => assert!(!arrives, "{data}: {error}"),
+        }
+    }
+}

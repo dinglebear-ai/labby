@@ -6,7 +6,8 @@ use crate::upstream::spawn_guard;
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::{
     GatewayConfig, GatewayLoadoutConfig, GatewayPreferences, IN_PROCESS_UPSTREAM_PREFIX,
-    ProtectedMcpRouteConfig, ProtectedMcpRouteTarget, UpstreamConfig, UpstreamImportTombstone,
+    ProtectedMcpRouteConfig, ProtectedMcpRouteEffectiveTarget, ProtectedMcpRouteTarget,
+    UpstreamConfig, UpstreamImportTombstone, UpstreamTransport,
 };
 
 use super::params::GatewayUpdatePatch;
@@ -613,6 +614,7 @@ pub fn insert_protected_mcp_route(
 ) -> Result<ProtectedMcpRouteConfig, ToolError> {
     normalize_protected_mcp_route(&mut route)?;
     validate_protected_mcp_route(&route)?;
+    validate_protected_route_upstream(cfg, &route)?;
     if cfg
         .protected_mcp_routes
         .iter()
@@ -662,6 +664,7 @@ pub fn update_protected_mcp_route(
         })?;
     normalize_protected_mcp_route(&mut route)?;
     validate_protected_mcp_route(&route)?;
+    validate_protected_route_upstream(cfg, &route)?;
     if route.name != name
         && cfg
             .protected_mcp_routes
@@ -925,6 +928,31 @@ fn validate_loadouts(cfg: &GatewayConfig) -> Result<(), ToolError> {
         }
     }
     Ok(())
+}
+
+/// A route to a named upstream forwards HTTP requests, so the upstream needs an
+/// HTTP address. One that is not configured yet may still be added.
+fn validate_protected_route_upstream(
+    cfg: &GatewayConfig,
+    route: &ProtectedMcpRouteConfig,
+) -> Result<(), ToolError> {
+    let ProtectedMcpRouteEffectiveTarget::Upstream { name } = route.effective_target() else {
+        return Ok(());
+    };
+    let forwardable = cfg
+        .upstream
+        .iter()
+        .find(|upstream| upstream.name == name)
+        .is_none_or(|upstream| upstream.effective_transport() == Some(UpstreamTransport::Http));
+    if forwardable || !route.enabled {
+        return Ok(());
+    }
+    Err(ToolError::InvalidParam {
+        message: format!(
+            "upstream `{name}` has no HTTP address that a route can forward to; publish it with a gateway_subset target that lists `{name}` under upstreams"
+        ),
+        param: "upstream".to_string(),
+    })
 }
 
 fn validate_protected_route_loadout_references(cfg: &GatewayConfig) -> Result<(), ToolError> {
