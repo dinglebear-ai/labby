@@ -259,6 +259,7 @@ environment is an external override and stays authoritative until restart.
   child-environment inheritance, and shutdown preference.
 - `[api]`: CORS preferences and the explicit trusted-forwarded-authority opt-in.
   **Settings → Surfaces → CORS origins** edits `cors_origins` the same way.
+  List each origin; `*` is ignored with a warning.
 - `[web]`: exported asset location and development-only auth bypass.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus

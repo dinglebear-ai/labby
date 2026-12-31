@@ -1401,7 +1401,7 @@ pub fn build_router_with_bearer(
 /// - `api.cors_origins` in config.toml (array of strings)
 ///
 /// Always includes `http://localhost`, `http://127.0.0.1`, and `http://[::1]`
-/// as safe loopback defaults.
+/// as safe loopback defaults. `*` is not an origin and is ignored.
 fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::{HeaderValue, Method};
@@ -1420,6 +1420,10 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     let env_origins: Vec<HeaderValue> = raw_origins
         .iter()
         .filter_map(|s| match s.parse::<HeaderValue>() {
+            Ok(v) if v == "*" => {
+                tracing::warn!("ignoring the CORS origin `*`; list each origin instead");
+                None
+            }
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::warn!(
