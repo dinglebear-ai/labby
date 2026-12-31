@@ -117,23 +117,40 @@ pub(super) fn replace_content(
 /// Make an older version the newest one again. Nothing is lost: what was the
 /// newest becomes an older version.
 pub(super) fn restore(c: &Connection, owner: &str, file_id: &str, version: i64) -> Result<()> {
-    let found: Option<(String, i64, String, Option<String>)> = c
+    let found: Option<(String, i64, String, Option<String>, Option<i64>)> = c
         .query_row(
             &format!(
-                "SELECT v.blob_key,v.size_bytes,v.content_type,v.saved_by FROM file_versions v WHERE v.version=?3 AND v.file_id=?2 AND EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE})"
+                "SELECT v.blob_key,v.size_bytes,v.content_type,v.saved_by,v.file_expires_at FROM file_versions v WHERE v.version=?3 AND v.file_id=?2 AND EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE})"
             ),
             params![owner, file_id, version],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(FileStashStoreError::sqlite)?;
-    let Some((blob_key, size_bytes, content_type, saved_by)) = found else {
+    let Some((blob_key, size_bytes, content_type, saved_by, expires_at)) = found else {
         return Err(FileStashStoreError::NotFound);
     };
     keep_current(c, file_id)?;
+    // The file's expiry takes every version with it, so the one that lasts
+    // longer wins; MAX is NULL, which is never, when either of them is.
     c.execute(
-        "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,saved_by=?5,updated_at=unixepoch(),content_saved_at=unixepoch() WHERE file_id=?1",
-        params![file_id, blob_key, size_bytes, content_type, saved_by],
+        "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,saved_by=?5,updated_at=unixepoch(),content_saved_at=unixepoch(),expires_at=MAX(expires_at,?6) WHERE file_id=?1",
+        params![
+            file_id,
+            blob_key,
+            size_bytes,
+            content_type,
+            saved_by,
+            expires_at
+        ],
     )
     .map_err(FileStashStoreError::sqlite)?;
     // Without a digest, what the agent shows next is always a new version.
