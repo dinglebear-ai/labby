@@ -558,7 +558,7 @@ fn mutate_member(
     )?;
     let now = unix_now()?;
     let changed=match (role,status) {
-        (Some(role),None)=>tx.execute("UPDATE team_memberships SET role=?1,membership_epoch=membership_epoch+1,updated_at=?2 WHERE organization_id=?3 AND team_id=?4 AND principal_id=?5 AND status!='revoked' AND role!=?1",params![role.as_persisted(),now,actor.organization_id,team_id,principal_id]),
+        (Some(role),None)=>tx.execute("UPDATE team_memberships SET role=?1,membership_id=CASE WHEN membership_id LIKE 'mcp-team-onboarding-%' THEN 'manual-'||membership_id ELSE membership_id END,membership_epoch=membership_epoch+1,updated_at=?2 WHERE organization_id=?3 AND team_id=?4 AND principal_id=?5 AND status!='revoked' AND role!=?1",params![role.as_persisted(),now,actor.organization_id,team_id,principal_id]),
         (None,Some("revoked"))=>tx.execute("UPDATE team_memberships SET status='revoked',membership_epoch=membership_epoch+1,updated_at=?1,revoked_at=?1 WHERE organization_id=?2 AND team_id=?3 AND principal_id=?4 AND status!='revoked'",params![now,actor.organization_id,team_id,principal_id]),
         (None,Some(value))=>tx.execute("UPDATE team_memberships SET status=?1,membership_epoch=membership_epoch+1,updated_at=?2,revoked_at=NULL WHERE organization_id=?3 AND team_id=?4 AND principal_id=?5 AND status!=?1 AND status!='revoked'",params![value,now,actor.organization_id,team_id,principal_id]),
         _=>return Err(AccessStoreError::InvalidTeamInput),
@@ -1159,7 +1159,7 @@ fn require_principal_in_organization(
         Err(AccessStoreError::TeamUnavailable)
     }
 }
-fn advance_team_membership_epoch(
+pub(super) fn advance_team_membership_epoch(
     tx: &Transaction<'_>,
     organization_id: &str,
     team_id: &str,
@@ -1178,7 +1178,7 @@ fn advance_team_membership_epoch(
         .map_err(map_sqlite_error)?;
     epoch(value)
 }
-fn advance_global_revision(tx: &Transaction<'_>, now: i64) -> AccessStoreResult<u64> {
+pub(super) fn advance_global_revision(tx: &Transaction<'_>, now: i64) -> AccessStoreResult<u64> {
     tx.execute("UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1 WHERE singleton=1",[now]).map_err(map_sqlite_error)?;
     global_revision(tx)
 }

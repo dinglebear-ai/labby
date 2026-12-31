@@ -469,6 +469,29 @@ provider requires explicit Labby email admission; external team identity and wor
 roles do not grant Labby Team membership, roles or administrator scope. It is never inferred from credentials. For
 existing installations, use the documented login migration before switching.
 
+Optional host-only onboarding for new individually allowlisted ordinary members:
+
+```toml
+[auth.mcp_team_onboarding]
+team_id = "exact-local-team-id"
+role = "member"
+```
+
+Omit the table to keep existing admission behavior. Review the chosen active Team
+and its assigned Projects before enabling it; an active admin or owner Project
+assignment blocks automatic onboarding. This applies only with the effective
+`mcp_team` provider, and does not add anyone to the allowlist, change existing
+accounts, or grant a direct default Project or platform administration.
+Configured or allowlist administrators use the existing admission path.
+A new member receives only this Team membership and its configured Project
+access. Removing the email from the allowlist revokes that automatic Member
+grant and, as for everyone else, any Initial Team membership, default-Project
+membership, and platform administrator grant. Other Teams and manually changed
+Team roles are preserved.
+Disabling or retargeting the table does not migrate prior members. The existing
+Team management actions remain the way to change their memberships.
+
+
 For any other OpenID Connect login, `[auth]` accepts `provider = "oidc"`,
 `oidc_issuer_url` and `oidc_client_id`, or `LABBY_AUTH_PROVIDER`,
 `LABBY_OIDC_ISSUER_URL` and `LABBY_OIDC_CLIENT_ID` in the environment. See
