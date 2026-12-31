@@ -1508,6 +1508,10 @@ async fn service_actions(
 mod http2_tests;
 
 #[cfg(test)]
+#[path = "router_cors_tests.rs"]
+mod cors_tests;
+
+#[cfg(test)]
 #[path = "router"]
 mod tests {
     mod regressions;
