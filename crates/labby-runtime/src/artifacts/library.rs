@@ -2316,7 +2316,10 @@ fn receipt_scope_digest(
 }
 
 #[cfg(test)]
+#[path = "library"]
 mod tests {
+    mod regressions;
+
     use std::sync::{Arc, Barrier};
 
     use tempfile::{TempDir, tempdir};
