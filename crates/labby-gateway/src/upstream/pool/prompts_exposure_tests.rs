@@ -485,3 +485,46 @@ async fn subject_prompt_listing_does_not_wait_on_a_granted_sibling_acquisition()
         "subject_connections must be free after the listing returns"
     );
 }
+
+/// A server whose prompts are switched off keeps its connection for tools.
+#[tokio::test]
+async fn proxy_prompts_off_hides_the_prompts_of_a_connected_server() {
+    let server = StaticCatalogServer::default();
+    let pool = static_catalog_pool_with_server("static", server.clone()).await;
+    let switched = |proxy_prompts| UpstreamConfig {
+        proxy_prompts,
+        ..named_test_upstream_config("static")
+    };
+    pool.replace_catalog_tools(&switched(true), Vec::new(), None)
+        .await;
+    assert_eq!(listed_prompt_names(&pool).await.len(), 2);
+
+    pool.replace_catalog_tools(&switched(false), Vec::new(), None)
+        .await;
+
+    assert!(listed_prompt_names(&pool).await.is_empty(), "listed");
+    assert!(
+        pool.cached_prompt_routes_allowed(None).await.is_empty(),
+        "cached"
+    );
+    let published = pool.published_prompt_catalog().await.expect("published");
+    assert!(published.routes().is_empty(), "published");
+    let refused = pool
+        .get_prompt(
+            "static",
+            GetPromptRequestParams::new(namespaced("static", EXPOSED_PROMPT)),
+        )
+        .await
+        .expect("the server stays connected")
+        .expect_err("a prompt that is switched off must not be served");
+    assert!(refused.contains("not exposed"), "{refused}");
+    let asked = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    assert_eq!(
+        (
+            asked(&server.list_prompts_count),
+            asked(&server.get_prompt_count)
+        ),
+        (1, 0),
+        "a server that is switched off is not asked for prompts"
+    );
+}

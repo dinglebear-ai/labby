@@ -193,3 +193,32 @@ async fn a_tool_that_reports_an_error_is_not_recorded_as_a_success() {
         ]
     );
 }
+
+/// A client that can answer questions gets its prompts over the relay.
+#[tokio::test]
+async fn a_relayed_prompt_follows_the_prompts_switch() {
+    let (pool, config, downstream) =
+        cached_relay_pool(GoodOrBadServer, (), relay_test_capabilities()).await;
+    for proxy_prompts in [true, false] {
+        let config = UpstreamConfig {
+            proxy_prompts,
+            ..config.clone()
+        };
+        set_config(&pool, &config);
+        let answer = pool
+            .get_prompt_relayed_typed(
+                &config,
+                None,
+                GetPromptRequestParams::new("good"),
+                downstream.peer().clone(),
+                RequestId::Number(1),
+                CancellationToken::new(),
+                1,
+                relay_test_capabilities(),
+                None,
+            )
+            .await
+            .expect("an answer");
+        assert_eq!(answer.is_ok(), proxy_prompts, "{answer:?}");
+    }
+}
