@@ -1708,7 +1708,16 @@ async fn cli_stops_its_server_when_a_signal_arrives_during_the_start() {
             .await
             .expect("the proxy stops")
             .unwrap();
-        let left = nix::sys::signal::kill(server, None).is_ok();
+        // The kernel may take a moment to remove what was killed.
+        let runs = || nix::sys::signal::kill(server, None).is_ok();
+        let gone = async {
+            while runs() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let left = tokio::time::timeout(Duration::from_secs(10), gone)
+            .await
+            .is_err();
         if left {
             let _ = nix::sys::signal::kill(server, nix::sys::signal::Signal::SIGKILL);
         }
