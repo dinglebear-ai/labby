@@ -348,6 +348,11 @@ does not fall back to an older file value. Errors contain the reference name,
 not credential bytes or file paths. Restore the credential and reload the
 upstream rather than removing the reference to bypass the failure.
 
+A token saved through the gateway (`bearer_token_value`) goes into a variable
+that no other upstream uses. When the requested or generated name is taken, the
+upstream gets a numbered one, such as `ACME_TOKEN_2`, and `bearer_token_env`
+shows it. An upstream that already has a variable keeps it.
+
 Saving a changed bearer token in `.env` reconnects the upstreams that reference it, through the config watcher. This includes the host service: a key that systemd's `EnvironmentFile=` pre-loaded with the same value as the file counts as file-managed. A token set to a different value in the external process environment does not hot-apply; restart Labby. `gateway.reload` still re-reads every `bearer_token_env` on demand.
 
 ### Lifecycle and transport failures
@@ -1279,14 +1284,17 @@ printf '%s\n%s\n' "$KEY_A" "$KEY_B" | labby server set figma --env FIGMA_API_KEY
   `UPSTREAM_STATE_DIR` and `UPSTREAM_READ_ONLY_PATHS`, loader and interpreter
   injection names (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, and similar),
   `LABBY_*`, and the upstream's own `bearer_token_env`. A `secret_env`
-  credential name must be `LABBY_GW_<UPSTREAM>_ENV_<NAME>`, so a configuration
+  credential name must be `LABBY_GW_<UPSTREAM>_ENV_<NAME>` (or the numbered form
+  below), so a configuration
   cannot hand a child an unrelated installation secret. A value must be
   non-empty and at most 16384 bytes; an upstream holds at most 32. Standard
   input is capped at the sum of those limits. Invalid input fails before any
   write, and errors name the variable, never the value.
 - **Storage.** The gateway writes each value to its credential file
   (`$LABBY_HOME/.env`) through the same backed-up, transactional path as
-  `bearer_token_value`, under `LABBY_GW_<UPSTREAM>_ENV_<NAME>`. A later `set`
+  `bearer_token_value`, under `LABBY_GW_<UPSTREAM>_ENV_<NAME>`. If another
+  upstream already uses that variable, as `git-hub` and `git_hub` would, the new
+  one gets a number: `LABBY_GW_<UPSTREAM>_2_ENV_<NAME>`. A later `set`
   rotates the same key, also after a rename. `set` adds or replaces only the
   named values and keeps every other `env` and `secret_env` entry; a plain
   `env` entry with the same name becomes secret. A failed reconcile restores the
