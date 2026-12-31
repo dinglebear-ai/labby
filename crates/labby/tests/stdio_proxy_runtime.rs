@@ -1716,3 +1716,40 @@ async fn cli_stops_its_server_when_a_signal_arrives_during_the_start() {
         assert!(status.success(), "{signal}: {status}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_started_with_nohup_outlives_its_terminal() {
+    use tokio::process::Command;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut child = Command::new("nohup")
+        .arg(env!("CARGO_BIN_EXE_labby"))
+        .args(["--json", "proxy", "--local", "--auth", "none"])
+        .arg(env!("CARGO_BIN_EXE_stdio-mcp-fixture"))
+        .arg("--pid-file")
+        .arg(temp.path().join("server.pid"))
+        .env("LABBY_HOME", temp.path())
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let ready = wait_for_readiness_or_exit(&mut child, stdout, "proxy under nohup")
+        .await
+        .unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
+    let url = url::Url::parse(ready["url"].as_str().unwrap()).unwrap();
+
+    send(&child, nix::sys::signal::Signal::SIGHUP);
+    let service = connect(&url, None).await;
+    assert_eq!(service.peer().list_all_tools().await.unwrap().len(), 1);
+
+    send(&child, nix::sys::signal::Signal::SIGTERM);
+    let status = tokio::time::timeout(PROCESS_DEADLOCK_WATCHDOG, child.wait())
+        .await
+        .expect("the proxy stops")
+        .unwrap();
+    assert!(status.success(), "{status}");
+}
