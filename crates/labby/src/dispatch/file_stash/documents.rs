@@ -20,7 +20,7 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
         name: "filename",
         ty: "string",
         required: true,
-        description: "Display filename; existing names in the same folder conflict",
+        description: "Display filename; saving a name again in the same folder keeps what it held as an older version",
     },
     ParamSpec {
         name: "content",
@@ -37,6 +37,7 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
     FOLDER_PARAM,
     files::EXPIRES_IN_PARAM,
     files::SAVED_BY_PARAM,
+    versions::REPLACE_PARAM,
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -153,10 +154,14 @@ impl FileStashService {
             format!("{}/{key}", metadata.folder)
         };
         let (store, blobs) = self.stores().await?;
-        let (reservation, admission) = blobs
-            .reserve(principal, name, key, bytes)
-            .await
-            .map_err(map_error)?;
+        let reserved = if metadata.replace {
+            blobs
+                .reserve_replacing(principal, name, key, bytes, self.reader)
+                .await
+        } else {
+            blobs.reserve(principal, name, key, bytes).await
+        };
+        let (reservation, admission) = reserved.map_err(map_error)?;
         if let Err(error) = store
             .set_upload_metadata(reservation.upload_id.clone(), metadata)
             .await
@@ -215,6 +220,7 @@ impl FileStashService {
                 },
             )
             .await?;
+        let blob_key = reservation.upload_id.clone();
         let file_id = self
             .finalize_upload(
                 reservation,
@@ -223,7 +229,11 @@ impl FileStashService {
                 CancellationToken::new(),
             )
             .await?;
-        self.metadata(principal, &file_id).await
+        let file = self.metadata(principal, &file_id).await?;
+        Ok(FileView {
+            saved_content: Some(SavedContent { file_id, blob_key }),
+            ..file
+        })
     }
 
     pub(crate) async fn read_text(

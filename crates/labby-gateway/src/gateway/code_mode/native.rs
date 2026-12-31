@@ -25,6 +25,22 @@ use crate::upstream::types::UpstreamTool;
 /// Code Mode namespace for Labby's own services (`labby::gateway`, ...).
 pub const NATIVE_NAMESPACE: &str = "labby";
 
+/// A File Stash file opened for one tool call: what the host needs to hand it
+/// to an upstream tool. The bytes sit in a private temporary file that is
+/// removed when this value is dropped, so nothing outlives the call.
+#[derive(Debug)]
+pub struct StashHandover {
+    /// The file's display name in the Stash, for `FileInput.name`.
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    /// SHA-256 of the bytes, base64url without padding, as the files
+    /// extension spells digests. Computed while the bytes were copied.
+    pub sha256: String,
+    /// Where the copy is. Never shown to the run.
+    pub spool: tempfile::TempPath,
+}
+
 /// Host adapter that lists and dispatches Labby's own MCP services for one
 /// registered request. The gateway never interprets or persists the token.
 pub trait CodeModeNativeProvider: Send + Sync {
@@ -63,6 +79,22 @@ pub trait CodeModeNativeProvider: Send + Sync {
         Box::pin(std::future::ready(Err(ToolError::Sdk {
             sdk_kind: "not_found".to_owned(),
             message: "Labby's own services serve no resources here".to_owned(),
+        })))
+    }
+
+    /// Open a File Stash file the registered request may read, for handing
+    /// to an upstream tool. It passes the same checks as reading
+    /// `stash://me/files/<id>` with [`Self::read_resource`]. A host without a
+    /// Stash keeps this answer.
+    fn open_stash_file<'a>(
+        &'a self,
+        token: &'a str,
+        file_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<StashHandover, ToolError>> + Send + 'a>> {
+        let _ = (token, file_id);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Labby's File Stash is not available here".to_owned(),
         })))
     }
 }

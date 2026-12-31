@@ -262,6 +262,8 @@ impl FileStashService {
                     content_type,
                     retain_seconds: *retain_seconds,
                     saved_by: saved_by.clone(),
+                    // Whoever holds a link may add a file, never change one.
+                    replace: false,
                 },
             )
             .await?;

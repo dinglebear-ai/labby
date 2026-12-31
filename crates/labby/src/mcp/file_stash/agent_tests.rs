@@ -21,6 +21,10 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(Default::default()).await
+}
+
+async fn fixture_with(route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime>) -> Fixture {
     use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -71,7 +75,7 @@ async fn fixture() -> Fixture {
         peers: Default::default(),
         code_mode_app_state: Default::default(),
         last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
+        route_runtime,
         client_registry: Default::default(),
         transport_label: "http",
         route_scope: crate::mcp::route_scope::McpRouteScope::Root,
@@ -93,14 +97,23 @@ async fn fixture() -> Fixture {
 
 impl Fixture {
     fn context(&self) -> RequestContext<RoleServer> {
+        self.context_as(&self.identity, "owner")
+    }
+
+    /// A request from someone else who signs in the same way.
+    fn context_as(
+        &self,
+        identity: &labby_auth::VerifiedIdentity,
+        sub: &str,
+    ) -> RequestContext<RoleServer> {
         let mut context =
             RequestContext::new(NumberOrString::Number(1), self.running.peer().clone());
         let (mut parts, ()) = axum::http::Request::new(()).into_parts();
-        parts.extensions.insert(self.identity.clone());
+        parts.extensions.insert(identity.clone());
         parts
             .extensions
             .insert(labby_auth::auth_context::AuthContext {
-                sub: "owner".into(),
+                sub: sub.into(),
                 issuer: "https://accounts.google.com".into(),
                 scopes: vec!["lab".into()],
                 actor_key: None,
@@ -109,6 +122,27 @@ impl Fixture {
                 csrf_token: None,
             });
         context.extensions.insert(parts);
+        context
+    }
+
+    /// The same person through an agent's own OAuth client, which is what
+    /// gives a caller a notification inbox.
+    fn agent_context(&self) -> RequestContext<RoleServer> {
+        let mut context = self.context();
+        let parts = context
+            .extensions
+            .get_mut::<axum::http::request::Parts>()
+            .unwrap();
+        parts
+            .extensions
+            .get_mut::<labby_auth::auth_context::AuthContext>()
+            .unwrap()
+            .actor_key = Some("owner-agent".into());
+        parts
+            .extensions
+            .insert(labby_auth::auth_context::AuthorizedClientId(
+                "fixture-client".into(),
+            ));
         context
     }
 
@@ -488,5 +522,286 @@ async fn a_code_mode_artifact_is_saved_whole_and_read_back_as_a_picture() {
         save(outside, false).await.unwrap_err().kind(),
         "invalid_param"
     );
+    fixture.close().await;
+}
+
+fn images(content: &[rmcp::model::ContentBlock]) -> Vec<(String, String)> {
+    content
+        .iter()
+        .filter_map(|block| block.as_image())
+        .map(|image| (image.mime_type.clone(), image.data.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_sees_two_pictures_side_by_side_before_first() {
+    use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider as _;
+    let fixture = fixture().await;
+    // A GIF and a PNG, so that the order shows.
+    let gif = base64::engine::general_purpose::STANDARD.encode(b"GIF89a\x02\0\x03\0");
+    let (_, before) = fixture
+        .call(
+            "stash.save_file",
+            json!({"filename":"before.gif","data":gif}),
+        )
+        .await;
+    let (_, after) = fixture
+        .call(
+            "stash.save_file",
+            json!({"filename":"after.png","data":PNG}),
+        )
+        .await;
+    let compare = json!({
+        "file_id": found(&before, "file_id"),
+        "other_file_id": found(&after, "file_id"),
+    });
+    let both = vec![
+        ("image/gif".to_owned(), gif.clone()),
+        ("image/png".to_owned(), PNG.to_owned()),
+    ];
+
+    let CallToolResponse::Complete(seen) = fixture
+        .send(Fixture::request("stash.compare", &compare))
+        .await
+    else {
+        panic!("expected a completed call");
+    };
+    assert_ne!(seen.is_error, Some(true));
+    assert_eq!(images(&seen.content), both);
+    // The pictures are in the answer once each, and not as text.
+    let text = &seen.content[0].as_text().unwrap().text;
+    assert!(!text.contains(PNG) && !text.contains(&gif), "{text}");
+    let facts = seen
+        .structured_content
+        .clone()
+        .unwrap_or_else(|| serde_json::from_str(text).unwrap());
+    assert!(!facts.to_string().contains(PNG));
+    assert!(facts.to_string().contains("\"same_type\":false"), "{facts}");
+    assert_eq!(found(&facts, "before")["width"], 2);
+    assert_eq!(found(&facts, "before")["height"], 3);
+    assert_eq!(found(&facts, "identical"), false);
+
+    // In one run a comparison counts as the two pictures it is.
+    let provider = crate::mcp::codemode_native::CanonicalNativeProvider;
+    let context = fixture.context();
+    let guard =
+        crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
+    let run = async |action: &str, params: &Value| {
+        let request = Fixture::request(action, params);
+        provider.call(guard.token(), request, false, None).await
+    };
+    for _ in 0..2 {
+        let CallToolResponse::Complete(result) = run("stash.compare", &compare).await.unwrap()
+        else {
+            panic!("expected a completed call");
+        };
+        assert_eq!(images(&result.content).len(), 0);
+    }
+    assert_eq!(
+        run("stash.compare", &compare).await.unwrap_err().kind(),
+        "quota_exceeded"
+    );
+    let look = json!({"file_id":found(&after, "file_id")});
+    assert_eq!(
+        run("stash.view", &look).await.unwrap_err().kind(),
+        "quota_exceeded"
+    );
+    let shown = crate::mcp::codemode_native::take_pictures(guard.token());
+    assert_eq!(images(&shown), [both.clone(), both].concat());
+    // With three shown, a comparison no longer fits, and a single look does.
+    for _ in 0..3 {
+        run("stash.view", &look).await.unwrap();
+    }
+    assert_eq!(
+        run("stash.compare", &compare).await.unwrap_err().kind(),
+        "quota_exceeded"
+    );
+    run("stash.view", &look).await.unwrap();
+    drop(guard);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_agent_that_watches_a_folder_is_told_in_its_own_inbox() {
+    use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider as _;
+    let store = crate::dispatch::codemode_notices::NoticeStore::memory().unwrap();
+    let fixture = fixture_with(Arc::new(
+        crate::mcp::runtime::McpRouteRuntime::with_notification_store(store.clone()),
+    ))
+    .await;
+    let service = fixture.running.service();
+    let watch = json!({"folder":"vml","valid_for_seconds":600});
+
+    // A caller that no inbox can be made for is told so, and watches nothing.
+    let refused = service
+        .dispatch_caller_bound_service("stash", "stash.watch", watch.clone(), &fixture.context())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), "forbidden");
+
+    let context = fixture.agent_context();
+    let mut request = Fixture::request("stash.watch", &watch);
+    let mut sent = context.clone();
+    sent.meta = request.meta.take().unwrap_or_default();
+    request.meta = Some(sent.meta.clone());
+    let (failed, watching) = complete(
+        service
+            .boxed_call_tool_response_impl(request, sent)
+            .await
+            .unwrap(),
+    );
+    assert!(!failed, "{watching}");
+    assert_eq!(found(&watching, "watching"), true);
+    assert_eq!(found(&watching, "folder"), "vml");
+    let inbox = found(&watching, "inbox").as_str().unwrap().to_owned();
+    assert!(inbox.starts_with("inbox_"), "{inbox}");
+
+    // Inside a Code Mode run the same caller has the same inbox.
+    let provider = crate::mcp::codemode_native::CanonicalNativeProvider;
+    let guard = crate::mcp::codemode_native::register_native_request(service, &context);
+    let request = Fixture::request("stash.watch", &watch);
+    let CallToolResponse::Complete(again) = provider
+        .call(guard.token(), request, false, None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a completed call");
+    };
+    let again = again.structured_content.unwrap_or_else(|| {
+        serde_json::from_str(&again.content[0].as_text().unwrap().text).unwrap()
+    });
+    assert_eq!(found(&again, "inbox"), inbox.as_str());
+    drop(guard);
+
+    // Someone else saves into the folder: here the person, in their browser.
+    let id = fixture.save("shot.png", "vml/shots").await;
+    fixture.save("other.png", "elsewhere").await;
+    fixture.runtime.watches().settled().await;
+    let recipient =
+        crate::mcp::notice_identity::legacy_notice_recipient(service, &context).unwrap();
+    let told = store
+        .deliver(recipient, |batch| {
+            Some((
+                batch.notifications.len() + batch.notifications_remaining,
+                batch.notifications[0].clone(),
+            ))
+        })
+        .await
+        .unwrap();
+    let (count, notice) = told.expect("one notice waits for the watching agent");
+    assert_eq!(count, 1);
+    assert_eq!(notice.source, "labby.stash");
+    assert_eq!(
+        notice.message,
+        format!(
+            "A file landed in your stash folder \"vml/shots\": \"shot.png\" (4 bytes). Its ID is {id}."
+        )
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_labby_without_agent_notifications_cannot_watch() {
+    let fixture = fixture().await;
+    let refused = fixture
+        .running
+        .service()
+        .dispatch_caller_bound_service(
+            "stash",
+            "stash.watch",
+            json!({"folder":"vml"}),
+            &fixture.agent_context(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), "service_unavailable");
+    assert!(refused.to_string().contains("notifications"), "{refused}");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_run_hands_a_file_to_a_tool_as_its_owner_or_someone_it_is_shared_with() {
+    use labby_gateway::gateway::code_mode::native::CodeModeNativeProvider as _;
+    let fixture = fixture().await;
+    let id = fixture.save("ta.png", "triage-temp").await;
+    let provider = crate::mcp::codemode_native::CanonicalNativeProvider;
+
+    // The owner's run gets the whole file under its own name, in a private
+    // copy that goes away with the call.
+    let context = fixture.context();
+    let owner =
+        crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
+    let handed = provider.open_stash_file(owner.token(), &id).await.unwrap();
+    assert_eq!(handed.name, "ta.png");
+    assert_eq!(handed.content_type, "image/png");
+    assert_eq!(handed.size, 4);
+    let bytes = std::fs::read(&handed.spool).unwrap();
+    assert_eq!(bytes, [0x89, b'P', b'N', b'G']);
+    assert_eq!(
+        handed.sha256,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes))
+    );
+    let copy = handed.spool.to_path_buf();
+    drop(handed);
+    assert!(!copy.exists());
+
+    // Someone else signs in; the file is not theirs.
+    fixture
+        .access
+        .store()
+        .await
+        .unwrap()
+        .execute_test_statement(
+            "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES('eli-link','eli','external','https://accounts.google.com','eli',NULL,'active',1,1,1,1)",
+        )
+        .await
+        .unwrap();
+    let eli = labby_auth::VerifiedIdentity::external(
+        labby_auth::Authenticator::BrowserSession,
+        "https://accounts.google.com",
+        "eli",
+    )
+    .unwrap();
+    let context = fixture.context_as(&eli, "eli");
+    let other =
+        crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
+    let refused = async |token: &str, file_id: &str| {
+        let error = provider.open_stash_file(token, file_id).await.unwrap_err();
+        (error.kind().to_owned(), error.to_string())
+    };
+    let unknown = refused(other.token(), "01ARZ3NDEKTSV4RRFFQ69G5FAV").await;
+    assert_eq!(unknown.0, "not_found");
+    assert_eq!(refused(other.token(), &id).await, unknown, "not shared yet");
+    assert_eq!(
+        refused(owner.token(), "01ARZ3NDEKTSV4RRFFQ69G5FAV").await,
+        unknown
+    );
+
+    // Shared, they can hand it over; once sharing stops, it is unknown again.
+    let share = json!({"file_id":id,"grantee_principal_id":"eli"});
+    let (_, state) = fixture.asked("stash.grants.create", &share).await;
+    let (failed, granted) = fixture
+        .answer("stash.grants.create", &share, state, true)
+        .await;
+    assert!(!failed, "{granted}");
+    let shared = provider.open_stash_file(other.token(), &id).await.unwrap();
+    assert_eq!(shared.name, "ta.png");
+    assert_eq!(std::fs::read(&shared.spool).unwrap(), bytes);
+    drop(shared);
+    let revoke = json!({"file_id":id,"grant_id":found(&granted, "grant_id")});
+    let (failed, revoked) = fixture.call("stash.grants.revoke", revoke).await;
+    assert!(!failed, "{revoked}");
+    assert_eq!(
+        refused(other.token(), &id).await,
+        unknown,
+        "no longer shared"
+    );
+
+    // A run that has ended hands nothing over.
+    let token = owner.token().to_owned();
+    drop(owner);
+    assert!(provider.open_stash_file(&token, &id).await.is_err());
+    drop(other);
     fixture.close().await;
 }

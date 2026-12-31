@@ -55,6 +55,7 @@ pub(super) const SAVE_FILE_PARAMS: &[ParamSpec] = &[
     documents::FOLDER_PARAM,
     EXPIRES_IN_PARAM,
     SAVED_BY_PARAM,
+    versions::REPLACE_PARAM,
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -197,10 +198,15 @@ impl FileStashService {
                 },
             )
             .await?;
+        let blob_key = reservation.upload_id.clone();
         let file_id = self
             .finalize_upload(reservation, admission, bytes, CancellationToken::new())
             .await?;
-        self.metadata(principal, &file_id).await
+        let file = self.metadata(principal, &file_id).await?;
+        Ok(FileView {
+            saved_content: Some(SavedContent { file_id, blob_key }),
+            ..file
+        })
     }
 
     pub(super) async fn save_file(

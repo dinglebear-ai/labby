@@ -1,3 +1,6 @@
+mod text;
+pub(super) mod versions;
+
 use super::artifacts::{self, NewArtifact, StashArtifact};
 use super::schema;
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -19,6 +22,7 @@ const ADMISSION_TIMEOUT: Duration = Duration::from_millis(100);
 /// already admitted. Refusing that work as overload would leave its name and
 /// quota reserved until the pending TTL.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) use text::{TEXT_INDEX_MAX_BYTES, TextCandidate};
 pub(super) type Result<T> = std::result::Result<T, FileStashStoreError>;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileStashStoreError {
@@ -95,6 +99,18 @@ pub(crate) struct UploadLimits {
     pub(super) disk: Option<DiskReserve>,
 }
 
+/// What an upload is to become.
+#[derive(Clone, Debug)]
+pub(crate) enum UploadKind {
+    /// A new file. A name that is taken is a conflict.
+    New,
+    /// The next version of the owner's file of the same name, if there is one
+    /// that this reader may save over; otherwise a new file.
+    Replace(Reader),
+    /// The first or next version of the artifact with this ID.
+    Artifact(String),
+}
+
 /// Free space that a save must leave on the volume that holds the Stash.
 #[derive(Clone)]
 pub(crate) struct DiskReserve {
@@ -143,6 +159,9 @@ pub(crate) struct UploadMetadata {
     pub(crate) retain_seconds: Option<u32>,
     /// The agent or task the file is from, as its saver put it.
     pub(crate) saved_by: Option<String>,
+    /// Save over the owner's file of the same name in the same folder, keeping
+    /// what it held as an older version, instead of refusing the name as taken.
+    pub(crate) replace: bool,
 }
 
 /// Whether files in `folder` are leftovers by its name: the folder, or one it
@@ -195,6 +214,10 @@ pub(crate) enum MetadataMutation {
     RevokeGrant {
         grant_id: String,
     },
+    /// Make an older version the newest one again.
+    RestoreVersion {
+        version: i64,
+    },
 }
 pub(crate) enum MetadataReceipt {
     File(Box<StashFile>),
@@ -216,7 +239,7 @@ pub(crate) struct StashUsage {
     pub(crate) committed_bytes: u64,
     pub(crate) reserved_bytes: u64,
     pub(crate) live_files: u64,
-    /// Older versions that artifacts keep beside their newest one.
+    /// Older versions that files keep beside their newest one.
     pub(crate) kept_versions: u64,
     pub(crate) owned_shared_file_count: u64,
 }
@@ -252,6 +275,9 @@ pub(crate) struct StashFile {
     pub(crate) agent_access: bool,
     /// Set when an agent made it and Labby saved it. Only its owner sees that.
     pub(crate) artifact: Option<StashArtifact>,
+    /// How many older versions the file has. Always 0 for a file shared with
+    /// the caller: its history is its owner's.
+    pub(crate) version_count: u64,
 }
 
 /// Signs the owner codes callers see. The key is this Stash's private snapshot
@@ -300,6 +326,11 @@ impl OwnerRefs {
             } else {
                 None
             },
+            version_count: if owned {
+                row.get::<_, i64>(19)?.unsigned_abs()
+            } else {
+                0
+            },
         })
     }
 
@@ -327,7 +358,7 @@ fn link_token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type,f.expires_at,f.saved_by,f.agent_access,a.artifact_id,a.title,a.agent,a.session,a.chat,a.version,a.saved_at";
+const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type,f.expires_at,f.saved_by,f.agent_access,a.artifact_id,a.title,a.agent,a.session,a.chat,a.version,a.saved_at,(SELECT COUNT(*) FROM file_versions v WHERE v.file_id=f.file_id)";
 const FILE_ROWS: &str = "files f LEFT JOIN artifacts a ON a.file_id=f.file_id";
 
 impl StashFile {
@@ -595,7 +626,7 @@ impl FileStashStore {
         declared_bytes: u64,
         expires_at: i64,
         limits: UploadLimits,
-        artifact_id: Option<String>,
+        kind: UploadKind,
     ) -> Result<UploadReservation> {
         let upload_id = ulid::Ulid::new().to_string();
         self.with_connection(move |connection| {
@@ -621,10 +652,16 @@ impl FileStashStore {
                 &[],
             )?;
             let declared = i64::try_from(declared_bytes).map_err(|_| FileStashStoreError::QuotaExceeded)?;
-            // The next version of an artifact makes no other file.
-            let adds_file = match &artifact_id {
-                None => true,
-                Some(id) => tx
+            let replaces = match &kind {
+                UploadKind::Replace(reader) => {
+                    versions::replaceable_file(&tx, &owner, &collision_key, *reader)?
+                }
+                UploadKind::New | UploadKind::Artifact(_) => None,
+            };
+            // The next version of an artifact or a file makes no other file.
+            let adds_file = match &kind {
+                UploadKind::New | UploadKind::Replace(_) => replaces.is_none(),
+                UploadKind::Artifact(id) => tx
                     .query_row(
                         "SELECT NOT EXISTS(SELECT 1 FROM artifacts WHERE owner_principal_id=?1 AND artifact_id=?2)",
                         params![owner, id],
@@ -662,9 +699,16 @@ impl FileStashStore {
             }
             let now = unix_now();
             release_expired_names(&tx, &owner)?;
+            // The file keeps its name while the upload is under way, so the
+            // upload claims one that no name can be.
+            let pending_key = if replaces.is_some() {
+                versions::replacing_key(&collision_key, &upload_id)
+            } else {
+                collision_key.clone()
+            };
             tx.execute(
-                "INSERT INTO pending_uploads(upload_id,owner_principal_id,display_name,collision_key,reserved_bytes,state,expires_at,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'pending',?6,?7,?7)",
-                params![upload_id, owner, display_name, collision_key, declared, expires_at, now],
+                "INSERT INTO pending_uploads(upload_id,owner_principal_id,display_name,collision_key,reserved_bytes,state,expires_at,created_at,updated_at,replaces) VALUES(?1,?2,?3,?4,?5,'pending',?6,?7,?7,?8)",
+                params![upload_id, owner, display_name, pending_key, declared, expires_at, now, replaces],
             )
             .map_err(map_constraint)?;
             tx.commit().map_err(FileStashStoreError::sqlite)?;
@@ -698,7 +742,7 @@ impl FileStashStore {
                 max_instance_live_files: None,
                 disk: None,
             },
-            None,
+            UploadKind::New,
         )
         .await
     }
@@ -724,12 +768,15 @@ impl FileStashStore {
         }).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn commit_upload(&self, upload_id: String) -> Result<String> {
         self.commit(upload_id)
             .await
             .map(|committed| committed.file_id)
     }
 
+    /// Commit a published upload. One that replaces a file becomes that file's
+    /// newest version, and keeps its ID.
     pub(super) async fn commit(&self, upload_id: String) -> Result<Committed> {
         self.with_settling_connection(move |connection| {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(FileStashStoreError::sqlite)?;
@@ -740,15 +787,32 @@ impl FileStashStore {
             if state.as_deref() != Some("blob_published") { return Err(FileStashStoreError::Integrity); }
             let artifact = NewArtifact::of_upload(&tx, &upload_id)?;
             // Delete pending first so its cross-table name claim is released in this transaction.
-            let (owner,name,key,size,folder,content_type,retain_seconds,saved_by): (String,String,String,i64,String,String,Option<i64>,Option<String>) = tx.query_row(
-                "DELETE FROM pending_uploads WHERE upload_id=?1 RETURNING owner_principal_id,display_name,collision_key,reserved_bytes,folder,content_type,retain_seconds,saved_by",
+            let (owner,name,key,size,folder,content_type,retain_seconds,saved_by,replaces): (String,String,String,i64,String,String,Option<i64>,Option<String>,Option<String>) = tx.query_row(
+                "DELETE FROM pending_uploads WHERE upload_id=?1 RETURNING owner_principal_id,display_name,collision_key,reserved_bytes,folder,content_type,retain_seconds,saved_by,replaces",
                 [&upload_id],
-                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)),
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)),
             ).map_err(FileStashStoreError::sqlite)?;
             if let Some(artifact) = artifact {
                 let committed = artifacts::commit(&tx, artifacts::Upload { blob_key: &upload_id, owner: &owner, name: &name, size, folder: &folder, content_type: &content_type }, &artifact)?;
                 tx.commit().map_err(FileStashStoreError::sqlite)?;
                 return Ok(committed);
+            }
+            let key = versions::real_key(&key).to_owned();
+            if let Some(file_id) = replaces {
+                let content = versions::Content {
+                    blob_key: &upload_id,
+                    size_bytes: size,
+                    content_type: &content_type,
+                    saved_by: saved_by.as_deref(),
+                    retain_seconds,
+                };
+                if let Some(pruned) = versions::replace_content(&tx, &owner, &file_id, &key, &content)? {
+                    tx.commit().map_err(FileStashStoreError::sqlite)?;
+                    return Ok(Committed { file_id, pruned });
+                }
+                // The file went away meanwhile, so this is a save under its
+                // name; an expired file of that name must not hold it.
+                release_expired_names(&tx, &owner)?;
             }
             tx.execute(
                 "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,expires_at,saved_by) VALUES(?1,?2,?3,?4,?5,?1,1,unixepoch(),unixepoch(),?6,?7,unixepoch()+?8,?9)",
@@ -1095,14 +1159,25 @@ impl FileStashStore {
                 [REVOKED_GRANT_SECONDS],
             )
             .map_err(FileStashStoreError::sqlite)?;
-            let expired = tx
-                .prepare("DELETE FROM files WHERE file_id IN(SELECT file_id FROM files WHERE expires_at IS NOT NULL AND expires_at<=unixepoch() ORDER BY expires_at,file_id LIMIT ?1) RETURNING blob_key")
-                .and_then(|mut statement| {
-                    statement
-                        .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get(0))?
-                        .collect::<rusqlite::Result<Vec<String>>>()
-                })
-                .map_err(FileStashStoreError::sqlite)?;
+            // One clock reading, so that both statements pick the same files.
+            let (limit, now) = (i64::try_from(limit).unwrap_or(i64::MAX), unix_now());
+            let blob_keys = |sql: &str| {
+                tx.prepare(sql)
+                    .and_then(|mut statement| {
+                        statement
+                            .query_map(params![limit, now], |row| row.get(0))?
+                            .collect::<rusqlite::Result<Vec<String>>>()
+                    })
+                    .map_err(FileStashStoreError::sqlite)
+            };
+            // Older versions go with their file; their rows by cascade.
+            let older = blob_keys(
+                "SELECT blob_key FROM file_versions WHERE file_id IN(SELECT file_id FROM files WHERE expires_at IS NOT NULL AND expires_at<=?2 ORDER BY expires_at,file_id LIMIT ?1)",
+            )?;
+            let mut expired = blob_keys(
+                "DELETE FROM files WHERE file_id IN(SELECT file_id FROM files WHERE expires_at IS NOT NULL AND expires_at<=?2 ORDER BY expires_at,file_id LIMIT ?1) RETURNING blob_key",
+            )?;
+            expired.extend(older);
             tx.commit().map_err(FileStashStoreError::sqlite)?;
             Ok(expired)
         })
@@ -1494,6 +1569,9 @@ fn stage_metadata_mutation(
                     .map_err(FileStashStoreError::sqlite)?;
             }
         }
+        MetadataMutation::RestoreVersion { version } => {
+            versions::restore(c, owner, file_id, version)?;
+        }
         MetadataMutation::CreateGrant { grantee } => {
             if owner == grantee {
                 return Err(FileStashStoreError::Conflict);
@@ -1593,6 +1671,8 @@ fn open_read_connection(path: &Path) -> Result<Connection> {
 #[path = "store"]
 mod tests {
     mod files;
+    mod replacing;
+    mod searching;
 
     use super::*;
 
@@ -1833,7 +1913,7 @@ mod tests {
                 0,
                 i64::MAX,
                 within(10, 20, Some(10), Some(1)),
-                None,
+                UploadKind::New,
             )
             .await
             .unwrap();
@@ -1846,7 +1926,7 @@ mod tests {
                     0,
                     i64::MAX,
                     within(10, 20, Some(10), Some(1)),
-                    None,
+                    UploadKind::New,
                 )
                 .await,
             Err(FileStashStoreError::QuotaExceeded)

@@ -1,6 +1,6 @@
 import { getSessionAuthority, getSessionCsrfToken } from '@/lib/auth/session-store'
 import { resolveStashOwner, stashOwnerUnsupportedMessage } from './owner'
-import type { GrantPage, StashFile, StashGrant, StashPage, StashStats, StashFolderPage } from './types'
+import type { GrantPage, StashFile, StashGrant, StashPage, StashSearchIn, StashStats, StashFolderPage, StashVersion } from './types'
 
 export class StashError extends Error {
   constructor(message: string, public readonly status: number, public readonly kind?: string) {
@@ -44,10 +44,11 @@ function request(path: string, init: RequestInit = {}) {
   return fetch(`/v1/stash${path}`, { credentials: 'include', cache: 'no-store', ...init, headers })
 }
 
-export async function listFiles(cursor?: string, signal?: AbortSignal, search?: string, folder?: string): Promise<StashPage> {
+export async function listFiles(cursor?: string, signal?: AbortSignal, search?: string, folder?: string, searchIn: StashSearchIn = 'name'): Promise<StashPage> {
   const query = new URLSearchParams()
   if (cursor) query.set('cursor', cursor)
   if (search) query.set('query', search)
+  if (search && searchIn === 'content') query.set('in', searchIn)
   if (folder !== undefined) query.set('folder', folder)
   const suffix = query.size > 0 ? `?${query}` : ''
   return parse(await request(suffix, { signal }))
@@ -62,17 +63,28 @@ export async function listFolders(cursor?: string, signal?: AbortSignal): Promis
 }
 
 /** Run a File Stash action that has no route of its own, in the active workspace. */
-async function runAction<T>({ action, params }: { action: string; params: Record<string, unknown> }): Promise<T> {
+async function runAction<T>({ action, params }: { action: string; params: Record<string, unknown> }, signal?: AbortSignal): Promise<T> {
   const resolution = resolveStashOwner(getSessionAuthority())
   if (!resolution.ok) throw new StashError(stashOwnerUnsupportedMessage(resolution.reason), 0, STASH_WORKSPACE_UNSUPPORTED)
   const owner = resolution.owner
-  return parse(await request('', { method: 'POST', headers: csrfHeaders(true), body: JSON.stringify({
+  return parse(await request('', { method: 'POST', signal, headers: csrfHeaders(true), body: JSON.stringify({
     action, params: { ...params, owner_kind: owner?.kind || 'personal', ...(owner ? { owner_id: owner.id } : {}) },
   }) }))
 }
 
 export async function moveFile(fileId: string, folder: string): Promise<StashFile> {
   return runAction({ action: 'stash.move', params: { file_id: fileId, folder } })
+}
+
+/** What a file held before its content was replaced, newest first. */
+export async function listVersions(fileId: string, signal?: AbortSignal): Promise<StashVersion[]> {
+  // The first one is what the file holds now.
+  return (await runAction<StashVersion[]>({ action: 'stash.versions', params: { file_id: fileId } }, signal)).slice(1)
+}
+
+/** Make an older copy the file's content again. What it held until now becomes the newest older copy. */
+export async function restoreVersion(fileId: string, version: number): Promise<StashFile> {
+  return runAction({ action: 'stash.restore_version', params: { file_id: fileId, version } })
 }
 
 /** Delete every file the workspace owns in exactly this folder. */

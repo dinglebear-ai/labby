@@ -710,6 +710,7 @@ mod tests {
         (
             CodeModeFiles {
                 uploads: vec![("f1".into(), file)],
+                spools: Vec::new(),
                 artifacts: Some(artifacts),
             },
             config,

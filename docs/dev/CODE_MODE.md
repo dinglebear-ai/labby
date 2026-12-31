@@ -144,6 +144,10 @@ Inside the sandbox:
 - `await codemode.readResource("stash://me/files/<id>")` reads a File Stash file as
   the caller, wherever `labby::stash` can be called; see
   [File Stash](../services/STASH.md#looking-at-a-picture-and-reading-any-file).
+  To pass the file to a tool, do not read it: put `{ stash: "<id>" }` where the
+  tool takes a file, or `{ stash: "<id>", as: "base64" | "text" }` where it takes
+  the contents as a string; see
+  [Stash files as tool arguments](../surfaces/MCP.md#stash-files-as-tool-arguments).
 - `await codemode.readResource("lab://upstream/<name>/<uri>")` reads an
   upstream MCP resource and returns its normal `ReadResourceResult` object.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
@@ -561,7 +565,9 @@ fail closed. Binary content can be written with `writeArtifact(path, base64,
 { encoding: "base64" })`; `readArtifact` returns a base64 page (`encoding:
 "base64"`, byte offsets) for non-UTF-8 content or when asked with
 `{ encoding: "base64" }`. Artifact ids are also how a script passes files to tools
-that take them (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
+that take them, as `{ artifact: id }`, or as `{ artifact: id, as: "base64" | "text" }`
+where the tool takes the contents as a string; File Stash files go the same way
+as `{ stash: id }` (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
 
 Unscoped admin/trusted-local callers can also use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,

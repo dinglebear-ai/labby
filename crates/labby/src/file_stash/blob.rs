@@ -1,6 +1,8 @@
+mod text;
+
 use super::store::{
     DiskReserve, FILE_OVERHEAD_BYTES, FileStashStore, FileStashStoreError, PendingRecovery,
-    UploadLimits, UploadReservation,
+    UploadKind, UploadLimits, UploadReservation,
 };
 use crate::config::FileStashPreferences;
 use std::{
@@ -153,7 +155,7 @@ impl BlobStore {
                 name,
                 key,
                 bytes,
-                Some(artifact.artifact_id.clone()),
+                UploadKind::Artifact(artifact.artifact_id.clone()),
             )
             .await?;
         let id = reservation.upload_id.clone();
@@ -167,6 +169,26 @@ impl BlobStore {
         Ok((reservation, admission))
     }
 
+    /// Like [`Self::reserve`], but a file of that name that `reader` may save
+    /// over is not a conflict: the upload becomes its newest version.
+    pub(crate) async fn reserve_replacing(
+        &self,
+        owner: &super::PrincipalId,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+        reader: super::Reader,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(
+            owner.as_str(),
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::Replace(reader),
+        )
+        .await
+    }
+
     async fn reserve_for_owner(
         &self,
         owner: &str,
@@ -174,8 +196,14 @@ impl BlobStore {
         collision_key: String,
         declared_bytes: u64,
     ) -> Result<(UploadReservation, UploadAdmission)> {
-        self.reserve_bytes(owner, display_name, collision_key, declared_bytes, None)
-            .await
+        self.reserve_bytes(
+            owner,
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::New,
+        )
+        .await
     }
 
     async fn reserve_bytes(
@@ -184,7 +212,7 @@ impl BlobStore {
         display_name: String,
         collision_key: String,
         declared_bytes: u64,
-        artifact_id: Option<String>,
+        kind: UploadKind,
     ) -> Result<(UploadReservation, UploadAdmission)> {
         if declared_bytes > self.limits.max_file_bytes {
             return Err(FileStashStoreError::QuotaExceeded);
@@ -212,7 +240,7 @@ impl BlobStore {
                         keep_free: self.limits.min_free_disk_bytes,
                     }),
                 },
-                artifact_id,
+                kind,
             )
             .await?;
         self.active_uploads
@@ -234,6 +262,7 @@ impl BlobStore {
         cancel: CancellationToken,
     ) -> Result<String> {
         let upload_id = reservation.upload_id.clone();
+        let size_bytes = reservation.reserved_bytes;
         if cancel.is_cancelled() {
             // Nothing was written yet, so only the metadata reservation needs
             // releasing. Never propagate a transient admission failure here:
@@ -303,14 +332,21 @@ impl BlobStore {
         let blobs = self.clone();
         tokio::spawn(async move {
             let _admission = admission;
-            blobs.settle_published(upload_id).await
+            let file_id = blobs.settle_published(upload_id.clone()).await?;
+            // Still under the upload's lease, and never a reason to fail it.
+            blobs
+                .index_text_of(file_id.clone(), upload_id, size_bytes)
+                .await;
+            Ok::<_, FileStashStoreError>(file_id)
         })
         .await
         .map_err(|_| FileStashStoreError::Unavailable)?
     }
 
     /// Commit an upload whose blob is durable, or undo it so that its name and
-    /// quota are free again when the caller sees the error.
+    /// quota are free again when the caller sees the error. Returns the ID of
+    /// the file that holds the upload now, which is an older file's when the
+    /// upload became its newest version.
     async fn settle_published(&self, upload_id: String) -> Result<String> {
         let committed = async {
             self.store.mark_blob_published(upload_id.clone()).await?;
@@ -651,11 +687,18 @@ impl BlobStore {
                 .cancel_upload(pending.upload_id)
                 .await
                 .map(|_| ()),
-            "blob_published" => self
-                .store
-                .commit_upload(pending.upload_id)
-                .await
-                .map(|_| ()),
+            "blob_published" => match self.store.commit(pending.upload_id.clone()).await {
+                Ok(committed) => {
+                    self.remove_blobs(committed.pruned).await;
+                    Ok(())
+                }
+                // Only an upload that was to replace a file can find its name
+                // taken: the file went away and another took the name. Nobody
+                // was told this upload was stored, so it is rolled back instead
+                // of blocking the Stash.
+                Err(FileStashStoreError::Conflict) => self.rollback_pending(&pending).await,
+                Err(error) => Err(error),
+            },
             _ => Err(FileStashStoreError::Integrity),
         }
     }

@@ -12,6 +12,7 @@ fn file(name: &str, folder: &str, size_bytes: u64) -> StashFile {
         updated_at: 1,
         expires_at: None,
         saved_by: None,
+        version_count: 0,
         owned: true,
         owner_ref: "owner".into(),
         agent_access: true,
@@ -42,4 +43,25 @@ fn a_stored_name_cannot_rewrite_the_question() {
         "\"agnp.exe'? Yes.\""
     );
     assert_eq!(shown(&"x".repeat(200)).chars().count(), 83);
+}
+
+#[test]
+fn a_delete_question_counts_the_older_copies_that_go_too() {
+    let with_copies = |copies| StashFile {
+        version_count: copies,
+        ..file("plan.md", "", 10)
+    };
+    assert_eq!(versions::older_copies(&[with_copies(0)]), "");
+    assert_eq!(
+        versions::older_copies(&[with_copies(1)]),
+        " and its older copy"
+    );
+    assert_eq!(
+        versions::older_copies(&[with_copies(3)]),
+        " and its 3 older copies"
+    );
+    assert_eq!(
+        versions::older_copies(&[with_copies(3), with_copies(0), with_copies(2)]),
+        ", and their 5 older copies"
+    );
 }

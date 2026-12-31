@@ -148,6 +148,9 @@ struct PageQuery {
     limit: Option<usize>,
     query: Option<String>,
     folder: Option<String>,
+    /// Where `query` looks: `name` (the default) or `content`.
+    #[serde(rename = "in")]
+    within: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -393,6 +396,7 @@ async fn action_impl(
             | "stash.upload_link"
             | "stash.download_link"
             | "stash.delete"
+            | "stash.restore_version"
             | "stash.grants.create"
             | "stash.grants.revoke"
     ) {
@@ -530,12 +534,17 @@ fn map_principal_error(error: crate::access::FileStashPrincipalResolutionError) 
 }
 
 fn service(state: &AppState) -> FileStashService {
-    FileStashService::new(
+    let service = FileStashService::new(
         state.file_stash_runtime.clone(),
         state.access_runtime.clone(),
         usize::from(state.config.file_stash.page_size),
         state.config.file_stash.max_query_bytes,
-    )
+    );
+    // An upload over HTTP tells the agents that watch its folder. HTTP itself
+    // has no inbox, so nothing can be watched from here.
+    #[cfg(feature = "gateway")]
+    let service = service.with_notices(&state.agent_notifications);
+    service
 }
 
 async fn observe_api<T>(
@@ -639,6 +648,11 @@ async fn list_impl(
     } else {
         "stash.list"
     };
+    let within = crate::dispatch::file_stash::SearchIn::parse(q.within.as_deref())?;
+    if q.query.is_none() && q.within.is_some() {
+        // `in` says where a query looks, so it means nothing without one.
+        return Err(stable("invalid_param"));
+    }
     let (kind, id) = selected_owner_headers(&headers);
     let principal = selected_principal(&state, identity, auth.as_ref(), kind, id, action).await?;
     principal
@@ -654,9 +668,10 @@ async fn list_impl(
             None,
             None,
             false,
-            stash.list_in_folder(
+            stash.search_in_folder(
                 &principal,
-                Some(&query),
+                &query,
+                within,
                 q.cursor.as_deref(),
                 q.limit,
                 q.folder.as_deref(),
@@ -1137,14 +1152,22 @@ async fn upload_impl(
                     content_type,
                     retain_seconds,
                     saved_by,
+                    // As when an agent saves a name again: the old content stays
+                    // as an older copy.
+                    replace: true,
                 },
             )
             .await?;
+        let blob_key = reservation.upload_id.clone();
         let file_id = svc
             .finalize_upload(reservation, admission, reader, cancel)
             .await?;
         if let Err(error) = principal.validate_before_commit().await {
-            if let Err(cleanup) = svc.delete(&principal, &file_id).await {
+            let saved = crate::dispatch::file_stash::SavedContent {
+                file_id: file_id.clone(),
+                blob_key,
+            };
+            if let Err(cleanup) = svc.undo_save(&principal, &saved).await {
                 tracing::warn!(
                     file_id = %file_id,
                     error = %cleanup,
@@ -1153,6 +1176,8 @@ async fn upload_impl(
             }
             return Err(map_principal_error(error).error);
         }
+        // Stored and still allowed: tell whoever watches the folder.
+        svc.announce_landed(&owner, &file_id);
         Ok(file_id)
     });
     let file_id = crate::dispatch::file_stash::observe_result(
@@ -1711,6 +1736,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod link_tests;
     mod regressions;
+    #[cfg(target_os = "linux")]
+    mod search_tests;
+    #[cfg(all(target_os = "linux", feature = "gateway"))]
+    mod watch_tests;
 
     use super::*;
     #[cfg(target_os = "linux")]
@@ -1985,7 +2014,7 @@ mod tests {
             csrf_token: Some("secret".into()),
         };
         let router = mounted(AppState::new()).layer(axum::Extension(auth));
-        for action in ["stash.save_text", "stash.move"] {
+        for action in ["stash.save_text", "stash.move", "stash.restore_version"] {
             let response = router
                 .clone()
                 .oneshot(

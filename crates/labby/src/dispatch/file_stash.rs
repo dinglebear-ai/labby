@@ -3,11 +3,15 @@
 // independently reviewable until those callers land.
 #![allow(dead_code)]
 mod artifacts;
+mod compare;
 mod confirm;
 mod documents;
 mod files;
 mod links;
 mod pictures;
+mod search;
+mod versions;
+mod watch;
 pub(crate) use artifacts::ArtifactFile;
 pub(crate) use confirm::Question;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
@@ -15,7 +19,9 @@ pub(crate) use files::{
     MAX_INLINE_FILE_BYTES, lifetime, saver, stored_type, uploaded_type, with_artifact,
 };
 pub(crate) use links::TakenLink;
-pub(crate) use pictures::take_picture;
+pub(crate) use pictures::{shows_pictures, take_pictures};
+pub(crate) use search::SearchIn;
+pub(crate) use versions::SavedContent;
 
 use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{
@@ -213,6 +219,20 @@ pub const ACTIONS: &[ActionSpec] = &[
         "StashPicture",
     ),
     action(
+        "stash.compare",
+        "Look at two saved pictures side by side, before and after; both arrive as pictures beside the result",
+        false,
+        compare::COMPARE_PARAMS,
+        "StashComparison",
+    ),
+    action(
+        "stash.watch",
+        "Get a notice in your notification inbox when a file lands in a folder, instead of checking over and over",
+        false,
+        watch::WATCH_PARAMS,
+        "StashWatch",
+    ),
+    action(
         "stash.folders",
         "List caller-visible virtual folders with file counts",
         false,
@@ -235,7 +255,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     action(
         "stash.search",
-        "Search every available file by display name",
+        "Search every available file by display name, or inside documents with in=content",
         false,
         SEARCH_PARAMS,
         "FilePage",
@@ -263,10 +283,17 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     action(
         "stash.versions",
-        "List the saved versions of an owned file, newest first",
+        "List the versions of an owned file, newest first; the first one is what the file holds now",
         false,
         FILE_PARAM,
         "StashVersion[]",
+    ),
+    action(
+        "stash.restore_version",
+        "Make an older version of an owned file the newest one again; what it holds now becomes an older version",
+        false,
+        versions::RESTORE_PARAMS,
+        "StashFile",
     ),
     action(
         "stash.set_agent_access",
@@ -370,8 +397,9 @@ const SEARCH_PARAMS: &[ParamSpec] = &[
         name: "query",
         ty: "string",
         required: true,
-        description: "Case-insensitive display-name substring",
+        description: "Case-insensitive display-name substring, or words to find with in=content",
     },
+    search::IN_PARAM,
     ParamSpec {
         name: "cursor",
         ty: "string",
@@ -465,6 +493,9 @@ pub(crate) struct FileStashService {
     page_limit: usize,
     max_query_bytes: usize,
     reader: Reader,
+    /// Where notices about landed files go, and the caller's own inbox.
+    #[cfg(feature = "gateway")]
+    notices: watch::Notices,
 }
 
 #[derive(Debug, Serialize)]
@@ -483,6 +514,14 @@ pub(crate) struct FileView {
     /// The agent or task the file is from, for its owner only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_by: Option<String>,
+    /// How many older versions the file has; 0 on a file shared with the caller.
+    pub version_count: u64,
+    /// An excerpt around the first match, on a file found by its content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Set only by the save that answers with this file; never shown.
+    #[serde(skip)]
+    pub(crate) saved_content: Option<SavedContent>,
     pub owned: bool,
     /// Same code on every file of one owner, as this caller sees them. It
     /// never says who the owner is.
@@ -537,6 +576,9 @@ impl From<StashFile> for FileView {
             updated_at: file.updated_at,
             expires_at: file.expires_at,
             saved_by: file.saved_by,
+            version_count: file.version_count,
+            snippet: None,
+            saved_content: None,
             owned: file.owned,
             owner_ref: file.owner_ref,
             blob_key: file.blob_key,
@@ -581,6 +623,8 @@ impl FileStashService {
             page_limit: page_limit.clamp(1, 200),
             max_query_bytes: max_query_bytes.clamp(1, 1_024),
             reader: Reader::Person,
+            #[cfg(feature = "gateway")]
+            notices: watch::Notices::default(),
         }
     }
     /// The same Stash as agents have it: a file that is off is not there.
@@ -917,6 +961,8 @@ pub(crate) fn required_capability(action: &str) -> Option<labby_primitives::acce
         | "stash.read_text"
         | "stash.view"
         | "stash.versions"
+        | "stash.compare"
+        | "stash.watch"
         | "stash.folders"
         | "stash.download_link" => Capability::ScopeRead,
         "stash.upload" | "stash.save_text" | "stash.save_file" | "stash.upload_link" => {
@@ -926,6 +972,7 @@ pub(crate) fn required_capability(action: &str) -> Option<labby_primitives::acce
         "stash.rename"
         | "stash.move"
         | "stash.set_agent_access"
+        | "stash.restore_version"
         | "stash.grants.create"
         | "stash.grants.list"
         | "stash.grants.revoke" => Capability::ScopeManage,
@@ -1036,6 +1083,30 @@ pub(crate) async fn dispatch_for_principal(
     params: Value,
     validated_grantee: Option<&PrincipalId>,
 ) -> Result<Value, ToolError> {
+    let mut saved = None;
+    dispatch_noting_save(
+        service,
+        principal,
+        surface,
+        action,
+        params,
+        validated_grantee,
+        &mut saved,
+    )
+    .await
+}
+
+/// Like [`dispatch_for_principal`]; a save also notes in `saved` which stored
+/// content is its own, so that exactly that can be taken back.
+async fn dispatch_noting_save(
+    service: &FileStashService,
+    principal: &PrincipalId,
+    surface: &'static str,
+    action: &str,
+    params: Value,
+    validated_grantee: Option<&PrincipalId>,
+    saved: &mut Option<SavedContent>,
+) -> Result<Value, ToolError> {
     let object = params.as_object();
     let string = |name: &str| {
         object
@@ -1070,6 +1141,13 @@ pub(crate) async fn dispatch_for_principal(
             content_type: String::new(),
             retain_seconds: lifetime(optional_number("expires_in_seconds")?, "expires_in_seconds")?,
             saved_by: saver(optional_string("saved_by")?, None)?,
+            replace: object
+                .and_then(|value| value.get("replace"))
+                .map(|value| value.as_bool().ok_or_else(|| invalid("replace")))
+                .transpose()?
+                // Saving a name again is how an agent revises a file, and what
+                // the file held stays as an older version, so nothing is lost.
+                .unwrap_or(true),
         })
     };
     // Observation belongs to the transport adapter. MCP's generic tool
@@ -1077,10 +1155,9 @@ pub(crate) async fn dispatch_for_principal(
     // and notification delivery, while HTTP must also include adapter-level
     // validation and response mapping in its elapsed time. Logging here would
     // therefore be both premature and a duplicate for MCP calls.
-    let _ = surface;
     let value = match action {
-        "stash.save_text" => serde_json::to_value(
-            service
+        "stash.save_text" => {
+            let file = service
                 .save_document(
                     principal,
                     string("filename")?,
@@ -1088,8 +1165,10 @@ pub(crate) async fn dispatch_for_principal(
                     optional_string("format")?,
                     filing()?,
                 )
-                .await?,
-        ),
+                .await?;
+            *saved = file.saved_content.clone();
+            serde_json::to_value(file)
+        }
         "stash.save_file" => {
             if object.is_some_and(|params| params.contains_key("artifact")) {
                 // The MCP adapter replaces an artifact it could open with data.
@@ -1098,17 +1177,17 @@ pub(crate) async fn dispatch_for_principal(
                     "an artifact can be saved only from inside Code Mode; give data instead, or use stash.upload_link",
                 ));
             }
-            serde_json::to_value(
-                service
-                    .save_file(
-                        principal,
-                        string("filename")?,
-                        string("data")?,
-                        optional_string("content_type")?,
-                        filing()?,
-                    )
-                    .await?,
-            )
+            let file = service
+                .save_file(
+                    principal,
+                    string("filename")?,
+                    string("data")?,
+                    optional_string("content_type")?,
+                    filing()?,
+                )
+                .await?;
+            *saved = file.saved_content.clone();
+            serde_json::to_value(file)
         }
         "stash.upload_link" => serde_json::to_value(
             service
@@ -1132,6 +1211,22 @@ pub(crate) async fn dispatch_for_principal(
                 .await?,
         ),
         "stash.view" => serde_json::to_value(service.view(principal, string("file_id")?).await?),
+        "stash.compare" => serde_json::to_value(
+            service
+                .compare(
+                    principal,
+                    string("file_id")?,
+                    string("other_file_id")?,
+                    // Only MCP can hand pictures to an agent as pictures.
+                    surface == "mcp",
+                )
+                .await?,
+        ),
+        "stash.watch" => serde_json::to_value(service.watch(
+            principal,
+            string("folder")?,
+            optional_number("valid_for_seconds")?,
+        )?),
         "stash.read_text" => serde_json::to_value(
             service
                 .read_text(principal, string("uri")?, optional_string("cursor")?)
@@ -1164,9 +1259,10 @@ pub(crate) async fn dispatch_for_principal(
         ),
         "stash.search" => serde_json::to_value(
             service
-                .list_in_folder(
+                .search_in_folder(
                     principal,
-                    Some(string("query")?),
+                    string("query")?,
+                    SearchIn::parse(optional_string("in")?)?,
                     optional_string("cursor")?,
                     optional_limit()?,
                     optional_string("folder")?,
@@ -1180,6 +1276,15 @@ pub(crate) async fn dispatch_for_principal(
         "stash.rename" => serde_json::to_value(
             service
                 .rename(principal, string("file_id")?, string("display_name")?)
+                .await?,
+        ),
+        "stash.restore_version" => serde_json::to_value(
+            service
+                .restore_version(
+                    principal,
+                    string("file_id")?,
+                    versions::version_param(&params)?,
+                )
                 .await?,
         ),
         "stash.grants.create" => serde_json::to_value(
@@ -1256,6 +1361,7 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
             let (store, blobs) = service.stores().await?;
             let runtime = tokio::runtime::Handle::current();
             let ids: Vec<String> = files.into_iter().map(|file| file.file_id).collect();
+            // Older copies go too, so the blobs outnumber the files.
             let count = ids.len();
             let deleted = store
                 .delete_files_checked(owner.as_str().to_owned(), ids, service.reader, move || {
@@ -1276,6 +1382,7 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
         "stash.move"
             | "stash.rename"
             | "stash.set_agent_access"
+            | "stash.restore_version"
             | "stash.grants.create"
             | "stash.grants.revoke"
     ) {
@@ -1300,6 +1407,9 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
                     .and_then(Value::as_bool)
                     .ok_or_else(|| invalid("allowed"))?,
             },
+            "stash.restore_version" => MetadataMutation::RestoreVersion {
+                version: versions::version_param(&params)?,
+            },
             "stash.grants.create" => MetadataMutation::CreateGrant {
                 grantee: validated_grantee
                     .ok_or_else(|| service_error("not_found", "File Stash operation failed"))?
@@ -1315,15 +1425,31 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
         };
         let service = service.clone();
         let owner = principal.as_str().to_owned();
+        let restores = action == "stash.restore_version";
+        let watched = principal.clone();
+        let moves = action == "stash.move";
         return tokio::spawn(async move {
             let (store, _) = service.stores().await?;
             let runtime = tokio::runtime::Handle::current();
+            let moved_from = if moves {
+                service.folder_before_move(&watched, &file_id).await
+            } else {
+                None
+            };
+            let landed = moves.then(|| file_id.clone());
             let receipt = store
                 .mutate_metadata_checked(owner, file_id, service.reader, mutation, move || {
                     runtime.block_on(check_final_authority(check))
                 })
                 .await
                 .map_err(map_error)??;
+            if let (true, MetadataReceipt::File(file)) = (restores, &receipt) {
+                service.reindex_text(file).await;
+            }
+            // The move is committed and stays; tell whoever watches where it went.
+            if let Some(file_id) = landed {
+                service.announce_moved(&watched, &file_id, moved_from);
+            }
             match receipt {
                 MetadataReceipt::File(file) => serde_json::to_value(FileView::from(*file)),
                 MetadataReceipt::Grant(grant) => serde_json::to_value(GrantView::from(grant)),
@@ -1334,28 +1460,47 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
         .await
         .map_err(|_| mutation_task_failed())?;
     }
-    let response = dispatch_for_principal(
+    if action == "stash.watch" {
+        // A watch changes nothing that is stored, so there is nothing to undo:
+        // authority is checked first, and a refused caller leaves no watch.
+        check_final_authority(check).await?;
+        return dispatch_for_principal(
+            service,
+            principal,
+            surface,
+            action,
+            params,
+            validated_grantee,
+        )
+        .await;
+    }
+    let mut saved = None;
+    let response = dispatch_noting_save(
         service,
         principal,
         surface,
         action,
         params,
         validated_grantee,
+        &mut saved,
     )
     .await?;
     if let Err(error) = check_final_authority(check).await {
         // A link made meanwhile needs no undoing: its address was never given
         // out, and it runs out by itself.
         if saves_a_file(action) {
-            let id = response
-                .get("file_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    service_error("integrity_error", "Context save receipt is unavailable")
-                })?;
-            service.delete(principal, id).await?;
+            let saved = saved.ok_or_else(|| {
+                service_error("integrity_error", "Context save receipt is unavailable")
+            })?;
+            service.undo_save(principal, &saved).await?;
         }
         return Err(error);
+    }
+    // The save passed its last check and stays; tell whoever watches its folder.
+    if saves_a_file(action)
+        && let Some(file_id) = response.get("file_id").and_then(Value::as_str)
+    {
+        service.announce_landed(principal, file_id);
     }
     Ok(response)
 }
@@ -1526,6 +1671,7 @@ mod tests {
             updated_at: 1,
             expires_at: None,
             saved_by: None,
+            version_count: 0,
             owned: true,
             owner_ref: "owner".into(),
             agent_access: true,

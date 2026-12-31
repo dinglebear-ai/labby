@@ -1,5 +1,5 @@
 use super::*;
-use crate::file_stash::store::{FILE_OVERHEAD_BYTES, UploadLimits};
+use crate::file_stash::store::{FILE_OVERHEAD_BYTES, UploadKind, UploadLimits};
 use crate::file_stash::{FileStashRuntime, PrincipalId, Reader};
 use std::os::unix::fs::PermissionsExt as _;
 use tokio_util::sync::CancellationToken;
@@ -192,7 +192,7 @@ async fn a_full_stash_still_takes_versions() {
                 max_instance_live_files: Some(1),
                 disk: None,
             },
-            Some(id.into()),
+            UploadKind::Artifact(id.into()),
         )
     };
     for (id, bytes) in [("two", 1), ("one", 96)] {

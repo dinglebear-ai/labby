@@ -127,7 +127,11 @@ impl FileStashService {
         let mut pinned = owner_params(&params);
         pinned["file_ids"] = files.iter().map(|file| file.file_id.as_str()).collect();
         Ok(Question {
-            text: format!("Delete {}? This can't be undone.", describe(&files)),
+            text: format!(
+                "Delete {}{}? This can't be undone.",
+                describe(&files),
+                versions::older_copies(&files)
+            ),
             params: pinned,
         })
     }
@@ -207,7 +211,7 @@ fn describe(files: &[StashFile]) -> String {
 
 /// A stored name as a person sees it in a question: quoted, short, and without
 /// characters that could reorder or hide part of the text.
-fn shown(name: &str) -> String {
+pub(super) fn shown(name: &str) -> String {
     const MOST: usize = 80;
     let hidden = |c: char| {
         c.is_control()
@@ -228,7 +232,7 @@ fn shown(name: &str) -> String {
     format!("\"{clean}\"")
 }
 
-fn size_label(bytes: u64) -> String {
+pub(super) fn size_label(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let scaled = |unit: u64| bytes as f64 / unit as f64;
     match bytes {

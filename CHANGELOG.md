@@ -9,7 +9,7 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Upgrade notes
 
-- **file stash:** the metadata database moves to schema v5 at the first start.
+- **file stash:** the metadata database moves to schema v6 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
 
@@ -25,6 +25,20 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `?version=N`). Items name their session and chat, and a canvas's `instanceId`
   finds its item. They start off for agents: MCP callers do not see them until the
   owner allows it with `stash.set_agent_access`.
+- **stash:** a Code Mode script hands a stash file to any tool by its ID:
+  `{ stash: id }` where the tool takes a file, and
+  `{ stash: id, as: "base64" | "text" }` where it takes the contents as a string,
+  such as a mail attachment. `{ artifact: id, as: ... }` works the same way.
+  Saving or uploading a name you already have in a folder keeps what the file
+  held as an older version instead of failing with `conflict`, and the last 10
+  versions are kept; `replace: false` on a save asks for the old behaviour.
+  `stash.versions` lists them for every file, and `stash.restore_version` brings
+  one back.
+  `stash.search` with `in: "content"` finds words inside documents.
+  `stash.watch` puts a notice in an agent's inbox when a file lands in a folder,
+  and `stash.compare` shows two pictures side by side. The Stash page has all of
+  this but the watch, and "@" in the web chat offers stash files.
+
 - **stash:** `stash.save_file` stores a picture or any other file as it is, from a
   Code Mode artifact or base64, and MCP reads return it with its own media type.
   Files can delete themselves (`expires_in_seconds`), and `stash.upload_link` and

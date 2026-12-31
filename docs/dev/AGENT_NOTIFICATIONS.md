@@ -1,7 +1,7 @@
 ---
 title: "Agent Notifications"
 created: "2026-10-02"
-updated: "2026-12-19"
+updated: "2026-12-31"
 ---
 
 # Agent Notifications
@@ -40,6 +40,19 @@ After considering a notice, the agent sends its ID in ack_notifications on its
 next ordinary write-capable call. It deduplicates retries and verifies consequential
 claims against live state. Receipt does not imply human reading, task completion,
 or authorization. Foreign/unknown/expired/never-offered IDs cannot be acknowledged.
+
+Labby's own services publish too, from inside the server and with no public
+route. Their `source` says which one:
+
+- `labby.messages`: a private session message is waiting (see below).
+- `labby.stash`: a file landed in a File Stash folder that the consumer asked to
+  watch with `stash.watch`. The watch registers the caller's inbox like
+  `notification_inbox: true` does and remembers its address in memory, for a day
+  at most. Each landed file is one notice with a dedupe key from the file's ID
+  and its last change, a TTL of at most an hour, and a message that names the
+  folder, the cleaned filename, the size, and the file ID. Publishing is best
+  effort: a full or busy inbox drops the notice and never fails the save. See
+  [Watching a folder](../services/STASH.md#watching-a-folder).
 
 ## Push delivery
 
@@ -368,6 +381,10 @@ The MCP schema and description builders own discoverability. Skills are authored
 under plugins/labby/.apm/skills and embedded through crates/labby/src/skills.rs.
 See [plugin primitives](../../plugins/labby/AGENTS.md#primitive-ownership) for
 source paths, aliases, generated clients, and regeneration checks.
+
+The stash producer lives in
+[`dispatch/file_stash/watch.rs`](../../crates/labby/src/dispatch/file_stash/watch.rs);
+its watch list is in [`file_stash/watches.rs`](../../crates/labby/src/file_stash/watches.rs).
 
 ## Qualification and release
 

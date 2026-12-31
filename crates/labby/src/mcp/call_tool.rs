@@ -2461,15 +2461,16 @@ impl LabMcpServer {
                 (entry.dispatch)(action.clone(), params).await
             };
             let mut result = result.map_err(anyhow::Error::from);
-            // A picture goes out as one, not as text inside the envelope.
-            let picture = if service == "stash" && action == "stash.view" {
-                result
-                    .as_mut()
-                    .ok()
-                    .and_then(crate::dispatch::file_stash::take_picture)
-            } else {
-                None
-            };
+            // Pictures go out as pictures, not as text inside the envelope.
+            let pictures =
+                if service == "stash" && crate::dispatch::file_stash::shows_pictures(&action) {
+                    result
+                        .as_mut()
+                        .map(crate::dispatch::file_stash::take_pictures)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
             let elapsed_ms = start.elapsed().as_millis();
             let input_tokens = estimate_tokens_args(&args);
             let (mut result, outcome) = format_dispatch_result(
@@ -2481,7 +2482,7 @@ impl LabMcpServer {
                 actor_key,
                 input_tokens,
             );
-            if let Some((mime_type, data)) = picture {
+            for (mime_type, data) in pictures {
                 result.content.push(ContentBlock::image(data, mime_type));
             }
             self.trace_dispatch_outcome(&context, &service, &action, elapsed_ms, outcome);

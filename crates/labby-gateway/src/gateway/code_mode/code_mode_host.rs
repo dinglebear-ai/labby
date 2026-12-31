@@ -545,12 +545,23 @@ impl CodeModeHost for GatewayManager {
             }
             .into());
         }
-        // Files extension: artifact handles become FileInputs, which the
-        // host uploads itself when the upstream asks for them.
+        // Files extension: artifact and Stash handles become FileInputs, which
+        // the host uploads itself when the upstream asks for them, or the
+        // file's contents as a string where the script asked for that.
+        // A Stash file is opened as the caller, and only where the run could
+        // call Labby's own `stash` service.
+        let stash = super::files::RunStash {
+            manager: self,
+            surface,
+            scope,
+        };
         let (params, files) = super::files::prepare_file_arguments(
             params,
             upstream_tool.tool.input_schema.as_ref(),
-            ctx.artifacts.as_ref(),
+            super::files::FileSources {
+                artifacts: ctx.artifacts.as_ref(),
+                stash: Some(&stash),
+            },
         )
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;

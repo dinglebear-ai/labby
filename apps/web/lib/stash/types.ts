@@ -11,8 +11,26 @@ export interface StashFile {
   expires_at?: number
   /** The agent or task that saved the file; only its owner is told. */
   saved_by?: string
+  /** How many older copies the owner can go back to; absent from a server without them. */
+  version_count?: number
+  /** The text around the first match, only in a search inside files. */
+  snippet?: string
   owned: boolean
   owner_ref?: string
+}
+
+/** Where a search looks: at file names, or at the text inside files. */
+export type StashSearchIn = 'name' | 'content'
+
+/** What a file held before its content was replaced. */
+export interface StashVersion {
+  /** Its number, higher for newer content. */
+  version: number
+  size_bytes: number
+  content_type: string
+  /** When this content was saved, in Unix seconds. */
+  created_at: number
+  saved_by?: string
 }
 
 export interface StashPage {

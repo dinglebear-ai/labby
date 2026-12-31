@@ -223,9 +223,23 @@ are not available through these helpers. Binary artifacts, or a read with
 offsets and lengths then count file bytes.
 
 Files for tools (MCP files extension): where a tool's TypeScript signature shows
-`{ artifact: string } | string`, pass an artifact id, as `{ artifact: id }` or the
-bare id. The host checks the file against the tool's accepted types and size,
-and uploads it; the script never sees upload targets. When a tool returns a file,
+`{ artifact: string } | { stash: string } | string`, pass an artifact id, as
+`{ artifact: id }` or the bare id, or a File Stash file id as `{ stash: id }`.
+The host checks the file against the tool's accepted types and size, and
+uploads it; the script never sees upload targets. A Stash file is opened as
+you: one you own or that is shared with you, up to the Stash's MCP read limit
+(10 MiB by default), in a run that can call `labby::stash`. Do not read it
+first.
+
+Most tools take a file as a plain string instead (a mail attachment's base64
+`content`, an issue tracker's `contentBase64`, a text body). There add `as`:
+`{ stash: id, as: "base64" }` or `{ artifact: id, as: "text" }`. The host puts
+the file's contents there as a string, so they never pass through the script or
+your context. `base64` is standard base64 with padding; `text` needs UTF-8. Pass
+the file name and type yourself in the tool's own fields (from
+`stash.metadata`). One call carries up to 8 MiB of such strings after encoding
+(about 6 MiB of files as base64). On a field the schema marks as base64, the
+bare `{ stash: id }` is enough; on a file parameter, leave `as` out. When a tool returns a file,
 the host saves it as a new artifact and the call returns
 `{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`; pass
 `files[0].artifactId` straight to the next tool that takes a file. Files that

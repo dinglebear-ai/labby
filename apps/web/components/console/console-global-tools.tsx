@@ -10,8 +10,9 @@ import { PhoenixUnavailableNotice } from './phoenix-unavailable-notice'
 import { getBrowserSessionContextIdentity, useBrowserSession } from '@/lib/auth/session'
 import { getBrowserSessionEpoch, subscribeToBrowserSession } from '@/lib/auth/session-store'
 import { phoenixSupports, type PhoenixAttachment, type PhoenixEvent, type PhoenixMessage, type PhoenixModel, type PhoenixSession, type PhoenixSessionSummary, type PhoenixStatus } from '@/lib/api/phoenix-client'
-import { AGENT_HOST_LOST, PhoenixMachineAwayError, PhoenixTurnFailed, agentHostWorkingFolder, closePhoenixAgentHost, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder } from '@/lib/api/phoenix-agent-host'
+import { AGENT_HOST_LOST, PhoenixMachineAwayError, PhoenixTurnFailed, agentHostWorkingFolder, closePhoenixAgentHost, openPhoenixHost, phoenixAgentHost, setAgentHostWorkingFolder, type PhoenixSent } from '@/lib/api/phoenix-agent-host'
 import { NO_MESSAGE, completedMessage, editedMessage, intoFolder, messageAhead, messageWithout, trimmedMessage, type MarkedMessage, type PhoenixMention } from '@/lib/api/phoenix-mentions'
+import { readStashFile, stashFileType } from '@/lib/api/phoenix-stash'
 import type { PhoenixAnswers, PhoenixApprovalOption, PhoenixPendingApproval, PhoenixPendingInput } from '@/lib/api/phoenix-agent-host-projection'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
@@ -53,6 +54,43 @@ function ThreadDetails({ thread }: { thread?: PhoenixSessionSummary }) {
   </span>
 }
 
+const textLike = (file: File) => file.type.startsWith('text/') || /^(application\/(json|javascript|xml|yaml|x-yaml))$/.test(file.type) || /\.(md|txt|json|jsonl|ya?ml|toml|csv|ts|tsx|js|jsx|mjs|cjs|rs|py|go|java|kt|kts|sh|bash|zsh|fish|html?|css|scss|xml|sql|graphql|gql|ini|conf|log)$/i.test(file.name)
+/** What a file goes with a message as, or nothing when Phoenix does not take it. */
+const attachmentType = (file: File): PhoenixAttachment['type'] | undefined => {
+  if (/^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 5 * 1024 * 1024) return 'image'
+  if (/^audio\/(mpeg|wav|mp4|webm)$/.test(file.type) && file.size <= 5 * 1024 * 1024) return 'audio'
+  if (textLike(file) && file.size <= 512 * 1024) return 'text'
+}
+
+/** A file as it goes with a message. */
+const encodedAttachment = (file: File, type: PhoenixAttachment['type']) => new Promise<PhoenixAttachment>((resolve, reject) => {
+  const reader = new FileReader()
+  reader.onload = () => {
+    const raw = String(reader.result)
+    const url = type === 'text' ? 'data:text/plain;base64,' + (raw.split(',', 2)[1] ?? '') : raw
+    resolve({ type, url, name: file.name })
+  }
+  reader.onerror = reject
+  reader.readAsDataURL(file)
+})
+
+/**
+ * What a message names, as it is sent. A picture, a recording or a text from
+ * the stash goes as if it was picked from this computer, so that an agent
+ * without Labby has it as well. Any other file of the stash goes as its link.
+ */
+const namedContent = (mentions: PhoenixMention[]): Promise<PhoenixSent[]> => Promise.all(mentions.map(async (mention) => {
+  const { stash } = mention
+  // An empty file of that name and type tells whether its content is worth reading.
+  if (!stash || !attachmentType(new File([], stash.display_name, { type: stashFileType(stash) }))) return mention
+  const file = await readStashFile(stash)
+  const type = file && attachmentType(file)
+  return type ? encodedAttachment(file, type) : mention
+}))
+
+/** Said of a message whose chat was left while its files were still read. */
+const LEFT_BEFORE_SENT = 'This chat was left before the message could go, so it was not sent'
+
 /** What Phoenix keeps of one machine while it shows the chats of another. */
 interface KeptPanel extends KeptPicks {
   sessionId?: string
@@ -61,7 +99,7 @@ interface KeptPanel extends KeptPicks {
   draft?: MarkedMessage
   attachments?: PhoenixAttachment[]
   newThreadOnSend?: boolean
-  /** Guidance that was refused after its chat was left, by that chat. */
+  /** What was refused or not sent after its chat was left, by that chat. */
   refused?: Map<string, { message: MarkedMessage; attachments: PhoenixAttachment[]; reason: string }>
 }
 
@@ -494,8 +532,16 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setMarked((current) => messageAhead(message, current))
   }, [])
 
-  // Guidance that was refused after its chat was left comes back with that chat.
+  // What was refused or not sent after its chat was left comes back with that chat.
   const [, setRefusals] = useState(0)
+  const keepRefused = (id: string, sends: number, message: MarkedMessage, sentAttachments: PhoenixAttachment[], reason: string) => {
+    // A newer message to this chat took its place.
+    if (sends !== sendsRef.current.get(id)) return
+    kept.refused ??= new Map()
+    kept.refused.set(id, { message, attachments: sentAttachments, reason })
+    // The chat may be open again already.
+    setRefusals((count) => count + 1)
+  }
   // The request that opens another chat now. The composer is that one's already.
   const [opening, setOpening] = useState<number>()
   const back = status?.available && sessionId && opening === undefined ? kept.refused?.get(sessionId) : undefined
@@ -526,10 +572,17 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     }
     setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     let activeSessionId = forceNewThread || newThreadOnSend ? undefined : sessionId
-    if (activeSessionId) countSend(activeSessionId)
+    const sends = activeSessionId ? countSend(activeSessionId) : 0
     const pending = { generation: requestGeneration, sessionId, starting: !activeSessionId }
     pendingSendRef.current = pending
     try {
+      // Read first, so that no chat starts for a message that cannot go.
+      const named = outgoing.mentions.some(({ stash }) => stash) ? await namedContent(outgoing.mentions) : outgoing.mentions
+      // Whoever left the chat meanwhile wants no turn there.
+      if (requestGeneration !== requestGenerationRef.current) {
+        if (activeSessionId) keepRefused(activeSessionId, sends, outgoing, outgoingAttachments, LEFT_BEFORE_SENT)
+        return
+      }
       if (!activeSessionId) {
         const started = await agentHost.start(model || undefined, undefined, undefined, agentChoices.picks)
         if (requestGeneration !== requestGenerationRef.current) {
@@ -564,7 +617,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
       }
       Object.assign(pending, { sessionId: activeSessionId, starting: false })
       // The panel reports connection loss separately. Only restore the draft once the host can check the turn.
-      const updated = await agentHost.send(activeSessionId, text, [...outgoingAttachments, ...outgoing.mentions], true)
+      const updated = await agentHost.send(activeSessionId, text, [...outgoingAttachments, ...named], true)
       if (requestGeneration !== requestGenerationRef.current) return
       showSession(updated)
     } catch (reason) {
@@ -621,7 +674,9 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     setAttachments([])
     setMessages((current) => [...current, { role: 'user', text: displayText, ...(outgoing.mentions.length ? { attachments: outgoing.mentions.map(({ name, kind }) => ({ name, kind })) } : {}) }])
     try {
-      const updated = await agentHost.steer(sessionId, text, [...outgoingAttachments, ...outgoing.mentions])
+      const named = outgoing.mentions.some(({ stash }) => stash) ? await namedContent(outgoing.mentions) : outgoing.mentions
+      if (!isCurrent()) throw new Error(LEFT_BEFORE_SENT)
+      const updated = await agentHost.steer(sessionId, text, [...outgoingAttachments, ...named])
       if (!isCurrent()) return
       const refreshed = await agentHost.read(sessionId).catch(() => undefined)
       if (!isCurrent()) return
@@ -630,12 +685,7 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     } catch (reason) {
       const why = reason instanceof Error ? reason.message : 'Phoenix could not steer the active turn'
       if (!isCurrent()) {
-        // A newer message to this chat took its place.
-        if (sends !== sendsRef.current.get(sessionId)) return
-        kept.refused ??= new Map()
-        kept.refused.set(sessionId, { message: outgoing, attachments: outgoingAttachments, reason: why })
-        // The chat may be open again already.
-        setRefusals((count) => count + 1)
+        keepRefused(sessionId, sends, outgoing, outgoingAttachments, why)
         return
       }
       giveBack(outgoing)
@@ -655,25 +705,10 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
     const isCurrent = () => requestGeneration === requestGenerationRef.current && epoch === getBrowserSessionEpoch()
     const selected = Array.from(files).slice(0, Math.max(0, 4 - attachments.length))
     if (selected.length < files.length) setError('A message takes at most four attachments. The others were left out.')
-    const textLike = (file: File) => file.type.startsWith('text/') || /^(application\/(json|javascript|xml|yaml|x-yaml))$/.test(file.type) || /\.(md|txt|json|jsonl|ya?ml|toml|csv|ts|tsx|js|jsx|mjs|cjs|rs|py|go|java|kt|kts|sh|bash|zsh|fish|html?|css|scss|xml|sql|graphql|gql|ini|conf|log)$/i.test(file.name)
-    const classify = (file: File): PhoenixAttachment['type'] | undefined => {
-      if (/^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= 5 * 1024 * 1024) return 'image'
-      if (/^audio\/(mpeg|wav|mp4|webm)$/.test(file.type) && file.size <= 5 * 1024 * 1024) return 'audio'
-      if (textLike(file) && file.size <= 512 * 1024) return 'text'
-    }
-    const accepted = selected.map((file) => ({ file, type: classify(file) })).filter((entry): entry is { file: File; type: PhoenixAttachment['type'] } => Boolean(entry.type))
+    const accepted = selected.map((file) => ({ file, type: attachmentType(file) })).filter((entry): entry is { file: File; type: PhoenixAttachment['type'] } => Boolean(entry.type))
     if (accepted.length !== selected.length) setError('Phoenix accepts PNG/JPEG/WebP images, supported audio, and UTF-8 text/code files up to 512 KiB. Binary files are not supported.')
     try {
-      const encoded = await Promise.all(accepted.map(({ file, type }) => new Promise<PhoenixAttachment>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-          const raw = String(reader.result)
-          const url = type === 'text' ? 'data:text/plain;base64,' + (raw.split(',', 2)[1] ?? '') : raw
-          resolve({ type, url, name: file.name })
-        }
-        reader.onerror = reject
-        reader.readAsDataURL(file)
-      })))
+      const encoded = await Promise.all(accepted.map(({ file, type }) => encodedAttachment(file, type)))
       if (!isCurrent()) return
       setAttachments((current) => [...current, ...encoded].slice(0, 4))
     } catch {

@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use unicode_casefold::UnicodeCaseFold as _;
 use unicode_normalization::UnicodeNormalization as _;
 
+use super::store::versions::{CURRENT_SAVED_AT, CURRENT_VERSION, keep_current, prune};
 use super::store::{
     Committed, FileStashStore, FileStashStoreError, LIVE, Result, map_constraint, unix_now,
 };
@@ -52,7 +53,10 @@ pub(crate) struct StashVersion {
     pub(crate) version: i64,
     pub(crate) size_bytes: u64,
     pub(crate) content_type: String,
+    /// When it was saved.
     pub(crate) created_at: i64,
+    /// The agent or task it is from, as its saver put it.
+    pub(crate) saved_by: Option<String>,
     pub(crate) blob_key: String,
 }
 
@@ -148,11 +152,7 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
             pruned: Vec::new(),
         });
     };
-    c.execute(
-        "INSERT INTO file_versions(blob_key,file_id,owner_principal_id,version,size_bytes,content_type,created_at) SELECT f.blob_key,f.file_id,f.owner_principal_id,a.version,f.size_bytes,f.content_type,a.saved_at FROM files f JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?1",
-        [&file_id],
-    )
-    .map_err(FileStashStoreError::sqlite)?;
+    keep_current(c, &file_id)?;
     c.execute(
         "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,updated_at=?5,saved_by=?6 WHERE file_id=?1",
         params![
@@ -171,18 +171,7 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
         params![file_id, new.title, new.agent, new.session, new.chat, new.digest, version, now],
     )
     .map_err(FileStashStoreError::sqlite)?;
-    let pruned = {
-        let mut statement = c
-            .prepare(
-                "DELETE FROM file_versions WHERE file_id=?1 AND version<=?2 RETURNING blob_key",
-            )
-            .map_err(FileStashStoreError::sqlite)?;
-        let rows = statement
-            .query_map(params![file_id, version - MAX_VERSIONS], |row| row.get(0))
-            .map_err(FileStashStoreError::sqlite)?;
-        rows.collect::<std::result::Result<Vec<String>, _>>()
-            .map_err(FileStashStoreError::sqlite)?
-    };
+    let pruned = prune(c, &file_id)?;
     Ok(Committed { file_id, pruned })
 }
 
@@ -301,8 +290,8 @@ impl FileStashStore {
         .await
     }
 
-    /// The versions of the owner's item, newest first. A file that is no
-    /// artifact has one.
+    /// The versions of the owner's item, newest first. A file that was
+    /// saved once has one.
     pub(crate) async fn versions(
         &self,
         owner: String,
@@ -312,8 +301,8 @@ impl FileStashStore {
         self.with_read_connection(move |connection| {
             let mut statement = connection
                 .prepare(&format!(
-                    "SELECT COALESCE(a.version,1),f.size_bytes,f.content_type,COALESCE(a.saved_at,f.created_at),f.blob_key FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) \
-                     UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) ORDER BY 1 DESC",
+                    "SELECT {CURRENT_VERSION},f.size_bytes,f.content_type,{CURRENT_SAVED_AT},f.blob_key,f.saved_by FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) \
+                     UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key,v.saved_by FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) ORDER BY 1 DESC",
                 ))
                 .map_err(FileStashStoreError::sqlite)?;
             let rows = statement
@@ -326,6 +315,7 @@ impl FileStashStore {
                             content_type: row.get(2)?,
                             created_at: row.get(3)?,
                             blob_key: row.get(4)?,
+                            saved_by: row.get(5)?,
                         })
                     },
                 )
