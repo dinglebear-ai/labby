@@ -34,9 +34,17 @@ fn owner_scoped_snippet_actions_share_the_contextual_surface_contract() {
         "snippets.artifact",
     ] {
         assert!(requires_execution_context(action), "{action}");
+        assert!(uses_owner_records(action), "{action}");
     }
-    for action in ["snippets.validate", "snippets.get"] {
-        assert!(!requires_execution_context(action), "{action}");
+    // These need to know who asks, but not who owns a record.
+    for action in [
+        "snippets.validate",
+        "snippets.get",
+        "snippets.remove",
+        "snippets.set_agent_access",
+    ] {
+        assert!(requires_execution_context(action), "{action}");
+        assert!(!uses_owner_records(action), "{action}");
     }
 }
 
