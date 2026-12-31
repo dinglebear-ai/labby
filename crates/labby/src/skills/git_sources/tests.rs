@@ -624,3 +624,38 @@ fn prunes_only_unconfigured_source_caches() {
     assert!(!base.join("gone").exists());
     assert!(base.join("unrelated").is_dir());
 }
+
+#[tokio::test]
+async fn a_configured_path_the_repository_does_not_have_is_an_error() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    let mut source = source(remote.path());
+    source.path = Some("skils".into());
+    let mistyped = runtime(home.path(), std::slice::from_ref(&source), 2);
+    let error = mistyped.sync("team").await.unwrap().unwrap_err();
+    assert!(error.contains("skils"), "{error}");
+    let status = mistyped.statuses().remove(0);
+    assert_eq!(status.last_error, Some(error));
+    assert_eq!(status.last_success_at, None);
+
+    // The right path works, and a commit that moves it away is not used.
+    source.path = Some("skills".into());
+    let fixed = runtime(home.path(), std::slice::from_ref(&source), 2);
+    fixed.sync("team").await.unwrap().unwrap();
+    assert!(live(&fixed, "alpha"));
+    run(remote.path(), &["mv", "skills", "agent-skills"]);
+    run(remote.path(), &["commit", "--quiet", "-m", "move"]);
+    let error = fixed.sync("team").await.unwrap().unwrap_err();
+    assert!(error.ends_with("stays on its previous commit"), "{error}");
+    assert!(live(&fixed, "alpha"));
+
+    // So does a path changed without a new commit.
+    let same_commit = tempfile::tempdir().unwrap();
+    let remote = upstream();
+    source.url = remote.path().display().to_string();
+    let first = runtime(same_commit.path(), std::slice::from_ref(&source), 2);
+    first.sync("team").await.unwrap().unwrap();
+    source.path = Some("skils".into());
+    let edited = runtime(same_commit.path(), std::slice::from_ref(&source), 2);
+    let error = edited.sync("team").await.unwrap().unwrap_err();
+    assert!(error.contains("skils"), "{error}");
+}
