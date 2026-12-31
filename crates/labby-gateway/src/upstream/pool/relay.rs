@@ -3165,6 +3165,10 @@ mod task_pending_tests;
 mod advisory_retention_tests;
 
 #[cfg(test)]
+#[path = "relay_usage_tests.rs"]
+mod usage_tests;
+
+#[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
 mod tests {
     use std::mem::size_of;
@@ -3191,7 +3195,7 @@ mod tests {
     use super::super::helpers::IN_PROCESS_PEER_BUFFER_BYTES;
     use super::*;
 
-    fn relay_test_capabilities() -> ClientCapabilities {
+    pub(super) fn relay_test_capabilities() -> ClientCapabilities {
         ClientCapabilities::builder().enable_elicitation().build()
     }
 
@@ -3577,7 +3581,7 @@ mod tests {
     /// A trivial downstream-facing server: just enough to hand back a
     /// `Peer<RoleServer>` once the agent connects.
     #[derive(Clone)]
-    struct TrivialServer;
+    pub(super) struct TrivialServer;
 
     impl ServerHandler for TrivialServer {
         // rmcp 3.11+ default handlers reject unadvertised methods; fixtures
@@ -3632,7 +3636,7 @@ mod tests {
         }
     }
 
-    async fn cached_relay_pool<S, C>(
+    pub(super) async fn cached_relay_pool<S, C>(
         upstream: S,
         agent: C,
         capabilities: ClientCapabilities,
