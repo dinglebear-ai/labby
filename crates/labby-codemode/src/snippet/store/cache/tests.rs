@@ -89,22 +89,22 @@ fn nested_defaults_and_tool_strings_are_charged() {
 
 #[test]
 fn metadata_cache_distinguishes_source_formats_for_identical_bytes() {
-    let code = "async () => ({text:'```js'})";
-    let javascript = metadata(
+    let code = "```js\nasync () => 1\n```";
+    let markdown = metadata(
         "format-cache",
         code,
         SnippetSource::User,
-        SnippetSourceFormat::JavaScript,
+        SnippetSourceFormat::Markdown,
         crate::snippet_check::start_deadline(),
     )
-    .expect("raw JavaScript is discoverable");
-    assert_eq!(javascript.4, digest(code));
+    .expect("fenced Markdown is discoverable");
+    assert_eq!(markdown.4, digest(code));
     assert!(
         metadata(
             "format-cache",
             code,
             SnippetSource::User,
-            SnippetSourceFormat::Markdown,
+            SnippetSourceFormat::JavaScript,
             crate::snippet_check::start_deadline(),
         )
         .is_err()
@@ -114,7 +114,7 @@ fn metadata_cache_distinguishes_source_formats_for_identical_bytes() {
             "format-cache",
             code,
             SnippetSource::User,
-            SnippetSourceFormat::JavaScript,
+            SnippetSourceFormat::Markdown,
             crate::snippet_check::start_deadline(),
         )
         .is_ok()

@@ -1,3 +1,4 @@
+use super::markdown::javascript_block;
 use super::*;
 
 pub(super) fn snippet_metadata_fields(
@@ -47,7 +48,7 @@ pub(super) fn validate_snippet_source_structure(
             });
         }
     }
-    let code = if metadata.is_some() || format == SnippetSourceFormat::Markdown && body.contains("```")
+    let code = if metadata.is_some() || format == SnippetSourceFormat::Markdown && is_markdown(body)
     {
         extract_javascript_block(body)?
     } else {
@@ -65,7 +66,7 @@ pub(super) fn validate_snippet_source_structure(
 /// Validate snippet source size, syntax, and frontmatter/name consistency.
 pub fn validate_snippet_body(name: &str, body: &str) -> Result<(), ToolError> {
     validate_snippet_body_structure(name, body)?;
-    let code = if has_frontmatter(body) || body.contains("```") {
+    let code = if has_frontmatter(body) || is_markdown(body) {
         extract_javascript_block(body)?
     } else {
         body.trim().to_string()
@@ -333,14 +334,15 @@ pub(super) fn render_user_snippet_body(
         .filter(|value| !value.trim().is_empty())
         .map(sanitize_frontmatter_scalar)
         .unwrap_or_else(|| "User snippet".to_string());
-    let code = if body.contains("```") {
+    let code = if is_markdown(body) {
         extract_javascript_block(body)?
     } else {
         body.trim().to_string()
     };
     validate_snippet_code(&code)?;
     Ok(format!(
-        "---\nname: {name}\ndescription: {description}\ntags: []\n---\n\n```js\n{code}\n```\n"
+        "---\nname: {name}\ndescription: {description}\ntags: []\n---\n\n{}",
+        javascript_block(&code)
     ))
 }
 
