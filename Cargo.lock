@@ -3442,6 +3442,7 @@ dependencies = [
  "labby-winjob",
  "lru",
  "nix 0.31.3",
+ "percent-encoding",
  "process-wrap 9.1.0",
  "proptest",
  "reqwest",

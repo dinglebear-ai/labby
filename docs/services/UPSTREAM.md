@@ -759,6 +759,10 @@ catalog path, the OAuth subject-scoped path, and the MRTR relay path:
    `completion/complete`, so a filtered item cannot be reached by name or URI
    even by a caller that already knows it
 
+With an `expose_resources` allowlist set, a resource URI that has a `.` or `..`
+path segment, plain or percent-encoded, matches no entry: it is neither listed
+nor read.
+
 Filtering only the listing would be a bypass rather than a restriction, so the
 direct-access gate is the load-bearing half.
 

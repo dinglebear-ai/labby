@@ -1269,7 +1269,10 @@ impl CatalogState {
                 .iter()
                 .filter(|resource| {
                     !is_ui_resource_uri(&resource.uri)
-                        && entry.resource_exposure_policy.matches(&resource.uri)
+                        && super::entries::resource_exposed(
+                            &entry.resource_exposure_policy,
+                            &resource.uri,
+                        )
                 })
                 .collect::<Vec<_>>();
             resources.sort_unstable_by_key(|resource| resource.uri.as_str());

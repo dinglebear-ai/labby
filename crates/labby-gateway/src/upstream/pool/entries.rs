@@ -393,8 +393,35 @@ pub fn prompt_exposed(policy: &ToolExposurePolicy, upstream_name: &str, prompt_n
 /// `lab://upstream/{name}/` gateway prefix first, so a `ui://` MCP App URI and
 /// a plain `file:///…` URI are both matched in the form the operator sees in
 /// `gateway.discovered_resources`.
+///
+/// Patterns compare text, so an allowlist never matches a URI with a `.` or
+/// `..` path segment: a server may read it as another resource.
 pub fn resource_exposed(policy: &ToolExposurePolicy, resource_uri: &str) -> bool {
-    policy.matches(resource_uri)
+    matches!(policy, ToolExposurePolicy::All)
+        || (policy.matches(resource_uri) && !has_dot_segment(resource_uri))
+}
+
+/// Whether a path segment of `uri` is `.` or `..`, as written or after percent
+/// decoding. Control characters are skipped, as URL parsers skip them. A URI
+/// that is still encoded after three rounds counts as one that has.
+fn has_dot_segment(uri: &str) -> bool {
+    let mut text = uri.as_bytes().to_vec();
+    for _ in 0..=3 {
+        text.retain(|byte| !byte.is_ascii_control());
+        let segments = text.split(|byte| matches!(byte, b'/' | b'\\' | b'?' | b'#'));
+        if segments
+            .into_iter()
+            .any(|part| matches!(part, b"." | b".."))
+        {
+            return true;
+        }
+        let decoded = percent_encoding::percent_decode(&text).collect::<Vec<_>>();
+        if decoded == text {
+            return false;
+        }
+        text = decoded;
+    }
+    true
 }
 
 /// Emit the one-line exposure-filter observation shared by every filtered path.
