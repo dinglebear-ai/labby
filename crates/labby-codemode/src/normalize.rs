@@ -531,3 +531,6 @@ fn looks_like_returnable_expression(statement: &str) -> bool {
             )
         )
 }
+
+#[cfg(test)]
+mod run_tests;
