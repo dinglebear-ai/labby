@@ -36,10 +36,7 @@ pub mod types;
 pub mod view_models;
 
 pub use catalog::{ACTIONS, AUTHORITATIVE_RESULT_ACTIONS, requires_authoritative_result};
-pub use client::{
-    current_gateway_manager, install_gateway_manager, require_gateway_manager,
-    retire_exclusive_local_gateway_manager,
-};
+pub use client::{current_gateway_manager, install_gateway_manager, require_gateway_manager};
 pub use config_store::GatewayConfigStore;
 pub use dispatch::{dispatch, dispatch_with_manager, dispatch_with_manager_scoped};
 pub use execution_loadout::{

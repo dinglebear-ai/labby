@@ -19,16 +19,11 @@ const MAX_PER_RECIPIENT: i64 = 32;
 const MAX_INBOXES: i64 = 2_000;
 const MAX_BATCH: usize = 3;
 const INBOX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
 const MESSAGE_INBOX_SCOPE: &str = "message_session";
 pub(super) const MESSAGE_RETENTION_MS: i64 = 86_400_000;
-#[cfg(all(test, target_os = "linux"))]
-mod bridge_tests;
-mod receipt_observer;
 mod schema;
-pub(crate) use receipt_observer::ReceiptEvidence;
-use receipt_observer::{ReceiptObserver, ReceiptWork};
 const APPLICATION_ID: i64 = 0x4c4e_5446;
 const DB_BUDGET: Duration = Duration::from_millis(250);
 
@@ -294,8 +289,6 @@ pub(crate) struct NoticeStore {
     /// wakes only the streams reading the inboxes it wrote to.
     inbox_signals: Arc<Mutex<HashMap<String, Weak<tokio::sync::Notify>>>>,
     installation_root: Option<Arc<Path>>,
-    receipt_observer: ReceiptObserver,
-    bridge_lease: Option<Arc<crate::installation::bridge_lock::BridgeLease>>,
 }
 
 impl Default for NoticeStore {
@@ -319,8 +312,6 @@ impl NoticeStore {
             published: Arc::new(tokio::sync::Notify::new()),
             inbox_signals: Arc::default(),
             installation_root: None,
-            receipt_observer: ReceiptObserver::default(),
-            bridge_lease: None,
         }
     }
 
@@ -339,8 +330,6 @@ impl NoticeStore {
             published: Arc::new(tokio::sync::Notify::new()),
             inbox_signals: Arc::default(),
             installation_root: None,
-            receipt_observer: ReceiptObserver::default(),
-            bridge_lease: None,
         })
     }
 
@@ -396,21 +385,6 @@ impl NoticeStore {
                 .map_err(|_| NoticeError::Unavailable)?;
             paths.prepare_root().map_err(|_| NoticeError::Unavailable)?;
             Self::open_at(paths.root())
-        })
-        .await
-        .map_err(|_| NoticeError::Unavailable)?
-    }
-
-    /// The local bridge is not the daemon lifecycle owner. Transfer its
-    /// already-admitted shared locks into the actual opening worker and all
-    /// store clones, not merely the async caller's lifetime.
-    pub(crate) async fn open_bridge_installation(
-        lease: Arc<crate::installation::bridge_lock::BridgeLease>,
-    ) -> Result<Self, NoticeError> {
-        tokio::task::spawn_blocking(move || {
-            let mut store = Self::open_at(lease.root())?;
-            store.bridge_lease = Some(lease);
-            Ok(store)
         })
         .await
         .map_err(|_| NoticeError::Unavailable)?
@@ -499,8 +473,7 @@ impl NoticeStore {
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
     ) -> Result<T, NoticeError> {
         let admitted = self.admission().await?;
-        self.run_admitted(admitted, work, Some(DB_BUDGET), None)
-            .await
+        self.run_admitted(admitted, work, Some(DB_BUDGET)).await
     }
 
     /// Alias of `run` for the Events and joined session presence workers. A
@@ -521,71 +494,7 @@ impl NoticeStore {
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
     ) -> Result<T, NoticeError> {
         let admitted = self.admission().await?;
-        self.run_admitted(admitted, work, None, None).await
-    }
-
-    /// Bind the installation's shared clone-store owner before public
-    /// admission. The baseline is a read under the actual store permit,
-    /// not an ordinary operation that requires a new application lease.
-    pub(crate) async fn bind_event_receipts(
-        &self,
-        source: Arc<dyn labby_runtime::RuntimeDrainSource>,
-    ) -> Result<ReceiptEvidence, NoticeError> {
-        let result = self.read_event_receipts(Some(source.clone())).await;
-        if !matches!(
-            result,
-            Ok(ReceiptEvidence {
-                unknown: false,
-                open: false
-            })
-        ) {
-            source.mark_unknown();
-        }
-        result
-    }
-
-    /// Read the actual durable receipt census while admission is fenced.
-    /// This does not write, admit application work, or account the source.
-    /// The caller owns installation exclusion and generation provenance.
-    pub(crate) async fn event_receipt_snapshot(&self) -> Result<ReceiptEvidence, NoticeError> {
-        self.read_event_receipts(None).await
-    }
-
-    async fn read_event_receipts(
-        &self,
-        bind: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    ) -> Result<ReceiptEvidence, NoticeError> {
-        let permit = self.admission().await?;
-        let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
-        let observer = self.receipt_observer.clone();
-        let bridge = self.bridge_lease.clone();
-        #[cfg(windows)]
-        let guard = self.windows_guard.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            #[cfg(windows)]
-            let resources = (db, guard, bridge);
-            #[cfg(not(windows))]
-            let resources = (db, bridge);
-            let connection = resources.0.lock().map_err(|_| NoticeError::Unavailable)?;
-            if let Some(source) = bind {
-                observer.bind(source)?;
-            }
-            receipt_observer::read(&connection)
-        })
-        .await
-        .map_err(|_| NoticeError::Unavailable)?
-    }
-
-    /// The caller already owns an admitted event attempt. A closed gate
-    /// must not prevent that attempt's durable offer/settlement from finishing.
-    pub(super) async fn run_event_settled_retaining<T: Send + 'static>(
-        &self,
-        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-        work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
-    ) -> Result<T, NoticeError> {
-        let admitted = self.admission().await?;
-        self.run_admitted(admitted, work, None, lease).await
+        self.run_admitted(admitted, work, None).await
     }
 
     /// Wait at most `DB_BUDGET` for the store's single operation permit.
@@ -601,13 +510,8 @@ impl NoticeStore {
         permit: OwnedSemaphorePermit,
         work: impl FnOnce(&mut Connection) -> Result<T, NoticeError> + Send + 'static,
         deadline: Option<Duration>,
-        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
     ) -> Result<T, NoticeError> {
         let db = self.connection.clone().ok_or(NoticeError::Unavailable)?;
-        // Enter before submitting actual work; the worker keeps the lease
-        // through completion, including a caller deadline.
-        let mut proof = ReceiptWork::begin(self.receipt_observer.source(), lease);
-        let bridge = self.bridge_lease.clone();
         #[cfg(windows)]
         let guard = self.windows_guard.clone();
         // A deadline bounds response latency, not the durable write. The worker
@@ -615,17 +519,19 @@ impl NoticeStore {
         let worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             #[cfg(windows)]
-            // Tuple fields drop in order, including on early errors/unwinding:
-            // the actual database connection precedes its bridge owner.
-            let resources = (db, guard, bridge);
-            #[cfg(not(windows))]
-            let resources = (db, bridge);
+            // Tuple fields drop in order, including on early errors/unwinding.
+            let resources = (db, guard);
+            #[cfg(windows)]
             let mut connection = resources.0.lock().map_err(|_| NoticeError::Unavailable)?;
+            #[cfg(not(windows))]
+            let mut connection = db.lock().map_err(|_| NoticeError::Unavailable)?;
             let result = work(&mut connection);
-            proof.observe(&connection, result.is_ok());
             drop(connection);
-            // Close the worker's last connection before releasing its pins.
+            // Close the worker's last connection before releasing Windows pins.
+            #[cfg(windows)]
             drop(resources);
+            #[cfg(not(windows))]
+            drop(db);
             result
         });
         match deadline {
@@ -867,19 +773,6 @@ fn validate_publish_reference(
     Ok(())
 }
 pub(super) fn prune(db: &Connection, now: i64) -> Result<(), NoticeError> {
-    // Retire abandoned exact attempts before ordinary delivery GC or claim
-    // replacement. The receipt deletion trigger atomically preserves a
-    // sticky unknown if bytes may have been offered; never let retry/expiry
-    // or foreign-key cascade erase that evidence.
-    db.execute(
-        "DELETE FROM agent_event_attempt_receipts AS r WHERE NOT EXISTS (
-            SELECT 1 FROM agent_event_deliveries d
-            WHERE d.subscription_id=r.subscription_id AND d.notice_id=r.notice_id
-              AND d.generation=r.generation AND d.claim_token=r.claim_token
-              AND d.claim_until>?1
-        )",
-        [now],
-    )?;
     // Keep live claims counted until the bounded request ends, even if
     // unsubscribe or expiry has already made their data ineligible.
     db.execute(

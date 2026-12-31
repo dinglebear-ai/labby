@@ -347,12 +347,6 @@ pub struct PeerRegistryState {
     /// Cancelled when the server stops, so that subscriptions end at once and
     /// the shutdown waits only for running calls.
     pub(crate) stopping: tokio_util::sync::CancellationToken,
-    /// Local ownership for coalesced catalog flushes. Other direct peer
-    /// notifications and external receiver processing remain unaccounted.
-    catalog_drain: std::sync::OnceLock<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    pub(super) catalog_flush_tasks: tokio_util::task::TaskTracker,
-    pub(super) catalog_flush_closed: std::sync::Mutex<bool>,
-    pub(super) catalog_flush_cancel: tokio_util::sync::CancellationToken,
 }
 
 impl Deref for PeerRegistryState {
@@ -364,54 +358,6 @@ impl Deref for PeerRegistryState {
 }
 
 impl PeerRegistryState {
-    /// Install before any catalog producer starts.
-    pub(crate) fn set_catalog_drain(
-        &self,
-        source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    ) {
-        if let Some(source) = source
-            && let Err(source) = self.catalog_drain.set(source)
-        {
-            // A subsequent installation cannot establish prior work proof.
-            source.mark_unknown();
-            if let Some(previous) = self.catalog_drain.get() {
-                previous.mark_unknown();
-            }
-        }
-    }
-
-    pub(super) fn catalog_drain(&self) -> Option<Arc<dyn labby_runtime::RuntimeDrainSource>> {
-        self.catalog_drain.get().cloned()
-    }
-
-    /// The process owner first joins all catalog producers. Closing this
-    /// admission and waiting on actual flush futures cannot mistake pending
-    /// work behind a closed installation gate for completed notifications.
-    pub(crate) async fn shutdown_catalog_flush(&self, timeout: Duration) -> bool {
-        {
-            let mut closed = self
-                .catalog_flush_closed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *closed = true;
-            self.catalog_flush_tasks.close();
-        }
-        if tokio::time::timeout(timeout, self.catalog_flush_tasks.wait())
-            .await
-            .is_ok()
-        {
-            return true;
-        }
-        if let Some(source) = self.catalog_drain() {
-            source.mark_unknown();
-        }
-        self.catalog_flush_cancel.cancel();
-        // The owner still reports unknown even if cancellation drains the
-        // local tasks; no external receipt is invented by cancelling them.
-        let _ = tokio::time::timeout(timeout, self.catalog_flush_tasks.wait()).await;
-        false
-    }
-
     /// Journal an Events list change before it is fanned out.
     pub(crate) fn record_events_list_change(&self, upstream: Option<&str>) {
         *self
@@ -634,11 +580,6 @@ fn catalog_notification_fixture_never_exposes_code_mode() {
     assert!(!scope.allows_upstream("fixture"));
 }
 
-#[cfg(feature = "gateway")]
-mod notifier_work;
-#[cfg(feature = "gateway")]
-use notifier_work::NotifierWork;
-
 /// MCP-specific peer fanout that forwards catalog-change notifications to
 /// active subscriptions whose visible contract actually changed.
 ///
@@ -668,19 +609,6 @@ impl PeerNotifier {
         self,
         runtime: crate::dispatch::gateway::manager::GatewayRuntimeHandle,
     ) {
-        self.run_upstream_notifications_with_cancel(
-            runtime,
-            tokio_util::sync::CancellationToken::new(),
-        )
-        .await;
-    }
-
-    #[cfg(feature = "gateway")]
-    pub(crate) async fn run_upstream_notifications_with_cancel(
-        self,
-        runtime: crate::dispatch::gateway::manager::GatewayRuntimeHandle,
-        cancel: tokio_util::sync::CancellationToken,
-    ) {
         use crate::dispatch::upstream::pool::{
             ListChangedKinds, ListChangedRefresher, UpstreamNotificationEvent,
         };
@@ -688,16 +616,9 @@ impl PeerNotifier {
         let mut pool_changes = runtime.subscribe_pool_changes();
         let mut previous_pool: Option<Arc<crate::dispatch::upstream::pool::UpstreamPool>> = None;
         loop {
-            let current = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                current = runtime.current_pool() => current,
-            };
-            let Some(pool) = current else {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => break,
-                    changed = pool_changes.changed() => if changed.is_err() { break; },
+            let Some(pool) = runtime.current_pool().await else {
+                if pool_changes.changed().await.is_err() {
+                    break;
                 }
                 continue;
             };
@@ -709,15 +630,7 @@ impl PeerNotifier {
                 .replace(Arc::clone(&pool))
                 .is_some_and(|previous| !Arc::ptr_eq(&previous, &pool))
             {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => break,
-                    () = async {
-                        let mut work = NotifierWork::admit(self.peers.catalog_drain()).await;
-                        crate::mcp::agent_events::notify_events_list_changed_peers(&self.peers, None).await;
-                        work.complete();
-                    } => {}
-                }
+                crate::mcp::agent_events::notify_events_list_changed_peers(&self.peers, None).await;
             }
             // Per-upstream refresh workers scoped to this pool. The consumer
             // never awaits an upstream RPC itself, so one slow or chatty
@@ -730,148 +643,109 @@ impl PeerNotifier {
                 move |upstream: &str, kinds: ListChangedKinds| {
                     forwarder.forward_list_changed(upstream, kinds);
                 },
-            )
-            .with_drain_source(self.peers.catalog_drain());
+            );
             // A blocked downstream resource subscriber must not hold up list
             // refreshes. The existing bounded broadcast preserves update order.
             let mut resource_events = pool.subscribe_notifications();
-            let mut reconciliation = tokio::task::JoinSet::new();
-            let mut stop = false;
-            {
-                let resource_delivery = async {
-                    loop {
-                        match resource_events.recv().await {
-                            Ok(UpstreamNotificationEvent::ResourceUpdated { upstream, uri }) => {
-                                let mut work =
-                                    NotifierWork::admit(self.peers.catalog_drain()).await;
-                                // Acknowledged subscribers can still be registering.
-                                self.peers.record_resource_update(&upstream, &uri).await;
-                                crate::mcp::catalog_notifications::notify_resource_update_peers(
+            let resource_delivery = async {
+                loop {
+                    match resource_events.recv().await {
+                        Ok(UpstreamNotificationEvent::ResourceUpdated { upstream, uri }) => {
+                            // Acknowledged subscribers can still be registering.
+                            self.peers.record_resource_update(&upstream, &uri).await;
+                            crate::mcp::catalog_notifications::notify_resource_update_peers(
+                                &self.peers,
+                                &upstream,
+                                &uri,
+                            )
+                            .await;
+                        }
+                        Ok(UpstreamNotificationEvent::Extension {
+                            upstream,
+                            notification,
+                        }) => {
+                            if notification.method == crate::mcp::agent_events::EVENTS_LIST_CHANGED
+                            {
+                                crate::mcp::agent_events::notify_events_list_changed_peers(
                                     &self.peers,
-                                    &upstream,
-                                    &uri,
+                                    Some(&upstream),
                                 )
                                 .await;
-                                work.complete();
                             }
-                            Ok(UpstreamNotificationEvent::Extension {
-                                upstream,
-                                notification,
-                            }) => {
-                                let mut work =
-                                    NotifierWork::admit(self.peers.catalog_drain()).await;
-                                if notification.method
-                                    == crate::mcp::agent_events::EVENTS_LIST_CHANGED
-                                {
-                                    crate::mcp::agent_events::notify_events_list_changed_peers(
-                                        &self.peers,
-                                        Some(&upstream),
-                                    )
-                                    .await;
-                                }
-                                crate::mcp::extension_proxy::notify_extension_peers(
-                                    &self.peers,
-                                    &upstream,
-                                    notification.into(),
-                                )
-                                .await;
-                                work.complete();
+                            crate::mcp::extension_proxy::notify_extension_peers(
+                                &self.peers,
+                                &upstream,
+                                notification.into(),
+                            )
+                            .await;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped,
+                                "resource delivery lagged the upstream notification stream"
+                            );
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        Ok(_) => {}
+                    }
+                }
+            };
+            tokio::pin!(resource_delivery);
+            let mut reconciliation = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    () = &mut resource_delivery => break,
+                    Some(result) = reconciliation.join_next(), if !reconciliation.is_empty() => {
+                        if let Err(error) = result {
+                            tracing::warn!(%error, "lag reconciliation task failed");
+                        }
+                    }
+                    changed = pool_changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        break;
+                    }
+                    event = notifications.recv() => {
+                        match event {
+                            // Both the shared subscription stream and request-scoped relay
+                            // clients publish through this event bus. A list_changed only
+                            // records its kind here; the upstream's worker re-lists the
+                            // exact named catalog (tools, or the cache-only resources
+                            // snapshot) before that upstream's downstream notification is
+                            // forwarded, so peers never recompute a visible contract
+                            // against a stale cache. Prompts take the same path: the
+                            // worker re-lists the cached prompt source Code Mode reads,
+                            // and one upstream's notifications stay ordered.
+                            Ok(UpstreamNotificationEvent::ToolListChanged { upstream }) => {
+                                refresher.schedule(&upstream, ListChangedKinds::TOOLS);
+                            }
+                            Ok(UpstreamNotificationEvent::PromptListChanged { upstream }) => {
+                                refresher.schedule(&upstream, ListChangedKinds::PROMPTS);
+                            }
+                            Ok(UpstreamNotificationEvent::ResourceListChanged { upstream }) => {
+                                refresher.schedule(&upstream, ListChangedKinds::RESOURCES);
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                                tracing::warn!(
-                                    skipped,
-                                    "resource delivery lagged the upstream notification stream"
-                                );
+                                if reconciliation.is_empty() {
+                                    let notifier = self.clone();
+                                    let pool = Arc::clone(&pool);
+                                    reconciliation.spawn(async move {
+                                        notifier.reconcile_after_notification_lag(&pool, skipped).await;
+                                    });
+                                }
                             }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                             Ok(_) => {}
                         }
                     }
-                };
-                tokio::pin!(resource_delivery);
-                loop {
-                    tokio::select! {
-                        () = cancel.cancelled() => { stop = true; break; }
-                        () = &mut resource_delivery => break,
-                        Some(result) = reconciliation.join_next(), if !reconciliation.is_empty() => {
-                            if let Err(error) = result {
-                                tracing::warn!(%error, "lag reconciliation task failed");
-                                if let Some(source) = self.peers.catalog_drain() { source.mark_unknown(); }
-                            }
-                        }
-                        changed = pool_changes.changed() => {
-                            if changed.is_err() {
-                                stop = true;
-                            }
-                            break;
-                        }
-                        event = notifications.recv() => {
-                            match event {
-                                // Both the shared subscription stream and request-scoped relay
-                                // clients publish through this event bus. A list_changed only
-                                // records its kind here; the upstream's worker re-lists the
-                                // exact named catalog (tools, or the cache-only resources
-                                // snapshot) before that upstream's downstream notification is
-                                // forwarded, so peers never recompute a visible contract
-                                // against a stale cache. Prompts take the same path: the
-                                // worker re-lists the cached prompt source Code Mode reads,
-                                // and one upstream's notifications stay ordered.
-                                Ok(UpstreamNotificationEvent::ToolListChanged { upstream }) => {
-                                    refresher.schedule(&upstream, ListChangedKinds::TOOLS);
-                                }
-                                Ok(UpstreamNotificationEvent::PromptListChanged { upstream }) => {
-                                    refresher.schedule(&upstream, ListChangedKinds::PROMPTS);
-                                }
-                                Ok(UpstreamNotificationEvent::ResourceListChanged { upstream }) => {
-                                    refresher.schedule(&upstream, ListChangedKinds::RESOURCES);
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                                    if reconciliation.is_empty() {
-                                        let notifier = self.clone();
-                                        let pool = Arc::clone(&pool);
-                                        reconciliation.spawn(async move {
-                                            let mut work = NotifierWork::admit(notifier.peers.catalog_drain()).await;
-                                            notifier.reconcile_after_notification_lag(&pool, skipped).await;
-                                            work.complete();
-                                        });
-                                    }
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                                Ok(_) => {}
-                            }
-                        }
-                    }
                 }
-            }
-            // The resource future is dropped before nested task shutdown.
-            // Abort-on-pool-swap behavior is preserved but now joined.
-            reconciliation.abort_all();
-            while let Some(result) = reconciliation.join_next().await {
-                if result.is_err_and(|error| error.is_panic())
-                    && let Some(source) = self.peers.catalog_drain()
-                {
-                    source.mark_unknown();
-                }
-            }
-            refresher.shutdown().await;
-            if stop {
-                break;
             }
         }
     }
 
     #[cfg(feature = "gateway")]
-    pub async fn run(self, rx: mpsc::UnboundedReceiver<CatalogChangeEvent>) {
-        self.run_with_cancel(rx, tokio_util::sync::CancellationToken::new())
-            .await;
-    }
-
-    #[cfg(feature = "gateway")]
-    pub(crate) async fn run_with_cancel(
-        self,
-        mut rx: mpsc::UnboundedReceiver<CatalogChangeEvent>,
-        cancel: tokio_util::sync::CancellationToken,
-    ) {
+    pub async fn run(self, mut rx: mpsc::UnboundedReceiver<CatalogChangeEvent>) {
         tracing::info!(
             surface = "mcp",
             service = "peers",
@@ -880,13 +754,7 @@ impl PeerNotifier {
             phase = "peer_notifier.start",
             "starting MCP peer catalog-change notifier"
         );
-        loop {
-            let event = tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                event = rx.recv() => event,
-            };
-            let Some(event) = event else { break };
+        while let Some(event) = rx.recv().await {
             self.notify_catalog_changes(&event.diff, event.source).await;
         }
         tracing::info!(

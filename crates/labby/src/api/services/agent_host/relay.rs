@@ -277,7 +277,6 @@ impl Caller {
         let relay = here.relay()?;
         let machine = here.check(&relay, &key).await.map_err(refuse)?;
         let machine = machine.ok_or_else(|| key_refused(from))?;
-        crate::dispatch::agent_host::withdraw_relay_use();
         Ok(Self {
             here,
             relay,

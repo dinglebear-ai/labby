@@ -39,15 +39,12 @@ pub mod activity;
 mod artifacts;
 pub mod automations;
 pub mod devices;
-#[cfg(test)]
-mod idle_tests;
 pub mod mcp_tokens;
 mod moves;
 pub mod peers;
 pub mod pulse;
 pub mod relay;
 pub mod shared_settings;
-mod startup;
 pub mod usage;
 
 use devices::sharing;
@@ -947,14 +944,6 @@ pub async fn dispatch(
     action: &str,
     params: Value,
 ) -> Result<Value, ToolError> {
-    // A verified, bound action may start account/provider/relay effects that
-    // have no complete terminal receipt. Withdraw idle proof before dispatch.
-    if action.starts_with("agent_host.")
-        && !matches!(action, "agent_host.accounts.list" | "agent_host.pools.list")
-    {
-        withdraw_account_idle();
-        withdraw_relay_idle();
-    }
     let accounts = &context.accounts;
     let owner = &context.owner;
     match action {
@@ -1297,58 +1286,26 @@ pub async fn dispatch_unbound(action: &str, params: Value) -> Result<Value, Tool
     }
 }
 
-static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
-static ACCOUNT_STARTUP: startup::StartupOwner = startup::StartupOwner::new();
-
 /// The installation's accounts, opened once under `<root>/agent-host/`, so a
 /// change to who may use the machine's login needs a restart.
 pub async fn installation_accounts(
     preferences: &AgentHostPreferences,
 ) -> Result<Arc<Accounts>, ToolError> {
-    installation_accounts_under_startup(preferences, None).await
-}
-
-async fn installation_accounts_under_startup(
-    preferences: &AgentHostPreferences,
-    admitted: Option<labby_agent_host::host::UpdateLease>,
-) -> Result<Arc<Accounts>, ToolError> {
-    let owners = preferences.machine_login_owners.clone();
-    let opened = ACCOUNT_STARTUP
-        .ensure(
-            || ACCOUNTS.get().is_some(),
-            || {
-                let admitted = match admitted {
-                    Some(lease) => Some(lease),
-                    None => enter_installation_startup()?,
-                };
-                Ok(async move {
-                    let _admitted = admitted;
-                    ACCOUNTS
-                        .get_or_try_init(|| async {
-                            tokio::task::spawn_blocking(move || {
-                                let paths = crate::installation::InstallationPaths::resolve()
-                                    .map_err(open_failed)?;
-                                paths.prepare_root().map_err(open_failed)?;
-                                open_accounts(&paths.root().join("agent-host"), &owners)
-                            })
-                            .await
-                            .map_err(|_| open_failed("the work broke off"))?
-                        })
-                        .await
-                        .map(|_| ())
-                })
-            },
-        )
-        .await;
-    if opened.is_err() {
-        withdraw_host_idle();
-        withdraw_relay_idle();
-    }
-    opened?;
+    static ACCOUNTS: OnceCell<Arc<Accounts>> = OnceCell::const_new();
     ACCOUNTS
-        .get()
+        .get_or_try_init(|| async {
+            let owners = preferences.machine_login_owners.clone();
+            tokio::task::spawn_blocking(move || {
+                let paths =
+                    crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
+                paths.prepare_root().map_err(open_failed)?;
+                open_accounts(&paths.root().join("agent-host"), &owners)
+            })
+            .await
+            .map_err(|_| open_failed("the work broke off"))?
+        })
+        .await
         .cloned()
-        .ok_or_else(|| open_failed("account initialization was unavailable"))
 }
 
 /// The installation's session index, opened once.
@@ -1378,7 +1335,6 @@ static USAGE: OnceCell<Usage> = OnceCell::const_new();
 
 /// The record of token use, started once. It goes on when its file fails.
 async fn installation_usage(preferences: &AgentHostPreferences) -> Result<Usage, ToolError> {
-    withdraw_account_idle();
     USAGE
         .get_or_try_init(|| async {
             let accounts = installation_accounts(preferences).await?;
@@ -1427,261 +1383,6 @@ type InstallationHost = (
 );
 static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 
-static HOST_STARTUP: startup::StartupOwner = startup::StartupOwner::new();
-
-type DrainOwner = Arc<dyn labby_runtime::RuntimeDrainSource>;
-
-struct HostUpdateAdmissions {
-    agent_host: Option<DrainOwner>,
-    terminals: Option<DrainOwner>,
-    automations: Option<DrainOwner>,
-    relay: Option<DrainOwner>,
-}
-static UPDATE_DRAIN_GATE: std::sync::OnceLock<HostUpdateAdmissions> = std::sync::OnceLock::new();
-
-pub(crate) fn set_update_drain_gate(gate: Arc<crate::update_drain::DrainGate>) {
-    let _ = UPDATE_DRAIN_GATE.get_or_init(|| {
-        use crate::update_drain::DrainSource;
-        HostUpdateAdmissions {
-            agent_host: gate.runtime_source(DrainSource::AgentHost),
-            terminals: gate.runtime_source(DrainSource::Terminals),
-            automations: gate.runtime_source(DrainSource::Automations),
-            relay: gate.runtime_source(DrainSource::Relay),
-        }
-    });
-}
-
-fn enter_installation_startup() -> Result<Option<labby_agent_host::host::UpdateLease>, ToolError> {
-    UPDATE_DRAIN_GATE
-        .get()
-        .map(|admissions| {
-            admissions
-                .agent_host
-                .as_ref()
-                .and_then(|owner| owner.enter())
-                .map(labby_agent_host::host::UpdateLease::new)
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "service_unavailable".into(),
-                    message: "agent host update admission is closed".into(),
-                })
-        })
-        .transpose()
-}
-
-fn update_admission(owner: Option<DrainOwner>) -> labby_agent_host::host::UpdateAdmission {
-    Arc::new(move || {
-        owner
-            .as_ref()?
-            .enter()
-            .map(labby_agent_host::host::UpdateLease::new)
-    })
-}
-
-fn withdraw(owner: &Option<DrainOwner>) {
-    if let Some(owner) = owner {
-        owner.mark_unknown();
-    }
-}
-
-fn withdraw_account_idle() {
-    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
-        withdraw(&owners.agent_host);
-    }
-}
-
-pub(crate) fn withdraw_host_idle() {
-    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
-        withdraw(&owners.agent_host);
-        withdraw(&owners.terminals);
-        withdraw(&owners.automations);
-    }
-}
-
-pub(crate) fn withdraw_relay_idle() {
-    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
-        withdraw(&owners.relay);
-    }
-}
-
-pub(crate) fn withdraw_relay_use() {
-    withdraw_account_idle();
-    withdraw_relay_idle();
-}
-
-fn idle_session_inventory(root: &Path) -> bool {
-    [
-        "sessions.sqlite3",
-        "sessions.sqlite3-wal",
-        "sessions.sqlite3-shm",
-        "sessions.sqlite3-journal",
-        "devices.json",
-        "usage.sqlite3",
-        "usage.sqlite3-wal",
-        "usage.sqlite3-shm",
-        "usage.sqlite3-journal",
-        "usage-waiting.json",
-        // A moved or interrupted session may have durable work even when
-        // the local session index is absent.
-        "unfinished-moves.json",
-        "incoming",
-        "moved",
-        "workspaces",
-    ]
-    .iter()
-    .all(|name| {
-        matches!(
-            std::fs::symlink_metadata(root.join("agent-host").join(name)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        )
-    })
-}
-
-/// Only the successful relay startup (which owns account initialization) can
-/// publish the unused-host census. Sticky unknown defeats any racing later use.
-async fn account_idle_census(accounts: &Accounts) -> bool {
-    let empty = matches!(accounts.relay_inventory_empty().await, Ok(true));
-    let local = crate::installation::InstallationPaths::resolve()
-        .is_ok_and(|paths| idle_session_inventory(paths.root()));
-    if !empty || !local || HOST.get().is_some() || USAGE.get().is_some() {
-        withdraw_host_idle();
-        withdraw_relay_idle();
-        return false;
-    }
-    let Some(owners) = UPDATE_DRAIN_GATE.get() else {
-        return false;
-    };
-    for owner in [&owners.agent_host, &owners.terminals, &owners.automations]
-        .into_iter()
-        .flatten()
-    {
-        if owner.baseline_known() {
-            owner.mark_accounted();
-        }
-    }
-    true
-}
-
-/// Candidate-only census before application admission opens. The caller
-/// obtained the exact still-held recovery proof from the quarantined gate;
-/// never initialize/migrate the accounts or start an external worker here.
-#[cfg(unix)]
-pub(crate) fn qualify_candidate_idle(
-    paths: &crate::installation::InstallationPaths,
-    proof: &crate::durable_state::CandidateRecoveryProof,
-) -> bool {
-    let database = paths.root().join("agent-host/accounts.sqlite3");
-    let empty = proof.owners_live()
-        && proof.storage_verified()
-        && proof.covers_existing_file(&database)
-        && idle_session_inventory(paths.root())
-        && HOST.get().is_none()
-        && USAGE.get().is_none()
-        && ACCOUNTS.get().is_none()
-        && immutable_account_inventory_empty(&database);
-    if !empty {
-        withdraw_host_idle();
-        withdraw_relay_idle();
-        return false;
-    }
-    let Some(owners) = UPDATE_DRAIN_GATE.get() else {
-        return false;
-    };
-    let sources = [
-        &owners.agent_host,
-        &owners.terminals,
-        &owners.automations,
-        &owners.relay,
-    ];
-    if !sources
-        .iter()
-        .all(|owner| owner.as_ref().is_some_and(|o| o.baseline_known()))
-    {
-        return false;
-    }
-    sources
-        .into_iter()
-        .all(|owner| owner.as_ref().is_some_and(|o| o.mark_accounted()))
-}
-
-/// Immutable mode never creates a journal or shared-memory file. Refuse any
-/// existing sidecar instead of ignoring its contents, any alias, or a large
-/// account file whose bounded metadata census is not qualified here.
-#[cfg(unix)]
-fn immutable_account_inventory_empty(database: &Path) -> bool {
-    use rusqlite::{Connection, OpenFlags};
-    let Some(parent) = database.parent() else {
-        return false;
-    };
-    let no_sidecars = || {
-        [
-            "accounts.sqlite3-wal",
-            "accounts.sqlite3-shm",
-            "accounts.sqlite3-journal",
-        ]
-        .iter()
-        .all(|name| {
-            matches!(std::fs::symlink_metadata(parent.join(name)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        })
-    };
-    let qualified_file = || {
-        std::fs::symlink_metadata(database)
-            .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= 32 * 1024 * 1024)
-            && std::fs::canonicalize(database).is_ok_and(|canonical| canonical == database)
-    };
-    if !no_sidecars() || !qualified_file() {
-        return false;
-    }
-    let Ok(mut uri) = url::Url::from_file_path(database) else {
-        return false;
-    };
-    uri.set_query(Some("immutable=1&mode=ro"));
-    let Ok(db) = Connection::open_with_flags(
-        uri.as_str(),
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW
-            | OpenFlags::SQLITE_OPEN_URI,
-    ) else {
-        return false;
-    };
-    if db
-        .busy_timeout(std::time::Duration::from_millis(50))
-        .is_err()
-        || db.pragma_update(None, "trusted_schema", false).is_err()
-    {
-        return false;
-    }
-    let empty = matches!(Accounts::relay_inventory_empty_in(&db), Ok(true));
-    drop(db);
-    empty && no_sidecars() && qualified_file()
-}
-
-fn account_relay_idle() {
-    if let Some(owner) = UPDATE_DRAIN_GATE.get().and_then(|o| o.relay.as_ref())
-        && owner.baseline_known()
-    {
-        owner.mark_accounted();
-    }
-}
-
-fn settle_idle_relay() {
-    if let Some(owner) = UPDATE_DRAIN_GATE.get().and_then(|o| o.relay.as_ref()) {
-        owner.mark_shutdown_settled();
-    }
-}
-
-fn settle_idle_host() {
-    if let Some(owners) = UPDATE_DRAIN_GATE.get() {
-        for owner in [&owners.agent_host, &owners.terminals, &owners.automations]
-            .into_iter()
-            .flatten()
-        {
-            owner.mark_shutdown_settled();
-        }
-    }
-}
-
 /// The installation's agent host, started on first use under
 /// `<root>/agent-host/` with the adapters `preferences` names. Later calls
 /// return the same host, so a configuration change needs a restart.
@@ -1690,37 +1391,8 @@ pub async fn installation_host(
     tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) -> Result<(LabbyHost, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
-    let preferences = preferences.clone();
-    HOST_STARTUP
-        .ensure(
-            || HOST.get().is_some(),
-            || {
-                let admitted = enter_installation_startup()?;
-                // Once the host is initialized, provider/terminal/scheduler
-                // work can occur without complete durable exit evidence.
-                withdraw_host_idle();
-                Ok(async move {
-                    initialize_installation_host(&preferences, tokens, gate, admitted).await
-                })
-            },
-        )
-        .await?;
-    HOST.get()
-        .map(|(host, tokens, runtime, ..)| {
-            take_acp_v2(host, runtime);
-            (host.clone(), tokens.clone())
-        })
-        .ok_or_else(|| host_failed("installation initialization was unavailable"))
-}
-
-async fn initialize_installation_host(
-    preferences: &AgentHostPreferences,
-    tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
-    gate: automations::AdministratorGate,
-    admitted: Option<labby_agent_host::host::UpdateLease>,
-) -> Result<(), ToolError> {
     HOST.get_or_try_init(|| async {
-        let accounts = installation_accounts_under_startup(preferences, admitted.clone()).await?;
+        let accounts = installation_accounts(preferences).await?;
         let store = installation_sessions().await?;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
@@ -1757,10 +1429,7 @@ async fn initialize_installation_host(
             ..defaults
         };
         let (events, received) = tokio::sync::mpsc::channel(PROVIDER_EVENT_BUFFER);
-        let mut runtime = AcpProviderRuntime::new(config, events.clone());
-        if let Some(admissions) = UPDATE_DRAIN_GATE.get() {
-            runtime = runtime.with_update_admission(update_admission(admissions.agent_host.clone()));
-        }
+        let runtime = AcpProviderRuntime::new(config, events.clone());
         let runtime = Arc::new(runtime.with_accounts(Accounts::clone(&accounts)));
         let usage = installation_usage(preferences).await;
         let host = Host::with_agents(
@@ -1771,9 +1440,6 @@ async fn initialize_installation_host(
             accounts,
             AcpMapper::new(events),
         );
-        if let Some(admissions) = UPDATE_DRAIN_GATE.get() {
-            host.set_update_admission(update_admission(admissions.terminals.clone()), update_admission(admissions.automations.clone()));
-        }
         for (provider, agent) in &preferences.agents {
             if let Some(sign_in) = &agent.sign_in {
                 host.set_sign_in(*provider, sign_in.clone());
@@ -1825,7 +1491,10 @@ async fn initialize_installation_host(
         Ok((host, tokens, runtime, scheduler, webhooks))
     })
     .await
-    .map(|_| ())
+    .map(|(host, tokens, runtime, ..)| {
+        take_acp_v2(host, runtime);
+        (host.clone(), tokens.clone())
+    })
 }
 
 /// Whether to offer ACP v2, as another Labby last said and the host has not
@@ -1958,34 +1627,6 @@ pub async fn resume_installation_host(
 /// from a terminal does not reach it. Each adapter gets the runtime's shutdown
 /// grace to exit before it is killed.
 pub async fn shutdown_installation_host() {
-    // Host initialization may need the account store, so join it before closing
-    // account admission. No cancellation of active migrations or replay.
-    let host_join = HOST_STARTUP.close_and_join().await;
-    if let Err(error) = &host_join {
-        tracing::warn!(
-            service = SERVICE,
-            kind = error.kind(),
-            "agent host startup did not settle cleanly"
-        );
-    }
-    let account_join = ACCOUNT_STARTUP.close_and_join().await;
-    if let Err(error) = &account_join {
-        tracing::warn!(
-            service = SERVICE,
-            kind = error.kind(),
-            "agent host account startup did not settle cleanly"
-        );
-    }
-    if host_join.is_ok()
-        && account_join.is_ok()
-        && HOST.get().is_none()
-        && USAGE.get().is_none()
-        && ACCOUNTS.get().is_some()
-    {
-        settle_idle_host();
-    } else {
-        withdraw_host_idle();
-    }
     if let Some((host, _, runtime, scheduler, _)) = HOST.get() {
         let dispatcher = host.dispatcher();
         // What is due now waits for the next start.

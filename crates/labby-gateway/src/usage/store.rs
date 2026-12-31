@@ -110,14 +110,6 @@ impl UsageStore {
     /// saturated store drops the record with a warning: telemetry is
     /// best-effort. Must be called inside a Tokio runtime.
     pub fn record_detached(self: Arc<Self>, record: UpstreamCallRecord) {
-        self.record_detached_with_drain(record, None);
-    }
-
-    pub(crate) fn record_detached_with_drain(
-        self: Arc<Self>,
-        record: UpstreamCallRecord,
-        source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    ) {
         let Ok(permit) = Arc::clone(&self.write_semaphore).try_acquire_owned() else {
             tracing::warn!(
                 upstream = %record.upstream_name,
@@ -127,37 +119,15 @@ impl UsageStore {
             );
             return;
         };
-        let lease = source.as_ref().and_then(|source| source.enter());
-        if lease.is_none()
-            && let Some(source) = &source
-        {
-            // This record may belong to an RPC already admitted before the
-            // gate closed. Preserve ordinary telemetry but invalidate any
-            // previous proof before starting its unadmitted write.
-            source.mark_unknown();
-        }
-        let work = DetachedUsageWork {
-            _permit: permit,
-            _lease: lease,
-            source,
-            committed: false,
-        };
         tokio::spawn(async move {
-            if let Err(error) = self.record_call_inner(record, Some(work)).await {
+            let _permit = permit;
+            if let Err(error) = self.record_call(record).await {
                 tracing::warn!(error = %error, "usage store record_call failed");
             }
         });
     }
 
     pub async fn record_call(&self, record: UpstreamCallRecord) -> Result<(), ToolError> {
-        self.record_call_inner(record, None).await
-    }
-
-    async fn record_call_inner(
-        &self,
-        record: UpstreamCallRecord,
-        mut work: Option<DetachedUsageWork>,
-    ) -> Result<(), ToolError> {
         debug_assert!(
             !record.actor.is_empty(),
             "UpstreamCallRecord.actor must not be empty — use \"unattributed\" for missing subjects"
@@ -194,9 +164,6 @@ impl UsageStore {
                 ],
             )
             .map_err(sqlite_error)?;
-            if let Some(mut work) = work.take() {
-                work.committed = true;
-            }
             Ok(())
         })
         .await
@@ -210,18 +177,10 @@ impl UsageStore {
     /// SQLite's single writer lock for an extended stretch. Loops until a
     /// batch deletes zero rows.
     pub async fn prune_older_than(&self, cutoff_unix: i64) -> Result<u64, ToolError> {
-        self.prune_with_lease(cutoff_unix, None).await
-    }
-
-    async fn prune_with_lease(
-        &self,
-        cutoff_unix: i64,
-        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-    ) -> Result<u64, ToolError> {
         let mut total_deleted: u64 = 0;
         loop {
             let deleted = self
-                .with_prune_conn(lease.clone(), move |conn| {
+                .with_conn(move |conn| {
                     let deleted = conn
                         .execute(
                             "DELETE FROM upstream_calls WHERE id IN (
@@ -241,113 +200,50 @@ impl UsageStore {
         Ok(total_deleted)
     }
 
-    /// The actual SQLite worker holds its share until the operation returns,
-    /// including when the async prune waiter is cancelled.
-    async fn with_prune_conn<T, F>(
-        &self,
-        lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-        op: F,
-    ) -> Result<T, ToolError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&Connection) -> Result<T, ToolError> + Send + 'static,
-    {
-        self.with_conn(move |conn| {
-            let _worker_lease = lease;
-            op(conn)
-        })
-        .await
-    }
-
-    async fn prune_with_admission(
-        &self,
-        cutoff: i64,
-        drain: Option<&dyn labby_runtime::RuntimeDrainSource>,
-    ) -> Option<Result<u64, ToolError>> {
-        let lease = match drain {
-            Some(source) => Some(source.enter()?),
-            None => None,
-        };
-        Some(self.prune_with_lease(cutoff, lease).await)
-    }
-
     /// Spawn a background loop that periodically prunes rows older than
     /// `retention_secs`. Ticks every `interval`; missed ticks are skipped
     /// (not backlogged) so a slow prune never causes a burst of catch-up runs.
     pub fn spawn_prune_loop(self: Arc<Self>, retention_secs: i64, interval: std::time::Duration) {
-        self.spawn_prune_loop_with_drain(retention_secs, interval, None);
-    }
-
-    /// Register each admitted pruning pass with the owning runtime gate.
-    /// This does not claim that any other background worker is accounted for.
-    pub fn spawn_prune_loop_with_drain(
-        self: Arc<Self>,
-        retention_secs: i64,
-        interval: std::time::Duration,
-        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    ) {
-        tokio::spawn(self.run_prune_loop_owned(
-            retention_secs,
-            interval,
-            drain,
-            tokio_util::sync::CancellationToken::new(),
-        ));
-    }
-
-    /// Hosted worker: cancellation only stops the next pass, never abandons
-    /// an admitted SQLite worker. The caller owns the actual future/join.
-    pub async fn run_prune_loop_owned(
-        self: Arc<Self>,
-        retention_secs: i64,
-        interval: std::time::Duration,
-        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-        cancel: tokio_util::sync::CancellationToken,
-    ) {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Tracks consecutive prune failures so a sustained failure (disk
-        // full, permissions) escalates to `error` instead of looking
-        // identical to a single transient blip in the logs.
-        let mut consecutive_failures: u32 = 0;
-        loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => break,
-                _ = ticker.tick() => {}
-            }
-            let now_unix = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let cutoff = now_unix.saturating_sub(retention_secs);
-            let Some(result) = self.prune_with_admission(cutoff, drain.as_deref()).await else {
-                continue;
-            };
-            match result {
-                Ok(deleted) => {
-                    consecutive_failures = 0;
-                    if deleted > 0 {
-                        tracing::info!(deleted, "pruned stale gateway usage records");
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Tracks consecutive prune failures so a sustained failure (disk
+            // full, permissions) escalates to `error` instead of looking
+            // identical to a single transient blip in the logs.
+            let mut consecutive_failures: u32 = 0;
+            loop {
+                ticker.tick().await;
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let cutoff = now_unix.saturating_sub(retention_secs);
+                match self.prune_older_than(cutoff).await {
+                    Ok(deleted) => {
+                        consecutive_failures = 0;
+                        if deleted > 0 {
+                            tracing::info!(deleted, "pruned stale gateway usage records");
+                        }
                     }
-                }
-                Err(error) => {
-                    consecutive_failures += 1;
-                    if consecutive_failures >= 3 {
-                        tracing::error!(
-                            error = %error,
-                            consecutive_failures,
-                            "gateway usage prune failed repeatedly"
-                        );
-                    } else {
-                        tracing::warn!(
-                            error = %error,
-                            consecutive_failures,
-                            "gateway usage prune failed"
-                        );
+                    Err(error) => {
+                        consecutive_failures += 1;
+                        if consecutive_failures >= 3 {
+                            tracing::error!(
+                                error = %error,
+                                consecutive_failures,
+                                "gateway usage prune failed repeatedly"
+                            );
+                        } else {
+                            tracing::warn!(
+                                error = %error,
+                                consecutive_failures,
+                                "gateway usage prune failed"
+                            );
+                        }
                     }
                 }
             }
-        }
+        });
     }
 
     pub(crate) async fn with_conn<T, F>(&self, op: F) -> Result<T, ToolError>
@@ -381,26 +277,6 @@ impl UsageStore {
         })
         .await
         .map_err(|error| storage_error(format!("sqlite task failed: {error}")))?
-    }
-}
-
-/// Keep both actual SQLite capacity and rolling admission until the blocking
-/// insert has returned. Dropped waiters cannot turn a pending write into a
-/// successful local receipt.
-struct DetachedUsageWork {
-    _lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    committed: bool,
-}
-
-impl Drop for DetachedUsageWork {
-    fn drop(&mut self) {
-        if !self.committed
-            && let Some(source) = &self.source
-        {
-            source.mark_unknown();
-        }
     }
 }
 
@@ -3238,11 +3114,3 @@ mod tests {
         store.with_conn(|_| Ok(())).await.unwrap();
     }
 }
-
-#[cfg(test)]
-#[path = "rolling_prune_tests.rs"]
-mod rolling_prune_tests;
-
-#[cfg(test)]
-#[path = "rolling_record_tests.rs"]
-mod rolling_record_tests;

@@ -85,7 +85,6 @@ filter = '''package(labby) & (
     | binary(=mcp_tools_transport_qualification)
     | binary(=oauth_qualification)
     | binary(=proxy_qualification)
-    | binary(=rolling_update_runtime)
     | binary(=skills_mcp_e2e)
     | binary(=standalone_mcp)
     | binary(=standalone_mcp_https)

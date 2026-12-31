@@ -187,11 +187,7 @@ impl UpstreamPool {
             return None;
         }
         let hold_epoch = self.rate_limit_holds.epoch(upstream);
-        let result = tokio::time::timeout_at(
-            deadline,
-            super::capability_call::observe_exact_rpc(self, observed.peer.complete(params)),
-        )
-        .await;
+        let result = tokio::time::timeout_at(deadline, observed.peer.complete(params)).await;
         if !self.observed_entry_is_current(&observed).await || !is_published().await {
             return None;
         }

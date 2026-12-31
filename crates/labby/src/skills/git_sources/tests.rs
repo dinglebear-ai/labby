@@ -425,7 +425,6 @@ fn runtime(home: &Path, sources: &[GitSkillSourceConfig], extra: usize) -> Runti
         home: home.to_path_buf(),
         manager: Box::leak(Box::new(manager)),
         on_change: Arc::new(|| {}),
-        drain: None,
         sources: Mutex::new(
             sources
                 .iter()
@@ -646,96 +645,6 @@ fn prunes_only_unconfigured_source_caches() {
     assert!(base.join("kept").is_dir());
     assert!(!base.join("gone").exists());
     assert!(base.join("unrelated").is_dir());
-}
-
-#[test]
-fn cached_source_preparation_publishes_without_pruning_or_starting_sync() {
-    let home = tempfile::tempdir().unwrap();
-    let configured = source(Path::new("/fixture-unreachable-git-source"));
-    let layout = Layout::new(home.path(), &configured.name);
-    let current = Current {
-        commit: "a".repeat(40),
-        url: url_key(&configured.url),
-        git_ref: ref_key(&configured),
-    };
-    write(&layout.current(), &current.encode());
-    write(
-        &layout
-            .checkouts()
-            .join(&current.commit)
-            .join("skills/alpha/SKILL.md"),
-        &skill_md("alpha", "cached"),
-    );
-    // A real but unconfigured cache, which the activation would prune.
-    let obsolete = home.path().join(SOURCES_DIR).join("obsolete/repo.git");
-    std::fs::create_dir_all(&obsolete).unwrap();
-    let manager: &'static FirstPartyGenerationManager = Box::leak(Box::new(
-        FirstPartyGenerationManager::new(home.path().join("skills"), Default::default()),
-    ));
-    let prefs = SkillsPreferences {
-        sources: vec![configured],
-    };
-    let original = std::fs::read(layout.current()).unwrap();
-    let (outcome, deferred) = prepare_cached_sources_at(
-        home.path().to_path_buf(),
-        &prefs,
-        manager,
-        || panic!("no notification during local preparation"),
-        None,
-    );
-    assert!(matches!(
-        outcome,
-        Some(LocalRescanOutcome::Published { .. })
-    ));
-    let uri = first_party_skill_uri("alpha", SKILL_MD_FILE);
-    assert!(
-        manager
-            .generation()
-            .providers
-            .discover()
-            .iter()
-            .any(|entry| entry.descriptor().id.source_id() == uri)
-    );
-    assert!(obsolete.is_dir());
-    assert_eq!(std::fs::read(layout.current()).unwrap(), original);
-    drop(deferred);
-    assert!(obsolete.is_dir());
-    assert_eq!(std::fs::read(layout.current()).unwrap(), original);
-}
-
-#[test]
-fn configured_git_inventory_is_idle_only_when_exactly_empty() {
-    use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Default)]
-    struct Source(AtomicUsize);
-    impl RuntimeDrainSource for Source {
-        fn enter(&self) -> Option<Arc<dyn RuntimeDrainLease>> {
-            panic!("inventory must not start work")
-        }
-        fn mark_accounted(&self) -> bool {
-            panic!("a component cannot establish source proof")
-        }
-        fn mark_unknown(&self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    let source = Arc::new(Source::default());
-    let drain: Arc<dyn RuntimeDrainSource> = source.clone();
-    assert!(configured_idle(&SkillsPreferences::default(), Some(&drain)));
-    assert_eq!(source.0.load(Ordering::SeqCst), 0);
-    let prefs = SkillsPreferences {
-        sources: vec![GitSkillSourceConfig {
-            name: "fixture".into(),
-            url: "/unused/synthetic".into(),
-            git_ref: None,
-            path: None,
-            interval_secs: None,
-            disabled_skills: Default::default(),
-        }],
-    };
-    assert!(!configured_idle(&prefs, Some(&drain)));
-    assert_eq!(source.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

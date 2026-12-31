@@ -12,19 +12,14 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    path = "host_service/in_place_unsupported.rs"
+)]
+mod in_place;
 #[cfg(target_os = "macos")]
 mod launchd;
 mod microsandbox_image;
-#[cfg(target_os = "linux")]
-mod rolling;
-
-#[cfg(target_os = "linux")]
-pub(crate) async fn rolling_activate(
-    directory: &Path,
-    stage: &crate::self_update::staging::StagedRelease,
-) -> crate::self_update::handoff::Outcome {
-    rolling::activate(directory, stage).await
-}
 
 const SERVICE_NAME: &str = "labby.service";
 const WATCHDOG_SERVICE_NAME: &str = "labby-watchdog.service";
@@ -382,7 +377,16 @@ pub(crate) async fn unit() -> Result<String, ToolError> {
     Ok(unit_text().to_string())
 }
 
-pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
+/// Whether a restart waits until Labby has nothing to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// Cut off what runs.
+    Not,
+    /// Give up, with nothing changed, when Labby is still at work by then.
+    UpTo(Duration),
+}
+
+pub(crate) async fn install(wait: Wait) -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
     prepare_host_service_mutation().await?;
     let address = preflight_port_available("install").await?;
@@ -391,9 +395,11 @@ pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
     let snapshot = HostServiceSnapshot::capture(&path).await?;
     let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(text);
-    match install_commit(&address, path.clone(), text, changed).await {
+    let handoff = in_place::Handoff::restart(wait);
+    handoff.wait().await?;
+    match install_commit(&address, path.clone(), text, changed, &handoff).await {
         Ok(outcome) => Ok(outcome),
-        Err(primary) => match snapshot.rollback(&path).await {
+        Err(primary) => match snapshot.rollback_after(&path, &handoff).await {
             Ok(()) => Err(host_transaction_failure(&primary, None)),
             Err(rollback) => Err(host_transaction_failure(&primary, Some(&rollback))),
         },
@@ -405,9 +411,9 @@ pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
 /// default, so place the running binary there when nothing is.
 pub(crate) async fn provision() -> Result<HostServiceOutcome, ToolError> {
     if Path::new(SYSTEM_BINARY).exists() {
-        return install().await;
+        return install(Wait::Not).await;
     }
-    install_self_transaction(&std::env::current_exe().map_err(io_error)?).await
+    install_self_transaction(&std::env::current_exe().map_err(io_error)?, Wait::Not).await
 }
 
 fn persist_previous_host_release_at(
@@ -577,6 +583,8 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     let _transactions = acquire_binary_transaction_locks()?;
     prepare_host_service_mutation().await?;
     let root = Path::new(PREVIOUS_HOST_RELEASE_DIR);
+    // Once the release in place has served, the state stays as it is now.
+    in_place::undo_unfinished(Path::new(SERVICE_INSTALLATION_ROOT)).await?;
     let full_retained = root.join("full-manifest").exists();
     let (retained, retained_snapshot) = if full_retained {
         let (retained, snapshot) = load_full_recovery_snapshot_at(root)?;
@@ -973,6 +981,7 @@ async fn settle_unfinished_change() -> Result<bool, ToolError> {
         UnfinishedChange::NotStarted => Ok(false),
         UnfinishedChange::Kept => Ok(true),
         UnfinishedChange::RestoreDue(snapshot) => {
+            in_place::undo_unfinished(Path::new(SERVICE_INSTALLATION_ROOT)).await?;
             snapshot.rollback(&unit_path()).await?;
             retire_recovery_journal()?;
             Ok(false)
@@ -991,13 +1000,6 @@ fn mark_restore_started() {
 
 /// Returns whether a cut-off change left its release installed.
 async fn prepare_host_service_mutation() -> Result<bool, ToolError> {
-    #[cfg(target_os = "linux")]
-    if rolling::pending_journal() {
-        return Err(ToolError::Sdk {
-            sdk_kind: "rolling_update_recovery_required".into(),
-            message: "An unfinished rolling update owns the service and durable state; inspect its recovery journal before another service mutation".into(),
-        });
-    }
     remove_directory_if_present(Path::new(HOST_SERVICE_RESTORED_GARBAGE))?;
     remove_directory_if_present(&recovery_journal_staging_path(Path::new(
         HOST_SERVICE_ROLLBACK_JOURNAL,
@@ -1120,6 +1122,7 @@ fn commit_upgrade_journal_as_previous_at(
 
 pub(crate) async fn install_self_transaction(
     source: &Path,
+    wait: Wait,
 ) -> Result<HostServiceOutcome, ToolError> {
     let _transactions = acquire_binary_transaction_locks()?;
     let kept_unfinished = prepare_host_service_mutation().await?;
@@ -1134,6 +1137,8 @@ pub(crate) async fn install_self_transaction(
     // one before it, and must not be replaced by the one being installed.
     let finishes_unfinished = kept_unfinished && prior_binary == read_optional(source)?;
     let changed = snapshot.unit.as_deref() != Some(text.as_bytes());
+    let handoff = in_place::Handoff::update(wait, source, prior_binary.as_deref())?;
+    handoff.wait().await?;
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),
         prior_binary.as_deref(),
@@ -1145,15 +1150,39 @@ pub(crate) async fn install_self_transaction(
         async {
             let outcome = async {
                 install_executable(source, destination)?;
-                install_commit(&address, path.clone(), text, changed).await
+                install_commit(&address, path.clone(), text, changed, &handoff).await
             }
             .await;
-            if outcome.is_err() {
+            let Err(error) = outcome else {
+                return outcome;
+            };
+            if !handoff.released() {
                 mark_restore_started();
             }
-            outcome
+            let undone = if handoff.released() {
+                Ok(())
+            } else {
+                handoff.undo().await
+            };
+            match undone {
+                // It has answered requests since. Going back now would lose
+                // them, or leave the older version a state it cannot read.
+                Ok(()) if handoff.released() => Ok(HostServiceOutcome {
+                    ok: false,
+                    changed: true,
+                    message: format!(
+                        "{SERVICE_NAME} runs the new version and has served with it, but not well; `labby host service rollback` returns to the version before it, though not to the state: {}",
+                        error.user_message()
+                    ),
+                    unit_path: path.clone(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }),
+                Ok(()) => Err(error),
+                Err(undo) => Err(host_transaction_failure(&error, Some(&undo))),
+            }
         },
-        || snapshot.rollback(&path),
+        || snapshot.rollback_after(&path, &handoff),
     )
     .await;
     match result {
@@ -1167,7 +1196,13 @@ pub(crate) async fn install_self_transaction(
                 )?;
                 commit_upgrade_journal_as_previous()?;
             }
-            Ok(outcome)
+            if outcome.ok {
+                return Ok(outcome);
+            }
+            Err(ToolError::Sdk {
+                sdk_kind: "host_service_new_version_unwell".into(),
+                message: outcome.message,
+            })
         }
         Err(error) if error.kind() == "host_service_upgrade_rolled_back" => {
             retire_recovery_journal()?;
@@ -1271,6 +1306,7 @@ async fn install_commit(
     path: PathBuf,
     text: &str,
     changed: bool,
+    handoff: &in_place::Handoff,
 ) -> Result<HostServiceOutcome, ToolError> {
     if changed {
         atomic_write(&path, text.as_bytes())?;
@@ -1313,10 +1349,9 @@ async fn install_commit(
     host_checkpoint("credential-provision")?;
     microsandbox_image::prepare_before_restart().await?;
     host_checkpoint("sandbox-prepare")?;
-    let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
+    let restart = handoff.run().await?;
     stdout.push_str(&restart.stdout);
     stderr.push_str(&restart.stderr);
-    host_checkpoint("restart")?;
     if let Err(err) = poll_ready(address).await {
         stderr.push_str(&format!("\nreadiness failed: {err}"));
         return Err(ToolError::Sdk {
@@ -1415,6 +1450,31 @@ impl HostServiceSnapshot {
             watchdog_enabled,
             dropins,
         })
+    }
+
+    /// [`Self::rollback`], but a service that was not restarted yet runs on, and
+    /// one whose state is not back yet stays stopped.
+    async fn rollback_after(
+        &self,
+        path: &Path,
+        handoff: &in_place::Handoff,
+    ) -> Result<(), ToolError> {
+        if self.unit.is_none() || (handoff.replaced() && !handoff.stuck()) {
+            return self.rollback(path).await;
+        }
+        let mut failures = Vec::new();
+        self.restore_unit_files_at(&unit_dir(), &mut failures);
+        collect_async(
+            &mut failures,
+            "daemon reload",
+            run_systemctl(&["daemon-reload"]).await,
+        );
+        collect_restore(
+            &mut failures,
+            "main enablement",
+            restore_captured_unit_file_state(SERVICE_NAME, self.enabled).await,
+        );
+        rollback_result(failures)
     }
 
     async fn rollback(&self, path: &Path) -> Result<(), ToolError> {
@@ -1883,13 +1943,7 @@ async fn systemd_status() -> Result<HostServiceStatus, ToolError> {
         local_ready,
         local_ready_error,
         ready_owned_by_service,
-        unfinished_change: {
-            #[cfg(target_os = "linux")]
-            let rolling = rolling::journal_status();
-            #[cfg(not(target_os = "linux"))]
-            let rolling: Option<String> = None;
-            rolling.or_else(|| unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)))
-        },
+        unfinished_change: unfinished_change_at(Path::new(HOST_SERVICE_ROLLBACK_JOURNAL)),
     })
 }
 
@@ -1938,8 +1992,10 @@ pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
     }
 }
 
-pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
+pub(crate) async fn restart(wait: Wait) -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
+    let handoff = in_place::Handoff::restart(wait);
+    handoff.wait().await?;
     let kept_unfinished = prepare_host_service_mutation().await?;
     let address = preflight_port_available("restart").await?;
     let path = unit_path();
@@ -1950,7 +2006,7 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     }
     provision_oauth_encryption_key_before_restart().await?;
     microsandbox_image::prepare_before_restart().await?;
-    let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
+    let restart = handoff.run().await?;
     let mut stderr = restart.stderr;
     let note = if kept_unfinished {
         "; an earlier upgrade or rollback had been cut off, and the installed release was kept: `labby host service install` completes it, `labby host service rollback` returns to the retained release"

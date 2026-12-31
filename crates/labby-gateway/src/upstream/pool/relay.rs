@@ -2792,27 +2792,6 @@ impl UpstreamPool {
             .await
     }
 
-    /// Own an actual private relay transport handout/open. The transport
-    /// gate preserves already queued work during reversible drain, but a
-    /// committed fence refuses before the transport can do any work.
-    fn enter_private_relay_transport(
-        &self,
-    ) -> Result<Option<Arc<dyn labby_runtime::RuntimeDrainLease>>, Option<super::CapabilityCallError>>
-    {
-        let Some(source) = &self.rolling_source else {
-            return Ok(None);
-        };
-        let lease = source.enter_transport().ok_or_else(|| {
-            Some(super::CapabilityCallError::Other {
-                message: "upstream admission is closed for a rolling update".to_string(),
-            })
-        })?;
-        // This includes warm private peers, which may already carry
-        // detached cancellation, notification or task ownership.
-        source.mark_unknown();
-        Ok(Some(lease))
-    }
-
     pub(super) async fn acquire_relay_for_key(
         &self,
         config: &UpstreamConfig,
@@ -2841,7 +2820,6 @@ impl UpstreamPool {
                     || Arc::strong_count(&entry.active_calls) > 1)
                     && !entry.peer.is_transport_closed()
                 {
-                    let _owner = self.enter_private_relay_transport()?;
                     entry.last_used = Instant::now();
                     return Ok((
                         entry.peer.clone(),
@@ -2885,7 +2863,6 @@ impl UpstreamPool {
                     || Arc::strong_count(&entry.active_calls) > 1)
                     && !entry.peer.is_transport_closed()
                 {
-                    let _owner = self.enter_private_relay_transport()?;
                     entry.last_used = Instant::now();
                     return Ok((
                         entry.peer.clone(),
@@ -2912,11 +2889,6 @@ impl UpstreamPool {
             }
         };
 
-        // This dedicated transport has a downstream notification
-        // interceptor and process-local task/input state. The ordinary
-        // shared HTTP wire adapter cannot certify its local lifecycle.
-        // Retain admission across actual opening and cache publication.
-        let _owner = self.enter_private_relay_transport()?;
         let upstream_name: Arc<str> = Arc::from(config.name.as_str());
         let routes = Arc::new(RelayRouteState::default());
         let handler = RelayClientHandler::new_with_routes(
@@ -3183,10 +3155,6 @@ impl UpstreamPool {
 #[path = "relay_custom_request.rs"]
 mod custom_request;
 pub use custom_request::pooled_client_capabilities;
-
-#[cfg(test)]
-#[path = "relay_rolling_transport_tests.rs"]
-mod rolling_transport_tests;
 
 #[cfg(test)]
 #[path = "relay_task_pending_tests.rs"]

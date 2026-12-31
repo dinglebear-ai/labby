@@ -414,34 +414,3 @@ async fn failed_list_changed_refresh_withholds_rows_until_the_next_warm_up() {
     assert_eq!(pool.cached_upstream_resources_allowed(None).await.len(), 1);
     assert!(pool.refresh_resources_after_list_changed("leaf").await);
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn retired_pool_joins_scheduled_subscription_refresh_and_rejects_new_work() {
-    let pool = UpstreamPool::new();
-    let server = SubscriptionServer::delayed(Duration::from_millis(300));
-    let attempts = Arc::clone(&server.attempts);
-    add_subscription_server(&pool, "leaf", server).await;
-    pool.schedule_upstream_subscription_refreshes(vec!["leaf".into()])
-        .await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while attempts.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("initial handshake started");
-
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        pool.cancel_all_upstream_subscriptions(),
-    )
-    .await
-    .expect("admitted batch finishes local cancellation");
-    assert_eq!(pool.subscription_refresh_pending.lock().await.len(), 0);
-    assert_eq!(pool.subscription_tasks.read().await.len(), 0);
-    assert_eq!(pool.subscribable_resource_uris_snapshot().len(), 0);
-    pool.schedule_upstream_subscription_refreshes(vec!["leaf".into()])
-        .await;
-    pool.refresh_upstream_subscription("leaf").await;
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
-}

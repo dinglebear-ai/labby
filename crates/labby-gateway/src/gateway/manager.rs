@@ -96,7 +96,6 @@ mod code_mode_runtime;
 mod config_ops;
 mod config_transaction;
 mod core;
-pub use core::SeededStartupRecovery;
 mod enrichment;
 mod import_matchers;
 mod imports;
@@ -164,7 +163,6 @@ pub struct GatewayManager {
     /// shared with non-gateway Labby code, so they cannot live in `labby-gateway`.
     pub(super) store: Arc<dyn GatewayConfigStore>,
     pub(super) runtime: GatewayRuntimeHandle,
-    pub(super) rolling_upstream_source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     pub(super) runtime_process_status_cache: Arc<super::runtime::RuntimeProcessSnapshotCache>,
     pub(super) config: Arc<RwLock<GatewayConfig>>,
     /// Serializes the short publication window spanning the live pool,

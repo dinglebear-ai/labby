@@ -149,15 +149,6 @@ impl UpstreamPool {
         if configs.is_empty() {
             return;
         }
-        let Ok(_rolling) = self.enter_rolling() else {
-            return;
-        };
-        // Eager/ephemeral bulk discovery does not use the individually
-        // receipted lazy connection path. Keep its normal behavior but do
-        // not qualify a generation which has entered it.
-        if let Some(source) = &self.rolling_source {
-            source.mark_unknown();
-        }
 
         // Validate name uniqueness and URI-safety before starting discovery.
         let mut seen_names = std::collections::HashSet::new();

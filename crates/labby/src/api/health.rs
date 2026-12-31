@@ -153,22 +153,12 @@ async fn degraded_subsystems(state: &AppState) -> Vec<String> {
 /// stays 200 so rolling deploy gates keep a serving process; gates that must
 /// refuse degraded deploys check `status == "ready"`.
 pub async fn ready(State(state): State<AppState>) -> impl IntoResponse {
-    let (status, body) = readiness(&state).await;
-    (status, Json(body))
+    let (status, response) = readiness(&state).await;
+    (status, Json(response))
 }
 
-/// Only the standalone readiness predicate is local. Integrated readiness may
-/// contact the Core provider and is not a rolling-update capability.
-#[cfg(unix)]
-pub(crate) async fn standalone_application_ready(state: &AppState) -> bool {
-    if state.trusted_host_verifier.is_some() {
-        return false;
-    }
-    let (status, body) = readiness(state).await;
-    status == StatusCode::OK && body.status == "ready"
-}
-
-async fn readiness(state: &AppState) -> (StatusCode, HealthResponse) {
+/// What [`ready`] answers.
+pub(crate) async fn readiness(state: &AppState) -> (StatusCode, HealthResponse) {
     let mut pending: Vec<String> = Vec::new();
 
     // Predicate 1: registry must have at least one service registered.

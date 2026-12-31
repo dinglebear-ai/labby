@@ -120,18 +120,7 @@ impl<H: rmcp::ClientHandler> Drop for UpstreamConnection<H> {
 }
 
 impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
-    pub(crate) async fn shutdown(self, upstream_name: &str, reason: &'static str) {
-        self.shutdown_with_receipt(upstream_name, reason).await;
-    }
-
-    /// Local connection closure only: a successful RMCP close and no
-    /// unsettled in-process/task or process-tree fallback. Never evidence of
-    /// an upstream application's remote work completing.
-    pub(super) async fn shutdown_with_receipt(
-        mut self,
-        upstream_name: &str,
-        reason: &'static str,
-    ) -> bool {
+    pub(crate) async fn shutdown(mut self, upstream_name: &str, reason: &'static str) {
         // Clone runtime BEFORE taking pgid / job so subsequent log
         // lines still surface the original values.
         let runtime = self.runtime.clone();
@@ -146,31 +135,9 @@ impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
             ._client_service
             .close_with_timeout(STDIO_SHUTDOWN_TIMEOUT)
             .await;
-        let server_joined = if let Some(server_task) = self._server_task.take() {
-            if server_task.is_finished() {
-                server_task.await.is_ok()
-            } else {
-                // Preserve ordinary exit's forced cleanup, but it cannot
-                // produce a clean rolling receipt.
-                server_task.abort();
-                false
-            }
-        } else {
-            true
-        };
-        #[cfg(unix)]
-        let process_free = runtime_pgid.is_none();
-        #[cfg(windows)]
-        let process_free = runtime_job.is_none();
-        #[cfg(not(any(unix, windows)))]
-        let process_free = runtime.pid.is_none();
-        let clean = matches!(
-            &result,
-            Ok(Some(
-                rmcp::service::QuitReason::Closed | rmcp::service::QuitReason::Cancelled
-            ))
-        ) && server_joined
-            && process_free;
+        if let Some(server_task) = self._server_task.take() {
+            server_task.abort();
+        }
 
         let mut termination_failures = Vec::new();
 
@@ -267,25 +234,10 @@ impl<H: rmcp::ClientHandler> UpstreamConnection<H> {
                 "upstream connection shutdown failed"
             ),
         }
-        clean
     }
 }
 
 impl UpstreamPool {
-    /// Retain a local receipt during replacement cleanup, including a
-    /// cancellation while the transport close is in progress.
-    pub(super) async fn close_replaced_connection(
-        &self,
-        connection: UpstreamConnection,
-        upstream: &str,
-        reason: &'static str,
-    ) {
-        let receipt = super::bounded_connect::ConnectReceipt::pending(self);
-        if connection.shutdown_with_receipt(upstream, reason).await {
-            receipt.settled();
-        }
-    }
-
     /// Run publication only while the cache and single-flight gate still name
     /// the same connection. Reconcile takes these locks in the same order.
     async fn with_current_subject_gate<T>(
@@ -576,7 +528,7 @@ impl UpstreamPool {
             let connected = self
                 .connect_bounded(config, Some(subject), self.runtime_owner.as_ref())
                 .await;
-            let (conn, tools, _receipt) = match connected {
+            let (conn, tools) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
                     let error = error.into_error("subject upstream connect");

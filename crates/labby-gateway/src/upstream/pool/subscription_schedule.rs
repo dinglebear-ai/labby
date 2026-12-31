@@ -3,27 +3,8 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use std::sync::Arc;
-
 use super::UpstreamPool;
 use super::incarnation::ObservedConnectionCatalogEntry;
-
-/// A detached reconciliation remains locally owned through its actual exit.
-struct SubscriptionBatchWork {
-    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    _lease: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-    complete: bool,
-}
-
-impl Drop for SubscriptionBatchWork {
-    fn drop(&mut self) {
-        if !self.complete
-            && let Some(source) = &self.source
-        {
-            source.mark_unknown();
-        }
-    }
-}
 
 impl UpstreamPool {
     pub(super) async fn schedule_observed_upstream_subscription_refreshes(
@@ -54,9 +35,6 @@ impl UpstreamPool {
     }
 
     pub(super) async fn schedule_upstream_subscription_refreshes(&self, upstreams: Vec<String>) {
-        let Some(worker) = self.subscription_workers.admit() else {
-            return;
-        };
         let requested = upstreams.into_iter().collect::<BTreeSet<_>>();
         let requested_count = requested.len();
         let upstreams = {
@@ -78,23 +56,6 @@ impl UpstreamPool {
             return;
         }
         let upstream_count = upstreams.len();
-        // The catalog refresh may have been admitted before the gate
-        // closed. Do not lose its reconciliation, but withdraw proof before
-        // preserving unadmitted work.
-        let lease = match self.enter_rolling() {
-            Ok(lease) => lease,
-            Err(_) => {
-                if let Some(source) = &self.rolling_source {
-                    source.mark_unknown();
-                }
-                None
-            }
-        };
-        let mut work = SubscriptionBatchWork {
-            source: self.rolling_source.clone(),
-            _lease: lease,
-            complete: false,
-        };
         tracing::info!(
             surface = "dispatch",
             service = "upstream.pool",
@@ -106,7 +67,6 @@ impl UpstreamPool {
         let pool = self.clone();
         let cancel = self.subscription_reconcile_cancel.clone();
         tokio::spawn(async move {
-            let _worker = worker;
             let started = Instant::now();
             tracing::info!(
                 surface = "dispatch",
@@ -116,17 +76,13 @@ impl UpstreamPool {
                 upstream_count,
                 "upstream subscription refresh started"
             );
-            // A queued batch can be skipped. Once started, each admitted
-            // refresh observes its own cancelled generation and finishes its
-            // cleanup; dropping the whole batch on retirement would abandon
-            // accepted legacy subscriptions before their teardown is owned.
-            if !cancel.is_cancelled() {
-                pool.refresh_upstream_subscriptions_concurrently(
+            let cancelled = tokio::select! {
+                biased;
+                () = cancel.cancelled() => true,
+                () = pool.refresh_upstream_subscriptions_concurrently(
                     upstreams.iter().cloned().collect(),
-                )
-                .await;
-            }
-            let cancelled = cancel.is_cancelled();
+                ) => false,
+            };
             {
                 let mut pending = pool.subscription_refresh_pending.lock().await;
                 for upstream in &upstreams {
@@ -142,10 +98,6 @@ impl UpstreamPool {
                 elapsed_ms = started.elapsed().as_millis(),
                 "upstream subscription refresh finished"
             );
-            // Explicitly consume the owner to retain its lease until every
-            // local reconciliation and pending-map cleanup has completed.
-            work.complete = true;
-            drop(work);
         });
     }
 }

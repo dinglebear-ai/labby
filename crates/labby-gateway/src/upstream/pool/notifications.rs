@@ -252,13 +252,6 @@ impl UpstreamPool {
     ) -> Arc<CancellationToken> {
         let generation = Arc::new(CancellationToken::new());
         let mut generations = self.subscription_tasks.write().await;
-        // Retirement closes admission before taking this map's write lock.
-        // A registration that raced ahead is visible to cancellation; a
-        // registration that arrives after retirement publishes nothing.
-        if self.subscription_workers.is_closed() {
-            generation.cancel();
-            return generation;
-        }
         if let Some(previous) = generations.insert(upstream.to_string(), generation.clone()) {
             previous.cancel();
         }
@@ -335,13 +328,7 @@ impl UpstreamPool {
     /// current catalog each time so newly discovered resource URIs become
     /// deliverable without restarting Labby.
     pub(super) async fn refresh_upstream_subscription(&self, upstream: &str) {
-        let Some(worker) = self.subscription_workers.admit() else {
-            return;
-        };
         let generation = self.begin_subscription_generation(upstream).await;
-        if generation.is_cancelled() {
-            return;
-        }
 
         let connection = {
             let connections = self.connections.read().await;
@@ -371,7 +358,6 @@ impl UpstreamPool {
                 generation,
                 peer,
                 &capabilities,
-                worker,
             )
             .await;
             return;
@@ -410,15 +396,10 @@ impl UpstreamPool {
         let initial_established = tokio::select! {
             biased;
             () = generation.cancelled() => return,
-            result = async {
-                // A real remote subscription has a long-lived outcome
-                // outside the ordinary request/answer settlement scope.
-                // Do not withdraw for an empty/cancelled filter.
-                if let Some(source) = &self.rolling_source {
-                    source.mark_unknown();
-                }
-                tokio::time::timeout(DISCOVERY_TIMEOUT, peer.listen(requested.clone())).await
-            } => result,
+            result = tokio::time::timeout(
+                DISCOVERY_TIMEOUT,
+                peer.listen(requested.clone()),
+            ) => result,
         };
         let initial_subscription = match initial_established {
             Ok(Ok(mut subscription)) => {
@@ -430,7 +411,7 @@ impl UpstreamPool {
                     )
                     .await
                 {
-                    drop(tokio::time::timeout(DISCOVERY_TIMEOUT, subscription.cancel()).await);
+                    drop(subscription.cancel().await);
                     return;
                 }
                 Some(subscription)
@@ -464,7 +445,6 @@ impl UpstreamPool {
         let pool = self.clone();
         let upstream = upstream.to_string();
         tokio::spawn(async move {
-            let _worker = worker;
             let mut initial_subscription = initial_subscription;
             let mut retry_attempt = 0_u32;
             if initial_subscription.is_none() {
@@ -594,7 +574,7 @@ impl UpstreamPool {
                         )
                         .await
                     {
-                        drop(tokio::time::timeout(DISCOVERY_TIMEOUT, subscription.cancel()).await);
+                        drop(subscription.cancel().await);
                         return;
                     }
                 }
@@ -603,7 +583,7 @@ impl UpstreamPool {
                     let next = tokio::select! {
                         biased;
                         () = generation.cancelled() => {
-                            drop(tokio::time::timeout(DISCOVERY_TIMEOUT, subscription.cancel()).await);
+                            drop(subscription.cancel().await);
                             let _ = pool.clear_subscription_resources_if_current(
                                 &upstream,
                                 &generation,
@@ -713,7 +693,6 @@ impl UpstreamPool {
     }
 
     pub(super) async fn cancel_all_upstream_subscriptions(&self) {
-        self.subscription_workers.close();
         self.subscription_reconcile_cancel.cancel();
         let tasks = {
             let mut generations = self.subscription_tasks.write().await;
@@ -729,10 +708,6 @@ impl UpstreamPool {
         for token in tasks {
             token.cancel();
         }
-        // Includes admitted setup and queued batches, not just listeners whose
-        // generation had already been published. A local join is not remote
-        // cancellation acknowledgement.
-        self.subscription_workers.wait().await;
     }
 
     #[cfg(test)]

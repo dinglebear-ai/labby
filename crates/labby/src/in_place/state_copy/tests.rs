@@ -1,0 +1,140 @@
+use std::os::unix::fs::symlink;
+
+use super::*;
+
+/// Every path under `root`, with what it holds and its mode.
+fn all(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32)> {
+    let mut found = BTreeMap::new();
+    let mut due = vec![root.to_path_buf()];
+    while let Some(folder) = due.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.starts_with(root.join(FOLDER)) {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let holds = if metadata.is_symlink() {
+                fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else if metadata.is_dir() {
+                due.push(path.clone());
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            found.insert(path, (holds, metadata.mode()));
+        }
+    }
+    found
+}
+
+fn write(path: PathBuf, text: &str, mode: u32) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn whatever_the_new_version_did_is_undone() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("root");
+    let outside = home.path().join("outside.db");
+    write(root.join("a.db"), "old", 0o600);
+    write(root.join("same.db"), "same", 0o600);
+    write(root.join("deep/er/b.db"), "old b", 0o640);
+    write(root.join("becomes-a-folder"), "file", 0o600);
+    write(root.join("logs/a.log"), "old log", 0o600);
+    write(outside.clone(), "old outside", 0o600);
+    fs::create_dir(root.join("empty")).unwrap();
+    symlink("a.db", root.join("link")).unwrap();
+    symlink("nowhere", root.join("removed-link")).unwrap();
+    let before = all(&root);
+
+    let copied = take(&root, "one", std::slice::from_ref(&outside)).unwrap();
+    assert_eq!((copied.files, copied.reused), (5, false));
+    assert!(take(&root, "one", &[]).unwrap().reused);
+
+    write(root.join("a.db"), "new", 0o644);
+    fs::remove_dir_all(root.join("deep")).unwrap();
+    fs::remove_dir(root.join("empty")).unwrap();
+    write(root.join("a.db-wal"), "new wal", 0o600);
+    write(root.join("new/folder/c.db"), "new", 0o600);
+    fs::remove_file(root.join("becomes-a-folder")).unwrap();
+    write(root.join("becomes-a-folder/d"), "d", 0o600);
+    fs::remove_file(root.join("link")).unwrap();
+    symlink("elsewhere", root.join("link")).unwrap();
+    fs::remove_file(root.join("removed-link")).unwrap();
+    write(outside.clone(), "new outside", 0o600);
+
+    assert!(!put_back(&root, "two").unwrap());
+    assert!(put_back(&root, "one").unwrap());
+    assert_eq!(all(&root), before);
+    assert_eq!(fs::read(&outside).unwrap(), b"old outside");
+    assert!(put_back(&root, "one").unwrap());
+    assert_eq!(all(&root), before);
+}
+
+#[test]
+fn a_file_in_place_of_a_folder_is_undone() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root.join("folder/a"), "a", 0o600);
+    let before = all(root);
+    take(root, "one", &[]).unwrap();
+    fs::remove_dir_all(root.join("folder")).unwrap();
+    write(root.join("folder"), "now a file", 0o600);
+    put_back(root, "one").unwrap();
+    assert_eq!(all(root), before);
+}
+
+#[test]
+fn what_is_built_again_is_neither_copied_nor_put_back() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root.join("a.db"), "old", 0o600);
+    write(root.join("logs/a.log"), "old", 0o600);
+    write(root.join("labby.lock"), "old", 0o600);
+    assert_eq!(take(root, "one", &[]).unwrap().files, 1);
+    write(root.join("logs/a.log"), "new", 0o600);
+    write(root.join("labby.lock"), "new", 0o600);
+    assert!(put_back(root, "one").unwrap());
+    assert_eq!(fs::read(root.join("logs/a.log")).unwrap(), b"new");
+    assert_eq!(fs::read(root.join("labby.lock")).unwrap(), b"new");
+}
+
+#[test]
+fn an_unfinished_copy_is_none_and_the_next_update_replaces_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root.join("a.db"), "old", 0o600);
+    take(root, "one", &[]).unwrap();
+    fs::remove_file(root.join(FOLDER).join(LIST)).unwrap();
+    write(root.join("a.db"), "still used", 0o600);
+    assert!(!put_back(root, "one").unwrap());
+    take(root, "two", &[]).unwrap();
+    write(root.join("a.db"), "new", 0o600);
+    assert!(put_back(root, "two").unwrap());
+    assert_eq!(fs::read(root.join("a.db")).unwrap(), b"still used");
+}
+
+#[test]
+fn files_that_vanish_meanwhile_leave_no_gap() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for name in ["a", "b", "c", "d"] {
+        write(root.join(name), name, 0o600);
+    }
+    let folder = root.join(FOLDER);
+    let mut list = look(root, &[root.to_path_buf()]).unwrap();
+    fs::create_dir_all(folder.join(FILES)).unwrap();
+    let gone = list.files[1].from.clone();
+    fs::remove_file(&gone).unwrap();
+    copy_files(&folder, &mut list).unwrap();
+    assert_eq!(list.files.len(), 3);
+    for (at, file) in list.files.iter().enumerate() {
+        let name = file.from.file_name().unwrap().to_string_lossy();
+        assert_eq!(fs::read_to_string(copy_of(&folder, at)).unwrap(), name);
+    }
+}

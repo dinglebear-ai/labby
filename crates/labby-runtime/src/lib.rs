@@ -39,11 +39,11 @@ pub mod path_safety;
 pub mod private_temp;
 pub mod redact;
 pub mod response_body;
-/// Runtime-neutral admission and settlement contract for rolling handoff.
-pub mod rolling_drain;
 pub mod secure_atomic_file;
 pub mod skills;
 pub mod usage_actor;
+/// What the process is doing, for an update that waits until it is idle.
+pub mod work;
 
 pub use helpers::{env_non_empty, home_dir, lab_home};
 
@@ -52,5 +52,3 @@ pub use helpers::{env_non_empty, home_dir, lab_home};
 /// module path.
 pub use code_mode_app::CodeModeAppState;
 pub use gateway_config::{CodeModeConfig, CodeModeResultShapePolicy};
-
-pub use rolling_drain::{RuntimeDrainLease, RuntimeDrainSource};

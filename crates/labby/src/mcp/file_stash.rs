@@ -223,7 +223,6 @@ impl LabMcpServer {
                     params = with_saver(params, app.as_deref())?;
                 }
                 if crate::dispatch::file_stash::saves_a_file(action) {
-                    let service = service.admitted()?;
                     let action = action.to_owned();
                     return tokio::spawn(async move {
                         checked_stash_action(

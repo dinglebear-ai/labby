@@ -66,8 +66,8 @@ const CATALOG_LISTING_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct ResourceSnapshotWarmup {
     /// What the warm-up covers.
     pub cold: ResourceSnapshotColdSet,
-    /// The running fan-out, `None` when nothing was cold or admission was closed.
-    /// Dropping the handle detaches the admitted task; it keeps running to completion.
+    /// The running fan-out, `None` when nothing was cold. Dropping the handle
+    /// detaches the task; it keeps running to completion.
     pub task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -458,23 +458,7 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> ResourceSnapshotColdSet {
-        let Ok(receipt) = self.enter_snapshot_warmup() else {
-            return ResourceSnapshotColdSet::default();
-        };
-        let warmed = self
-            .warm_cold_resource_snapshots_owned(allowed, receipt.lease.clone())
-            .await;
-        receipt.settled();
-        warmed
-    }
-
-    async fn warm_cold_resource_snapshots_owned(
-        &self,
-        allowed: Option<&BTreeSet<String>>,
-        rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-    ) -> ResourceSnapshotColdSet {
         let names = self.cold_resource_snapshots(allowed).await.names();
-        let rolling = &rolling;
         let mut work = futures::stream::iter(names)
             .map(|name| async move {
                 let flight = self.resource_snapshot_warmup.acquire(&name).await;
@@ -482,10 +466,7 @@ impl UpstreamPool {
                 let names = BTreeSet::from([name]);
                 let cold = self.cold_resource_snapshots(Some(&names)).await;
                 if !cold.is_empty() {
-                    drop(
-                        self.fan_out_upstream_resources_owned(Some(&names), rolling.clone())
-                            .await,
-                    );
+                    self.refresh_resource_snapshots_allowed(Some(&names)).await;
                 }
                 cold
             })
@@ -511,17 +492,13 @@ impl UpstreamPool {
         if cold.is_empty() {
             return ResourceSnapshotWarmup { cold, task: None };
         }
-        let Ok(receipt) = self.enter_snapshot_warmup() else {
-            return ResourceSnapshotWarmup { cold, task: None };
-        };
         let pool = Arc::clone(self);
         let names = cold.names();
         let task = tokio::spawn(async move {
             drop(
-                pool.warm_cold_resource_snapshots_owned(Some(&names), receipt.lease.clone())
+                pool.warm_cold_resource_snapshots_allowed(Some(&names))
                     .await,
             );
-            receipt.settled();
         });
         ResourceSnapshotWarmup {
             cold,
@@ -596,20 +573,6 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<ListedUpstreamResource> {
-        // Keep admission through local snapshot publication as well as
-        // the per-peer catalog permit and wire response.
-        let Ok(rolling) = self.enter_rolling() else {
-            return Vec::new();
-        };
-        self.fan_out_upstream_resources_owned(allowed, rolling)
-            .await
-    }
-
-    async fn fan_out_upstream_resources_owned(
-        &self,
-        allowed: Option<&BTreeSet<String>>,
-        rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-    ) -> Vec<ListedUpstreamResource> {
         let observed_peers = self.observe_routable_resource_connections(allowed).await;
         if observed_peers.is_empty() {
             return Vec::new();
@@ -633,9 +596,8 @@ impl UpstreamPool {
                 let name = observed.upstream().to_string();
                 let peer = observed.peer.clone();
                 let request_timeout = catalog_listing_timeout(self.request_timeout);
-                let rolling = rolling.clone();
                 async move {
-                    let _permit = match self.acquire_catalog_fanout_permit_owned(rolling).await {
+                    let _permit = match self.acquire_catalog_fanout_permit().await {
                         Ok(permit) => permit,
                         Err(error) => return (observed, Err((error, false))),
                     };
@@ -646,22 +608,10 @@ impl UpstreamPool {
                     } else {
                         let started = Instant::now();
                         log_upstream_request_start(event);
-                        match super::capability_call::observe_local_rpc(
-                            self,
-                            catalog_pagination::list_resources(
-                                &peer,
-                                request_timeout,
-                                MAX_UPSTREAM_RESOURCES,
-                            ),
-                            |result| {
-                                matches!(
-                                    result,
-                                    Ok(_)
-                                        | Err(catalog_pagination::CatalogPaginationError::Service(
-                                            rmcp::ServiceError::McpError(_)
-                                        ))
-                                )
-                            },
+                        match catalog_pagination::list_resources(
+                            &peer,
+                            request_timeout,
+                            MAX_UPSTREAM_RESOURCES,
                         )
                         .await
                         {
@@ -820,9 +770,6 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<ListedUpstreamResourceTemplate> {
-        let Ok(_rolling) = self.enter_rolling() else {
-            return Vec::new();
-        };
         let observed_peers = self.observe_routable_resource_connections(allowed).await;
         if observed_peers.is_empty() {
             return Vec::new();
@@ -847,16 +794,13 @@ impl UpstreamPool {
                     return None;
                 }
                 let result = if peer_declares_resources(&observed.peer) {
-                    super::capability_call::observe_local_rpc(
-                        self,
-                        catalog_pagination::list_resource_templates_with_budget(
-                            &observed.peer,
-                            remaining,
-                            MAX_UPSTREAM_RESOURCES,
-                            budget,
-                        ),
-                        |result| matches!(result, Ok(_) | Err(catalog_pagination::CatalogPaginationError::Service(rmcp::ServiceError::McpError(_)))),
-                    ).await
+                    catalog_pagination::list_resource_templates_with_budget(
+                        &observed.peer,
+                        remaining,
+                        MAX_UPSTREAM_RESOURCES,
+                        budget,
+                    )
+                    .await
                 } else {
                     tracing::debug!(
                         upstream = %observed.upstream(),

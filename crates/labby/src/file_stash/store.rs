@@ -4,7 +4,6 @@ pub(super) mod versions;
 use super::artifacts::{self, NewArtifact, StashArtifact};
 use super::schema;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use labby_runtime::RuntimeDrainLease;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::Sha256;
 use std::{
@@ -426,7 +425,6 @@ pub(crate) struct FileStashStore {
     admission_timeout: Duration,
     path: Arc<PathBuf>,
     owner_refs: OwnerRefs,
-    drain_lease: Option<Arc<dyn RuntimeDrainLease>>,
 }
 impl FileStashStore {
     pub(crate) async fn begin_recovery(&self) -> Result<String> {
@@ -519,16 +517,8 @@ impl FileStashStore {
             admission_timeout,
             path: Arc::new(path),
             owner_refs,
-            drain_lease: None,
         })
     }
-    /// A pass-specific clone, retaining the already-admitted work through
-    /// every blocking database closure even if its async waiter disappears.
-    pub(crate) fn with_drain_lease(mut self, lease: Option<Arc<dyn RuntimeDrainLease>>) -> Self {
-        self.drain_lease = lease;
-        self
-    }
-
     pub(super) async fn with_read_connection<T: Send + 'static>(
         &self,
         op: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
@@ -545,9 +535,7 @@ impl FileStashStore {
         .map_err(|_| FileStashStoreError::Unavailable)?;
         let readers = Arc::clone(&self.readers);
         let index = self.reader_cursor.fetch_add(1, Ordering::Relaxed) % readers.len();
-        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
-            let _lease = lease;
             let _queued = queued;
             let _permit = permit;
             let connection = readers[index]
@@ -602,9 +590,7 @@ impl FileStashStore {
         op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let connection = Arc::clone(&self.connection);
-        let lease = self.drain_lease.clone();
         tokio::task::spawn_blocking(move || {
-            let _lease = lease;
             let _queued = queued;
             let _permit = permit;
             let mut c = connection
@@ -620,32 +606,12 @@ impl FileStashStore {
     }
     pub(super) async fn checkpoint(&self) -> Result<()> {
         self.with_connection(|connection| {
-            // SQLite can report BUSY in the result row without returning an
-            // SQL error. A partial checkpoint is not successful settlement.
-            let (busy, log, checkpointed): (i64, i64, i64) = connection
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .map_err(FileStashStoreError::sqlite)?;
-            if busy != 0 || log != checkpointed {
-                return Err(FileStashStoreError::Busy);
-            }
-            Ok(())
+            connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                .map_err(FileStashStoreError::sqlite)
         })
         .await
     }
-    /// A bounded durable-state observation, not a quiescence proof. Pending
-    /// reservations or an unfinished recovery cursor must survive shutdown.
-    pub(super) async fn has_pending_durable_work(&self) -> Result<bool> {
-        self.with_read_connection(|connection| {
-            connection.query_row(
-                "SELECT (SELECT phase FROM stash_recovery WHERE singleton=1) != 'complete' OR EXISTS(SELECT 1 FROM pending_uploads)",
-                [],
-                |row| row.get(0),
-            ).map_err(FileStashStoreError::sqlite)
-        }).await
-    }
-
     pub(super) fn close(&self) {
         self.queue.close();
         self.admission.close();

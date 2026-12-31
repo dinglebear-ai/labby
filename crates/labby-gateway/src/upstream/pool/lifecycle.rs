@@ -264,24 +264,11 @@ impl UpstreamPool {
     }
 
     pub async fn drain_for_swap(&self, reason: &'static str) {
-        self.drain_for_swap_receipt(reason).await;
-    }
-
-    pub(crate) async fn drain_for_swap_receipt(&self, reason: &'static str) -> bool {
         let _invocations = self.invocation_barrier.write().await;
-        let closed = self.drain_connections(reason).await;
-        if !closed {
-            self.withdraw_shutdown_proof();
-        }
-        closed
+        self.drain_connections(reason).await;
     }
 
-    // This is a local closure receipt, not aggregate UpstreamRuntime proof.
-    async fn drain_connections(&self, reason: &'static str) -> bool {
-        // Subscription retirement is permanent for this pool. Fence before
-        // any await so older callers cannot register another generation while
-        // the drain is waiting for the rest of the pool.
-        self.subscription_workers.close();
+    async fn drain_connections(&self, reason: &'static str) {
         // Connects in progress end with the pool instead of outliving it.
         let configured = self
             .configured_upstreams
@@ -320,22 +307,12 @@ impl UpstreamPool {
             tasks.clear();
             count
         };
-        // Cancel and join listeners and initial subscription handshakes while
-        // their peer connections still exist. This does not certify remote
-        // effects, only the local workers owned by this pool generation.
-        self.cancel_all_upstream_subscriptions().await;
         self.lifecycle_tasks.close();
         self.lifecycle_tasks.wait().await;
 
         // Evict all subject-scoped cached connections first so the
         // per-`(upstream, subject)` handles are dropped before the pool-level
         // connections are shut down (P-C1 cleanup).
-        // These existing cleanup paths do not return authoritative receipts.
-        // Presence of any such work is conservatively unknown, not inferred
-        // from the empty caches after detaching them.
-        let ordinary_only = self.subject_connections.read().await.is_empty()
-            && self.relay_connections.read().await.is_empty()
-            && self.task_routes.read().await.is_empty();
         self.evict_all_subject_connections().await;
 
         // Evict all cached relay connections (and reap any stdio children they
@@ -344,6 +321,7 @@ impl UpstreamPool {
         self.close_task_companions(reason).await;
         self.refuse_new_connections();
         self.rate_limit_holds.clear_all();
+        self.cancel_all_upstream_subscriptions().await;
 
         // Cancel and await stale-while-revalidate work before dropping the cache.
         // This prevents detached refreshes from outliving the pool generation and
@@ -359,7 +337,7 @@ impl UpstreamPool {
         self.clear_all_cached_skills().await;
 
         let (drained, drained_catalog_count) = self.drain_connection_catalog_bindings().await;
-        let (drained_connection_count, connections_closed) = {
+        let drained_connection_count = {
             let count = drained.len();
             // Shut down all connections in parallel so an N-upstream pool
             // drains in ~1 shutdown timeout rather than N × shutdown timeout
@@ -367,13 +345,11 @@ impl UpstreamPool {
             let futs: Vec<_> = drained
                 .into_iter()
                 .map(|(upstream_name, connection)| async move {
-                    connection
-                        .shutdown_with_receipt(&upstream_name, reason)
-                        .await
+                    connection.shutdown(&upstream_name, reason).await;
                 })
                 .collect();
-            let clean = join_all(futs).await.into_iter().all(|closed| closed);
-            (count, clean)
+            join_all(futs).await;
+            count
         };
         self.resource_upstreams.write().await.clear();
 
@@ -390,13 +366,6 @@ impl UpstreamPool {
             cancelled_probe_count,
             "upstream pool drain finish"
         );
-        ordinary_only && connections_closed
-    }
-
-    fn withdraw_shutdown_proof(&self) {
-        if let Some(source) = &self.rolling_source {
-            source.mark_unknown();
-        }
     }
 
     /// Forget the published definitions: a connection that is still being opened
@@ -416,28 +385,18 @@ impl UpstreamPool {
     /// `EXIT_DRAIN_GRACE` every remaining connection is dropped, which kills
     /// its process group.
     pub async fn drain_for_exit(&self) {
-        self.drain_for_exit_receipt().await;
-    }
-
-    pub(crate) async fn drain_for_exit_receipt(&self) -> bool {
         self.drain_for_exit_within(EXIT_CALL_GRACE, EXIT_DRAIN_GRACE)
-            .await
+            .await;
     }
 
-    async fn drain_for_exit_within(&self, call_grace: Duration, grace: Duration) -> bool {
+    async fn drain_for_exit_within(&self, call_grace: Duration, grace: Duration) {
         let drain = async {
-            let calls = tokio::time::timeout(call_grace, self.invocation_barrier.write()).await;
+            let _calls = tokio::time::timeout(call_grace, self.invocation_barrier.write()).await;
             self.refuse_new_connections();
-            let closed = self.drain_connections("process.exit").await;
-            calls.is_ok() && closed
+            self.drain_connections("process.exit").await;
         };
-        match tokio::time::timeout(grace, drain).await {
-            Ok(true) => return true,
-            Ok(false) => {
-                self.withdraw_shutdown_proof();
-                return false;
-            }
-            Err(_) => self.withdraw_shutdown_proof(),
+        if tokio::time::timeout(grace, drain).await.is_ok() {
+            return;
         }
         tracing::warn!(
             surface = "dispatch",
@@ -456,7 +415,6 @@ impl UpstreamPool {
             detach(async { self.task_routes.write().await.clear() }),
             detach(async { drop(self.drain_connection_catalog_bindings().await) }),
         );
-        false
     }
 }
 

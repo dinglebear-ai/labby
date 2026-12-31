@@ -16,19 +16,21 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use crate::update_drain::{DrainGate, WorkLease};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, header};
 use axum::response::Response;
 use axum::serve::{IncomingStream, Listener};
 use futures::task::AtomicWaker;
 use hyper::body::{Body as HttpBody, Frame, SizeHint};
+use labby_runtime::work::Work;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 use tower::Service;
+
+use crate::in_place::door::{Door, Entry};
 
 /// How long to wait for a busy connection to become idle before looking again.
 const FULL_RECHECK: Duration = Duration::from_millis(250);
@@ -111,7 +113,6 @@ struct Activity {
     requests_in_progress: usize,
     served_a_request: bool,
     upgraded: bool,
-    upgrade_lease: Option<WorkLease>,
     idle_since: Instant,
     /// Set to have an idle connection close itself.
     closing: bool,
@@ -159,10 +160,8 @@ impl Connection {
 struct RequestInProgress(Arc<Connection>);
 
 impl RequestInProgress {
-    fn mark_upgraded(&self, lease: Option<WorkLease>) {
-        let mut activity = self.0.activity();
-        activity.upgraded = true;
-        activity.upgrade_lease = lease;
+    fn mark_upgraded(&self) {
+        self.0.activity().upgraded = true;
     }
 }
 
@@ -237,7 +236,7 @@ impl OpenConnections {
     }
 }
 
-/// `L` with [`ConnectionLimits`]. Serve it with `bounded_service`.
+/// `L` with [`ConnectionLimits`]. Serve it with [`bounded_service`].
 pub(crate) struct BoundedListener<L> {
     listener: L,
     connections: Arc<OpenConnections>,
@@ -270,7 +269,6 @@ impl<L: Listener> Listener for BoundedListener<L> {
                 requests_in_progress: 0,
                 served_a_request: false,
                 upgraded: false,
-                upgrade_lease: None,
                 idle_since: Instant::now(),
                 closing: false,
             }),
@@ -421,21 +419,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for BoundedIo<T> {
 }
 
 /// `router` for a [`BoundedListener`]. Handlers see the peer address as
-/// `ConnectInfo<L::Addr>`.
-#[cfg(test)]
-pub(crate) fn bounded_service(router: Router) -> BoundedMakeService {
-    bounded_service_with_drain(router, DrainGate::unsupported())
-}
-
-pub(crate) fn bounded_service_with_drain(
-    router: Router,
-    drain: Arc<DrainGate>,
-) -> BoundedMakeService {
-    BoundedMakeService(router, drain)
+/// `ConnectInfo<L::Addr>`. Each request goes through `door`.
+pub(crate) fn bounded_service(router: Router, door: Arc<Door>) -> BoundedMakeService {
+    BoundedMakeService(router, door)
 }
 
 #[derive(Clone)]
-pub(crate) struct BoundedMakeService(Router, Arc<DrainGate>);
+pub(crate) struct BoundedMakeService(Router, Arc<Door>);
 
 impl<L> Service<IncomingStream<'_, BoundedListener<L>>> for BoundedMakeService
 where
@@ -455,7 +445,7 @@ where
             router: self.0.clone(),
             connection: Arc::clone(&stream.io().slot.connection),
             peer: stream.remote_addr().clone(),
-            drain: Arc::clone(&self.1),
+            door: Arc::clone(&self.1),
         }))
     }
 }
@@ -466,7 +456,42 @@ pub(crate) struct ConnectionService<A> {
     router: Router,
     connection: Arc<Connection>,
     peer: A,
-    drain: Arc<DrainGate>,
+    door: Arc<Door>,
+}
+
+/// The work that a request counts as, in the request's extensions. An update
+/// waits for it, so a handler that from now on only passes on news says so: its
+/// answer never ends by itself.
+#[derive(Clone)]
+pub(crate) struct RequestWork(Arc<Mutex<Option<Work>>>);
+
+impl RequestWork {
+    pub(crate) fn only_listens(&self) {
+        drop(self.0.lock().unwrap_or_else(PoisonError::into_inner).take());
+    }
+}
+
+/// Whether the answer to a request is news without an end: a stream of events
+/// that the client asked for with nothing to do.
+fn is_news(method: &Method, response: &Response) -> bool {
+    method == Method::GET
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|kind| kind.to_str().ok())
+            .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"))
+}
+
+fn restarting() -> Response {
+    let mut response = Response::new(Body::from("Labby is restarting for an update"));
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    let headers = response.headers_mut();
+    headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static("2"));
+    headers.insert(
+        header::CONNECTION,
+        header::HeaderValue::from_static("close"),
+    );
+    response
 }
 
 impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A> {
@@ -479,34 +504,37 @@ impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A>
     }
 
     fn call(&mut self, mut request: Request) -> Self::Future {
-        let Some(drain) = self.drain.enter() else {
-            // Refuse before the router can start any work. Never replay a
-            // mutation automatically, even if a client reconnects.
-            return Box::pin(async {
-                Ok(Response::builder()
-                    .status(StatusCode::SERVICE_UNAVAILABLE)
-                    .header("retry-after", "3")
-                    .body(Body::from("Labby update admission is paused"))
-                    .expect("fixed update admission response"))
-            });
-        };
         let in_progress = self.connection.begin_request();
-        let connect = request.method() == Method::CONNECT;
+        let method = request.method().clone();
         request
             .extensions_mut()
             .insert(ConnectInfo(self.peer.clone()));
-        let response = self.router.call(request);
+        let door = Arc::clone(&self.door);
+        // The one `poll_ready` was asked about; its place takes a fresh clone.
+        let fresh = self.router.clone();
+        let mut router = std::mem::replace(&mut self.router, fresh);
         Box::pin(async move {
-            let response = response.await?;
+            let Entry::Admitted(work) = door.enter().await else {
+                return Ok(restarting());
+            };
+            let work = RequestWork(Arc::new(Mutex::new(Some(work))));
+            request.extensions_mut().insert(work.clone());
+            let response = router.call(request).await?;
             let status = response.status();
-            if status == StatusCode::SWITCHING_PROTOCOLS || (connect && status.is_success()) {
-                in_progress.mark_upgraded(drain.upgrade());
+            if status == StatusCode::SWITCHING_PROTOCOLS
+                || (method == Method::CONNECT && status.is_success())
+            {
+                in_progress.mark_upgraded();
+                // What is asked for over it counts as its own kind of work.
+                work.only_listens();
+            } else if is_news(&method, &response) {
+                work.only_listens();
             }
             Ok(response.map(|body| {
                 Body::new(TrackedBody {
                     body,
                     _in_progress: in_progress,
-                    _drain: drain,
+                    work,
                 })
             }))
         })
@@ -516,7 +544,14 @@ impl<A: Clone + Send + Sync + 'static> Service<Request> for ConnectionService<A>
 struct TrackedBody {
     body: Body,
     _in_progress: RequestInProgress,
-    _drain: WorkLease,
+    work: RequestWork,
+}
+
+/// Over once the answer is, whoever still keeps the request's extensions.
+impl Drop for TrackedBody {
+    fn drop(&mut self) {
+        self.work.only_listens();
+    }
 }
 
 impl HttpBody for TrackedBody {

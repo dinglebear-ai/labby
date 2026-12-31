@@ -8,7 +8,6 @@
 //! be relied on. A program that was started without that environment, or that
 //! wrote over it, is not found.
 
-use crate::host::{UpdateLease, exit_evidence::ScopeObservation};
 use std::time::Duration;
 
 /// Environment variable with the names of the adapters a process belongs to,
@@ -31,43 +30,19 @@ pub(super) fn run_env(outer: Option<&str>, run: &str) -> String {
 
 /// Stop every process that carries the name `run`, and wait until none is left:
 /// they are asked to end, and after `grace` made to.
-pub(super) async fn stop(run: &str, grace: Duration, lease: UpdateLease) -> ScopeObservation {
+pub(super) async fn stop(run: &str, grace: Duration) {
     #[cfg(target_os = "linux")]
     {
         let run = run.to_owned();
+        let stopping = tokio::task::spawn_blocking(move || linux::stop(&run, grace));
         // The kernel can hold up a look at a process that it holds up.
         let limit = grace + 2 * linux::FORCE;
-        observe_cleanup(lease, limit, move || linux::stop(&run, grace)).await
+        if tokio::time::timeout(limit, stopping).await.is_err() {
+            tracing::warn!("looking for what a stopped agent left running took too long");
+        }
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        drop((run, grace, lease));
-        ScopeObservation::Unknown
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-async fn observe_cleanup(
-    lease: UpdateLease,
-    limit: Duration,
-    cleanup: impl FnOnce() -> ScopeObservation + Send + 'static,
-) -> ScopeObservation {
-    let stopping = tokio::task::spawn_blocking(move || {
-        // An OS scan can outlive the bounded caller wait.
-        let _lease = lease;
-        cleanup()
-    });
-    match tokio::time::timeout(limit, stopping).await {
-        Ok(Ok(observed)) => observed,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "looking for what a stopped agent left running failed");
-            ScopeObservation::Unknown
-        }
-        Err(_) => {
-            tracing::warn!("looking for what a stopped agent left running took too long");
-            ScopeObservation::Unknown
-        }
-    }
+    let _ = (run, grace);
 }
 
 #[cfg(target_os = "linux")]
@@ -84,7 +59,7 @@ mod linux {
     /// How often to look again.
     const LOOK: Duration = Duration::from_millis(20);
 
-    pub(super) fn stop(run: &str, grace: Duration) -> super::ScopeObservation {
+    pub(super) fn stop(run: &str, grace: Duration) {
         let start = Instant::now();
         let mut asked = HashSet::new();
         let mut clear = 0;
@@ -104,20 +79,20 @@ mod linux {
                 Ok(0) => {
                     clear += 1;
                     if clear == 4 {
-                        return super::ScopeObservation::NoMembersObserved;
+                        return;
                     }
                 }
                 // There is no `/proc` to look in.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     tracing::debug!(%error, "could not look for what an agent left running");
-                    return super::ScopeObservation::Unknown;
+                    return;
                 }
                 _ => clear = 0,
             }
             if waited > grace + FORCE {
                 let left = found.ok();
                 tracing::warn!(?left, "a stopped agent may have left programs running");
-                return super::ScopeObservation::Unknown;
+                return;
             }
             std::thread::sleep(if clear > 0 { LOOK / 4 } else { LOOK });
         }

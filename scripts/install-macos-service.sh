@@ -9,7 +9,6 @@ binary_path="${LABBY_SERVICE_BIN:-${HOME}/.local/bin/labby}"
 service_host="${LABBY_SERVICE_HOST:-127.0.0.1}"
 service_port="${LABBY_SERVICE_PORT:-8765}"
 service_auto_update="${LABBY_SERVICE_AUTO_UPDATE:-0}"
-service_stage_updates="${LABBY_SERVICE_STAGE_UPDATES:-0}"
 labby_home="${LABBY_HOME:-${HOME}/.labby}"
 state_dir="${LABBY_STATE_DIR:-${labby_home}}"
 
@@ -25,7 +24,6 @@ Environment overrides:
   LABBY_SERVICE_HOST   Bind host for install (default: 127.0.0.1)
   LABBY_SERVICE_PORT   Bind port for install (default: 8765)
   LABBY_SERVICE_AUTO_UPDATE  Enable daily updates inside the server: 0 or 1 (default: 0)
-  LABBY_SERVICE_STAGE_UPDATES  Stage only; requires auto updates: 0 or 1 (default: 0)
   LABBY_HOME           Stable config/state/working directory (default: ~/.labby)
   LABBY_STATE_DIR      Log directory (default: ~/.labby)
 EOF
@@ -79,9 +77,6 @@ write_plist() {
     escaped_home=$(xml_escape "$HOME")
     if [[ "$service_auto_update" == 1 ]]; then
         update_argument='<string>--auto-update</string>'
-        if [[ "$service_stage_updates" == 1 ]]; then
-            update_argument+='<string>--stage-updates</string>'
-        fi
     fi
 
     escaped_binary=$(xml_escape "$binary_path")
@@ -268,14 +263,6 @@ install_service() {
 
     if [[ "$service_auto_update" != 0 && "$service_auto_update" != 1 ]]; then
         echo "error: LABBY_SERVICE_AUTO_UPDATE must be 0 or 1" >&2
-        return 1
-    fi
-    if [[ "$service_stage_updates" != 0 && "$service_stage_updates" != 1 ]]; then
-        echo "error: LABBY_SERVICE_STAGE_UPDATES must be 0 or 1" >&2
-        return 1
-    fi
-    if [[ "$service_stage_updates" == 1 && "$service_auto_update" != 1 ]]; then
-        echo "error: LABBY_SERVICE_STAGE_UPDATES=1 requires LABBY_SERVICE_AUTO_UPDATE=1" >&2
         return 1
     fi
 

@@ -654,8 +654,6 @@ async fn peer_upgrade(
                 existing_id: upstream,
             }));
         }
-        // The remote peer may continue work after our local socket ends.
-        accounts::withdraw_host_idle();
         let device = devices
             .open_socket(&owner, &upstream)
             .await
@@ -697,7 +695,6 @@ async fn peer_upgrade(
     }
     let links = links.map_err(ApiError::new)?;
     let (request, link) = links.request(&upstream).await.map_err(ApiError::new)?;
-    accounts::withdraw_host_idle();
     let peer = peers::open_peer(&upstream, request)
         .await
         .map_err(ApiError::new)?;
@@ -755,17 +752,12 @@ async fn device_action(
                 sdk_kind: "service_unavailable".into(),
                 message: "account relay is unavailable".into(),
             })?;
-            // Authenticated, owner-bound action on a linked host; its
-            // terminal outcome cannot be proved by this process.
-            accounts::withdraw_host_idle();
             let answer = relay
                 .hub
                 .codex(&owner, &name, &request.action, &request.params)
                 .await?;
             return Ok((axum::http::StatusCode::OK, answer));
         }
-        // Authenticated owner-bound device action, no remote exit receipt.
-        accounts::withdraw_host_idle();
         accounts::devices::installation_devices()
             .await?
             .call(&owner, &name, &request.action, &request.params)

@@ -24,7 +24,6 @@ use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
 use crate::host::state::{Conversation, LaterAction, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
 
-mod settlement;
 pub(crate) mod webhooks;
 
 /// How soon to look again for a run that waits for room.
@@ -41,52 +40,9 @@ pub(super) struct Automations {
     changes: tokio::sync::Mutex<()>,
     /// Why each run that waits does, so that the log says it once.
     waits: Mutex<HashMap<String, &'static str>>,
-    // Accepted runs hold a lease from before durable claim through final
-    // settlement. A callback spawned from that run clones the same token.
-    update_runs: Mutex<HashMap<String, crate::host::UpdateLease>>,
-    // An uncertain settlement remains a blocker without collecting one
-    // permanently retained allocation for each failed historical run.
-    uncertain_update_work: settlement::Uncertainty,
 }
 
 impl Automations {
-    fn retain_update_run(&self, run: &RunRecord, lease: crate::host::UpdateLease) {
-        self.update_runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(run.state.resource.clone(), lease);
-    }
-
-    fn update_run_lease(&self, run: &RunRecord) -> Option<crate::host::UpdateLease> {
-        self.update_runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&run.state.resource)
-            .cloned()
-    }
-
-    fn release_update_run(&self, run: &RunRecord) {
-        self.update_runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&run.state.resource);
-    }
-
-    fn retain_uncertain_update_work(&self, run: &RunRecord) {
-        let lease = self
-            .update_runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&run.state.resource);
-        if let Some(lease) = lease {
-            self.uncertain_update_work.retain(lease);
-        }
-    }
-
-    fn protect_update_claim(&self, lease: crate::host::UpdateLease) -> settlement::PendingOutcome {
-        self.uncertain_update_work.protect(lease)
-    }
-
     /// Log that a run waits, unless that was said before.
     fn waits(&self, run: &RunRecord, why: &'static str, next: &str) {
         let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
@@ -287,23 +243,7 @@ where
         store: SqliteSessionStore,
         gate: Arc<dyn OwnerGate>,
     ) -> crate::Result<JoinHandle<()>> {
-        // Reconciliation is real work: acquire before loading and rewriting
-        // the durable ledger, and classify original rows before restart
-        // handling mutates their local lifecycle.
-        let startup_lease = self
-            .inner
-            .dispatcher
-            .enter_automation_work()
-            .ok_or_else(|| {
-                crate::AgentHostError::Conflict(
-                    "Labby update admission is paused; automation startup deferred".to_owned(),
-                )
-            })?;
-        let (mut records, mut runs, incomplete) = store.load_automations_observed().await?;
-        let uncertain_update_work = settlement::Uncertainty::default();
-        if incomplete || runs.iter().any(settlement::prior_outcome_unknown) {
-            uncertain_update_work.retain(startup_lease.clone());
-        }
+        let (mut records, mut runs) = store.load_automations().await?;
         for record in &mut records {
             record.not_ahead_of(Timestamp::now());
         }
@@ -339,26 +279,11 @@ where
             }
         }
         let (signals, mut woken) = mpsc::unbounded_channel();
-        let mut update_runs = HashMap::new();
-        for run in runs.iter().filter(|run| !run.is_over()) {
-            let lease = self
-                .inner
-                .dispatcher
-                .enter_automation_work()
-                .ok_or_else(|| {
-                    crate::AgentHostError::Conflict(
-                        "Labby update admission is paused; automation startup deferred".to_owned(),
-                    )
-                })?;
-            update_runs.insert(run.state.resource.clone(), lease);
-        }
         let automations = Automations {
             store,
             gate,
             changes: tokio::sync::Mutex::new(()),
             waits: Mutex::default(),
-            update_runs: Mutex::new(update_runs),
-            uncertain_update_work,
         };
         if self.inner.automations.set(automations).is_err() {
             return Err(crate::AgentHostError::Conflict(
@@ -446,11 +371,6 @@ async fn claim<S, P, A, M>(
     busy: bool,
     now: Timestamp,
 ) -> crate::Result<()> {
-    // An already accepted pending run can still start while admission
-    // closes; a new schedule occurrence cannot be claimed.
-    let Some(lease) = inner.dispatcher.enter_automation_work() else {
-        return Ok(());
-    };
     let mut next = record.clone();
     let Some(origin) = next.take_due(now, busy) else {
         if next != *record {
@@ -466,20 +386,15 @@ async fn claim<S, P, A, M>(
         None,
         now,
     );
-    let claim = automations.protect_update_claim(lease);
     match automations.store.claim_run(&run, Some(&next)).await {
         Ok(()) => {
             log_queued(&run);
-            automations.retain_update_run(&run, claim.confirmed());
             inner.dispatcher.lock().add_run(run, Some(next));
         }
         // The occurrence had its run before its trigger was changed and back.
         Err(crate::AgentHostError::Store(error))
             if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
         {
-            // This occurrence was refused by the existing unique constraint;
-            // no new run was accepted by this claim.
-            drop(claim.confirmed());
             next.run_count = record.run_count;
             next.definition.enabled = record.definition.enabled;
             automations.store.put_automation(&next).await?;
@@ -780,9 +695,7 @@ async fn settle<S, P, A, M>(
     let Some(run) = ended(&before, end) else {
         return Ok(());
     };
-    let stored = automations.store.put_run_observed(&run).await;
-    let settled_durably = matches!(&stored, Ok(true));
-    if let Err(error) = stored {
+    if let Err(error) = automations.store.put_run(&run).await {
         if before.state.sessions.is_empty() {
             return Err(error);
         }
@@ -816,11 +729,6 @@ async fn settle<S, P, A, M>(
             Ok(_) => webhooks::withheld(&run, "its webhook was changed while the agent worked"),
             Err(why) => webhooks::withheld(&run, why),
         }
-    }
-    if settled_durably {
-        automations.release_update_run(&run);
-    } else {
-        automations.retain_uncertain_update_work(&run);
     }
     Ok(())
 }
@@ -978,14 +886,6 @@ async fn remove<S, P, A, M>(
             core.stop_run(session);
         }
         if let Some(cancelled) = ended(&run, RunEnd::Cancelled) {
-            // Removing a queued run without a session is durably final.
-            // A session-backed cancellation still has work in flight; its
-            // uncertain work stays a blocker until the host retires.
-            if run.state.sessions.is_empty() {
-                automations.release_update_run(&run);
-            } else {
-                automations.retain_uncertain_update_work(&run);
-            }
             automations.waits_no_more(&run.state.resource);
             log_ended(&cancelled);
             core.set_run(&cancelled);
@@ -1105,12 +1005,6 @@ async fn run_automation<S, P, A, M>(
             ));
         }
     }
-    let lease = inner.dispatcher.enter_automation_work().ok_or_else(|| {
-        rpc_error(
-            ahp_codes::CONFLICT,
-            "Labby update admission is paused; try again after the update",
-        )
-    })?;
     let run = new_run(
         owner.clone(),
         p.automation,
@@ -1118,14 +1012,12 @@ async fn run_automation<S, P, A, M>(
         Some(p.request_id),
         Timestamp::now(),
     );
-    let claim = automations.protect_update_claim(lease);
     automations
         .store
         .claim_run(&run, None)
         .await
         .map_err(unsaved)?;
     log_queued(&run);
-    automations.retain_update_run(&run, claim.confirmed());
     let resource = run.state.resource.clone();
     let mut core = inner.dispatcher.lock();
     core.add_run(run, None);

@@ -38,16 +38,7 @@ use crate::upstream::pool::{
     UpstreamPool,
 };
 
-use super::{
-    GatewayManager, GatewayRuntimeConfigGeneration, GatewayRuntimeHandle, PoolPublicationGeneration,
-};
-
-/// An exact startup publication whose recovery has not yet been armed.
-#[must_use]
-pub struct SeededStartupRecovery {
-    config: GatewayRuntimeConfigGeneration,
-    pool: PoolPublicationGeneration,
-}
+use super::{GatewayManager, GatewayRuntimeHandle, PoolPublicationGeneration};
 
 /// Redacted outcome of exact Prompt publication freshness validation/execution.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -149,26 +140,6 @@ pub struct GatewayOauthConfig {
 }
 
 impl GatewayManager {
-    /// Attach process-owned rolling admission before publishing the manager.
-    /// Installing these trackers does not prove preexisting work has settled.
-    /// Only a uniquely owned, unpublished, never-started Code Mode pool may
-    /// account from a known predecessor. Any real unqualified execution
-    /// withdraws that baseline. Upstream async work requires separate proof.
-    #[must_use]
-    pub fn with_rolling_drain_sources(
-        mut self,
-        code_mode: Arc<dyn labby_runtime::RuntimeDrainSource>,
-        upstream: Arc<dyn labby_runtime::RuntimeDrainSource>,
-    ) -> Self {
-        if let Some(pool) = Arc::get_mut(&mut self.code_mode_runner_pool) {
-            pool.attach_rolling_source_and_qualify_unused(code_mode);
-        } else {
-            code_mode.mark_unknown();
-        }
-        self.rolling_upstream_source = Some(upstream);
-        self
-    }
-
     /// Assemble a `GatewayManager` from a `GatewayManagerConfig` (A-H3).
     ///
     /// Collapses the duplicated builder chains in `cli/gateway.rs`,
@@ -326,7 +297,6 @@ impl GatewayManager {
             code_mode_refresh_flights: Arc::new(Mutex::new(std::collections::HashMap::new())),
             code_mode_upstream_checks: Arc::default(),
             code_mode_cache_sync_after: Arc::new(Mutex::new(None)),
-            rolling_upstream_source: None,
             code_mode_warm_up_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             code_mode_warm_up_task_spawns: Arc::new(AtomicU64::new(0)),
@@ -628,99 +598,29 @@ impl GatewayManager {
         self.code_mode_app_state.clone()
     }
 
-    /// Publish the real configuration while keeping startup recovery disabled.
-    /// The caller must consume the returned generation token only after its
-    /// installation admission opens. This does not certify upstream health.
-    pub async fn try_seed_config_deferred(
-        &self,
-        mut config: GatewayConfig,
-    ) -> Result<SeededStartupRecovery, ToolError> {
-        normalize_config(&mut config)?;
-        validate_config(&config)?;
-        let _publication = self.publication_barrier.write().await;
-        let snapshot = self.runtime.published_pool_snapshot();
-        let generation = snapshot.generation();
-        let pool = snapshot.into_pool().ok_or_else(|| ToolError::Conflict {
-            message: "startup preparation requires a published pool".into(),
-            existing_id: "gateway_pool".into(),
-        })?;
-        self.runtime
-            .apply_to_exact_pool_publication(generation, &pool, || async {
-                if !pool.startup_recovery_is_unarmed().await {
-                    return Err(ToolError::Conflict {
-                        message: "startup preparation requires an unarmed recovery pool".into(),
-                        existing_id: "gateway_pool".into(),
-                    });
-                }
-                self.publish_seed_config(config).await;
-                Ok(SeededStartupRecovery {
-                    config: self.current_runtime_config_generation(),
-                    pool: generation,
-                })
-            })
-            .await
-            .ok_or_else(|| ToolError::Conflict {
-                message: "startup pool publication changed during preparation".into(),
-                existing_id: "gateway_pool".into(),
-            })?
-    }
-
-    /// Arm recovery for the exact prepared generation, never one replaced by a
-    /// newer config/pool. Consumption is not proof of remote settlement.
-    pub async fn start_seeded_recovery(&self, prepared: SeededStartupRecovery) -> bool {
-        let _publication = self.publication_barrier.write().await;
-        if self.current_runtime_config_generation() != prepared.config {
-            return false;
-        }
-        let snapshot = self.runtime.published_pool_snapshot();
-        let Some(pool) = snapshot.into_pool() else {
-            return false;
-        };
-        self.runtime
-            .apply_to_exact_pool_publication(prepared.pool, &pool, || async {
-                self.arm_recovery_for_pool(&pool).await;
-            })
-            .await
-            .is_some()
-    }
-
     pub async fn try_seed_config(&self, mut config: GatewayConfig) -> Result<(), ToolError> {
         // config.rs normalizes legacy code_mode before calling seed_config;
         // do not re-normalize here with false — that would incorrectly promote
         // legacy upstream config when the root [code_mode] is explicitly disabled.
         normalize_config(&mut config)?;
         validate_config(&config)?;
-        self.seed_config_unchecked(config).await
+        self.seed_config_unchecked(config).await;
+        Ok(())
     }
 
     pub async fn seed_config(&self, mut config: GatewayConfig) {
         normalize_config(&mut config).expect("gateway seed config should normalize");
         validate_config(&config).expect("gateway seed config should validate");
-        if let Err(error) = self.seed_config_unchecked(config).await {
-            tracing::warn!(%error, "gateway seed skipped after publication closure");
-        }
+        self.seed_config_unchecked(config).await;
     }
 
     #[doc(hidden)]
     pub async fn seed_config_unchecked_for_tests(&self, config: GatewayConfig) {
-        self.seed_config_unchecked(config)
-            .await
-            .expect("test gateway seed");
+        self.seed_config_unchecked(config).await;
     }
 
-    async fn seed_config_unchecked(&self, config: GatewayConfig) -> Result<(), ToolError> {
+    async fn seed_config_unchecked(&self, config: GatewayConfig) {
         let _publication = self.publication_barrier.write().await;
-        if self.runtime.publication_closed() {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
-        }
-        self.publish_seed_config(config).await;
-        self.arm_seeded_recovery().await;
-        Ok(())
-    }
-
-    async fn publish_seed_config(&self, config: GatewayConfig) {
         self.store
             .set_process_code_mode_enabled(config.code_mode.enabled);
         self.code_mode_app_state
@@ -728,23 +628,16 @@ impl GatewayManager {
         *self.protected_route_index.write().await =
             ProtectedRouteIndex::from_routes(&config.protected_mcp_routes);
         self.publish_runtime_config(config).await;
-    }
-
-    async fn arm_seeded_recovery(&self) {
         // Startup may already have published a lazy pool before committing its
         // configuration. Apply recovery only to that published pool after the
         // config commit; no private candidate or suppressed runtime is armed.
         if let Some(pool) = self.runtime.current_pool().await {
-            self.arm_recovery_for_pool(&pool).await;
+            let config = self.config.read().await;
+            pool.set_auto_reconnect(config.gateway.auto_reconnect);
+            pool.ensure_recovery_tasks(&config.upstream).await;
         }
         // No synchronous cold-connect happens here. Explicit first use can
         // connect immediately; opt-in background recovery waits for its interval.
-    }
-
-    async fn arm_recovery_for_pool(&self, pool: &UpstreamPool) {
-        let config = self.config.read().await;
-        pool.set_auto_reconnect(config.gateway.auto_reconnect);
-        pool.ensure_recovery_tasks(&config.upstream).await;
     }
 
     /// Identity of the currently published pool; an observation, never an authorization grant.
@@ -762,32 +655,9 @@ impl GatewayManager {
 
     /// Stop every upstream of a process that is about to end, in bounded time.
     pub async fn shutdown_upstream_pool(&self) {
-        // Selective reconcile can rearm the current pool without a swap.
-        // Give the actual manager mutation and lazy-publication owners a
-        // bounded opportunity to finish before closing their shared runtime.
-        let manager_owner = tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            let mutation = self.config_mutation.lock().await;
-            let publication = self.publication_barrier.write().await;
-            self.runtime.request_publication_close();
-            drop(publication);
-            mutation
-        })
-        .await;
-        if manager_owner.is_err() {
-            self.runtime.withdraw_local_closure();
-            self.runtime.request_publication_close();
+        if let Some(pool) = self.current_pool().await {
+            pool.drain_for_exit().await;
         }
-        if !self
-            .runtime
-            .close_and_drain_local(std::time::Duration::from_secs(10))
-            .await
-        {
-            if let Some(source) = &self.rolling_upstream_source {
-                source.mark_unknown();
-            }
-            tracing::warn!("local upstream pool closure unconfirmed");
-        }
-        drop(manager_owner);
     }
 
     /// Execute a caller-selected exact Prompt target only while the manager
@@ -976,8 +846,7 @@ impl GatewayManager {
         .with_relay_timeout(relay_timeout)
         .with_auto_reconnect(auto_reconnect)
         .with_usage_store(self.usage_store.clone())
-        .with_header_recovery_metrics_store(self.header_recovery_metrics_store.clone())
-        .with_rolling_source(self.rolling_upstream_source.clone());
+        .with_header_recovery_metrics_store(self.header_recovery_metrics_store.clone());
         let pool = match &self.task_route_store {
             Some(store) => pool.with_task_route_store(Arc::clone(store)),
             None => pool,

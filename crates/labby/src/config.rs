@@ -2448,36 +2448,30 @@ fn load_toml_from_paths(candidates: &[PathBuf]) -> Result<LabConfig> {
             Ok(_) => {
                 let lock = host_write::HostConfigLock::acquire(path)
                     .map_err(|error| host_config_open_error(path, error))?;
-                return load_toml_from_held_lock(&lock);
+                let raw = lock.read_raw()?;
+                // Before anything else reads the text, so no later error can
+                // carry the parser's own message, which quotes the file.
+                ensure_toml_syntax(path, &raw)?;
+                reject_unsupported_config_version(&raw)
+                    .with_context(|| format!("invalid config {}", path.display()))?;
+                validate_top_level_extension_boundary(&raw)
+                    .with_context(|| format!("failed to parse {}", path.display()))?;
+                reject_leftover_virtual_server_limits(&raw)
+                    .with_context(|| format!("invalid config {}", path.display()))?;
+                let mut cfg = toml::from_str::<LabConfig>(&raw)
+                    .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
+                cfg.normalize_protected_mcp_routes()
+                    .with_context(|| format!("invalid config {}", path.display()))?;
+                // Validate all upstream configs eagerly at startup so that
+                // invalid configuration (conflicting auth, bad URL scheme, etc.)
+                // is discovered immediately rather than at first OAuth attempt.
+                cfg.validate()
+                    .with_context(|| format!("invalid config {}", path.display()))?;
+                return Ok(cfg);
             }
         }
     }
     Ok(LabConfig::default())
-}
-
-/// Read and validate while the caller retains the exact existing host lock.
-pub(crate) fn load_toml_from_held_lock(lock: &host_write::HostConfigLock) -> Result<LabConfig> {
-    let path = lock.path();
-    let raw = lock.read_raw()?;
-    // Before anything else reads the text, so no later error can
-    // carry the parser's own message, which quotes the file.
-    ensure_toml_syntax(path, &raw)?;
-    reject_unsupported_config_version(&raw)
-        .with_context(|| format!("invalid config {}", path.display()))?;
-    validate_top_level_extension_boundary(&raw)
-        .with_context(|| format!("failed to parse {}", path.display()))?;
-    reject_leftover_virtual_server_limits(&raw)
-        .with_context(|| format!("invalid config {}", path.display()))?;
-    let mut cfg = toml::from_str::<LabConfig>(&raw)
-        .map_err(|_| anyhow::anyhow!(parse_failure_context(path, &raw)))?;
-    cfg.normalize_protected_mcp_routes()
-        .with_context(|| format!("invalid config {}", path.display()))?;
-    // Validate all upstream configs eagerly at startup so that
-    // invalid configuration (conflicting auth, bad URL scheme, etc.)
-    // is discovered immediately rather than at first OAuth attempt.
-    cfg.validate()
-        .with_context(|| format!("invalid config {}", path.display()))?;
-    Ok(cfg)
 }
 
 /// Refuse text that is not TOML, naming the line but never its contents.
@@ -3273,30 +3267,6 @@ fn gateway_external_credential_keys(
         .collect()
 }
 
-// Only an explicitly quarantined startup needs a byte identity for the
-// environment it loaded before acquiring lifecycle ownership. Never store
-// values or log this digest. An unsupported/fallback loader cannot qualify.
-#[cfg(unix)]
-static CANDIDATE_DOTENV_SNAPSHOT: OnceLock<(PathBuf, Option<sha2::digest::Output<sha2::Sha256>>)> =
-    OnceLock::new();
-
-#[cfg(unix)]
-pub(crate) fn candidate_dotenv_matches(path: &Path) -> Result<bool> {
-    use sha2::Digest as _;
-    let Some((loaded_path, loaded_digest)) = CANDIDATE_DOTENV_SNAPSHOT.get() else {
-        return Ok(false);
-    };
-    if loaded_path != path {
-        return Ok(false);
-    }
-    let current = match std::fs::read(path) {
-        Ok(bytes) => Some(sha2::Sha256::digest(&bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    Ok(&current == loaded_digest)
-}
-
 /// Load `.env` files into the process environment.
 ///
 /// Called after `load_toml()` and tracing init. Env vars loaded here
@@ -3311,14 +3281,6 @@ pub fn load_dotenv() -> Result<()> {
             .collect()
     });
     let dotenv_paths = paths::dotenv_candidates()?;
-    #[cfg(unix)]
-    let candidate_snapshot = crate::installation::InstallationPaths::resolve()
-        .ok()
-        .filter(|paths| {
-            dotenv_paths.as_slice() == [paths.dotenv()]
-                && paths.root().join("rolling-update-quarantine.json").exists()
-        })
-        .map(|paths| paths.dotenv());
     #[cfg(feature = "gateway")]
     labby_gateway::upstream::auth::register_external_environment_keys(
         gateway_external_credential_keys(external_keys, &dotenv_paths, |key| {
@@ -3331,25 +3293,6 @@ pub fn load_dotenv() -> Result<()> {
     // implicit development fallback. dotenvy preserves values loaded by an
     // earlier candidate. An explicit LABBY_HOME excludes the CWD fallback.
     for env_path in dotenv_paths {
-        #[cfg(unix)]
-        if candidate_snapshot.as_ref() == Some(&env_path) {
-            use sha2::Digest as _;
-            let digest = match std::fs::read(&env_path) {
-                Ok(bytes) => {
-                    dotenvy::from_read(bytes.as_slice()).map_err(|error| {
-                        anyhow::anyhow!(
-                            "failed to load {}",
-                            labby_runtime::dotenv::describe_file_error(&env_path, &error)
-                        )
-                    })?;
-                    Some(sha2::Sha256::digest(&bytes))
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            drop(CANDIDATE_DOTENV_SNAPSHOT.set((env_path, digest)));
-            continue;
-        }
         if env_path.exists() {
             dotenvy::from_path(&env_path).map_err(|error| {
                 anyhow::anyhow!(

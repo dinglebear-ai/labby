@@ -33,175 +33,32 @@ const EXPIRED_RECORD_CLEANUP_INTERVAL: Duration = Duration::from_mins(5);
 const EXPIRED_RECORD_CLEANUP_BATCH: u32 = 256;
 const EXPIRED_RECORD_CLEANUP_MAX_BATCHES: u32 = 16;
 
-#[cfg(feature = "upstream-oauth-rmcp")]
-type CleanupSource = Arc<dyn labby_runtime::RuntimeDrainSource>;
-#[cfg(not(feature = "upstream-oauth-rmcp"))]
-type CleanupSource = Arc<()>;
-#[cfg(feature = "upstream-oauth-rmcp")]
-type CleanupLease = Arc<dyn labby_runtime::RuntimeDrainLease>;
-#[cfg(not(feature = "upstream-oauth-rmcp"))]
-type CleanupLease = Arc<()>;
-
-enum CleanupJoin {
-    Running(tokio::task::JoinHandle<()>),
-    Settled(bool),
-}
-
 struct CleanupTask {
-    stop: tokio::sync::watch::Sender<bool>,
-    join: Arc<Mutex<CleanupJoin>>,
+    abort: tokio::task::AbortHandle,
 }
 
 impl Drop for CleanupTask {
     fn drop(&mut self) {
-        // Never abort an admitted SQLite batch. The explicit hosted owner
-        // joins through actual exit; ordinary Drop still signals idle stop.
-        let _sent = self.stop.send(true);
+        self.abort.abort();
     }
 }
 
-struct CleanupOwner {
-    task: Option<CleanupTask>,
-    stopped: bool,
-    drain: Option<CleanupSource>,
-}
-
-impl CleanupOwner {
-    fn new(store: SqliteStore, deferred: bool, drain: Option<CleanupSource>) -> Self {
-        let task = (!deferred).then(|| {
-            spawn_expired_record_cleanup_mode(
-                store,
-                EXPIRED_RECORD_CLEANUP_INTERVAL,
-                EXPIRED_RECORD_CLEANUP_BATCH,
-                false,
-                drain.clone(),
-            )
-        });
-        Self {
-            task,
-            stopped: false,
-            drain,
-        }
-    }
-}
-
-/// A bounded cleanup pass owns its admission until the actual transaction
-/// closure returns. The blocking worker receives a clone as a second owner.
-struct CleanupWork {
-    #[cfg(feature = "upstream-oauth-rmcp")]
-    source: Option<CleanupSource>,
-    lease: Option<CleanupLease>,
-    #[cfg(feature = "upstream-oauth-rmcp")]
-    complete: bool,
-}
-
-impl CleanupWork {
-    #[cfg_attr(
-        not(feature = "upstream-oauth-rmcp"),
-        allow(
-            clippy::unnecessary_wraps,
-            reason = "the hosted feature may refuse admission"
-        )
-    )]
-    fn enter(source: &Option<CleanupSource>) -> Option<Self> {
-        #[cfg(feature = "upstream-oauth-rmcp")]
-        let lease = match source {
-            Some(source) => Some(source.enter()?),
-            None => None,
-        };
-        #[cfg(not(feature = "upstream-oauth-rmcp"))]
-        let lease = {
-            let _ = source;
-            None
-        };
-        Some(Self {
-            #[cfg(feature = "upstream-oauth-rmcp")]
-            source: source.clone(),
-            lease,
-            #[cfg(feature = "upstream-oauth-rmcp")]
-            complete: false,
-        })
-    }
-
-    fn finish(&mut self, settled: bool) {
-        #[cfg(feature = "upstream-oauth-rmcp")]
-        {
-            self.complete = settled;
-        }
-        #[cfg(not(feature = "upstream-oauth-rmcp"))]
-        {
-            let _ = settled;
-        }
-    }
-}
-
-#[cfg(feature = "upstream-oauth-rmcp")]
-impl Drop for CleanupWork {
-    fn drop(&mut self) {
-        if !self.complete
-            && let Some(source) = &self.source
-        {
-            source.mark_unknown();
-        }
-    }
-}
-
-#[cfg(test)]
 fn spawn_expired_record_cleanup(
     store: SqliteStore,
     interval: Duration,
     batch_limit: u32,
 ) -> CleanupTask {
-    spawn_expired_record_cleanup_mode(store, interval, batch_limit, false, None)
-}
-
-fn spawn_expired_record_cleanup_mode(
-    store: SqliteStore,
-    interval: Duration,
-    batch_limit: u32,
-    initial_cleanup: bool,
-    drain: Option<CleanupSource>,
-) -> CleanupTask {
-    let (stop, mut stopping) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
-        if initial_cleanup
-            && !*stopping.borrow()
-            && let Some(mut work) = CleanupWork::enter(&drain)
-        {
-            match store
-                .cleanup_expired_bounded_retaining(batch_limit, work.lease.clone())
-                .await
-            {
-                Ok(_) => work.finish(true),
-                Err(error) => warn!(kind = error.kind(), "deferred auth record cleanup failed"),
-            }
-        }
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
-                biased;
-                changed = stopping.changed() => {
-                    if changed.is_err() || *stopping.borrow() { break; }
-                    continue;
-                }
-                _ = ticker.tick() => {}
-            }
-            let Some(mut work) = CleanupWork::enter(&drain) else {
-                continue;
-            };
+            ticker.tick().await;
             let started = Instant::now();
             let mut deleted_rows = 0_u64;
             let mut batches = 0_u32;
             let mut hit_batch_cap = false;
             let cleanup_result = loop {
-                if *stopping.borrow() {
-                    break Ok(());
-                }
-                match store
-                    .cleanup_expired_bounded_retaining(batch_limit, work.lease.clone())
-                    .await
-                {
+                match store.cleanup_expired_bounded(batch_limit).await {
                     Ok(0) => break Ok(()),
                     Ok(deleted) => {
                         deleted_rows = deleted_rows.saturating_add(deleted);
@@ -214,7 +71,6 @@ fn spawn_expired_record_cleanup_mode(
                     Err(error) => break Err(error),
                 }
             };
-            work.finish(cleanup_result.is_ok());
             match cleanup_result {
                 Ok(()) if deleted_rows == 0 => debug!(
                     crate_name = "labby-auth",
@@ -256,8 +112,7 @@ fn spawn_expired_record_cleanup_mode(
         }
     });
     CleanupTask {
-        stop,
-        join: Arc::new(Mutex::new(CleanupJoin::Running(task))),
+        abort: task.abort_handle(),
     }
 }
 
@@ -480,7 +335,7 @@ pub struct AuthState {
     pub signing_keys: Arc<SigningKeys>,
     pub inbound_provider: Arc<InboundProviderRuntime>,
     pub inbound_provider_generation: i64,
-    cleanup_task: Arc<std::sync::Mutex<CleanupOwner>>,
+    _cleanup_task: Arc<CleanupTask>,
     resource_registry: ResourceRegistry,
     authorize_limiter: PerIpRateLimiter,
     callback_limiter: PerIpRateLimiter,
@@ -590,46 +445,6 @@ impl AuthState {
         config: AuthConfig,
         resource_registry: ResourceRegistry,
     ) -> Result<Self, AuthError> {
-        Self::new_with_resource_registry_mode(config, resource_registry, false, None).await
-    }
-
-    /// Initialize from the candidate caller's verified local recovery
-    /// inventory without provider adoption, activation or revocation.
-    /// The caller must keep all application ingress quarantined until release.
-    pub async fn new_candidate_with_resource_registry(
-        config: AuthConfig,
-        resource_registry: ResourceRegistry,
-    ) -> Result<Self, AuthError> {
-        Self::new_with_resource_registry_mode(config, resource_registry, true, None).await
-    }
-
-    /// Hosted startup binds the cleanup worker to its process work source
-    /// before the eager periodic task can start.
-    #[cfg(feature = "upstream-oauth-rmcp")]
-    pub async fn new_with_resource_registry_and_cleanup_drain(
-        config: AuthConfig,
-        resource_registry: ResourceRegistry,
-        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    ) -> Result<Self, AuthError> {
-        Self::new_with_resource_registry_mode(config, resource_registry, false, drain).await
-    }
-
-    /// Candidate startup retains the same source for release-time cleanup.
-    #[cfg(feature = "upstream-oauth-rmcp")]
-    pub async fn new_candidate_with_resource_registry_and_cleanup_drain(
-        config: AuthConfig,
-        resource_registry: ResourceRegistry,
-        drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    ) -> Result<Self, AuthError> {
-        Self::new_with_resource_registry_mode(config, resource_registry, true, drain).await
-    }
-
-    async fn new_with_resource_registry_mode(
-        config: AuthConfig,
-        resource_registry: ResourceRegistry,
-        candidate: bool,
-        cleanup_drain: Option<CleanupSource>,
-    ) -> Result<Self, AuthError> {
         if !matches!(config.mode, AuthMode::OAuth) {
             return Err(AuthError::Config(format!(
                 "AuthState requires {prefix}_AUTH_MODE=oauth",
@@ -638,11 +453,6 @@ impl AuthState {
         }
         config.validate_oauth_public_url()?;
         let selected_provider = config.selected_inbound_provider()?;
-        if candidate && matches!(&selected_provider, InboundProvider::Authelia(_)) {
-            return Err(AuthError::Config(
-                "candidate cannot perform remote provider discovery".into(),
-            ));
-        }
         if config.token_encryption_key.is_none() {
             return Err(AuthError::Config(format!(
                 "{prefix}_TOKEN_ENCRYPTION_KEY is required when {prefix}_AUTH_MODE=oauth; \
@@ -780,66 +590,44 @@ impl AuthState {
         // the durable auth store. A failed Authelia preflight must leave the
         // database compatible with the currently deployed binary. `oidc` has no
         // preflight: it is first asked at the first sign-in.
-        let (store, signing_keys, inbound_provider_generation) = if candidate {
-            let signing_keys = SigningKeys::load_existing(&config.key_path)?;
-            let store = SqliteStore::open_candidate_existing(
-                config.sqlite_path.clone(),
-                config.token_encryption_key.clone(),
+        let store = SqliteStore::open_with_key(
+            config.sqlite_path.clone(),
+            config.token_encryption_key.clone(),
+        )
+        .await?;
+        let signing_keys = SigningKeys::load_or_create(&config.key_path)?;
+        let config_fingerprint = config.inbound_provider_fingerprint()?;
+        let previous_provider = store.inbound_provider_state().await?;
+        let activation = store
+            .activate_inbound_provider_checked(
+                inbound_provider.kind().as_str(),
+                inbound_provider.issuer(),
+                &config_fingerprint,
+                Some(inbound_provider.client_id()),
+                crate::util::now_unix(),
             )
             .await?;
-            let persisted = store.inbound_provider_state().await?;
-            let fingerprint = config.inbound_provider_fingerprint()?;
-            if persisted.provider != inbound_provider.kind().as_str()
-                || persisted.issuer != inbound_provider.issuer()
-                || persisted.config_fingerprint != fingerprint
-                || persisted.generation <= 0
-            {
-                return Err(AuthError::Config(
-                    "candidate requires an unchanged persisted inbound provider".into(),
-                ));
-            }
-            (store, signing_keys, persisted.generation)
+        let activation_mode = if activation.generation != previous_provider.generation {
+            "switched"
+        } else if previous_provider.config_fingerprint != config_fingerprint {
+            "adopted"
         } else {
-            let store = SqliteStore::open_with_key(
-                config.sqlite_path.clone(),
-                config.token_encryption_key.clone(),
-            )
-            .await?;
-            let signing_keys = SigningKeys::load_or_create(&config.key_path)?;
-            let config_fingerprint = config.inbound_provider_fingerprint()?;
-            let previous_provider = store.inbound_provider_state().await?;
-            let activation = store
-                .activate_inbound_provider_checked(
-                    inbound_provider.kind().as_str(),
-                    inbound_provider.issuer(),
-                    &config_fingerprint,
-                    Some(inbound_provider.client_id()),
-                    crate::util::now_unix(),
-                )
-                .await?;
-            let activation_mode = if activation.generation != previous_provider.generation {
-                "switched"
-            } else if previous_provider.config_fingerprint != config_fingerprint {
-                "adopted"
-            } else {
-                "unchanged"
-            };
-            info!(
-                crate_name = "labby-auth",
-                phase = "auth.provider.activate",
-                inbound_provider = ?inbound_provider.kind(),
-                provider_generation = activation.generation,
-                activation_mode,
-                revoked_authorization_requests = activation.revoked_authorization_requests,
-                revoked_authorization_codes = activation.revoked_authorization_codes,
-                revoked_refresh_tokens = activation.revoked_refresh_tokens,
-                revoked_browser_sessions = activation.revoked_browser_sessions,
-                revoked_browser_login_states = activation.revoked_browser_login_states,
-                revoked_native_authorization_results = activation.revoked_native_authorization_results,
-                "inbound provider activation completed"
-            );
-            (store, signing_keys, activation.generation)
+            "unchanged"
         };
+        info!(
+            crate_name = "labby-auth",
+            phase = "auth.provider.activate",
+            inbound_provider = ?inbound_provider.kind(),
+            provider_generation = activation.generation,
+            activation_mode,
+            revoked_authorization_requests = activation.revoked_authorization_requests,
+            revoked_authorization_codes = activation.revoked_authorization_codes,
+            revoked_refresh_tokens = activation.revoked_refresh_tokens,
+            revoked_browser_sessions = activation.revoked_browser_sessions,
+            revoked_browser_login_states = activation.revoked_browser_login_states,
+            revoked_native_authorization_results = activation.revoked_native_authorization_results,
+            "inbound provider activation completed"
+        );
         let sqlite_path_id = crate::util::fingerprint(&config.sqlite_path.to_string_lossy());
         let key_path_id = crate::util::fingerprint(&config.key_path.to_string_lossy());
         info!(
@@ -858,18 +646,18 @@ impl AuthState {
         let native_poll_limiter = PerIpRateLimiter::new(config.authorize_requests_per_minute);
         let register_limiter = PerIpRateLimiter::new(config.register_requests_per_minute);
         let token_limiter = PerIpRateLimiter::new(config.token_requests_per_minute);
-        let cleanup_task = Arc::new(std::sync::Mutex::new(CleanupOwner::new(
+        let cleanup_task = Arc::new(spawn_expired_record_cleanup(
             store.clone(),
-            candidate,
-            cleanup_drain,
-        )));
+            EXPIRED_RECORD_CLEANUP_INTERVAL,
+            EXPIRED_RECORD_CLEANUP_BATCH,
+        ));
         Ok(Self {
             config: Arc::new(config),
             store,
             signing_keys: Arc::new(signing_keys),
             inbound_provider: Arc::new(inbound_provider),
-            inbound_provider_generation,
-            cleanup_task,
+            inbound_provider_generation: activation.generation,
+            _cleanup_task: cleanup_task,
             access_token_check: Arc::default(),
             #[cfg(feature = "http-axum")]
             sign_in_gate: Arc::default(),
@@ -904,71 +692,6 @@ impl AuthState {
             #[cfg(feature = "http-axum")]
             remote_fetch_permits: Arc::new(Semaphore::new(REMOTE_FETCH_MAX_CONCURRENT)),
         })
-    }
-
-    /// Start deferred ordinary cleanup once the candidate has been released.
-    /// Existing eager states already own the task; calling this is a no-op.
-    pub fn start_deferred_cleanup(&self) {
-        let mut owner = self
-            .cleanup_task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !owner.stopped && owner.task.is_none() {
-            owner.task = Some(spawn_expired_record_cleanup_mode(
-                self.store.clone(),
-                EXPIRED_RECORD_CLEANUP_INTERVAL,
-                EXPIRED_RECORD_CLEANUP_BATCH,
-                true,
-                owner.drain.clone(),
-            ));
-        }
-    }
-
-    /// Permanently stop this state's cleanup worker and join its actual task.
-    /// Cancellation of a waiter never consumes the join handle; a later
-    /// caller can finish the same join. False means settlement is unproven.
-    pub async fn shutdown_cleanup(&self) -> bool {
-        self.shutdown_cleanup_with_timeout(Duration::from_secs(5))
-            .await
-    }
-
-    async fn shutdown_cleanup_with_timeout(&self, timeout: Duration) -> bool {
-        let join = {
-            let mut owner = self
-                .cleanup_task
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            owner.stopped = true;
-            owner.task.as_ref().map(|task| {
-                let _sent = task.stop.send(true);
-                Arc::clone(&task.join)
-            })
-        };
-        let Some(join) = join else { return true };
-        let settled = tokio::time::timeout(timeout, async {
-            let mut state = join.lock().await;
-            let settled = match &mut *state {
-                CleanupJoin::Running(task) => task.await.is_ok(),
-                CleanupJoin::Settled(settled) => *settled,
-            };
-            *state = CleanupJoin::Settled(settled);
-            settled
-        })
-        .await
-        .unwrap_or(false);
-        if !settled {
-            #[cfg(feature = "upstream-oauth-rmcp")]
-            if let Some(source) = self
-                .cleanup_task
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain
-                .as_ref()
-            {
-                source.mark_unknown();
-            }
-        }
-        settled
     }
 
     /// Replace the extra OAuth resource audiences accepted by `/authorize` and `/token`.
@@ -1222,18 +945,18 @@ impl AuthState {
         let native_poll_limiter = PerIpRateLimiter::new(config.authorize_requests_per_minute);
         let register_limiter = PerIpRateLimiter::new(config.register_requests_per_minute);
         let token_limiter = PerIpRateLimiter::new(config.token_requests_per_minute);
-        let cleanup_task = Arc::new(std::sync::Mutex::new(CleanupOwner::new(
+        let cleanup_task = Arc::new(spawn_expired_record_cleanup(
             store.clone(),
-            false,
-            None,
-        )));
+            EXPIRED_RECORD_CLEANUP_INTERVAL,
+            EXPIRED_RECORD_CLEANUP_BATCH,
+        ));
         Self {
             config: Arc::new(config),
             store,
             signing_keys: Arc::new(signing_keys),
             inbound_provider: Arc::new(inbound_provider),
             inbound_provider_generation,
-            cleanup_task,
+            _cleanup_task: cleanup_task,
             access_token_check: Arc::default(),
             #[cfg(feature = "http-axum")]
             sign_in_gate: Arc::default(),
@@ -1646,7 +1369,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "state_candidate_tests.rs"]
-mod candidate_tests;

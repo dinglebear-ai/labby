@@ -53,74 +53,33 @@ pub(in crate::dispatch) enum FollowReconcileError {
     State(&'static str),
 }
 
-/// Run the process-owned Skill Library reconciler. The lifecycle owner
-/// retains this future; cancellation only stops admission of another tick,
-/// never an already admitted durable reconciliation.
-pub(crate) async fn run_owned(
-    cancel: tokio_util::sync::CancellationToken,
-    access_runtime: Arc<AccessRuntime>,
-    runtime: Arc<ProcessSkillLibraryRuntime>,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+/// Start exactly one reconciler for the process-owned Skill Library runtime.
+pub(crate) fn start(
+    access_runtime: &Arc<AccessRuntime>,
+    runtime: &Arc<ProcessSkillLibraryRuntime>,
 ) {
-    let weak_access = Arc::downgrade(&access_runtime);
-    let weak_runtime = Arc::downgrade(&runtime);
-    drop(access_runtime);
-    drop(runtime);
-    let tick_drain = drain.clone();
-    run_ticks(cancel, drain, RECONCILE_INTERVAL, move || {
-        let drain = tick_drain.clone();
-        let access = weak_access.upgrade();
-        let runtime = weak_runtime.upgrade();
-        async move {
-            let (Some(access), Some(runtime)) = (access, runtime) else {
-                return false;
+    let access_runtime = Arc::downgrade(access_runtime);
+    let runtime = Arc::downgrade(runtime);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(RECONCILE_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let Some(access_runtime) = access_runtime.upgrade() else {
+                break;
             };
-            if let Err(error) = tick(&access, &runtime, drain.as_ref()).await {
-                // A failed inventory or interrupted reconciliation is not a
-                // certificate that this generation has no outstanding work.
-                withdraw_for_work(drain.as_ref());
+            let Some(runtime) = runtime.upgrade() else {
+                break;
+            };
+            if let Err(error) = tick(&access_runtime, &runtime).await {
                 tracing::warn!(
                     kind = reconcile_error_kind(&error),
                     "managed Artifact reconciliation tick failed"
                 );
             }
-            true
         }
-    })
-    .await;
+    });
 }
-
-async fn run_ticks<F>(
-    cancel: tokio_util::sync::CancellationToken,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    cadence: Duration,
-    mut tick: impl FnMut() -> F,
-) where
-    F: Future<Output = bool>,
-{
-    let mut interval = tokio::time::interval(cadence);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => return,
-            _ = interval.tick() => {}
-        }
-        let _lease = match &drain {
-            Some(source) => match source.enter() {
-                Some(lease) => Some(lease),
-                None => continue,
-            },
-            None => None,
-        };
-        if cancel.is_cancelled() || !tick().await {
-            return;
-        }
-    }
-}
-
-#[cfg(test)]
-mod rolling_tests;
 
 /// Before explicit owner setup there can be no authorized follow work. This
 /// is a waiting state, not a failed reconciliation or permission decision.
@@ -140,16 +99,9 @@ fn reconciliation_store(
     }
 }
 
-fn withdraw_for_work(drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>) {
-    if let Some(source) = drain {
-        source.mark_unknown();
-    }
-}
-
 async fn tick(
     access_runtime: &AccessRuntime,
     runtime: &ProcessSkillLibraryRuntime,
-    drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Result<(), FollowReconcileError> {
     let started = tokio::time::Instant::now();
     let phase_budget = RECONCILE_INTERVAL / 3;
@@ -162,14 +114,13 @@ async fn tick(
         return Ok(());
     };
 
-    reconcile_due_mirrors_owned(
+    reconcile_due_mirrors(
         &store,
         access_runtime,
         &runtime.service.store,
         now,
         checked_before,
         started + phase_budget,
-        drain,
     )
     .await?;
 
@@ -178,9 +129,6 @@ async fn tick(
         if started.elapsed() >= phase_budget * 2 {
             break;
         }
-        // A nonempty pending purge can have durable partial outcomes.
-        // The local tick lease does not establish remote/import settlement.
-        withdraw_for_work(drain);
         let mirror_id = mirror.mirror_id.clone();
         let restriction = mirror.status;
         if let Err(error) =
@@ -197,7 +145,6 @@ async fn tick(
     Ok(())
 }
 
-#[cfg(test)]
 pub(crate) async fn reconcile_due_mirrors(
     store: &crate::access::AccessStore,
     access_runtime: &AccessRuntime,
@@ -205,27 +152,6 @@ pub(crate) async fn reconcile_due_mirrors(
     now: i64,
     checked_before: i64,
     deadline: tokio::time::Instant,
-) -> Result<(), AccessStoreError> {
-    reconcile_due_mirrors_owned(
-        store,
-        access_runtime,
-        artifacts,
-        now,
-        checked_before,
-        deadline,
-        None,
-    )
-    .await
-}
-
-async fn reconcile_due_mirrors_owned(
-    store: &crate::access::AccessStore,
-    access_runtime: &AccessRuntime,
-    artifacts: &Arc<labby_runtime::artifacts::ArtifactStore>,
-    now: i64,
-    checked_before: i64,
-    deadline: tokio::time::Instant,
-    drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Result<(), AccessStoreError> {
     // Drain additional batches while the authority phase has spare capacity.
     for _ in 0..10 {
@@ -239,10 +165,6 @@ async fn reconcile_due_mirrors_owned(
         stream::iter(mirrors)
             .take_while(|_| std::future::ready(tokio::time::Instant::now() < deadline))
             .for_each_concurrent(4, |mirror| async move {
-                // Before any actual nonempty work, withdraw the idle
-                // generation proof. Per-mirror errors are logged and retried
-                // as before, never silently converted to settlement.
-                withdraw_for_work(drain);
                 let mirror_id = mirror.mirror_id.clone();
                 if let Err(error) =
                     reconcile_managed_authority(access_runtime, artifacts, mirror, now).await

@@ -206,7 +206,6 @@ pub async fn dispatch_with_clients_relay_and_auth(
                     (config.map(Arc::new), error)
                 }
             };
-            crate::update_drain::owned_worker::withdraw_for_actual_unowned_work();
             tokio::spawn(async move {
                 service::stream_audit_full_with_relay_and_auth(
                     clients,

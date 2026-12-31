@@ -324,7 +324,7 @@ mod tests {
         }
     }
 
-    pub(super) async fn set_tool(pool: &UpstreamPool, description: &str, destructive: bool) {
+    async fn set_tool(pool: &UpstreamPool, description: &str, destructive: bool) {
         let tool = Tool::new(
             "nested/tool",
             description.to_string(),
@@ -1923,13 +1923,10 @@ impl UpstreamPool {
         let mut shared_refresh = false;
         let first = tokio::time::timeout(
             remaining,
-            super::capability_call::observe_exact_rpc(
-                self,
-                super::tool_call_cancel::call_tool_once_cancel_aware(
-                    &observed.peer,
-                    upstream_name,
-                    params.clone(),
-                ),
+            super::tool_call_cancel::call_tool_once_cancel_aware(
+                &observed.peer,
+                upstream_name,
+                params.clone(),
             ),
         )
         .await;
@@ -1999,13 +1996,10 @@ impl UpstreamPool {
                     let retry = {
                         match tokio::time::timeout(
                             remaining,
-                            super::capability_call::observe_exact_rpc(
-                                self,
-                                super::tool_call_cancel::call_tool_once_cancel_aware(
-                                    &observed.peer,
-                                    upstream_name,
-                                    params,
-                                ),
+                            super::tool_call_cancel::call_tool_once_cancel_aware(
+                                &observed.peer,
+                                upstream_name,
+                                params,
                             ),
                         )
                         .await
@@ -2215,7 +2209,3 @@ impl UpstreamPool {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tools_call_exact_receipt_tests.rs"]
-mod receipt_tests;

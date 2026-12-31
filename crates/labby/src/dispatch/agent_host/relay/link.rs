@@ -27,7 +27,6 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest as _, http}
 use tokio_util::sync::CancellationToken;
 
 use super::breaker::{Breaker, Open, seconds, wait_after};
-use super::local_tasks::{LocalAdmission, LocalTasks};
 use super::{
     FromMachine, Heard, JoinAnswer, JoinRequest, KEY_MISSING, KEY_REFUSED, LimitAnswer,
     MAX_MESSAGE_BYTES, OpenHost, OpenUsage, OtherMachine, PATH, SyncAnswer, SyncRequest,
@@ -361,7 +360,6 @@ pub(super) struct Link {
     settings: SharedSettings,
     state: Mutex<State>,
     cancel: CancellationToken,
-    local_tasks: Arc<LocalTasks>,
     /// Send the state of the loans now.
     sync_now: Notify,
     /// The main Labby answers, so send it what turns used.
@@ -387,9 +385,7 @@ impl Link {
         open_host: OpenHost,
         open_usage: OpenUsage,
         settings: SharedSettings,
-        ownership: (Arc<LocalTasks>, &LocalAdmission<'_>),
     ) -> Arc<Self> {
-        let (local_tasks, admission) = ownership;
         let phase = match &joined.ended {
             Some(reason) => Phase::Ended {
                 reason: reason.clone(),
@@ -417,7 +413,6 @@ impl Link {
             open_usage,
             settings,
             cancel: CancellationToken::new(),
-            local_tasks,
             sync_now: Notify::new(),
             copy_now: Notify::new(),
             connect_now: Notify::new(),
@@ -427,11 +422,11 @@ impl Link {
         if link.joined.ended.is_none() {
             let (connecting, syncing) = (Arc::clone(&link), Arc::clone(&link));
             let (stop, stopped) = (link.cancel.clone(), link.cancel.clone());
-            admission.spawn(stop.run_until_cancelled_owned(connecting.keep_connected()));
-            admission.spawn(stopped.run_until_cancelled_owned(syncing.keep_synced()));
+            tokio::spawn(stop.run_until_cancelled_owned(connecting.keep_connected()));
+            tokio::spawn(stopped.run_until_cancelled_owned(syncing.keep_synced()));
             let copying = Arc::clone(&link);
             let stop = link.cancel.clone();
-            admission.spawn(stop.run_until_cancelled_owned(copying.keep_usage_copied()));
+            tokio::spawn(stop.run_until_cancelled_owned(copying.keep_usage_copied()));
         }
         link
     }
@@ -447,18 +442,6 @@ impl Link {
             state.phase = phase;
             state.since = jiff::Timestamp::now();
         }
-    }
-
-    /// Register every detached local future with the installation relay.
-    /// The link token still cancels individual replaced or removed links.
-    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) -> bool {
-        if self.cancel.is_cancelled() {
-            return false;
-        }
-        let stop = self.cancel.clone();
-        self.local_tasks.spawn(async move {
-            let _stopped = stop.run_until_cancelled_owned(future).await;
-        })
     }
 
     /// Stop both loops and all tunnels.
@@ -658,9 +641,8 @@ impl Link {
             }
         };
         let (link, tell) = (Arc::clone(self), tell.clone());
-        // Both open-chat and Codex approval responses are owned by this
-        // relay's existing local admission, never detached from shutdown.
-        self.spawn(async move {
+        let cancel = self.cancel.clone();
+        tokio::spawn(cancel.run_until_cancelled_owned(async move {
             if let Err(reason) = link.dial_back(&ticket, codex).await {
                 tracing::warn!(
                     service = SERVICE,
@@ -674,7 +656,7 @@ impl Link {
                     .await
                     .ok();
             }
-        });
+        }));
     }
 
     /// Open this machine's agent host for whoever holds `ticket`, and carry
@@ -831,11 +813,11 @@ impl Link {
             }
         };
         let (ours, theirs) = pipe();
-        if !self.spawn(carry(socket, theirs)) {
-            return Err(tool_error(AgentHostError::Unavailable(
-                "the relay link is closing".into(),
-            )));
-        }
+        tokio::spawn(
+            self.cancel
+                .clone()
+                .run_until_cancelled_owned(carry(socket, theirs)),
+        );
         Ok(ours)
     }
 

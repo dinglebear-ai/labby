@@ -5,12 +5,10 @@ use super::*;
 #[test]
 fn observability_source_covers_gateway_manager_reconcile_events() {
     // The gateway reconcile events were split across manager/ sub-modules:
-    // add/remove live in config_ops.rs, reload in pool_lifecycle.rs, and the
-    // drain of a retired pool in gateway/runtime.rs.
+    // add/remove live in config_ops.rs, reload in pool_lifecycle.rs.
     let source = [
         include_str!("../config_ops.rs"),
         include_str!("../pool_lifecycle.rs"),
-        include_str!("../../runtime.rs"),
     ]
     .concat();
     for expected in [

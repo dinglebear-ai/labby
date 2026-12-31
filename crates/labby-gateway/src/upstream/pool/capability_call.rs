@@ -14,9 +14,7 @@
 //! `timed_capability_call` encapsulates steps 3–6 so each capability module only
 //! declares its own peer-acquisition and response-normalization logic.
 
-use std::any::Any;
 use std::future::Future;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -61,98 +59,6 @@ async fn queued_permit_deadline_error(
     }
 }
 
-/// Observe a single local RPC under its existing pool admission. A future
-/// that never polls cannot have queued a request. Once polled, an unproven
-/// answer (including any drop) withdraws proof before that permit releases.
-/// The local answer does not establish durable remote-application completion.
-struct RpcReceipt {
-    source: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    polled: bool,
-    locally_answered: bool,
-}
-
-impl RpcReceipt {
-    fn new(pool: &UpstreamPool) -> Self {
-        Self {
-            source: pool.rolling_source.clone(),
-            polled: false,
-            locally_answered: false,
-        }
-    }
-
-    fn observe<R: 'static>(&mut self, outcome: &RawCallOutcome<R>, event: UpstreamRequestLog<'_>) {
-        self.locally_answered = match outcome {
-            RawCallOutcome::Ok(result) => complete_local_response(result),
-            RawCallOutcome::UpstreamError(rmcp::ServiceError::McpError(_)) => true,
-            _ => false,
-        } && event.capability != "tasks";
-    }
-}
-
-impl Drop for RpcReceipt {
-    fn drop(&mut self) {
-        if self.polled
-            && !self.locally_answered
-            && let Some(source) = &self.source
-        {
-            source.mark_unknown();
-        }
-    }
-}
-
-/// Accept only concrete, protocol-native local response types known to be
-/// complete. A tool continuation/promotion or untyped extension answer
-/// does not establish a settled local invocation lifecycle.
-fn complete_local_response(result: &dyn Any) -> bool {
-    use labby_runtime::skills::wire::{SkillsGetResult, SkillsListPage};
-    use rmcp::model::{
-        CallToolResponse, CallToolResult, CompleteResult, GetPromptResult, Prompt,
-        ReadResourceResult, Resource, ResourceTemplate, Tool,
-    };
-    if let Some(tool) = result.downcast_ref::<CallToolResponse>() {
-        return matches!(tool, CallToolResponse::Complete(_));
-    }
-    result.is::<CallToolResult>()
-        || result.is::<CompleteResult>()
-        || result.is::<GetPromptResult>()
-        || result.is::<ReadResourceResult>()
-        || result.is::<Vec<Tool>>()
-        || result.is::<Vec<Resource>>()
-        || result.is::<Vec<ResourceTemplate>>()
-        || result.is::<Vec<Prompt>>()
-        || result.is::<SkillsGetResult>()
-        || result.is::<SkillsListPage<Value>>()
-}
-
-/// Wrap a caller-owned exact RPC without changing its deadline, result or
-/// publication checks. This async wrapper arms only when first polled; its
-/// caller already retains the appropriate pool admission through the await.
-pub(super) async fn observe_local_rpc<R, E>(
-    pool: &UpstreamPool,
-    future: impl Future<Output = Result<R, E>>,
-    locally_answered: impl FnOnce(&Result<R, E>) -> bool,
-) -> Result<R, E> {
-    let mut receipt = RpcReceipt::new(pool);
-    receipt.polled = true;
-    let result = Box::pin(future).await;
-    receipt.locally_answered = locally_answered(&result);
-    result
-}
-
-/// Complete wire-native response (or a valid MCP error) settles this RPC
-/// locally; continuation and transport ambiguity remain unknown.
-pub(super) async fn observe_exact_rpc<R: 'static>(
-    pool: &UpstreamPool,
-    future: impl Future<Output = Result<R, rmcp::ServiceError>>,
-) -> Result<R, rmcp::ServiceError> {
-    observe_local_rpc(pool, future, |result| match result {
-        Ok(response) => complete_local_response(response),
-        Err(rmcp::ServiceError::McpError(_)) => true,
-        Err(_) => false,
-    })
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn poll_rpc_after_admission<R, Fut>(
     pool: &UpstreamPool,
@@ -166,7 +72,6 @@ async fn poll_rpc_after_admission<R, Fut>(
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<RawCallOutcome<R>, CapabilityCallError>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
 {
     let queued = acquired.queued;
@@ -192,27 +97,15 @@ where
     // cancellation delivery for remote side effects.
     // `biased` is load-bearing: `rpc` is lazy, so an already-cancelled caller
     // must win without the request ever reaching the wire.
-    let mut receipt = RpcReceipt::new(pool);
-    // On the heap: this wrapper nests inside every upstream call, and an inline
-    // copy per layer overflows a worker's stack in debug builds.
-    let mut rpc_future = Box::pin(rpc_future);
-    let rpc = tokio::time::timeout(
-        rpc_remaining,
-        std::future::poll_fn(|cx| {
-            receipt.polled = true;
-            rpc_future.as_mut().poll(cx)
-        }),
-    );
-    let outcome = match cancel {
+    let rpc = tokio::time::timeout(rpc_remaining, rpc_future);
+    Ok(match cancel {
         Some(token) => tokio::select! {
             biased;
             () = token.cancelled() => RawCallOutcome::Cancelled,
             result = rpc => classify_timeout_result(result),
         },
         None => classify_timeout_result(rpc.await),
-    };
-    receipt.observe(&outcome, event);
-    Ok(outcome)
+    })
 }
 
 /// Structured failure from an upstream capability call.
@@ -626,7 +519,6 @@ pub(super) async fn timed_capability_call<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, CapabilityCallError>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -665,7 +557,6 @@ pub(super) async fn timed_capability_call_with_timeout<R, Fut, SizeFn>(
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<R, CapabilityCallError>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -710,7 +601,6 @@ pub(super) async fn timed_task_call<R, Fut, SizeFn>(
     dispatched: &std::sync::atomic::AtomicBool,
 ) -> Result<R, CapabilityCallError>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -751,7 +641,6 @@ pub(super) async fn timed_capability_call_with_response_limit<R, Fut, SizeFn>(
     response_limit: usize,
 ) -> Result<R, CapabilityCallError>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -794,7 +683,6 @@ async fn timed_capability_call_with_timeout_and_limit<R, Fut, SizeFn>(
     dispatched: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<R, CapabilityCallError>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -1106,7 +994,6 @@ pub(super) async fn timed_capability_call_str<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, String>
 where
-    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -1559,7 +1446,3 @@ mod tests {
         assert!(matches!(bounded, rmcp::ServiceError::TransportClosed));
     }
 }
-
-#[cfg(test)]
-#[path = "rpc_receipt_tests.rs"]
-mod rpc_receipt_tests;

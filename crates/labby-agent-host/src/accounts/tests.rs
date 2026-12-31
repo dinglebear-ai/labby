@@ -1160,57 +1160,6 @@ fn a_codex_fork_brings_its_originals_along() {
 }
 
 #[tokio::test]
-async fn relay_inventory_is_installation_wide_and_unknown_on_schema_error() {
-    let (_dir, accounts) = fixture();
-    assert!(accounts.relay_inventory_empty().await.unwrap());
-    accounts
-        .blocking(|db| {
-            db.execute("INSERT INTO chatgpt_host(id) VALUES ('fixture')", [])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(!accounts.relay_inventory_empty().await.unwrap());
-    accounts
-        .blocking(|db| {
-            db.execute("DELETE FROM chatgpt_host", [])?;
-            db.execute(
-                "INSERT INTO accounts(id,owner,provider,label,sealed,created_at)
-            VALUES ('fixture','owner','codex','fixture',X'00','fixture')",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(!accounts.relay_inventory_empty().await.unwrap());
-    accounts
-        .blocking(|db| {
-            db.execute("DELETE FROM accounts WHERE id='fixture'", [])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(accounts.relay_inventory_empty().await.unwrap());
-    accounts
-        .blocking(|db| {
-            db.execute("INSERT INTO shared(id) VALUES ('fixture')", [])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(!accounts.relay_inventory_empty().await.unwrap());
-    accounts
-        .blocking(|db| {
-            db.execute("DROP TABLE shared", [])?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(accounts.relay_inventory_empty().await.is_err());
-}
-
-#[tokio::test]
 async fn usable_accounts_are_those_signed_in_and_a_new_sign_in_shows() {
     let (dir, accounts) = fixture();
     let (jake, eli) = (owner("user-jake"), owner("user-eli"));

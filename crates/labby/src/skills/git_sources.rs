@@ -46,9 +46,7 @@ use serde::Serialize;
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
 use super::local::SkillRoot;
-use super::registry::{
-    FirstPartyGenerationManager, LocalRescanOutcome, first_party_generation_manager,
-};
+use super::registry::{FirstPartyGenerationManager, first_party_generation_manager};
 
 /// Directory under `$LABBY_HOME` that holds every source's cache.
 const SOURCES_DIR: &str = "skill-sources";
@@ -763,7 +761,6 @@ struct Runtime {
     home: PathBuf,
     manager: &'static FirstPartyGenerationManager,
     on_change: Arc<dyn Fn() + Send + Sync>,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
     /// Configured sources in precedence order, with their loops.
     sources: Mutex<Vec<Running>>,
     state: Mutex<BTreeMap<String, SyncState>>,
@@ -1079,11 +1076,6 @@ impl Runtime {
         if current == prefs.sources {
             return false;
         }
-        // Changed configuration can start or abort external Git work, prune
-        // caches, and publish independently. Withdraw before any such effect.
-        if let Some(source) = &self.drain {
-            source.mark_unknown();
-        }
         let mut previous = std::mem::take(&mut *sources)
             .into_iter()
             .map(|running| (running.config.name.clone(), running))
@@ -1253,100 +1245,22 @@ pub(crate) async fn publish_switches() -> Result<(), String> {
     }
 }
 
-/// Publish configured, usable cached checkouts in memory, without altering
-/// the cache or contacting a git source. None means the root set did not
-/// change; it is not a certificate of overall application readiness.
-fn publish_cached_roots(
-    home: &Path,
-    prefs: &SkillsPreferences,
-    manager: &FirstPartyGenerationManager,
-) -> Option<LocalRescanOutcome> {
-    manager
-        .set_source_roots(cached_roots(home, prefs))
-        .then(|| manager.rescan_local_skills())
-}
-
-/// Exact configured inventory for this component, not a proof of the shared
-/// BackgroundWorkers source. A nonempty configuration is unsupported for
-/// rolling qualification even when the initial network fetch is held.
-pub(crate) fn configured_idle(
-    prefs: &SkillsPreferences,
-    drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) -> bool {
-    if prefs.is_empty() {
-        return true;
-    }
-    if let Some(source) = drain {
-        source.mark_unknown();
-    }
-    false
-}
-
-/// Separate cached publication from effectful startup. The owning startup
-/// coordinator may retain the returned callback until admission opens.
-pub(crate) fn prepare_cached_sources(
-    prefs: &SkillsPreferences,
-    on_change: impl Fn() + Send + Sync + 'static,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) -> (Option<LocalRescanOutcome>, impl FnOnce() + Send + 'static) {
-    prepare_cached_sources_at(
-        labby_runtime::lab_home(),
-        prefs,
-        first_party_generation_manager(),
-        on_change,
-        drain,
-    )
-}
-
-fn prepare_cached_sources_at(
-    home: PathBuf,
-    prefs: &SkillsPreferences,
-    manager: &'static FirstPartyGenerationManager,
-    on_change: impl Fn() + Send + Sync + 'static,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) -> (Option<LocalRescanOutcome>, impl FnOnce() + Send + 'static) {
-    configured_idle(prefs, drain.as_ref());
-    let outcome = publish_cached_roots(&home, prefs, manager);
-    let prefs = prefs.clone();
-    let activate = move || {
-        prune_unconfigured(&home, &prefs);
-        start_sync(home, &prefs, manager, on_change, drain);
-    };
-    (outcome, activate)
-}
-
 /// Serve every source's cached checkout now, then keep each source in sync.
 ///
-/// Call once at ordinary startup, after the skill generation manager exists
-/// and before requests are served. Preserve the original prune, publication,
-/// and sync ordering.
-pub(crate) fn spawn(
-    prefs: &SkillsPreferences,
-    on_change: impl Fn() + Send + Sync + 'static,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) {
-    configured_idle(prefs, drain.as_ref());
+/// Call once at startup, after the skill generation manager exists and before
+/// requests are served. Blocking: it scans the cached checkouts.
+pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Sync + 'static) {
     let home = labby_runtime::lab_home();
     prune_unconfigured(&home, prefs);
     let manager = first_party_generation_manager();
-    let _outcome = publish_cached_roots(&home, prefs, manager);
-    start_sync(home, prefs, manager, on_change, drain);
-}
-
-/// Install the process-wide sync runtime and start configured network workers.
-/// Only called after startup admission.
-fn start_sync(
-    home: PathBuf,
-    prefs: &SkillsPreferences,
-    manager: &'static FirstPartyGenerationManager,
-    on_change: impl Fn() + Send + Sync + 'static,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) {
+    if manager.set_source_roots(cached_roots(&home, prefs)) {
+        // Startup: nobody is connected yet, so there is nobody to notify.
+        let _outcome = manager.rescan_local_skills();
+    }
     let runtime = Runtime {
         home,
         manager,
         on_change: Arc::new(on_change),
-        drain,
         sources: Mutex::new(Vec::new()),
         state: Mutex::new(BTreeMap::new()),
         gates: Mutex::new(BTreeMap::new()),

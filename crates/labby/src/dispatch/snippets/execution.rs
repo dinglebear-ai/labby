@@ -181,8 +181,7 @@ pub(super) async fn execute_prepared_outcome(
         tool_calls: 0,
         omitted_calls: 0,
     };
-    let receipt_owner = manager.begin_code_mode_receipt_owner();
-    let started_persisted = persist(manager, &receipt, &owner).await == "persisted";
+    persist(manager, &receipt, &owner).await;
     let started = Instant::now();
     let _step_buffer_guard = StepBufferGuard {
         manager,
@@ -254,13 +253,10 @@ pub(super) async fn execute_prepared_outcome(
         route_scope: owner.route_scope.clone(),
         capability_filter_fingerprint: Some(owner.capability_fingerprint.clone()),
     };
-    let journal_observed = manager
+    manager
         .flush_step_journal(&execution_id, &journal_owner)
         .await;
     let receipt_status = persist(manager, &receipt, &owner).await;
-    receipt_owner.finish(
-        started_persisted && journal_observed && receipt_status == "persisted" && outcome.is_ok(),
-    );
     manager.record_capability_use(labby_gateway::gateway::manager::CapabilityUse {
         capability: labby_gateway::usage::CAPABILITY_SNIPPETS,
         operation: "snippet.run",

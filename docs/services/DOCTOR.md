@@ -80,7 +80,6 @@ store that is repaired or damaged later changes `/ready` only after a restart.
 | `access_unavailable` | The access store was blocked, or its path could not be resolved, at startup. |
 | `actor_key_unavailable` | The actor-key secret could not be loaded, so activity records carry no actor key. |
 | `agent_notifications_unavailable` | The durable agent inbox failed to open, so agent notifications are off. |
-| `agent_events_delivery_unavailable` | A configured MCP Events webhook worker could not establish local work admission, so webhook delivery was withheld. Poll and push streams do not require that worker. |
 | `artifacts_unavailable` | Skill Library startup failed; Artifact services answer `service_unavailable`. |
 | `bootstrap_env_reload_degraded` | First-run setup could not reload the environment file it generated. |
 | `browser_sessions_unavailable` | The auth store is unavailable in bearer mode, so browser sign-in is off. |

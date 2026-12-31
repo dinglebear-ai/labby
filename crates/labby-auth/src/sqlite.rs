@@ -147,7 +147,6 @@ pub struct SqliteStore {
     admission: Arc<tokio::sync::Semaphore>,
     next_conn: Arc<AtomicUsize>,
     path: Arc<PathBuf>,
-    existing_only: bool,
     /// Optional at-rest encryption key for upstream provider refresh tokens.
     enc_key: Option<Arc<TokenEncryptionKey>>,
 }
@@ -188,45 +187,9 @@ impl SqliteStore {
         path: PathBuf,
         enc_key: Option<TokenEncryptionKey>,
     ) -> Result<Self, AuthError> {
-        Self::open_as_found_mode(path, enc_key, false).await
-    }
-
-    /// Existing backup-covered local DB only. Normal schema migrations may
-    /// run, but startup grant cleanup and legacy-token encryption do not.
-    /// A candidate lacking current encryption must defer to maintenance.
-    pub(crate) async fn open_candidate_existing(
-        path: PathBuf,
-        enc_key: Option<TokenEncryptionKey>,
-    ) -> Result<Self, AuthError> {
-        let store = Self::open_as_found_mode(path, enc_key, true).await?;
-        let needs_encryption = store
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM google_provider_credentials
-                 WHERE (access_token IS NOT NULL AND substr(access_token,1,5)!='enc2:')
-                    OR substr(refresh_token,1,5)!='enc2:')",
-                    [],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sqlite_error)
-            })
-            .await?;
-        if needs_encryption {
-            return Err(AuthError::Storage(
-                "auth store needs legacy credential maintenance".into(),
-            ));
-        }
-        Ok(store)
-    }
-
-    async fn open_as_found_mode(
-        path: PathBuf,
-        enc_key: Option<TokenEncryptionKey>,
-        existing_only: bool,
-    ) -> Result<Self, AuthError> {
         let path_for_open = path.clone();
         let conns = tokio::task::spawn_blocking(move || {
-            open_connections(path_for_open.as_path(), SQLITE_POOL_SIZE, existing_only)
+            open_connections(path_for_open.as_path(), SQLITE_POOL_SIZE)
         })
         .await;
         match conns {
@@ -245,7 +208,6 @@ impl SqliteStore {
             admission: Arc::new(tokio::sync::Semaphore::new(SQLITE_PENDING_LIMIT)),
             next_conn: Arc::new(AtomicUsize::new(0)),
             path: Arc::new(path),
-            existing_only,
             enc_key: enc_key.map(Arc::new),
         })
     }
@@ -1110,19 +1072,8 @@ impl SqliteStore {
     /// The fixed table set gives the operation a hard upper bound while ensuring
     /// a busy table cannot starve cleanup of the tables that follow it.
     pub async fn cleanup_expired_bounded(&self, limit: u32) -> Result<u64, AuthError> {
-        self.cleanup_expired_bounded_retaining(limit, ()).await
-    }
-
-    /// Retain an optional runtime owner inside the actual blocking SQLite
-    /// closure, even if its async waiter is canceled.
-    pub(crate) async fn cleanup_expired_bounded_retaining<T: Send + 'static>(
-        &self,
-        limit: u32,
-        retained: T,
-    ) -> Result<u64, AuthError> {
         let now = now_unix();
         self.with_conn(move |conn| {
-            let _retained = retained;
             let transaction = conn.transaction().map_err(sqlite_error)?;
             let mut total: u64 = 0;
             for (table, key) in [
@@ -1227,7 +1178,6 @@ impl SqliteStore {
     {
         let conns = Arc::clone(&self.conns);
         let path = Arc::clone(&self.path);
-        let existing_only = self.existing_only;
         let len = conns.len();
         let idx = self.next_conn.fetch_add(1, Ordering::Relaxed) % len;
         let permit = self
@@ -1249,7 +1199,7 @@ impl SqliteStore {
         };
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            validate_or_reopen_connection(&mut guard, path.as_ref(), existing_only)?;
+            validate_or_reopen_connection(&mut guard, path.as_ref())?;
             op(&mut guard)
         })
         .await
@@ -1262,14 +1212,7 @@ impl SqliteStore {
     }
 }
 
-fn open_connections(
-    path: &Path,
-    count: usize,
-    existing_only: bool,
-) -> Result<Vec<Connection>, AuthError> {
-    if existing_only {
-        validate_candidate_database(path)?;
-    }
+fn open_connections(path: &Path, count: usize) -> Result<Vec<Connection>, AuthError> {
     let _open_guard = SQLITE_OPEN_LOCK
         .lock()
         .map_err(|_| AuthError::Storage("sqlite open lock poisoned".to_string()))?;
@@ -1290,29 +1233,12 @@ fn open_connections(
         .lock()
         .map_err(|error| AuthError::Storage(format!("lock auth database: {error}")))?;
     // Under the lock no other first open is between creating and filling it.
-    if existing_only {
-        validate_candidate_database(path)?;
-    } else {
-        discard_unfinished_owner_only_file(path)?;
-    }
-    (0..count)
-        .map(|_| open_connection_mode(path, existing_only))
-        .collect()
-}
-
-fn validate_candidate_database(path: &Path) -> Result<(), AuthError> {
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|_| AuthError::Storage("existing auth database unavailable".into()))?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
-        return Err(AuthError::Storage(
-            "existing auth database is unverified".into(),
-        ));
-    }
-    ensure_restrictive_permissions(path)
+    discard_unfinished_owner_only_file(path)?;
+    (0..count).map(|_| open_connection(path)).collect()
 }
 
 #[allow(clippy::too_many_lines)]
-fn open_connection_mode(path: &Path, existing_only: bool) -> Result<Connection, AuthError> {
+fn open_connection(path: &Path) -> Result<Connection, AuthError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             AuthError::Storage(format!(
@@ -1322,9 +1248,7 @@ fn open_connection_mode(path: &Path, existing_only: bool) -> Result<Connection, 
         })?;
     }
 
-    if existing_only {
-        validate_candidate_database(path)?;
-    } else if !path.exists() {
+    if !path.exists() {
         // SQLite would create the file with the umask's mode. Its sidecars
         // copy the mode of the database.
         create_owner_only_file(path)?;
@@ -1332,17 +1256,7 @@ fn open_connection_mode(path: &Path, existing_only: bool) -> Result<Connection, 
     // Before SQLite writes anything, also to a file that appeared meanwhile.
     ensure_restrictive_permissions(path)?;
 
-    let conn = if existing_only {
-        Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-    } else {
-        Connection::open(path)
-    }
-    .map_err(sqlite_error)?;
+    let conn = Connection::open(path).map_err(sqlite_error)?;
     let current_schema: i64 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .map_err(sqlite_error)?;
@@ -1559,11 +1473,7 @@ fn hash_token(token: &str) -> String {
     hex
 }
 
-fn validate_or_reopen_connection(
-    conn: &mut Connection,
-    path: &Path,
-    existing_only: bool,
-) -> Result<(), AuthError> {
+fn validate_or_reopen_connection(conn: &mut Connection, path: &Path) -> Result<(), AuthError> {
     let Err(error) = conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)) else {
         return Ok(());
     };
@@ -1573,7 +1483,7 @@ fn validate_or_reopen_connection(
         "stale sqlite connection detected, reopening"
     );
 
-    *conn = open_connection_mode(path, existing_only)?;
+    *conn = open_connection(path)?;
     conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
         .map(|_| ())
         .map_err(sqlite_error)

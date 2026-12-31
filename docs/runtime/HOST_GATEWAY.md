@@ -335,7 +335,11 @@ Add `--channel dev` to the first command for the dev channel. That choice is sav
 beside the binary, and later updates keep it until you pass another `--channel`.
 The second command
 copies that binary to `/usr/local/bin/labby`, restarts the service, waits for
-`/ready`, and restores the previous binary and unit if any step fails. After a
+`/ready`, and restores the previous binary and unit if any step fails. It first
+waits, for up to 30 minutes, until no agent turn, Code Mode script, request or
+terminal command runs; `--wait <MINUTES>` changes that and `--now` cuts them off.
+If the new version does not come up, the state from before the update is put
+back, too. See [In-place updates](../design/IN_PLACE_UPDATES.md). After a
 successful update, `sudo labby host service rollback --yes` returns to the
 retained previous release.
 

@@ -279,11 +279,6 @@ impl GatewayManager {
         #[cfg(test)]
         test_gates::signal_mutation_wait(&self.path);
         let local = Arc::clone(&self.config_mutation).lock_owned().await;
-        if self.runtime.publication_closed() {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
-        }
         let path = mutation_lock_path(&self.path);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();

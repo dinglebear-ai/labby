@@ -58,8 +58,8 @@ pub(crate) struct RunnerLease {
     pub(super) runner: Option<PooledRunner>,
     /// The execution's turn, held until the runner is available again.
     pub(super) admission: Option<super::admission::Admission>,
-    /// Remains owned by the lease during detached retirement/refill.
-    pub(super) rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
+    /// An update of Labby waits until the script is over.
+    _work: labby_runtime::work::Work,
 }
 
 enum LeaseKind {
@@ -104,7 +104,7 @@ impl RunnerLease {
             },
             runner,
             admission: None,
-            rolling: None,
+            _work: labby_runtime::work::begin(labby_runtime::work::Kind::Script),
         }
     }
 
@@ -123,7 +123,7 @@ impl RunnerLease {
             },
             runner,
             admission: None,
-            rolling: None,
+            _work: labby_runtime::work::begin(labby_runtime::work::Kind::Script),
         }
     }
 

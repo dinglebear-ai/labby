@@ -1,0 +1,382 @@
+//! The controller's side of an update in place; see [`crate::in_place`].
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::MetadataExt as _;
+
+use super::*;
+use crate::in_place::control::{self, Answer, Ask};
+use crate::in_place::door::Position;
+use crate::in_place::order::{self, Order};
+use crate::in_place::state_copy;
+
+const LOOK: Duration = Duration::from_millis(100);
+/// How often the log says what is waited for.
+const REMIND: Duration = Duration::from_secs(60);
+/// Keeps the optional watchdog from restarting a version that does not answer
+/// yet.
+const MAINTENANCE: &str = "/run/labby-maintenance";
+
+/// How long the new version may take, step by step.
+#[derive(Clone, Copy, Debug)]
+struct Patience {
+    /// Without an answer from it.
+    silent: Duration,
+    copying: Duration,
+    /// From the copied state to being ready.
+    starting: Duration,
+}
+
+const PATIENCE: Patience = Patience {
+    silent: Duration::from_secs(30),
+    copying: Duration::from_mins(10),
+    starting: Duration::from_mins(2),
+};
+
+/// One restart of the service.
+pub(super) struct Handoff {
+    root: PathBuf,
+    /// Until when Labby may go on with its work; `None` cuts it off.
+    until: Option<tokio::time::Instant>,
+    /// Set with a new version.
+    order: Option<Order>,
+    replaced: Cell<bool>,
+    released: Cell<bool>,
+    stuck: Cell<bool>,
+}
+
+impl Handoff {
+    pub(super) fn restart(wait: Wait) -> Self {
+        Self {
+            root: PathBuf::from(SERVICE_INSTALLATION_ROOT),
+            until: match wait {
+                Wait::Not => None,
+                Wait::UpTo(limit) => Some(tokio::time::Instant::now() + limit),
+            },
+            order: None,
+            replaced: Cell::new(false),
+            released: Cell::new(false),
+            stuck: Cell::new(false),
+        }
+    }
+
+    /// A restart that brings up the program `source` in place of `installed`.
+    pub(super) fn update(
+        wait: Wait,
+        source: &Path,
+        installed: Option<&[u8]>,
+    ) -> Result<Self, ToolError> {
+        let mut handoff = Self::restart(wait);
+        if handoff.root.is_dir() {
+            refuse_unfinished(&handoff.root)?;
+            let digest = order::digest(source).map_err(|error| failed(&error))?;
+            if installed.map(sha256).as_deref() != Some(&digest) {
+                handoff.order = Some(Order::new(digest));
+            }
+        }
+        Ok(handoff)
+    }
+
+    /// Whether the service was restarted, or may have been.
+    pub(super) fn replaced(&self) -> bool {
+        self.replaced.get()
+    }
+
+    /// Whether the new version may have answered a request. The state from
+    /// before it is then out of date.
+    pub(super) fn released(&self) -> bool {
+        self.released.get()
+    }
+
+    /// Whether the state is still that of the new version, and nothing may start
+    /// on it.
+    pub(super) fn stuck(&self) -> bool {
+        self.stuck.get()
+    }
+
+    /// Wait until nothing runs. More can start afterwards, but what takes time
+    /// is best prepared when there is little to do.
+    pub(super) async fn wait(&self) -> Result<(), ToolError> {
+        self.wait_for(Ask::Status, |answer| answer.running.is_empty())
+            .await
+    }
+
+    /// Wait until nothing runs, and let nothing new start.
+    async fn close(&self) -> Result<(), ToolError> {
+        self.wait_for(Ask::Close, |answer| answer.door == Position::Closed)
+            .await
+    }
+
+    async fn wait_for(&self, ask: Ask, done: fn(&Answer) -> bool) -> Result<(), ToolError> {
+        let Some(until) = self.until else {
+            return Ok(());
+        };
+        let mut remind = tokio::time::Instant::now();
+        loop {
+            let answer = match control::ask(&self.root, ask).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    // It does not run, or is from before there was this socket.
+                    tracing::info!(error = %format!("{error:#}"), "cannot ask Labby what it does; not waiting");
+                    return Ok(());
+                }
+            };
+            if done(&answer) {
+                return Ok(());
+            }
+            let now = tokio::time::Instant::now();
+            if now >= until {
+                return Err(ToolError::Sdk {
+                    sdk_kind: "host_service_busy".into(),
+                    message: format!(
+                        "Labby is still at work ({}), so it was not restarted and nothing was changed; try later, wait longer with --wait, or cut the work off with --now",
+                        in_words(&answer.running)
+                    ),
+                });
+            }
+            if now >= remind {
+                tracing::info!(running = %in_words(&answer.running), "waiting until Labby has nothing to do");
+                remind = now + REMIND;
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+    }
+
+    /// Restart the service once nothing runs, and return when it serves again.
+    pub(super) async fn run(&self) -> Result<CommandCapture, ToolError> {
+        // A lost terminal no longer ends this halfway.
+        drop(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::hangup(),
+        ));
+        let _maintenance = Maintenance::begin();
+        self.close().await?;
+        let restarted = async {
+            if let Some(order) = &self.order {
+                order::write(&self.root, order).map_err(|error| failed(&error))?;
+            }
+            self.replaced.set(true);
+            run_systemctl(&["restart", SERVICE_NAME]).await
+        }
+        .await?;
+        host_checkpoint("restart")?;
+        if let Some(order) = &self.order {
+            release(&self.root, &order.sha256, PATIENCE, &self.released).await?;
+        }
+        Ok(restarted)
+    }
+
+    /// Put back the state that the new version found, unless that has served.
+    pub(super) async fn undo(&self) -> Result<(), ToolError> {
+        if !self.replaced() {
+            // Only closed, if that.
+            if self.until.is_some() {
+                drop(control::ask(&self.root, Ask::Open).await);
+            }
+            return Ok(());
+        }
+        if self.order.is_none() {
+            return Ok(());
+        }
+        match undo_unfinished(&self.root).await {
+            Ok(Undone::Yes) => Ok(()),
+            // It released itself just before it was stopped.
+            Ok(Undone::Served) => {
+                self.released.set(true);
+                run_systemctl(&["start", SERVICE_NAME]).await.map(drop)
+            }
+            Err(error) => {
+                self.stuck.set(true);
+                Err(error)
+            }
+        }
+    }
+}
+
+fn refuse_unfinished(root: &Path) -> Result<(), ToolError> {
+    if read_order(root)?.is_none() {
+        return Ok(());
+    }
+    Err(ToolError::Conflict {
+        message: format!(
+            "an earlier update of {SERVICE_NAME} never finished; `labby host service rollback` returns to the version and the state from before it"
+        ),
+        existing_id: order::FILE.into(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Undone {
+    Yes,
+    /// There is nothing to undo: the version in place has served.
+    Served,
+}
+
+/// If the version in place was never released, stop it and put back the state
+/// from before it.
+pub(super) async fn undo_unfinished(root: &Path) -> Result<Undone, ToolError> {
+    if !root.is_dir() || read_order(root)?.is_none() {
+        return Ok(Undone::Served);
+    }
+    run_systemctl(&["stop", SERVICE_NAME]).await?;
+    // It may have released itself until it was stopped.
+    let Some(order) = read_order(root)? else {
+        return Ok(Undone::Served);
+    };
+    if root.join(state_copy::FOLDER).exists() {
+        put_back_as_owner(root, &order.id).await?;
+    }
+    order::retire(root).map_err(|error| failed(&error))?;
+    Ok(Undone::Yes)
+}
+
+fn read_order(root: &Path) -> Result<Option<Order>, ToolError> {
+    order::read(root).map_err(|error| failed(&error))
+}
+
+/// The state is the service user's, and so is what lies in its folders: root
+/// does not follow it there. This same program does it as that user.
+async fn put_back_as_owner(root: &Path, order: &str) -> Result<(), ToolError> {
+    let owner = std::fs::metadata(root).map_err(io_error)?;
+    // By descriptor, since the user may have no way to its path. It has to
+    // stay open in the child, so it is not opened with `File`.
+    let program = nix::fcntl::open(
+        "/proc/self/exe",
+        nix::fcntl::OFlag::O_RDONLY,
+        nix::sys::stat::Mode::empty(),
+    )
+    .map_err(|error| io_error(error.into()))?;
+    let mut command = Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()));
+    if nix::unistd::Uid::effective().is_root() {
+        command.uid(owner.uid()).gid(owner.gid());
+    }
+    let output = command
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", root.parent().unwrap_or(root))
+        .env("LABBY_HOME", root)
+        .current_dir("/")
+        .args(["internal", "put-back-state", order])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(io_error)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let again = std::env::current_exe().map_err(io_error)?;
+    Err(failed(&anyhow::anyhow!(
+        "the state from before the update could not be put back, so Labby stays stopped; once the cause is gone, run `{} host service rollback`: {}",
+        again.display(),
+        redact_command_output(&String::from_utf8_lossy(&output.stderr))
+    )))
+}
+
+/// Wait until the new version could serve, then have it serve.
+async fn release(
+    root: &Path,
+    sha256: &str,
+    patience: Patience,
+    released: &Cell<bool>,
+) -> Result<(), ToolError> {
+    let start = tokio::time::Instant::now();
+    let mut heard = start;
+    let mut copied = None;
+    let mut pid = None;
+    loop {
+        let now = tokio::time::Instant::now();
+        match control::ask(root, Ask::Status).await {
+            Ok(answer) if answer.sha256 != sha256 => {
+                return Err(not_up("another version answers"));
+            }
+            Ok(answer) => {
+                heard = now;
+                if pid.replace(answer.pid).is_some_and(|pid| pid != answer.pid) {
+                    return Err(not_up("it ended while it started"));
+                }
+                match answer.door {
+                    Position::Copying if now - start >= patience.copying => {
+                        return Err(not_up("copying the state took too long"));
+                    }
+                    Position::Copying | Position::Closed => {}
+                    Position::Open => {
+                        released.set(true);
+                        return Ok(());
+                    }
+                    Position::Held if answer.ready => {
+                        // From here on it may serve, whatever we hear.
+                        released.set(true);
+                        if let Err(error) = control::ask(root, Ask::Open).await {
+                            tracing::warn!(error = %format!("{error:#}"), "asking again whether the new version serves");
+                        }
+                        continue;
+                    }
+                    Position::Held => {
+                        let since = *copied.get_or_insert(now);
+                        if now - since >= patience.starting {
+                            return Err(not_up("it did not become ready"));
+                        }
+                    }
+                }
+            }
+            Err(error) if now - heard >= patience.silent => {
+                return Err(not_up(&format!("it does not answer: {error:#}")));
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
+fn not_up(why: &str) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "host_service_new_version_failed".into(),
+        message: format!("the new version did not come up: {why}"),
+    }
+}
+
+fn failed(error: &anyhow::Error) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "internal_error".into(),
+        message: format!("{error:#}"),
+    }
+}
+
+fn in_words(running: &BTreeMap<String, usize>) -> String {
+    let parts: Vec<String> = running
+        .iter()
+        .map(|(kind, count)| {
+            let more = match (*count, kind.strip_suffix('y')) {
+                (1, _) => kind.clone(),
+                (_, Some(stem)) => format!("{stem}ies"),
+                _ => format!("{kind}s"),
+            };
+            format!("{count} {more}")
+        })
+        .collect();
+    parts.join(", ")
+}
+
+/// The file that keeps the watchdog quiet, unless somebody else put it there.
+struct Maintenance(bool);
+
+impl Maintenance {
+    fn begin() -> Self {
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(MAINTENANCE);
+        Self(made.is_ok())
+    }
+}
+
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        if self.0 {
+            drop(std::fs::remove_file(MAINTENANCE));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,10 +15,6 @@ async fn dry_run_uses_the_channel_saved_with_the_installation() {
         auto_update: None,
         version: version.into(),
         install_dir: Some(dir.path().to_path_buf()),
-        stage: false,
-        rolling: false,
-        activate: false,
-        rolling_capabilities: false,
         dry_run: true,
     };
     let lookup = async |tag: &str, channel| {
@@ -46,38 +42,4 @@ async fn dry_run_uses_the_channel_saved_with_the_installation() {
             .await
             .is_ok()
     );
-}
-
-#[test]
-fn preparation_flags_are_explicit_and_conflict_with_activation_modes() {
-    use clap::Parser as _;
-    for flag in ["--stage", "--rolling"] {
-        let cli = crate::cli::Cli::try_parse_from(["labby", "host", "update", flag]).unwrap();
-        let crate::cli::Command::Update(args) = cli.command.into_operation() else {
-            panic!("must use update handler");
-        };
-        assert_eq!(args.stage, flag == "--stage");
-        assert_eq!(args.rolling, flag == "--rolling");
-        for incompatible in ["--automatic", "--dry-run"] {
-            assert!(
-                crate::cli::Cli::try_parse_from(["labby", "host", "update", flag, incompatible])
-                    .is_err()
-            );
-        }
-    }
-    assert!(
-        crate::cli::Cli::try_parse_from(["labby", "host", "update", "--stage", "--rolling"])
-            .is_err()
-    );
-}
-
-#[test]
-fn rolling_activation_requires_explicit_rolling_mode() {
-    use clap::Parser as _;
-    assert!(crate::cli::Cli::try_parse_from(["labby", "host", "update", "--activate"]).is_err());
-    assert!(
-        crate::cli::Cli::try_parse_from(["labby", "host", "update", "--rolling", "--activate"])
-            .is_ok()
-    );
-    assert!(!crate::self_update::rolling::local_capability().supports_handoff());
 }

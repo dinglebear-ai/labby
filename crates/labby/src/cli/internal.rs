@@ -16,16 +16,21 @@ pub enum InternalCommand {
     /// Run the sandboxed Code Mode JavaScript helper process.
     #[command(hide = true)]
     CodeModeRunner,
-    /// Check availability of the operator's external recovery key as this user.
+    /// Put back the state that a failed update found, for the update ORDER.
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
-    RecoveryKeyCheck,
+    PutBackState { order: String },
 }
 
 pub fn run(args: InternalArgs) -> Result<ExitCode> {
     match args.command {
         InternalCommand::CodeModeRunner => Ok(code_mode::run_code_mode_runner_stdio()),
-        InternalCommand::RecoveryKeyCheck => {
-            crate::durable_state::preflight_recovery_key()?;
+        #[cfg(target_os = "linux")]
+        InternalCommand::PutBackState { order } => {
+            let paths = crate::installation::InstallationPaths::resolve()?;
+            // Labby is stopped, and stays so meanwhile.
+            let _lock = crate::installation::InstallationLifecycleLock::acquire_recovery(&paths)?;
+            crate::in_place::state_copy::put_back(paths.root(), &order)?;
             Ok(ExitCode::SUCCESS)
         }
     }

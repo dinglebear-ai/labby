@@ -45,6 +45,7 @@ mod entrypoint;
 #[allow(dead_code)]
 pub(crate) mod file_stash;
 pub(crate) mod http_connections;
+pub(crate) mod in_place;
 pub mod installation;
 pub(crate) mod integration_identity;
 #[cfg(feature = "gateway")]
@@ -83,6 +84,5 @@ pub mod test_support;
 pub mod testkit;
 #[cfg(unix)]
 pub(crate) mod unix_listener;
-mod update_drain;
 
 pub use entrypoint::run;

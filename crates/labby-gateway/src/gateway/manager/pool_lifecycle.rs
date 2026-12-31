@@ -741,16 +741,6 @@ impl GatewayManager {
         }
 
         let old_pool = existing_pool;
-        // Acquire before the fallible preparation/persistence steps. Transfer
-        // this admission to the old generation rather than dropping it when
-        // the reload caller returns.
-        // Do not rely on the earlier pool snapshot: the actual previous
-        // generation is selected under the publication lock. Any replacement
-        // attempt acquires the configured lease, even if no old pool was
-        // observed during preparation.
-        let retirement =
-            crate::gateway::runtime::RetirementAdmission::new(self.rolling_upstream_source.clone())
-                .map_err(ToolError::internal_message)?;
         // Manual/full publication has the same permanent revocation boundary
         // as a transactional reconcile. Preserve unchanged definitions across
         // pool replacement; only changed/removed authority gets durable intent.
@@ -852,11 +842,6 @@ impl GatewayManager {
             None => None,
         };
         let _publication = self.publication_barrier.write().await;
-        if self.runtime.publication_closed() {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
-        }
         if let Some(pool) = old_pool.as_ref() {
             pool.complete_task_config_revocation()
                 .await
@@ -867,14 +852,31 @@ impl GatewayManager {
             .set_process_code_mode_enabled(runtime_cfg.code_mode.enabled);
         self.code_mode_app_state
             .set_enabled(runtime_cfg.code_mode.mcp_ui_enabled);
-        if !self
-            .runtime
-            .swap_and_retire(fresh_pool.clone(), retirement)
-            .await
-        {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
+        self.runtime.swap(fresh_pool.clone()).await;
+        // Keep the old pool serving throughout build/probe and publish the
+        // replacement before draining. A dropped/timeout-cancelled reload can
+        // therefore never leave `runtime` as None. Drain in an owned task so
+        // cancellation immediately after the atomic swap cannot leak children.
+        if let Some(old_pool) = old_pool {
+            tokio::spawn(async move {
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.reload",
+                    event = "old_pool.drain.start",
+                    phase = "pool.drain.start",
+                    "gateway old upstream pool drain start"
+                );
+                old_pool.drain_for_swap("gateway.reload.after_swap").await;
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "gateway",
+                    action = "gateway.reload",
+                    event = "old_pool.drain.finish",
+                    phase = "pool.drain.finish",
+                    "gateway old upstream pool drain finish"
+                );
+            });
         }
         *self.protected_route_index.write().await =
             ProtectedRouteIndex::from_routes(&runtime_cfg.protected_mcp_routes);

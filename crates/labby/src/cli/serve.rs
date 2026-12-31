@@ -35,7 +35,7 @@ use crate::dispatch::gateway::manager::{
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::types::CatalogChangeNotifier;
 use crate::http_connections::{
-    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service_with_drain,
+    BoundedListener, ConnectionLimits, LoggedTcpListener, bounded_service,
 };
 use crate::mcp::peers::PeerNotifier;
 use crate::mcp::server::LabMcpServer;
@@ -132,9 +132,6 @@ pub struct ServeArgs {
     /// Check daily for verified updates and exit after installation so a supervisor can restart Labby (macOS Apple Silicon).
     #[arg(long)]
     pub auto_update: bool,
-    /// Keep the serving process running and stage verified automatic updates without activating them.
-    #[arg(long, requires = "auto_update")]
-    pub stage_updates: bool,
     /// Comma- or space-separated list of services to enable. Empty = all.
     #[arg(long, value_delimiter = ',')]
     pub services: Vec<String>,
@@ -169,7 +166,6 @@ pub async fn run_mcp(
             claude_channel: args.claude_channel,
             no_bundled_skills: args.no_bundled_skills,
             auto_update: false,
-            stage_updates: false,
             services: args.services,
             transport: Some(Transport::Stdio),
             host: None,
@@ -318,8 +314,6 @@ async fn initialize_selected_file_stash_runtime(
     registry: &ToolRegistry,
     config: &LabConfig,
     health: &crate::runtime_health::SubsystemHealth,
-    defer_janitor: bool,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> Arc<crate::file_stash::FileStashRuntime> {
     if registry.service("stash").is_none() {
         return Arc::new(crate::file_stash::FileStashRuntime::blocked());
@@ -327,17 +321,13 @@ async fn initialize_selected_file_stash_runtime(
     match crate::config::file_stash_root_path(config) {
         Ok(root) => {
             let runtime = Arc::new(
-                crate::file_stash::FileStashRuntime::initialize_with_preferences_deferred_and_drain(
+                crate::file_stash::FileStashRuntime::initialize_with_preferences(
                     root,
                     config.file_stash.clone(),
-                    drain,
                 )
                 .await
                 .with_public_url(config.public_urls().app.as_deref()),
             );
-            if !defer_janitor {
-                runtime.start_janitor();
-            }
             if let crate::file_stash::FileStashStatus::Blocked(reason) = runtime.status().await {
                 health.record_degraded(
                     crate::runtime_health::FILE_STASH_UNAVAILABLE,
@@ -529,144 +519,25 @@ async fn run_server(
                 error
             }
         })?;
-    // A staged candidate first proves exact recoverability, storage and
-    // configuration under the current lifecycle owner. Only the local
-    // initialization boundary may proceed; ordinary ingress/effects stay held.
-    #[cfg(unix)]
-    let (update_gate, _update_control, _candidate_storage) = {
-        let marker = crate::update_drain::local::quarantine(installation_paths.root())?;
-        let quarantined = marker.is_some();
-        let recovery = marker
-            .as_ref()
-            .and_then(crate::update_drain::local::recovery_reference)
-            .cloned();
-        if quarantined && stdio_mode {
-            anyhow::bail!("rolling-update candidate is quarantined; stdio startup refused");
-        }
-        let gate = crate::update_drain::local::gate(installation_paths.root(), marker);
-        let control = if stdio_mode {
-            None
-        } else {
-            match crate::update_drain::local::Control::start(
-                installation_paths.root(),
-                Arc::clone(&gate),
-            )
-            .await
-            {
-                Ok(control) => Some(control),
-                Err(error) if quarantined => return Err(error),
-                Err(error) => {
-                    tracing::warn!(error = %error, "rolling-update local control unavailable; update proof withheld");
-                    None
-                }
-            }
-        };
-        if quarantined {
-            // Exact, read-only local state precondition, under the existing
-            // lifecycle owner. The proof retains bridge/browser ownership
-            // through this early hold; it does not open application admission.
-            let _recovery_proof = recovery.as_ref().and_then(|reference| {
-                match crate::durable_state::verify_candidate_recovery(&_installation_lifecycle, reference).map(Arc::new) {
-                    Ok(proof) if gate.record_candidate_recovery(&proof) => Some(proof),
-                    _ => {
-                        tracing::warn!("rolling candidate recovery precondition unverified; startup remains held");
-                        None
-                    }
-                }
-            });
-            // Strict observation is tied to this exact checked recovery owner.
-            // The handle stays alive even if the actual OS probe outlives its
-            // bounded observation; no late success can qualify this candidate.
-            let _storage = if let Some(proof) = _recovery_proof.as_ref() {
-                let selected_stash = if registry.service("stash").is_some() {
-                    crate::config::file_stash_root_path(config).map(Some)
-                } else {
-                    Ok(None)
-                };
-                match selected_stash.and_then(|stash| proof.start_storage(stash.as_deref())) {
-                    Ok(mut storage) => {
-                        if !storage.observe().await {
-                            tracing::warn!(
-                                "rolling candidate storage precondition unverified; startup remains held"
-                            );
-                        }
-                        Some(storage)
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            "rolling candidate selected storage unavailable; startup remains held"
-                        );
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let local_startup = _recovery_proof.as_ref().is_some_and(|proof| {
-                proof.storage_verified()
-                    && proof.matches_startup_config(config).unwrap_or(false)
-                    && candidate_local_startup_is_supported(
-                        config,
-                        transport,
-                        integrated_trusted_host,
-                        args.auto_update,
-                        args.agent_messages,
-                        &_installation_lifecycle,
-                        proof,
-                    )
-                    .is_ok()
-            });
-            if !local_startup {
-                tracing::warn!(
-                    "rolling candidate local initialization unqualified; startup remains held"
-                );
-                wait_for_shutdown_signal("rolling_update_quarantine").await?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            (gate, control, _storage)
-        } else {
-            (gate, control, None)
-        }
+    // Before anything in the installation is opened: an update has its state
+    // copied first, and has this process wait to be released.
+    #[cfg(target_os = "linux")]
+    let (door, update_control) = if stdio_mode {
+        (crate::in_place::door::Door::open(), None)
+    } else {
+        let elsewhere = state_outside_installation(config, &installation_paths);
+        let crate::in_place::Startup { door, control } =
+            crate::in_place::start(installation_paths.root(), elsewhere).await?;
+        (door, control)
     };
-    #[cfg(not(unix))]
-    let update_gate = crate::update_drain::DrainGate::unsupported();
-    #[cfg(unix)]
-    let candidate_fenced = _candidate_storage.is_some();
-    #[cfg(not(unix))]
-    let candidate_fenced = false;
-    crate::installation::bridge_lock::prepare(&installation_paths)
-        .context("prepare local bridge durable-state ownership")?;
-    let mut startup_effects =
-        crate::update_drain::startup_effects::StartupEffects::new(Arc::clone(&update_gate));
-    #[cfg(feature = "gateway")]
-    crate::dispatch::agent_host::set_update_drain_gate(Arc::clone(&update_gate));
-    // Local workers share one installation owner. This is still not a census
-    // of every detached/background task, so the source stays unaccounted.
-    let background_drain = Some(
-        update_gate
-            .runtime_source(crate::update_drain::DrainSource::BackgroundWorkers)
-            .context("background update admission owner unavailable")?,
-    );
-    let mut background_workers =
-        crate::update_drain::owned_worker::OwnedBackgroundWorkers::default();
-    if let Some(source) = &background_drain {
-        crate::dispatch::browser::runtime::bind_rolling_background(source.clone());
-        crate::update_drain::owned_worker::bind_hosted_source(source.clone());
-    }
-    // Fresh qualification is decided before creating installation identity
-    // or opening any runtime store, against the exact lifecycle-owned root.
-    #[cfg(unix)]
-    let fresh_generation =
-        crate::update_drain::generation::fresh_installation(&installation_paths, config);
-    // Preserve the existing refusal of a prepare with missing identity:
-    // such a journal cannot perform recovery before existing identity check.
-    let identity_missing =
-        crate::installation::identity::existing_installation_id(&installation_paths).is_err();
-    if identity_missing && !candidate_fenced {
-        crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
-            .await
-            .context("reconcile access-bootstrap prepare journal before identity creation")?;
-    }
+    #[cfg(not(target_os = "linux"))]
+    let door = crate::in_place::door::Door::open();
+    remove_abandoned_temporary_files(installation_paths.root());
+    crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
+        .await
+        .context("reconcile access-bootstrap prepare journal before serving")?;
+    // Reconcile first: an existing journal with a missing identity must remain
+    // a recovery error, not cause a new identity to be invented before refusal.
     let installation_id = crate::installation::identity::installation_id(&installation_paths)
         .with_context(|| {
             format!(
@@ -674,52 +545,14 @@ async fn run_server(
                 crate::installation::identity::installation_id_path(&installation_paths).display()
             )
         })?;
-    #[cfg(unix)]
-    if let Err(error) = update_gate.begin_generation(
-        &_installation_lifecycle,
-        &installation_id,
-        fresh_generation,
-        _update_control
-            .as_ref()
-            .and_then(crate::update_drain::local::Control::image_digest),
-    ) {
-        if !crate::update_drain::generation::definitely_unsettled(&installation_paths) {
-            return Err(error.context("cannot invalidate prior rolling generation receipt"));
-        }
-        tracing::warn!(
-            "rolling generation qualification unavailable; ordinary admission remains conservative"
-        );
-    }
-    #[cfg(all(unix, feature = "gateway"))]
-    if candidate_fenced
-        && let Some(proof) = update_gate.candidate_idle_recovery()
-        && !crate::dispatch::agent_host::qualify_candidate_idle(&installation_paths, &proof)
-    {
-        tracing::warn!("rolling candidate idle agent census unqualified; handoff remains withheld");
-    }
-    if !crate::dispatch::browser::runtime::rolling_unused(&installation_paths)
-        && let Some(source) = &background_drain
-    {
-        source.mark_unknown();
-    }
-    remove_abandoned_temporary_files(installation_paths.root());
-    if !identity_missing && !candidate_fenced {
-        crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
-            .await
-            .context("reconcile access-bootstrap prepare journal before serving")?;
-    }
-    // A candidate preflight requires all prepares terminal; never activate,
-    // revoke or delete prepared outputs during fenced startup.
     let capability_health = crate::runtime_health::SubsystemHealth::process();
     let mut state_directories = vec![installation_paths.root().to_path_buf()];
     if registry.service("stash").is_some() {
         state_directories.extend(crate::config::file_stash_root_path(config).ok());
     }
-    let storage_watch = crate::storage_health::StorageWatchOwner::new();
-    startup_effects.start_or_hold(storage_watch.launcher(
+    tokio::spawn(crate::storage_health::watch(
         state_directories,
         Arc::clone(&capability_health),
-        background_drain.clone(),
     ));
     for problem in crate::composition::config_check::runtime_guard_problems(config, Some(&host)) {
         if !problem.fatal {
@@ -779,20 +612,8 @@ async fn run_server(
             .await
             .context("bootstrap live-test static bearer authority")?;
     }
-    let stash_selected = registry.service("stash").is_some();
-    let defer_stash_janitor = !startup_effects.can_start_eagerly();
-    let file_stash_runtime = initialize_selected_file_stash_runtime(
-        &registry,
-        config,
-        capability_health.as_ref(),
-        defer_stash_janitor,
-        background_drain.clone(),
-    )
-    .await;
-    if defer_stash_janitor && stash_selected {
-        let runtime = Arc::clone(&file_stash_runtime);
-        startup_effects.start_or_hold(move || runtime.start_janitor());
-    }
+    let file_stash_runtime =
+        initialize_selected_file_stash_runtime(&registry, config, capability_health.as_ref()).await;
 
     let suppress_upstream_runtime = stdio_recursion_guard_active(stdio_mode, spawn_depth);
     #[cfg(feature = "gateway")]
@@ -843,7 +664,6 @@ async fn run_server(
         );
     }
     let notifier = PeerNotifier::default();
-    notifier.peers.set_catalog_drain(background_drain.clone());
     // WIRING (SEC): tighten loose ~/.labby/.env permissions at every startup so a
     // freshly-created file (which may be 0644) is corrected to 0600 before any
     // secrets are read.  heal_env_file_permissions is idempotent and a no-op on
@@ -869,17 +689,7 @@ async fn run_server(
     }
     #[cfg(feature = "skills")]
     if let Some(runtime) = skill_library_runtime.as_ref() {
-        let access = Arc::clone(&access_runtime);
-        let runtime = Arc::clone(runtime);
-        let follow_drain = background_drain.clone();
-        background_workers.launch(&mut startup_effects, move |cancel| {
-            crate::dispatch::skill_library::follow_reconciler::run_owned(
-                cancel,
-                access,
-                runtime,
-                follow_drain,
-            )
-        });
+        crate::dispatch::skill_library::follow_reconciler::start(&access_runtime, runtime);
     }
     #[cfg(feature = "skills")]
     if skill_library_runtime.is_some() || skills_selected {
@@ -897,36 +707,8 @@ async fn run_server(
         // Skills from `[[skills.sources]]` git repositories: serve the cached
         // checkouts now, then fetch on each source's interval.
         let on_source_change = Arc::clone(&notify_skills);
-        crate::skills::git_sources::configured_idle(&config.skills, background_drain.as_ref());
-        let git_drain = background_drain.clone();
-        if startup_effects.can_start_eagerly() {
-            // Ordinary startup preserves prune, cache publication and sync order.
-            crate::skills::git_sources::spawn(
-                &config.skills,
-                move || on_source_change(),
-                git_drain,
-            );
-        } else {
-            // Cached local publication precedes readiness. Cache pruning and
-            // remote sync remain held until release, and a rejected local
-            // generation cannot qualify candidate startup.
-            let (outcome, launch) = crate::skills::git_sources::prepare_cached_sources(
-                &config.skills,
-                move || on_source_change(),
-                git_drain,
-            );
-            if matches!(
-                outcome,
-                Some(crate::skills::registry::LocalRescanOutcome::Rejected(_))
-            ) {
-                anyhow::bail!("rolling candidate cached skill publication refused");
-            }
-            startup_effects.start_or_hold(launch);
-        }
-        let watch_drain = background_drain.clone();
-        background_workers.launch(&mut startup_effects, move |cancel| {
-            crate::skills::watch::run_owned(move || notify_skills(), watch_drain, cancel)
-        });
+        crate::skills::git_sources::spawn(&config.skills, move || on_source_change());
+        crate::skills::watch::spawn(move || notify_skills());
     }
     config
         .artifact_private_hosts()
@@ -944,10 +726,6 @@ async fn run_server(
         resource_registry.clone(),
         integrated_trusted_host,
         oauth_theme,
-        Arc::clone(&update_gate),
-        background_drain.clone(),
-        &mut startup_effects,
-        &mut background_workers,
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -984,7 +762,7 @@ async fn run_server(
         );
         #[cfg(feature = "gateway")]
         {
-            let result = run_stdio(
+            return run_stdio(
                 Arc::new(registry),
                 Arc::clone(&gateway_manager),
                 Arc::clone(&access_runtime),
@@ -1001,15 +779,10 @@ async fn run_server(
                 },
             )
             .await;
-            if !background_workers.shutdown(Duration::from_secs(5)).await {
-                tracing::warn!("hosted background worker settlement unconfirmed");
-            }
-            finish_storage_watch(&storage_watch).await;
-            return result;
         }
         #[cfg(not(feature = "gateway"))]
         {
-            let result = run_stdio(
+            return run_stdio(
                 Arc::new(registry),
                 Arc::clone(&access_runtime),
                 Arc::clone(&file_stash_runtime),
@@ -1021,11 +794,6 @@ async fn run_server(
                 args.no_bundled_skills,
             )
             .await;
-            if !background_workers.shutdown(Duration::from_secs(5)).await {
-                tracing::warn!("hosted background worker settlement unconfirmed");
-            }
-            finish_storage_watch(&storage_watch).await;
-            return result;
         }
     }
 
@@ -1163,35 +931,21 @@ async fn run_server(
     }
 
     let oauth_state = if matches!(auth_config.mode, AuthMode::OAuth) {
-        let resources = resource_registry
-            .clone()
-            .expect("OAuth mode initializes a resource registry");
-        let state = if candidate_fenced {
-            labby_auth::state::AuthState::new_candidate_with_resource_registry_and_cleanup_drain(
+        Some(
+            labby_auth::state::AuthState::new_with_resource_registry(
                 auth_config.clone(),
-                resources,
-                background_drain.clone(),
+                resource_registry
+                    .clone()
+                    .expect("OAuth mode initializes a resource registry"),
             )
             .await
-        } else {
-            labby_auth::state::AuthState::new_with_resource_registry_and_cleanup_drain(
-                auth_config.clone(),
-                resources,
-                background_drain.clone(),
-            )
-            .await
-        }
-        .with_context(|| {
-            format!(
-                "initialize labby-auth OAuth state with the auth store {}",
-                auth_config.sqlite_path.display()
-            )
-        })?;
-        if candidate_fenced {
-            let cleanup_state = state.clone();
-            startup_effects.start_or_hold(move || cleanup_state.start_deferred_cleanup());
-        }
-        Some(state)
+            .with_context(|| {
+                format!(
+                    "initialize labby-auth OAuth state with the auth store {}",
+                    auth_config.sqlite_path.display()
+                )
+            })?,
+        )
     } else {
         None
     };
@@ -1394,12 +1148,7 @@ async fn run_server(
         crate::oauth::public_relay::set_public_relay_manager(None);
     }
     if credential_auth_configured {
-        let deriver = if candidate_fenced {
-            crate::observability::activity::ActorKeyDeriver::load_existing()
-        } else {
-            crate::observability::activity::ActorKeyDeriver::load_or_create()
-        };
-        match deriver {
+        match crate::observability::activity::ActorKeyDeriver::load_or_create() {
             Ok(deriver) => {
                 state = state.with_actor_key_deriver(deriver);
             }
@@ -1509,9 +1258,6 @@ async fn run_server(
 
     #[cfg(feature = "gateway")]
     let upstream_shutdown = Arc::clone(&gateway_manager);
-    let background_shutdown = background_drain.clone();
-    let catalog_shutdown = notifier.peers.clone();
-    let auth_cleanup = oauth_state.clone();
     let result = run_http(
         &host,
         port,
@@ -1526,149 +1272,16 @@ async fn run_server(
         unix_listener_config,
         peer_auth_enabled,
         args.auto_update,
-        args.stage_updates,
-        Arc::clone(&update_gate),
-        background_drain,
-        startup_effects,
+        door,
+        #[cfg(target_os = "linux")]
+        update_control,
     )
     .await;
-    if !background_workers.shutdown(Duration::from_secs(5)).await {
-        tracing::warn!("hosted background worker settlement unconfirmed");
-        if let Some(source) = &background_shutdown {
-            source.mark_unknown();
-        }
-    }
-    if let Some(auth) = auth_cleanup
-        && !auth.shutdown_cleanup().await
-    {
-        tracing::warn!("auth record cleanup settlement not confirmed");
-        if let Some(source) = &background_shutdown {
-            source.mark_unknown();
-        }
-    }
-    if !finish_storage_watch(&storage_watch).await
-        && let Some(source) = &background_shutdown
-    {
-        source.mark_unknown();
-    }
-    let stash_settled = file_stash_runtime.shutdown().await;
-    if stash_selected
-        && !stash_settled
-        && let Some(source) = &background_shutdown
-    {
-        source.mark_unknown();
-    }
-    if !catalog_shutdown
-        .shutdown_catalog_flush(Duration::from_secs(5))
-        .await
-        && let Some(source) = &background_shutdown
-    {
-        source.mark_unknown();
-    }
-    if !crate::dispatch::browser::runtime::rolling_unused(&installation_paths)
-        && let Some(source) = &background_shutdown
-    {
-        source.mark_unknown();
-    }
+    file_stash_runtime.shutdown().await;
     // Last, so that nothing still stopping can reconnect an upstream.
     #[cfg(feature = "gateway")]
     upstream_shutdown.shutdown_upstream_pool().await;
-    #[cfg(unix)]
-    if result.is_ok() {
-        // A terminal generation receipt requires every owning source's
-        // explicit shutdown settlement. An ordinary successful listener exit
-        // alone is never evidence that detached work stopped.
-        if update_gate.finish_generation() {
-            tracing::info!("rolling generation settlement receipt recorded");
-        }
-    }
     result
-}
-
-#[cfg(unix)]
-fn candidate_local_startup_is_supported(
-    config: &LabConfig,
-    transport: Transport,
-    integrated_trusted_host: bool,
-    auto_update: bool,
-    agent_messages: bool,
-    lifecycle: &crate::installation::InstallationLifecycleLock,
-    proof: &crate::durable_state::CandidateRecoveryProof,
-) -> Result<()> {
-    #[cfg(all(target_os = "linux", feature = "gateway"))]
-    {
-        require_local_gateway_startup(
-            config,
-            transport,
-            false,
-            integrated_trusted_host,
-            std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref()
-                == Some(std::ffi::OsStr::new("1")),
-        )?;
-        anyhow::ensure!(!auto_update, "candidate updater effects unsupported");
-        let auth = resolve_auth_for_config(config)?;
-        anyhow::ensure!(
-            proof.covers_existing_file(&auth.sqlite_path)
-                && proof.covers_existing_file(&lifecycle.paths().access_db()),
-            "candidate identity stores not covered by authenticated recovery"
-        );
-        match auth.mode {
-            AuthMode::Bearer => anyhow::ensure!(
-                http_token().is_some(),
-                "existing candidate bearer identity unavailable"
-            ),
-            AuthMode::OAuth => {
-                anyhow::ensure!(
-                    proof.covers_existing_file(&auth.key_path),
-                    "candidate signing identity not covered by authenticated recovery"
-                );
-                anyhow::ensure!(
-                    auth.resolved_inbound_provider()?
-                        != labby_auth::config::InboundProviderKind::Authelia,
-                    "candidate OAuth provider requires remote discovery"
-                );
-            }
-        }
-        crate::config::validate_for_serve(config)?;
-        crate::dispatch::setup::access_bootstrap::check_candidate_prepare_journals(lifecycle)?;
-        crate::observability::activity::ActorKeyDeriver::load_existing()?;
-        if agent_messages {
-            anyhow::ensure!(
-                proof.covers_existing_file(
-                    &lifecycle
-                        .paths()
-                        .root()
-                        .join("agent-notifications/messaging.key")
-                ),
-                "existing messaging identity unavailable"
-            );
-        }
-        Ok(())
-    }
-    #[cfg(not(all(target_os = "linux", feature = "gateway")))]
-    {
-        let _ = (
-            config,
-            transport,
-            integrated_trusted_host,
-            auto_update,
-            agent_messages,
-            lifecycle,
-            proof,
-        );
-        anyhow::bail!("candidate local startup unsupported")
-    }
-}
-
-async fn finish_storage_watch(owner: &crate::storage_health::StorageWatchOwner) -> bool {
-    let settled = owner.shutdown(Duration::from_secs(5)).await;
-    if !settled {
-        tracing::warn!(
-            subsystem = "storage",
-            "storage watcher settlement not confirmed"
-        );
-    }
-    settled
 }
 
 fn resolve_web_assets_dir(web: &crate::config::WebPreferences) -> Option<PathBuf> {
@@ -1949,29 +1562,6 @@ fn filter_registry(registry: ToolRegistry, services: &[String]) -> Result<ToolRe
     Ok(out)
 }
 
-#[cfg(feature = "gateway")]
-fn event_delivery_admission(
-    gate: &Arc<crate::update_drain::DrainGate>,
-    health: &crate::runtime_health::SubsystemHealth,
-) -> Option<Arc<dyn labby_runtime::RuntimeDrainSource>> {
-    let source = gate.runtime_source(crate::update_drain::DrainSource::AgentEvents);
-    if source.is_none() {
-        health.record_degraded(
-            crate::runtime_health::AGENT_EVENTS_DELIVERY_UNAVAILABLE,
-            "MCP Events delivery worker could not establish local work admission".into(),
-        );
-        tracing::warn!(
-            subsystem = "agent_events",
-            "MCP Events webhook delivery worker not started: work admission unavailable"
-        );
-    }
-    source
-}
-
-#[cfg(all(test, feature = "gateway"))]
-#[path = "serve/event_delivery_tests.rs"]
-mod event_delivery_tests;
-
 async fn run_http(
     host: &str,
     port: u16,
@@ -1986,40 +1576,13 @@ async fn run_http(
     unix_listener_config: Option<HostedUnixConfig>,
     peer_auth_enabled: bool,
     auto_update: bool,
-    stage_updates: bool,
-    update_gate: Arc<crate::update_drain::DrainGate>,
-    background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    startup_effects: crate::update_drain::startup_effects::StartupEffects,
+    door: Arc<crate::in_place::door::Door>,
+    #[cfg(target_os = "linux")] update_control: Option<crate::in_place::control::Control>,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
     let code_mode_shutdown = state.gateway_manager.clone();
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
-    #[cfg(feature = "gateway")]
-    let event_store = state.agent_notifications.clone();
-    #[cfg(feature = "gateway")]
-    let event_drain = event_store
-        .is_enabled()
-        .then(|| event_delivery_admission(&update_gate, &state.subsystem_health))
-        .flatten();
-    #[cfg(feature = "gateway")]
-    if let Some(source) = &event_drain {
-        match event_store.bind_event_receipts(source.clone()).await {
-            Ok(evidence) if !evidence.unknown && !evidence.open => {
-                // Poll/push-only local inbox work is covered by the shared
-                // clone-store observer. Configured external webhook enrollment
-                // still lacks its full request/DNS owner census.
-                if agent_events
-                    .as_ref()
-                    .is_none_or(|events| !events.webhooks_enabled())
-                    && source.baseline_known()
-                {
-                    source.mark_accounted();
-                }
-            }
-            _ => source.mark_unknown(),
-        }
-    }
     #[cfg(feature = "gateway")]
     let agent_host = (
         state.config.clone(),
@@ -2136,38 +1699,32 @@ async fn run_http(
         bearer_token_configured,
         "building http router"
     );
-    let mut startup_effects = startup_effects;
     #[cfg(feature = "gateway")]
     if state.trusted_host_verifier.is_none()
         && let Some(installation) = state.installation_id.as_deref()
     {
-        let preferences = state.config.agent_host.clone();
-        let relay_tokens = agent_tokens.clone();
-        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
-            Arc::clone(&state.access_runtime),
-            agent_host_auth.clone(),
-            bearer_token_configured,
-        )
-        .with_stash(Arc::clone(&state.file_stash_runtime));
-        let installation = installation.to_owned();
-        let public_url = state.config.public_urls().app;
-        // Relay connection retries are an external effect, not local state
-        // initialization. Defer their initial launch; existing relay sessions
-        // and remote loans still need authoritative settlement.
-        startup_effects.start_or_hold(move || {
-            crate::dispatch::agent_host::relay::start(
-                preferences,
-                relay_tokens,
-                gate,
-                installation,
-                public_url,
-            );
+        crate::dispatch::agent_host::relay::start(
+            state.config.agent_host.clone(),
+            agent_tokens.clone(),
+            crate::dispatch::agent_host::automations::AdministratorGate::new(
+                Arc::clone(&state.access_runtime),
+                agent_host_auth.clone(),
+                bearer_token_configured,
+            )
+            .with_stash(Arc::clone(&state.file_stash_runtime)),
+            installation.to_owned(),
+            state.config.public_urls().app,
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(control) = &update_control {
+        // The same answer as `/ready`, which waits with every other request.
+        let state = state.clone();
+        control.ready_when(move || {
+            let state = state.clone();
+            Box::pin(async move { crate::api::health::readiness(&state).await.0.is_success() })
         });
     }
-    // Keep the same initialized application state alive only for the TCP
-    // listener's private readiness observations.
-    #[cfg(unix)]
-    let rolling_readiness_state = Arc::new(state.clone());
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
@@ -2199,16 +1756,11 @@ async fn run_http(
         http_mcp_enabled = mount_http_mcp,
         "http router ready"
     );
-    #[cfg(feature = "gateway")]
-    let event_update_gate = Arc::clone(&update_gate);
     let listener_status = HostedListenerStatus {
-        update_gate,
-        #[cfg(unix)]
-        background_drain: background_drain.clone(),
+        door: Arc::clone(&door),
         #[cfg(unix)]
         stopping,
         auto_update,
-        stage_updates,
         web_assets_enabled,
         bearer_token_configured,
         mount_http_mcp,
@@ -2225,24 +1777,25 @@ async fn run_http(
             bearer_token_configured,
         )
         .with_stash(stash);
-        let preferences = config.agent_host.clone();
-        // AgentHost owns its admitted initialization task through shutdown,
-        // even when this listener stops awaiting the resume operation.
-        startup_effects
-            .run_or_hold(async move {
-                crate::dispatch::agent_host::resume_installation_host(
-                    &preferences,
-                    agent_tokens,
-                    gate,
-                )
-                .await;
-            })
+        let resuming = async move {
+            crate::dispatch::agent_host::resume_installation_host(
+                &config.agent_host,
+                agent_tokens,
+                gate,
+            )
             .await;
-    }
-    if let Some(listener) = tcp_listener.as_ref() {
-        let addr = listener.local_addr()?.to_string();
-        let status = listener_status.clone();
-        startup_effects.start_or_hold(move || announce_tcp_ready(addr, status));
+        };
+        if door.is_released() {
+            resuming.await;
+        } else {
+            // Its automations act by themselves, and this process may yet be
+            // replaced by the version from before the update.
+            let door = Arc::clone(&door);
+            tokio::spawn(async move {
+                door.released().await;
+                resuming.await;
+            });
+        }
     }
     let hosted_listener = async move {
         match transport {
@@ -2250,14 +1803,7 @@ async fn run_http(
                 let listener = tcp_listener.ok_or_else(|| {
                     anyhow::anyhow!("HTTP transport resolved without a bound listener")
                 })?;
-                serve_tcp_listener(
-                    listener,
-                    router,
-                    listener_status,
-                    #[cfg(unix)]
-                    rolling_readiness_state,
-                )
-                .await
+                serve_tcp_listener(listener, router, listener_status).await
             }
             Transport::UnixSocket => {
                 let unix_config = unix_listener_config.ok_or_else(|| {
@@ -2270,39 +1816,26 @@ async fn run_http(
             }
         }
     };
-    // A future qualified quarantine can reach the listener with selected
-    // startup effects still held. The listener owns this waiter: exit before
-    // release discards the callbacks instead of launching them after shutdown.
-    let hosted_listener = async move {
-        tokio::pin!(hosted_listener);
-        tokio::select! {
-            biased;
-            result = &mut hosted_listener => result,
-            () = startup_effects.start_after_admission() => hosted_listener.await,
-        }
-    };
     #[cfg(feature = "gateway")]
     let event_worker = agent_events
         .filter(|events| events.webhooks_enabled())
-        .zip(event_drain.clone())
-        .map(|(events, drain)| {
+        .map(|events| {
             let cancel = tokio_util::sync::CancellationToken::new();
             let guard = cancel.clone().drop_guard();
-            let worker_gate = Arc::clone(&event_update_gate);
+            let door = Arc::clone(&door);
             let worker = tokio::spawn(async move {
-                worker_gate
-                    .run_owned_after_startup_admission(
-                        &cancel,
-                        events.run_with_drain(cancel.clone(), Some(drain)),
-                    )
-                    .await;
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = door.released() => {}
+                }
+                events.run(cancel).await;
             });
             (guard, worker)
         });
     let hosted_result = if let Some(registry) = resource_registry {
         tokio::select! {
             result = hosted_listener => result,
-            never = prune_resource_leases(registry, background_drain) => match never {},
+            never = prune_resource_leases(registry) => match never {},
         }
     } else {
         hosted_listener.await
@@ -2341,19 +1874,30 @@ async fn run_http(
     crate::dispatch::agent_host::relay::shut_down().await;
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::shutdown_installation_host().await;
-    #[cfg(feature = "gateway")]
-    if let Some(source) = &event_drain {
-        if hosted_result.is_ok()
-            && matches!(event_store.event_receipt_snapshot().await,
-            Ok(evidence) if !evidence.unknown && !evidence.open)
-        {
-            source.mark_shutdown_settled();
-        } else {
-            source.mark_unknown();
-        }
-    }
     hosted_result?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Where this configuration keeps state that is not in the installation's
+/// folder. An update copies that as well.
+#[cfg(target_os = "linux")]
+fn state_outside_installation(
+    config: &LabConfig,
+    paths: &crate::installation::InstallationPaths,
+) -> Vec<PathBuf> {
+    let mut elsewhere: Vec<PathBuf> = crate::config::file_stash_root_path(config)
+        .into_iter()
+        .collect();
+    if let Ok(auth) = resolve_auth_for_config(config) {
+        elsewhere.push(auth.key_path);
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let mut name = auth.sqlite_path.clone().into_os_string();
+            name.push(end);
+            elsewhere.push(name.into());
+        }
+    }
+    elsewhere.retain(|path| !path.starts_with(paths.root()));
+    elsewhere
 }
 
 /// Time a stopping server gives to calls and scripts that still run.
@@ -2389,19 +1933,11 @@ mod finish_code_mode_runs_tests;
 
 async fn prune_resource_leases(
     registry: labby_auth::resource_registry::ResourceRegistry,
-    drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
 ) -> std::convert::Infallible {
     let mut interval = tokio::time::interval(Duration::from_secs(30));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let _lease = match drain.as_ref() {
-            Some(source) => match source.enter() {
-                Some(lease) => Some(lease),
-                None => continue,
-            },
-            None => None,
-        };
         let pruned = registry.prune_expired_resource_leases(std::time::SystemTime::now());
         if pruned > 0 {
             tracing::debug!(
@@ -2413,15 +1949,12 @@ async fn prune_resource_leases(
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct HostedListenerStatus {
-    update_gate: Arc<crate::update_drain::DrainGate>,
-    #[cfg(unix)]
-    background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
+    door: Arc<crate::in_place::door::Door>,
     #[cfg(unix)]
     stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
-    stage_updates: bool,
     web_assets_enabled: bool,
     bearer_token_configured: bool,
     mount_http_mcp: bool,
@@ -2498,10 +2031,7 @@ pub fn hold_reload_signal(args: impl IntoIterator<Item = std::ffi::OsString>) {
 }
 
 #[cfg(unix)]
-async fn wait_for_reload_signals(
-    transport: &'static str,
-    background_drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) -> Result<()> {
+async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let held = EARLY_RELOAD_SIGNAL
@@ -2516,44 +2046,13 @@ async fn wait_for_reload_signals(
     };
     loop {
         sigusr1.recv().await;
-        let Some((source, lease)) =
-            background_drain.and_then(|source| source.enter().map(|lease| (source, lease)))
-        else {
-            tracing::warn!(
-                surface = "api",
-                service = transport,
-                action = "config.reload",
-                "SIGUSR1 reload refused while rolling update admission is closed; retry after release"
-            );
-            continue;
-        };
         tracing::info!(
             surface = "api",
             service = transport,
             action = "config.reload",
             "SIGUSR1 received; config reload triggered",
         );
-        // The helper may leave actual reload completion in a detached task.
-        // Withdraw proof before dropping the caller's lease unless completion
-        // was acknowledged, including cancellation while awaiting reload.
-        struct ReloadObservation<'a> {
-            source: &'a dyn labby_runtime::RuntimeDrainSource,
-            _lease: Arc<dyn labby_runtime::RuntimeDrainLease>,
-            completed: bool,
-        }
-        impl Drop for ReloadObservation<'_> {
-            fn drop(&mut self) {
-                if !self.completed {
-                    self.source.mark_unknown();
-                }
-            }
-        }
-        let mut observation = ReloadObservation {
-            source: source.as_ref(),
-            _lease: lease,
-            completed: false,
-        };
-        observation.completed = reload_on_signal().await;
+        reload_on_signal().await;
     }
 }
 
@@ -2562,8 +2061,8 @@ async fn wait_for_reload_signals(
 /// runs in its own task, so a shutdown signal arriving meanwhile cannot drop it
 /// halfway. Sections outside the gateway still apply only on restart.
 #[cfg(all(unix, feature = "gateway"))]
-async fn reload_on_signal() -> bool {
-    reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await
+async fn reload_on_signal() {
+    reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await;
 }
 
 /// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
@@ -2621,14 +2120,14 @@ fn remove_abandoned_temporary_files(root: &Path) {
 }
 
 #[cfg(all(unix, feature = "gateway"))]
-async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) -> bool {
+async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) {
     let Some(manager) = manager else {
         tracing::warn!(
             surface = "api",
             action = "config.reload",
             "SIGUSR1 reload skipped: this process has no gateway; restart to apply config.toml"
         );
-        return true;
+        return;
     };
     match manager
         .reload_with_origin_detached(Some("sigusr1"), None, Duration::from_secs(20))
@@ -2641,28 +2140,23 @@ async fn reload_gateway_on_signal(manager: Option<Arc<GatewayManager>>) -> bool 
                 completed = outcome.completed,
                 "SIGUSR1 reload applied gateway settings from config.toml"
             );
-            outcome.completed
         }
-        Err(error) => {
-            tracing::warn!(
-                surface = "api",
-                action = "config.reload",
-                error = %error,
-                "SIGUSR1 reload failed; the running gateway keeps its previous config"
-            );
-            false
-        }
+        Err(error) => tracing::warn!(
+            surface = "api",
+            action = "config.reload",
+            error = %error,
+            "SIGUSR1 reload failed; the running gateway keeps its previous config"
+        ),
     }
 }
 
 #[cfg(all(unix, not(feature = "gateway")))]
-async fn reload_on_signal() -> bool {
+async fn reload_on_signal() {
     tracing::warn!(
         surface = "api",
         action = "config.reload",
         "SIGUSR1 reload skipped: this build has no gateway; restart to apply config.toml"
     );
-    true
 }
 
 // `GatewayManager::new` is a testkit constructor.
@@ -2692,7 +2186,7 @@ mod reload_signal_tests {
             format!("upstream_request_timeout_ms = 300000\n{upstream}"),
         )
         .expect("widen timeout");
-        assert!(super::reload_gateway_on_signal(Some(Arc::clone(&manager))).await);
+        super::reload_gateway_on_signal(Some(Arc::clone(&manager))).await;
 
         let pool = manager.current_pool().await.expect("pool");
         assert_eq!(pool.request_timeout(), Duration::from_mins(5));
@@ -2721,22 +2215,12 @@ async fn wait_for_shutdown_signal(transport: &'static str) -> Result<()> {
 }
 
 #[cfg(unix)]
-async fn hosted_shutdown(
-    transport: &'static str,
-    auto_update: bool,
-    stage_updates: bool,
-    update_gate: &Arc<crate::update_drain::DrainGate>,
-    background_drain: Option<&Arc<dyn labby_runtime::RuntimeDrainSource>>,
-) -> Result<()> {
+async fn hosted_shutdown(transport: &'static str, auto_update: bool) -> Result<()> {
     let result = tokio::select! {
         result = wait_for_shutdown_signal(transport) => result,
-        result = wait_for_reload_signals(transport, background_drain) => result,
-        () = crate::self_update::server_update_loop(stage_updates), if auto_update => Ok(()),
+        result = wait_for_reload_signals(transport) => result,
+        () = crate::self_update::server_update_loop(), if auto_update => Ok(()),
     };
-    if result.is_ok() {
-        update_gate.begin_maintenance_shutdown().await;
-    }
-    update_gate.clear_application_readiness();
     // Before the drain: systemd signals the agents together with Labby, and
     // clients still hear why their replies end.
     #[cfg(feature = "gateway")]
@@ -2923,13 +2407,18 @@ mod listener_host_tests {
 #[cfg(unix)]
 const FIRST_REQUEST_GRACE: Duration = Duration::from_secs(1);
 
-fn announce_tcp_ready(addr: String, status: HostedListenerStatus) {
+async fn serve_tcp_listener(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    status: HostedListenerStatus,
+) -> Result<()> {
     let HostedListenerStatus {
         web_assets_enabled,
         bearer_token_configured,
         mount_http_mcp,
         ..
     } = status.clone();
+    let addr = listener.local_addr()?.to_string();
     notify_systemd_ready("http");
     tracing::info!(
         subsystem = "api_server",
@@ -2971,17 +2460,6 @@ fn announce_tcp_ready(addr: String, status: HostedListenerStatus) {
         mcp_server_enabled = mount_http_mcp,
         "labby serve ready"
     );
-}
-
-async fn serve_tcp_listener(
-    listener: tokio::net::TcpListener,
-    router: axum::Router,
-    status: HostedListenerStatus,
-    #[cfg(unix)] readiness_state: Arc<AppState>,
-) -> Result<()> {
-    // Install a listener-owned local predicate, not a permanent ready bit.
-    #[cfg(unix)]
-    let _readiness = status.update_gate.attach_readiness_state(&readiness_state);
 
     // Without this each small answer that follows another waits for the
     // client's delayed acknowledgement: 40 ms for every key in a terminal.
@@ -2996,25 +2474,16 @@ async fn serve_tcp_listener(
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (gate, listener) = stop_gate::gate(listener);
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let server = axum::serve(
-            listener,
-            bounded_service_with_drain(router, Arc::clone(&status.update_gate)),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-            gate.close(FIRST_REQUEST_GRACE).await;
-        })
-        .into_future();
+        let server = axum::serve(listener, bounded_service(router, Arc::clone(&status.door)))
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+                gate.close(FIRST_REQUEST_GRACE).await;
+            })
+            .into_future();
         run_until_shutdown(
             server,
             stop,
-            hosted_shutdown(
-                "http",
-                status.auto_update,
-                status.stage_updates,
-                &status.update_gate,
-                status.background_drain.as_ref(),
-            ),
+            hosted_shutdown("http", status.auto_update),
             &status.stopping,
             SHUTDOWN_CALL_GRACE,
         )
@@ -3022,9 +2491,9 @@ async fn serve_tcp_listener(
     }
     #[cfg(not(unix))]
     {
-        let _ = (status.auto_update, status.stage_updates);
+        let _ = status.auto_update;
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let service = bounded_service_with_drain(router, Arc::clone(&status.update_gate));
+        let service = bounded_service(router, Arc::clone(&status.door));
         axum::serve(listener, service).await?;
     }
     Ok(())
@@ -3109,32 +2578,20 @@ async fn serve_unix_listener(
         "labby serve ready"
     );
 
-    // Unix-socket and integrated topologies are outside the controller's
-    // supported standalone TCP readiness contract.
-
     use std::future::IntoFuture;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (gate, listener) = stop_gate::gate(listener);
     let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-    let server = axum::serve(
-        listener,
-        bounded_service_with_drain(router, Arc::clone(&status.update_gate)),
-    )
-    .with_graceful_shutdown(async {
-        let _ = stopped.await;
-        gate.close(FIRST_REQUEST_GRACE).await;
-    })
-    .into_future();
+    let server = axum::serve(listener, bounded_service(router, Arc::clone(&status.door)))
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+            gate.close(FIRST_REQUEST_GRACE).await;
+        })
+        .into_future();
     run_until_shutdown(
         server,
         stop,
-        hosted_shutdown(
-            "unix_socket",
-            status.auto_update,
-            status.stage_updates,
-            &status.update_gate,
-            status.background_drain.as_ref(),
-        ),
+        hosted_shutdown("unix_socket", status.auto_update),
         &status.stopping,
         SHUTDOWN_CALL_GRACE,
     )
@@ -3341,50 +2798,6 @@ pub(crate) fn build_http_router(
     ))
 }
 
-/// The first locally preparable gateway topology is deliberately narrow.
-#[cfg(feature = "gateway")]
-fn require_local_gateway_startup(
-    config: &LabConfig,
-    transport: Transport,
-    suppress_upstream_runtime: bool,
-    integrated_trusted_host: bool,
-    aggregate_proxy: bool,
-) -> Result<()> {
-    anyhow::ensure!(
-        matches!(transport, Transport::Http)
-            && !suppress_upstream_runtime
-            && !integrated_trusted_host
-            && !aggregate_proxy,
-        "quarantined gateway initialization requires standalone HTTP"
-    );
-    anyhow::ensure!(
-        config.openapi.specs.is_empty()
-            && matches!(
-                config.gateway_import_mode,
-                crate::config::GatewayImportMode::Off
-            ),
-        "quarantined gateway initialization requires no OpenAPI specs and gateway import off"
-    );
-    Ok(())
-}
-
-#[cfg(all(test, feature = "gateway"))]
-#[path = "serve/gateway_startup_tests.rs"]
-mod gateway_startup_tests;
-
-/// The initial pool must use the same owner admission as replacement pools.
-#[cfg(feature = "gateway")]
-fn initial_gateway_pool(
-    config: &LabConfig,
-    source: Arc<dyn labby_runtime::RuntimeDrainSource>,
-) -> crate::dispatch::upstream::pool::UpstreamPool {
-    crate::dispatch::upstream::pool::UpstreamPool::new()
-        .with_request_timeout(config.upstream_request_timeout())
-        .with_relay_timeout(config.upstream_relay_timeout())
-        .with_in_process_connector(crate::composition::in_process_connector())
-        .with_rolling_source(Some(source))
-}
-
 #[cfg(feature = "gateway")]
 async fn build_gateway_runtime(
     config: &LabConfig,
@@ -3398,33 +2811,7 @@ async fn build_gateway_runtime(
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
     integrated_trusted_host: bool,
     oauth_theme: CliTheme,
-    update_gate: Arc<crate::update_drain::DrainGate>,
-    background_drain: Option<Arc<dyn labby_runtime::RuntimeDrainSource>>,
-    startup_effects: &mut crate::update_drain::startup_effects::StartupEffects,
-    background_workers: &mut crate::update_drain::owned_worker::OwnedBackgroundWorkers,
 ) -> Result<Arc<GatewayManager>> {
-    let aggregate_proxy =
-        std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref() == Some(std::ffi::OsStr::new("1"));
-    let defer_recovery = !startup_effects.can_start_eagerly();
-    if defer_recovery {
-        // Refuse an unqualified topology before opening any gateway stores,
-        // fetching specs, starting upstream recovery, or discovering imports.
-        require_local_gateway_startup(
-            config,
-            transport,
-            suppress_upstream_runtime,
-            integrated_trusted_host,
-            aggregate_proxy,
-        )?;
-    }
-    // Establish both owners before constructing the first pool. A duplicate
-    // or missing registration cannot be treated as accounted work.
-    let code_mode_drain = update_gate
-        .runtime_source(crate::update_drain::DrainSource::CodeMode)
-        .context("Code Mode update admission owner unavailable")?;
-    let upstream_drain = update_gate
-        .runtime_source(crate::update_drain::DrainSource::UpstreamRuntime)
-        .context("upstream update admission owner unavailable")?;
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
         tracing::info!(
@@ -3525,8 +2912,11 @@ async fn build_gateway_runtime(
     } else {
         None
     };
-    let mut pool_builder =
-        initial_gateway_pool(config, upstream_drain.clone()).with_usage_store(usage_store.clone());
+    let mut pool_builder = crate::dispatch::upstream::pool::UpstreamPool::new()
+        .with_request_timeout(config.upstream_request_timeout())
+        .with_relay_timeout(config.upstream_relay_timeout())
+        .with_in_process_connector(crate::composition::in_process_connector())
+        .with_usage_store(usage_store.clone());
     if let Some(store) = &task_route_store {
         pool_builder = pool_builder.with_task_route_store(Arc::clone(store));
     }
@@ -3536,7 +2926,9 @@ async fn build_gateway_runtime(
     let pool = Arc::new(pool_builder);
     if !suppress_upstream_runtime {
         pool.seed_lazy_upstreams(&config.upstream).await;
-        if aggregate_proxy {
+        if std::env::var_os("LABBY_MCP_PROXY_AGGREGATE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
             use futures::{StreamExt as _, TryStreamExt as _};
             // Cold package runners are independent; bound fanout while requiring
             // every configured server to finish before advertising the aggregate.
@@ -3579,15 +2971,12 @@ async fn build_gateway_runtime(
     }
     let (notify_tx, notify_rx) = mpsc::unbounded_channel();
     let client_registry = notifier.client_registry.clone();
-    let upstream_notifier = notifier.clone();
-    let notification_runtime = gateway_runtime.clone();
-    background_workers.launch(startup_effects, move |cancel| {
-        upstream_notifier.run_upstream_notifications_with_cancel(notification_runtime, cancel)
-    });
-    let catalog_notifier = notifier.clone();
-    background_workers.launch(startup_effects, move |cancel| {
-        catalog_notifier.run_with_cancel(notify_rx, cancel)
-    });
+    let _upstream_notifier_task = tokio::spawn(
+        notifier
+            .clone()
+            .run_upstream_notifications(gateway_runtime.clone()),
+    );
+    let _catalog_notifier_task = tokio::spawn(notifier.clone().run(notify_rx));
     let config_path = config_toml_path()?;
     let live_config = Arc::new(std::sync::RwLock::new(config.clone()));
     let store: Arc<dyn labby_gateway::gateway::config_store::GatewayConfigStore> = Arc::new(
@@ -3682,47 +3071,24 @@ async fn build_gateway_runtime(
         gateway_manager = gateway_manager.with_step_journal(store);
     }
 
-    // Replacement pools and Code Mode use the exact same runtime owners.
-    // Owners alone decide when settlement is known.
-    gateway_manager = gateway_manager.with_rolling_drain_sources(code_mode_drain, upstream_drain);
     gateway_manager.set_notifier(CatalogChangeNotifier::new(notify_tx));
     let gateway_manager = Arc::new(gateway_manager);
     // Seed config for both transports so MCP catalog visibility and code-mode
     // settings match the persisted config. Normal stdio follows the same gateway
     // runtime path as HTTP; only recursive stdio children suppress upstream
     // spawning.
-    if defer_recovery {
-        let prepared = gateway_manager
-            .try_seed_config_deferred(config.to_gateway_config())
-            .await
-            .context("loaded gateway config failed validation")?;
-        let manager = Arc::clone(&gateway_manager);
-        startup_effects
-            .run_or_hold(async move {
-                if !manager.start_seeded_recovery(prepared).await {
-                    tracing::warn!(
-                        subsystem = "gateway_client",
-                        "startup recovery publication was superseded; stale generation not armed"
-                    );
-                }
-            })
-            .await;
-    } else {
-        gateway_manager
-            .try_seed_config(config.to_gateway_config())
-            .await
-            .context("loaded gateway config failed validation")?;
-    }
+    gateway_manager
+        .try_seed_config(config.to_gateway_config())
+        .await
+        .context("loaded gateway config failed validation")?;
     install_gateway_manager(Arc::clone(&gateway_manager));
     if !suppress_upstream_runtime {
         // A saved edit to config.toml or .env reloads this gateway, with no
         // SIGUSR1 needed. Recursive stdio children leave that to their parent.
-        let manager = Arc::clone(&gateway_manager);
-        let config_path = gateway_manager.config_path().to_path_buf();
-        let watch_drain = background_drain.clone();
-        background_workers.launch(startup_effects, move |cancel| {
-            crate::config::watch::run_owned(manager, config_path, watch_drain, cancel)
-        });
+        crate::config::watch::spawn(
+            Arc::clone(&gateway_manager),
+            gateway_manager.config_path().to_path_buf(),
+        );
     }
     if !suppress_upstream_runtime {
         match config.gateway_import_mode {
@@ -3808,24 +3174,14 @@ async fn build_gateway_runtime(
     const USAGE_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const USAGE_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = usage_store.clone() {
-        let drain = background_drain.clone();
-        background_workers.launch(startup_effects, move |cancel| {
-            store.run_prune_loop_owned(USAGE_RETENTION_SECS, USAGE_PRUNE_INTERVAL, drain, cancel)
-        });
+        store.spawn_prune_loop(USAGE_RETENTION_SECS, USAGE_PRUNE_INTERVAL);
     }
     // Retention/cadence policy for the durable Code Mode step journal; mirrors
     // the usage-store cadence above.
     const JOURNAL_PRUNE_INTERVAL: Duration = Duration::from_hours(6);
     const JOURNAL_RETENTION_SECS: i64 = 30 * 24 * 60 * 60; // 30 days
     if let Some(store) = step_journal.clone() {
-        background_workers.launch(startup_effects, move |cancel| {
-            store.run_prune_loop_owned(
-                JOURNAL_RETENTION_SECS,
-                JOURNAL_PRUNE_INTERVAL,
-                background_drain,
-                cancel,
-            )
-        });
+        store.spawn_prune_loop(JOURNAL_RETENTION_SECS, JOURNAL_PRUNE_INTERVAL);
     }
     Ok(gateway_manager)
 }
@@ -3874,7 +3230,7 @@ async fn run_stdio_bridge(
 ) -> Result<ExitCode> {
     use crate::mcp::bridge::{BridgeClientHandler, BridgeServerHandler};
 
-    let local_bridge = if claude_channel || agent_messages {
+    if claude_channel || agent_messages {
         let target =
             url::Url::parse(live.server_url()).context("invalid local notification daemon URL")?;
         let loopback = match target.host() {
@@ -3888,6 +3244,13 @@ async fn run_stdio_bridge(
                 "local push and messaging require a daemon at a literal loopback address using this Labby installation"
             );
         }
+    }
+    let client_handler = BridgeClientHandler::new();
+    let service = live
+        .connect_service_bounded(client_handler)
+        .await
+        .context("connect to live labby serve daemon for stdio bridging")?;
+    let (channel, messages) = if claude_channel || agent_messages {
         let paths = crate::installation::InstallationPaths::resolve()?;
         let installation = crate::installation::identity::existing_installation_id(&paths)
             .context(
@@ -3895,22 +3258,6 @@ async fn run_stdio_bridge(
             )?;
         let expected =
             crate::dispatch::codemode_notices::inbox_binding(paths.root(), &installation);
-        // Acquire before connecting/opening the local durable store, so a
-        // controller can defer before preparing an update for an active bridge.
-        let lease = Arc::new(
-            crate::installation::bridge_lock::BridgeLease::acquire(&paths)
-                .context("local messaging bridge admission is unavailable")?,
-        );
-        Some((paths, expected, lease))
-    } else {
-        None
-    };
-    let client_handler = BridgeClientHandler::new();
-    let service = live
-        .connect_service_bounded(client_handler)
-        .await
-        .context("connect to live labby serve daemon for stdio bridging")?;
-    let (channel, messages) = if let Some((paths, expected, lease)) = local_bridge {
         let peer = service.peer_info();
         let actual = peer
             .as_ref()
@@ -3923,7 +3270,7 @@ async fn run_stdio_bridge(
             );
         }
 
-        let store = crate::dispatch::codemode_notices::NoticeStore::open_bridge_installation(lease)
+        let store = crate::dispatch::codemode_notices::NoticeStore::open_installation()
             .await
             .context("open durable local inbox")?;
         let channel =
@@ -4567,8 +3914,7 @@ mod tests {
         config.file_stash.root = Some(stash_root.clone());
 
         let health = crate::runtime_health::SubsystemHealth::default();
-        let runtime =
-            initialize_selected_file_stash_runtime(&registry, &config, &health, false, None).await;
+        let runtime = initialize_selected_file_stash_runtime(&registry, &config, &health).await;
 
         assert!(!stash_root.exists());
         assert_eq!(health.degraded_codes(), Vec::<&str>::new());

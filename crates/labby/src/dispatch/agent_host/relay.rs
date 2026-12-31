@@ -36,11 +36,9 @@ use crate::dispatch::helpers::{optional_bool, optional_str, require_str, to_json
 mod breaker;
 pub mod hub;
 mod link;
-mod local_tasks;
 
 use hub::Hub;
 use link::{Link, Network};
-use local_tasks::LocalTasks;
 
 /// Where the relay answers, under a Labby's own address.
 pub const PATH: &str = "/agent-relay";
@@ -59,8 +57,6 @@ pub const KEY_MISSING: &str = "relay_key_missing";
 pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
 /// Messages that wait in one direction of a tunnel before the sender does.
 const TUNNEL_BUFFER: usize = 64;
-/// Bound ordinary shutdown waiting without claiming a timed-out worker stopped.
-const LOCAL_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the main Labby tells a machine that is connected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,8 +235,6 @@ pub struct Relay {
     /// The main Labby's side.
     pub hub: Hub,
     links: Mutex<HashMap<OwnerId, Arc<Link>>>,
-    /// Owns local link futures, including links replaced by a later join.
-    local_tasks: Arc<LocalTasks>,
     /// Joining and leaving, one at a time: what is stored and the link that
     /// runs have to be of the same join.
     moving: tokio::sync::Mutex<()>,
@@ -255,7 +249,6 @@ impl std::fmt::Debug for Relay {
 }
 
 static RELAY: OnceLock<Arc<Relay>> = OnceLock::new();
-static RELAY_STARTUP: OnceLock<LocalTasks> = OnceLock::new();
 
 /// The installation's relay, once [`start`] ran.
 pub fn installation_relay() -> Option<Arc<Relay>> {
@@ -272,8 +265,7 @@ pub fn start(
     installation: String,
     public_url: Option<String>,
 ) {
-    let startup = RELAY_STARTUP.get_or_init(LocalTasks::default);
-    startup.spawn(async move {
+    tokio::spawn(async move {
         let name = own_name(preferences.name.as_deref());
         for tries in 1.. {
             let of_usage = preferences.clone();
@@ -308,13 +300,7 @@ pub fn start(
                         Arc::clone(RELAY.get_or_init(|| relay))
                     }
                 };
-                let joined = relay.connect_joined().await?;
-                if joined == 0 && super::account_idle_census(&relay.accounts).await {
-                    super::account_relay_idle();
-                } else {
-                    super::withdraw_relay_use();
-                }
-                Ok::<_, ToolError>(joined)
+                relay.connect_joined().await
             };
             let error = match started.await {
                 Ok(joined) => {
@@ -330,8 +316,6 @@ pub fn start(
                 }
                 Err(error) => error,
             };
-            super::withdraw_host_idle();
-            super::withdraw_relay_idle();
             let wait = breaker::wait_after(tries, None);
             tracing::error!(
                 service = SERVICE,
@@ -383,29 +367,8 @@ fn own_name(configured: Option<&str>) -> String {
 /// Give back what was borrowed and close the relay, if it was started. Serve
 /// calls this on shutdown.
 pub async fn shut_down() {
-    // Cancel and join the startup retry before consulting RELAY. If it
-    // does not settle by the deadline, report the local outcome as unknown.
-    let startup_settled = RELAY_STARTUP
-        .get_or_init(LocalTasks::default)
-        .close_and_wait(LOCAL_JOIN_TIMEOUT)
-        .await;
-    if !startup_settled {
-        super::withdraw_relay_idle();
-        tracing::warn!(
-            service = SERVICE,
-            event = "relay.stop",
-            "relay startup worker settlement is unconfirmed"
-        );
-    }
     if let Some(relay) = RELAY.get() {
-        let idle = relay.shutdown_observed().await;
-        if startup_settled && idle {
-            super::settle_idle_relay();
-        } else {
-            super::withdraw_relay_idle();
-        }
-    } else {
-        super::withdraw_relay_idle();
+        relay.shut_down().await;
     }
 }
 
@@ -428,14 +391,13 @@ impl Relay {
             settings: setup.settings,
             network: Network::new()?,
             links: Mutex::default(),
-            local_tasks: Arc::new(LocalTasks::default()),
             moving: tokio::sync::Mutex::default(),
         });
         relay
             .accounts
             .set_lender(Arc::new(Links(Arc::downgrade(&relay))));
         let (hub, mut changes) = (Arc::downgrade(&relay), relay.accounts.changes());
-        relay.local_tasks.spawn(async move {
+        tokio::spawn(async move {
             while changes.changed().await.is_ok() {
                 // One action often makes several changes.
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -462,7 +424,7 @@ impl Relay {
                     "this machine is not connected to the Labby it joined; join it again"
                 );
             }
-            self.connect(joined)?;
+            self.connect(joined);
             count += 1;
         }
         self.settings.say_followed(&self.accounts).await;
@@ -471,32 +433,12 @@ impl Relay {
 
     /// Give back every loan and close every connection, before Labby stops.
     pub async fn shut_down(&self) {
-        self.shutdown_observed().await;
-    }
-
-    async fn shutdown_observed(&self) -> bool {
-        // Stop new local relay work and await the connection loops/tunnels
-        // before the final best-effort loan return. A local join is not
-        // authoritative evidence that the remote has settled those loans.
-        self.local_tasks.close();
         let links: Vec<_> = self.links().drain().map(|(_, link)| link).collect();
-        let idle = links.is_empty() && self.hub.idle();
-        for link in &links {
-            link.close();
-        }
-        let workers_settled = self.local_tasks.close_and_wait(LOCAL_JOIN_TIMEOUT).await;
-        if !workers_settled {
-            tracing::warn!(
-                service = SERVICE,
-                event = "relay.stop",
-                "local relay worker settlement is unconfirmed"
-            );
-        }
         for link in links {
+            link.close();
             link.give_back().await;
         }
         self.hub.close();
-        idle && workers_settled && self.hub.idle()
     }
 
     fn links(&self) -> MutexGuard<'_, HashMap<OwnerId, Arc<Link>>> {
@@ -507,13 +449,7 @@ impl Relay {
         self.links().get(owner).cloned()
     }
 
-    fn connect(&self, joined: Joined) -> Result<Arc<Link>, ToolError> {
-        // Hold admission until the link's workers and its owning map entry
-        // are both registered. Shutdown closes admission before draining.
-        let admission = self.local_tasks.admit().ok_or_else(|| {
-            tool_error(AgentHostError::Unavailable("the relay is closing".into()))
-        })?;
-        super::withdraw_relay_use();
+    fn connect(&self, joined: Joined) -> Arc<Link> {
         let owner = joined.owner.clone();
         let link = Link::start(
             joined,
@@ -522,12 +458,11 @@ impl Relay {
             Arc::clone(&self.open_host),
             Arc::clone(&self.open_usage),
             self.settings.clone(),
-            (Arc::clone(&self.local_tasks), &admission),
         );
         if let Some(before) = self.links().insert(owner, Arc::clone(&link)) {
             before.close();
         }
-        Ok(link)
+        link
     }
 
     /// The agent host of `machine`, one of the owner's: one that joined this
@@ -611,9 +546,6 @@ impl Relay {
                 return Err(tool_error(error));
             }
         };
-        // The durable acceptance is authoritative. The enclosing admitted
-        // request still owns its ingress lease until the response completes.
-        super::withdraw_relay_use();
         // Its old key may be why it joins again, so what that opened ends now.
         if let Some(before) = &accepted.replaced {
             self.hub.send_away(before);
@@ -671,9 +603,6 @@ impl Relay {
             code: code.expose().to_owned(),
             installation: self.installation.clone(),
         };
-        // A failed response cannot prove the remote did not accept the join.
-        // Withdraw relay proof before sending the actual request.
-        super::withdraw_relay_use();
         let answer = self.network.join(&address, &request).await?;
         if let Some(joined) = current
             .as_ref()
@@ -712,9 +641,8 @@ impl Relay {
             Some(follow) => self.choose_settings(owner, follow).await,
             None => Ok(()),
         };
-        // The remote join may already have succeeded. A locally closing
-        // relay must not publish a link whose workers cannot be admitted.
-        let link = self.connect(joined)?;
+        // It has joined all the same.
+        let link = self.connect(joined);
         link.settled(Duration::from_secs(8)).await;
         chosen?;
         self.status(owner).await

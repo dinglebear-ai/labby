@@ -237,18 +237,6 @@ impl GatewayManager {
         self.code_mode_runner_pool.shutdown().await;
     }
 
-    /// Hold receipt observation across the run and final local persistence,
-    /// separate from the runner's process/retirement lease.
-    pub fn begin_code_mode_receipt_owner(&self) -> labby_codemode::CodeModeReceiptOwner {
-        self.code_mode_runner_pool.begin_receipt_owner()
-    }
-
-    /// A real Code Mode execution request can prepare authority or notices
-    /// before reaching its runner/receipt owner. It cannot retain unused proof.
-    pub fn withdraw_unused_code_mode_qualification(&self) {
-        self.code_mode_runner_pool.withdraw_unused_qualification();
-    }
-
     pub async fn record_code_mode_history(&self, owner: [u8; 32], entry: CodeModeHistoryEntry) {
         self.code_mode_history.lock().await.push(owner, entry);
     }
@@ -319,7 +307,7 @@ impl GatewayManager {
             return Ok(());
         }
 
-        let pool = self.ensure_lazy_upstream_pool(owner).await?;
+        let pool = self.ensure_lazy_upstream_pool(owner).await;
         if wait_for_refresh {
             let mut failures = Vec::new();
             for upstream in cfg
@@ -404,7 +392,7 @@ impl GatewayManager {
             });
         };
 
-        let pool = self.ensure_lazy_upstream_pool(owner).await?;
+        let pool = self.ensure_lazy_upstream_pool(owner).await;
 
         let subject = upstream.oauth.as_ref().and(oauth_subject);
         let ensured = if connected {
@@ -444,27 +432,17 @@ impl GatewayManager {
     async fn ensure_lazy_upstream_pool(
         &self,
         owner: Option<&UpstreamRuntimeOwner>,
-    ) -> Result<Arc<UpstreamPool>, ToolError> {
-        if self.runtime.publication_closed() {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
-        }
+    ) -> Arc<UpstreamPool> {
         // Published pools are owned by configuration reconciliation. A request
         // snapshot must never reseed them or overwrite their recovery policy.
         if let Some(pool) = self.runtime.current_pool().await {
-            return Ok(pool);
+            return pool;
         }
 
         let _init_guard = self.lazy_pool_init.lock().await;
         let _publication = self.publication_barrier.write().await;
-        if self.runtime.publication_closed() {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
-        }
         if let Some(pool) = self.runtime.current_pool_sync() {
-            return Ok(pool);
+            return pool;
         }
         // Read current configuration inside the publication boundary, after
         // waiting for any reload, rather than using the caller's older snapshot.
@@ -487,13 +465,9 @@ impl GatewayManager {
             })));
         let pool = Arc::new(base_pool);
         pool.seed_lazy_upstreams(&cfg.upstream).await;
-        if !self.runtime.try_swap(Some(Arc::clone(&pool))).await {
-            return Err(ToolError::internal_message(
-                "upstream pool publication is closed",
-            ));
-        }
+        self.runtime.swap(Some(Arc::clone(&pool))).await;
         pool.ensure_recovery_tasks(&cfg.upstream).await;
-        Ok(pool)
+        pool
     }
 
     #[allow(dead_code)]
@@ -551,7 +525,7 @@ impl GatewayManager {
         }) {
             let enabled = self.config.read().await.code_mode.enabled;
             if enabled {
-                let pool = self.ensure_lazy_upstream_pool(owner).await?;
+                let pool = self.ensure_lazy_upstream_pool(owner).await;
                 let registry = self.builtin_service_registry();
                 pool.ensure_in_process_service_peers(registry.as_ref())
                     .await;
@@ -889,7 +863,7 @@ impl GatewayManager {
             .iter()
             .map(|(entry, _)| entry.name.clone())
             .collect::<Vec<_>>();
-        let pool = self.ensure_lazy_upstream_pool(owner).await?;
+        let pool = self.ensure_lazy_upstream_pool(owner).await;
         let concurrency = crate::upstream::pool::upstream_discovery_concurrency(
             cfg.gateway.upstream_discovery_concurrency,
         );
@@ -1164,7 +1138,7 @@ impl GatewayManager {
             return Ok(());
         }
 
-        let pool = self.ensure_lazy_upstream_pool(owner).await?;
+        let pool = self.ensure_lazy_upstream_pool(owner).await;
         let key = CodeModeRefreshKey {
             pool_identity: Arc::as_ptr(&pool) as usize,
             oauth_subject: oauth_subject.map(ToOwned::to_owned),

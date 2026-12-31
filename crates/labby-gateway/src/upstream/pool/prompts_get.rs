@@ -106,11 +106,7 @@ impl UpstreamPool {
             return Err(ExactPromptCallError::QueueUnavailable);
         }
         let outcome = classify_timeout_result(
-            tokio::time::timeout(
-                remaining,
-                super::capability_call::observe_exact_rpc(self, observed.peer.get_prompt(params)),
-            )
-            .await,
+            tokio::time::timeout(remaining, observed.peer.get_prompt(params)).await,
         );
         Ok(PreparedExactPromptCall {
             observed,

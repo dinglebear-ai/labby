@@ -21,12 +21,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::sync::{Mutex, Notify, Semaphore};
 
 use crate::error::ToolError;
-use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 
 use super::pool::config::PoolConfig;
 use super::pool::runner_handle::PooledRunner;
@@ -150,8 +149,6 @@ pub use config::client_goes_first;
 mod lease;
 pub(crate) use lease::RunnerLease;
 mod microsandbox;
-mod receipt_owner;
-pub use receipt_owner::CodeModeReceiptOwner;
 pub(crate) mod runner_handle;
 #[cfg(test)]
 mod test_support;
@@ -218,11 +215,6 @@ pub struct RunnerPool {
     overflow_permits: Arc<Semaphore>,
     /// Turns among callers once every runner is taken.
     admission: Arc<AdmissionQueue>,
-    rolling_source: Option<Arc<dyn RuntimeDrainSource>>,
-    // Provenance of the constructor-owned, never-started local pool. An
-    // empty pool after execution is never equivalent to an unused owner.
-    rolling_work_seen: AtomicBool,
-    rolling_unused_qualified: bool,
 }
 
 impl RunnerPool {
@@ -272,9 +264,6 @@ impl RunnerPool {
         let overflow = config.max_overflow.max(1);
         Self {
             admission: AdmissionQueue::new(config.capacity()),
-            rolling_source: None,
-            rolling_work_seen: AtomicBool::new(false),
-            rolling_unused_qualified: false,
             config,
             spawn,
             microsandbox,
@@ -288,79 +277,6 @@ impl RunnerPool {
             drained: Arc::new(Notify::new()),
             overflow_permits: Arc::new(Semaphore::new(overflow)),
         }
-    }
-
-    /// Attach the daemon's rolling admission before publishing this pool.
-    /// No assertion of complete settlement is made by installing a tracker.
-    pub fn set_rolling_source(&mut self, source: Arc<dyn RuntimeDrainSource>) {
-        if self.rolling_source.is_some() {
-            self.withdraw_unused_qualification();
-            self.rolling_unused_qualified = false;
-        }
-        self.rolling_source = Some(source);
-    }
-
-    /// Attach the uniquely owned, unpublished pool with a known predecessor.
-    /// Only its constructor provenance, exact unused slot census and first
-    /// registration establish the local idle baseline. Used pools cannot be
-    /// requalified by observing empty counters after retirement.
-    pub fn attach_rolling_source_and_qualify_unused(
-        &mut self,
-        source: Arc<dyn RuntimeDrainSource>,
-    ) -> bool {
-        let pristine = self.rolling_source.is_none()
-            && !self.rolling_work_seen.load(Ordering::Acquire)
-            && self.active_leases.load(Ordering::Acquire) == 0
-            && self.state.lock().is_ok_and(|state| {
-                !state.shutting_down
-                    && state.refilling.is_empty()
-                    && state.free_slots.iter().copied().eq(0..self.slots.len())
-            })
-            && self
-                .slots
-                .iter()
-                .all(|slot| slot.try_lock().is_ok_and(|slot| slot.is_none()));
-        self.set_rolling_source(Arc::clone(&source));
-        if !pristine {
-            source.mark_unknown();
-            return false;
-        }
-        self.rolling_unused_qualified = source.baseline_known() && source.mark_accounted();
-        self.rolling_unused_qualified
-    }
-
-    /// Unqualified real execution or receipt work must withdraw the idle
-    /// baseline before doing any work. Do not disable the existing feature:
-    /// ordinary execution continues with conservative unknown settlement.
-    pub fn withdraw_unused_qualification(&self) {
-        self.rolling_work_seen.store(true, Ordering::Release);
-        if self.rolling_unused_qualified
-            && let Some(source) = &self.rolling_source
-        {
-            // Every concurrent caller withdraws synchronously before use,
-            // rather than racing a one-shot flag set by another caller.
-            source.mark_unknown();
-        }
-    }
-
-    /// Observe a local execution's terminal record independently of its
-    /// runner lease (which may finish before persistence).
-    pub fn begin_receipt_owner(&self) -> CodeModeReceiptOwner {
-        self.withdraw_unused_qualification();
-        CodeModeReceiptOwner::begin(self.rolling_source.clone())
-    }
-
-    fn enter_rolling(&self) -> Result<Option<Arc<dyn RuntimeDrainLease>>, ToolError> {
-        self.withdraw_unused_qualification();
-        self.rolling_source
-            .as_ref()
-            .map(|source| {
-                source.enter().ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "not_available".into(),
-                    message: "Code Mode admission is closed for a rolling update".into(),
-                })
-            })
-            .transpose()
     }
 
     #[cfg(test)]
@@ -382,14 +298,13 @@ impl RunnerPool {
         first: bool,
         deadline: tokio::time::Instant,
     ) -> Result<RunnerLease, ToolError> {
-        let rolling = self.enter_rolling()?;
         if in_code_mode_run() {
-            return self.checkout_admitted(deadline, rolling).await;
+            return self.checkout(deadline).await;
         }
         let admission = tokio::time::timeout_at(deadline, self.admission.admit(subject, first))
             .await
             .map_err(|_| admission_timeout())?;
-        let mut lease = self.checkout_admitted(deadline, rolling).await?;
+        let mut lease = self.checkout(deadline).await?;
         lease.admission = Some(admission);
         Ok(lease)
     }
@@ -401,19 +316,9 @@ impl RunnerPool {
     /// saturation spawns a bounded ephemeral runner. The lease MUST be finalized
     /// via [`RunnerLease::release`] / [`RunnerLease::evict`] (or dropped, which
     /// evicts) so the slot index returns to the free-list.
-    #[cfg(test)]
     pub(crate) async fn checkout(
         &self,
         deadline: tokio::time::Instant,
-    ) -> Result<RunnerLease, ToolError> {
-        let rolling = self.enter_rolling()?;
-        self.checkout_admitted(deadline, rolling).await
-    }
-
-    async fn checkout_admitted(
-        &self,
-        deadline: tokio::time::Instant,
-        rolling: Option<Arc<dyn RuntimeDrainLease>>,
     ) -> Result<RunnerLease, ToolError> {
         // Pooled fast path: atomically claim a free slot index.
         if !self.config.is_disabled() {
@@ -448,7 +353,6 @@ impl RunnerPool {
                     None,
                     self.config,
                 );
-                lease.rolling = rolling;
                 lease.runner = Some(self.take_or_spawn_slot(index, deadline).await?);
                 return Ok(lease);
             }
@@ -462,7 +366,7 @@ impl RunnerPool {
             pool_size = self.config.size,
             "pool saturated; spawning ephemeral Code Mode runner"
         );
-        self.checkout_fresh_admitted(deadline, rolling).await
+        self.checkout_fresh(deadline).await
     }
 
     /// Replace a stale runner under its original lease. Using the same slot
@@ -485,19 +389,9 @@ impl RunnerPool {
     }
 
     /// Admit a fresh overflow or standalone runner.
-    #[cfg(test)]
     pub(crate) async fn checkout_fresh(
         &self,
         deadline: tokio::time::Instant,
-    ) -> Result<RunnerLease, ToolError> {
-        let rolling = self.enter_rolling()?;
-        self.checkout_fresh_admitted(deadline, rolling).await
-    }
-
-    async fn checkout_fresh_admitted(
-        &self,
-        deadline: tokio::time::Instant,
-        rolling: Option<Arc<dyn RuntimeDrainLease>>,
     ) -> Result<RunnerLease, ToolError> {
         let permit =
             tokio::time::timeout_at(deadline, Arc::clone(&self.overflow_permits).acquire_owned())
@@ -518,7 +412,6 @@ impl RunnerPool {
             Arc::clone(&self.active_leases),
             Arc::clone(&self.drained),
         );
-        lease.rolling = rolling;
         lease.runner =
             Some(spawn_before_deadline(&self.spawn, self.microsandbox.as_ref(), deadline).await?);
         Ok(lease)
@@ -566,21 +459,8 @@ impl RunnerPool {
         }
         for slot in &self.slots {
             if let Some(runner) = slot.lock().await.take() {
-                // A surviving process is not the never-started owner. Its
-                // normal shutdown remains unchanged, but cannot complete
-                // this deliberately unused-only receipt.
-                self.withdraw_unused_qualification();
                 shutdown_runner(runner, "pool.shutdown").await;
             }
-        }
-        if self.rolling_unused_qualified
-            && !self.rolling_work_seen.load(Ordering::Acquire)
-            && let Some(source) = &self.rolling_source
-        {
-            // Only after the actual pool shutdown returned through its
-            // lease join and exact slot sweep. The source checks the
-            // committed generation fence; an ordinary exit is not proof.
-            source.mark_shutdown_settled();
         }
     }
 
@@ -589,7 +469,6 @@ impl RunnerPool {
     /// exercised without the real labby binary.
     #[cfg(test)]
     pub(crate) async fn checkout_stub(&self) -> Result<RunnerLease, ToolError> {
-        self.withdraw_unused_qualification();
         if !self.config.is_disabled() {
             let claimed = {
                 let mut state = self.state.lock().expect("pool state lock");
@@ -648,9 +527,4 @@ fn ensure_running(state: &PoolState) -> Result<(), ToolError> {
 }
 
 #[cfg(test)]
-mod rolling_tests;
-#[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod rolling_unused_tests;

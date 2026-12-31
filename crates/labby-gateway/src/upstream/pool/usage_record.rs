@@ -48,7 +48,7 @@ pub(super) fn record_usage_call_with_response(
         response_bytes: response_bytes.and_then(|value| i64::try_from(value).ok()),
         ..UpstreamCallRecord::attributed_now()
     };
-    store.record_detached_with_drain(record, pool.rolling_source.clone());
+    store.record_detached(record);
 }
 
 #[cfg(test)]

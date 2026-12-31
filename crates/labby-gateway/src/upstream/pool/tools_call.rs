@@ -253,20 +253,7 @@ pub(super) async fn refresh_tool_header_cache_raw(
             return Ok(None);
         }
         on_list();
-        let tools = super::capability_call::observe_local_rpc(
-            pool,
-            catalog_pagination::list_tools(peer, timeout, MAX_UPSTREAM_TOOLS),
-            |result| {
-                matches!(
-                    result,
-                    Ok(_)
-                        | Err(catalog_pagination::CatalogPaginationError::Service(
-                            ServiceError::McpError(_)
-                        ))
-                )
-            },
-        )
-        .await?;
+        let tools = catalog_pagination::list_tools(peer, timeout, MAX_UPSTREAM_TOOLS).await?;
         if let Some(generation) = generation.as_deref_mut() {
             *generation = Some(Instant::now());
         }

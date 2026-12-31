@@ -1,10 +1,6 @@
 //! Process-scoped browser runtime shared by every Labby surface.
 
-use labby_runtime::RuntimeDrainSource;
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use tokio::sync::OnceCell;
 
 use labby_browser::BrowserBridge;
@@ -14,57 +10,12 @@ use crate::installation::InstallationPaths;
 
 static BROWSER_BRIDGE: OnceCell<Arc<BrowserBridge>> = OnceCell::const_new();
 
-// The browser transport can outlive local callers. An unused owner is a
-// narrow actual local census, not proof of a used remote browser session.
-static BROWSER_STARTED: AtomicBool = AtomicBool::new(false);
-static ROLLING_BACKGROUND: OnceLock<Arc<dyn RuntimeDrainSource>> = OnceLock::new();
-
-pub(crate) fn bind_rolling_background(source: Arc<dyn RuntimeDrainSource>) {
-    if BROWSER_STARTED.load(Ordering::Acquire) || BROWSER_BRIDGE.get().is_some() {
-        source.mark_unknown();
-    }
-    if let Err(source) = ROLLING_BACKGROUND.set(source) {
-        source.mark_unknown();
-    }
-}
-
-fn record_actual_start() {
-    BROWSER_STARTED.store(true, Ordering::Release);
-    if let Some(source) = ROLLING_BACKGROUND.get() {
-        source.mark_unknown();
-    }
-}
-
-pub(crate) fn rolling_unused(paths: &InstallationPaths) -> bool {
-    !BROWSER_STARTED.load(Ordering::Acquire)
-        && BROWSER_BRIDGE.get().is_none()
-        && browser_inventory_absent(paths.root())
-}
-
-fn browser_inventory_absent(root: &std::path::Path) -> bool {
-    [
-        "browser.db",
-        "browser.db-wal",
-        "browser.db-shm",
-        "browser.db-journal",
-    ]
-    .iter()
-    .all(|name| {
-        matches!(
-            std::fs::symlink_metadata(root.join("browser").join(name)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        )
-    })
-}
-
 /// Only a validated browser-extension socket may create the owning runtime.
 pub(crate) async fn initialize_browser_bridge() -> Result<Arc<BrowserBridge>, ToolError> {
     let path = InstallationPaths::resolve()
         .map_err(|error| unavailable(error.to_string()))?
         .root()
         .join("browser/browser.db");
-    // Actual validated runtime initialization, not a lookup or failed auth.
-    record_actual_start();
     open_browser_bridge(&BROWSER_BRIDGE, &path).await
 }
 
@@ -125,7 +76,3 @@ mod tests {
 
     use super::browser_bridge;
 }
-
-#[cfg(test)]
-#[path = "rolling_unused_tests.rs"]
-mod rolling_unused_tests;

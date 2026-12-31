@@ -25,7 +25,6 @@ use rmcp::model::{
 };
 use rmcp::service::Peer;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::UpstreamPool;
 use super::helpers::DISCOVERY_TIMEOUT;
@@ -100,7 +99,6 @@ impl UpstreamPool {
         generation: Arc<CancellationToken>,
         peer: Peer<RoleClient>,
         capabilities: &ServerCapabilities,
-        worker: TaskTrackerToken,
     ) {
         if !legacy_resources_subscribable(capabilities) {
             return;
@@ -119,11 +117,6 @@ impl UpstreamPool {
         let key = (upstream.to_owned(), incarnation);
         let held = self.legacy_subscriptions.connection(&key);
         let mut counts = held.lock().await;
-        if generation.is_cancelled() {
-            drop(counts);
-            self.legacy_subscriptions.forget_if_unused(&key, &held);
-            return;
-        }
         let upstream_name = upstream.to_owned();
         let (kept, to_subscribe): (Vec<_>, Vec<_>) = resource_uris
             .into_iter()
@@ -142,11 +135,6 @@ impl UpstreamPool {
                     let _permit = self.acquire_upstream_call_permit(upstream).await.ok()?;
                     if rate_limited.load(Ordering::Acquire) {
                         return None;
-                    }
-                    // The gate admitted this real wire operation; a live
-                    // subscription is not a finite request/answer receipt.
-                    if let Some(source) = &self.rolling_source {
-                        source.mark_unknown();
                     }
                     match peer
                         .subscribe(SubscribeRequestParams::new(uri.clone()))
@@ -222,7 +210,6 @@ impl UpstreamPool {
         );
         let subscriptions = self.legacy_subscriptions.clone();
         tokio::spawn(async move {
-            let _worker = worker;
             if current {
                 generation.cancelled().await;
             }

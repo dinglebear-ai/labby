@@ -19,6 +19,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **host service:** `labby host service restart` and `install` wait until Labby
+  has nothing to do before they restart it (`--wait <MINUTES>`, 30 by default;
+  `--now` restarts at once). With `--install-self`, the new version first copies
+  the state and serves only once it is ready. If it never is, the old program and
+  its state come back. See [In-place updates](docs/design/IN_PLACE_UPDATES.md).
 - **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
   the owner's File Stash by itself, also with no client connected. A new version
   stays under the same item, which keeps its last 10 (`stash.versions`, download

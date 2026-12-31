@@ -1582,13 +1582,10 @@ impl GatewayManager {
     /// warning and returns — a lost journal only costs future replay
     /// completeness, never the run's success. The buffer is drained
     /// unconditionally (even on flush error) so a failed run can't leak buffered
-    /// rows across executions. The return value is only local observation:
-    /// false when the journal is unavailable or its write failed, true when
-    /// the configured journal has no rows to flush or the write completed.
-    /// Neither result proves that remote execution or task delivery settled.
-    pub async fn flush_step_journal(&self, execution_id: &str, owner: &JournalOwner) -> bool {
+    /// rows across executions.
+    pub async fn flush_step_journal(&self, execution_id: &str, owner: &JournalOwner) {
         let Some(store) = self.step_journal.as_ref() else {
-            return false;
+            return;
         };
         let mut rows = {
             let mut buffers = self
@@ -1598,7 +1595,7 @@ impl GatewayManager {
             buffers.remove(execution_id).unwrap_or_default()
         };
         if rows.is_empty() {
-            return true;
+            return;
         }
         for r in &mut rows {
             r.actor_key = owner.actor_key.clone();
@@ -1620,9 +1617,7 @@ impl GatewayManager {
                 error = %err,
                 "step journal flush failed (fail-open)"
             );
-            return false;
         }
-        true
     }
 
     /// Drop-safe cancellation cleanup for a run that never reached its async

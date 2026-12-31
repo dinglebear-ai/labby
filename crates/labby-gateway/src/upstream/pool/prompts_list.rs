@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -65,20 +66,6 @@ impl UpstreamPool {
         allowed: Option<&BTreeSet<String>>,
         deadline_at: tokio::time::Instant,
     ) -> (Vec<ListedUpstreamPrompt>, HashMap<String, String>) {
-        let Ok(rolling) = self.enter_rolling() else {
-            return (Vec::new(), HashMap::new());
-        };
-        self.collect_upstream_prompts_owned(builtin_names, allowed, deadline_at, rolling)
-            .await
-    }
-
-    pub(super) async fn collect_upstream_prompts_owned(
-        &self,
-        builtin_names: &[&str],
-        allowed: Option<&BTreeSet<String>>,
-        deadline_at: tokio::time::Instant,
-        _rolling: Option<Arc<dyn labby_runtime::RuntimeDrainLease>>,
-    ) -> (Vec<ListedUpstreamPrompt>, HashMap<String, String>) {
         let observed_peers = self.observe_routable_prompt_connections(allowed).await;
 
         // Deliberate bulkhead exception: this is a fan-out aggregation pass
@@ -108,24 +95,8 @@ impl UpstreamPool {
                         );
                     }
                     let result = if peer_declares_prompts(&peer) {
-                        super::capability_call::observe_local_rpc(
-                            self,
-                            catalog_pagination::list_prompts(
-                                &peer,
-                                remaining,
-                                MAX_UPSTREAM_PROMPTS,
-                            ),
-                            |result| {
-                                matches!(
-                                    result,
-                                    Ok(_)
-                                        | Err(catalog_pagination::CatalogPaginationError::Service(
-                                            rmcp::ServiceError::McpError(_)
-                                        ))
-                                )
-                            },
-                        )
-                        .await
+                        catalog_pagination::list_prompts(&peer, remaining, MAX_UPSTREAM_PROMPTS)
+                            .await
                     } else {
                         log_upstream_capability_skipped(UpstreamRequestLog::prompts_list(
                             observed.upstream(),

@@ -31,9 +31,8 @@
 //! so the delivered notification reflects the settled state, never a stale
 //! intermediate one.
 
-use labby_runtime::{RuntimeDrainLease, RuntimeDrainSource};
 use std::collections::BTreeSet;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::mcp::catalog_churn::in_flight_tool_calls;
@@ -115,16 +114,6 @@ pub(crate) fn schedule_catalog_notification(
         return;
     }
 
-    let closed = peers
-        .catalog_flush_closed
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *closed {
-        if let Some(source) = peers.catalog_drain() {
-            source.mark_unknown();
-        }
-        return;
-    }
     let start_flush = {
         let mut pending = pending();
         pending.changes = Some(match pending.changes.take() {
@@ -142,67 +131,8 @@ pub(crate) fn schedule_catalog_notification(
     };
 
     if start_flush {
-        // Hold admission before transferring the owner into its task. If
-        // closed, keep the pending batch with no peer I/O until reopening.
-        let mut work = FlushWork::new(peers.catalog_drain());
-        let owned_peers = Arc::clone(peers);
-        let cancel = peers.catalog_flush_cancel.clone();
-        drop(peers.catalog_flush_tasks.spawn(async move {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {}
-                () = async {
-                    work.wait_for_admission().await;
-                    flush_when_settled(owned_peers).await;
-                    work.complete();
-                } => {}
-            }
-        }));
-    }
-}
-
-/// Local lifetime proof only: notification acceptance by a peer is not a
-/// receipt that its client completed any external work.
-struct FlushWork {
-    source: Option<Arc<dyn RuntimeDrainSource>>,
-    lease: Option<Arc<dyn RuntimeDrainLease>>,
-    completed: bool,
-}
-
-impl FlushWork {
-    fn new(source: Option<Arc<dyn RuntimeDrainSource>>) -> Self {
-        let lease = source.as_ref().and_then(|source| source.enter());
-        Self {
-            source,
-            lease,
-            completed: false,
-        }
-    }
-
-    async fn wait_for_admission(&mut self) {
-        if let Some(source) = &self.source {
-            while self.lease.is_none() {
-                if let Some(lease) = source.enter() {
-                    self.lease = Some(lease);
-                } else {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-            }
-        }
-    }
-
-    fn complete(mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for FlushWork {
-    fn drop(&mut self) {
-        if !self.completed
-            && let Some(source) = &self.source
-        {
-            source.mark_unknown();
-        }
+        let peers = std::sync::Arc::clone(peers);
+        tokio::spawn(async move { flush_when_settled(peers).await });
     }
 }
 
@@ -333,7 +263,3 @@ mod tests {
         assert!(!pending.flush_running);
     }
 }
-
-#[cfg(test)]
-#[path = "catalog_coalesce_admission_tests.rs"]
-mod admission_tests;

@@ -12,7 +12,6 @@ use std::time::Instant;
 
 use tokio::sync::Mutex;
 
-use labby_runtime::RuntimeDrainLease;
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::super::types::{UpstreamCapability, UpstreamRuntimeOwner};
@@ -37,13 +36,6 @@ enum Readiness {
     Tools,
     /// An open connection to send a request on.
     Connection,
-}
-
-/// A detached warmup owns its admission before spawning; direct callers
-/// acquire at the start of their local discovery operation.
-enum ReadinessAdmission {
-    Acquire,
-    Owned(Option<Arc<dyn RuntimeDrainLease>>),
 }
 
 /// Validate an upstream config entry and, if valid, return the catalog entry
@@ -111,7 +103,8 @@ impl UpstreamPool {
             })
             .await?;
         if let Some(previous) = previous {
-            self.close_replaced_connection(previous, &config.name, "upstream.connection.replace")
+            previous
+                .shutdown(&config.name, "upstream.connection.replace")
                 .await;
         }
         Ok(())
@@ -186,13 +179,7 @@ impl UpstreamPool {
         oauth_subject: Option<&str>,
         runtime_owner: Option<&UpstreamRuntimeOwner>,
     ) -> impl Future<Output = anyhow::Result<bool>> + Send {
-        self.ensure_upstream_ready(
-            config,
-            oauth_subject,
-            runtime_owner,
-            Readiness::Tools,
-            ReadinessAdmission::Acquire,
-        )
+        self.ensure_upstream_ready(config, oauth_subject, runtime_owner, Readiness::Tools)
     }
 
     /// Reuse a capability-only peer without requiring any exposed tools.
@@ -203,13 +190,7 @@ impl UpstreamPool {
         oauth_subject: Option<&str>,
         runtime_owner: Option<&UpstreamRuntimeOwner>,
     ) -> impl Future<Output = anyhow::Result<bool>> + Send {
-        self.ensure_upstream_ready(
-            config,
-            oauth_subject,
-            runtime_owner,
-            Readiness::Connection,
-            ReadinessAdmission::Acquire,
-        )
+        self.ensure_upstream_ready(config, oauth_subject, runtime_owner, Readiness::Connection)
     }
 
     /// Share a cold regular-resource connection with other catalog warmups.
@@ -230,22 +211,12 @@ impl UpstreamPool {
             drop(flight.lock().await);
             return Ok(());
         };
-        // Enter before scheduling the detached owner, rather than after a
-        // queued task may have outlived its initiating request. Move the
-        // lease into discovery so no second admission is needed.
-        let rolling = self.enter_rolling().map_err(anyhow::Error::msg)?;
         let pool = Arc::clone(self);
         tokio::spawn(async move {
             let _owner = owner;
-            pool.ensure_upstream_ready(
-                &config,
-                None,
-                None,
-                Readiness::Connection,
-                ReadinessAdmission::Owned(rolling),
-            )
-            .await
-            .map(|_| ())
+            pool.ensure_connection_for_upstream(&config, None, None)
+                .await
+                .map(|_| ())
         })
         .await?
     }
@@ -268,29 +239,11 @@ impl UpstreamPool {
         oauth_subject: Option<&str>,
         runtime_owner: Option<&UpstreamRuntimeOwner>,
         readiness: Readiness,
-        admission: ReadinessAdmission,
     ) -> impl Future<Output = anyhow::Result<bool>> + Send {
         Box::pin(async move {
             if !config.enabled {
                 return Ok(false);
             }
-            // Read-only connection/cache observation does not need a new
-            // local work owner. A healthy tools result may still refresh its
-            // UI cache via the existing separately admitted listing path.
-            if matches!(&admission, ReadinessAdmission::Acquire)
-                && !(config.oauth.is_some() && oauth_subject.is_some())
-                && self.upstream_is_ready(&config.name, readiness).await
-            {
-                if readiness == Readiness::Tools {
-                    self.refresh_ui_resource_cache_for_healthy_upstream_if_needed(config)
-                        .await;
-                }
-                return Ok(false);
-            }
-            let _rolling = match admission {
-                ReadinessAdmission::Acquire => self.enter_rolling().map_err(anyhow::Error::msg)?,
-                ReadinessAdmission::Owned(lease) => lease,
-            };
             // OAuth tool discovery is identity-scoped. Keep its peer and tool list
             // in the per-(upstream, subject) cache; publishing either into the
             // process-global connection/catalog maps lets the first authenticated
@@ -363,21 +316,15 @@ impl UpstreamPool {
             self.ensure_lazy_upstream_entry(config).await;
             let stale_connection = self.remove_connection_binding(&config.name).await;
             if let Some(connection) = stale_connection {
-                self.close_replaced_connection(
-                    connection,
-                    &config.name,
-                    "upstream.lazy.ensure.before_connect",
-                )
-                .await;
+                connection
+                    .shutdown(&config.name, "upstream.lazy.ensure.before_connect")
+                    .await;
             }
 
             let started = Instant::now();
             let subject = config.oauth.as_ref().and(oauth_subject);
             let runtime_owner = runtime_owner.or(self.runtime_owner.as_ref());
-            let (conn, tools, receipt) = match self
-                .connect_bounded(config, subject, runtime_owner)
-                .await
-            {
+            let (conn, tools) = match self.connect_bounded(config, subject, runtime_owner).await {
                 Ok(connected) => {
                     self.settle_held_connect(config, "", hold_epoch, None);
                     connected
@@ -412,7 +359,6 @@ impl UpstreamPool {
                 .await?;
             self.install_connected_tools(config, conn, tools, Some(supports_skills))
                 .await?;
-            receipt.settled();
             if let Some(subject) = subject {
                 self.generic_oauth_subjects
                     .write()
@@ -762,12 +708,6 @@ impl UpstreamPool {
             );
             return Ok(false);
         }
-        // Periodic health probes and operator reprobes both need an
-        // actual local owner through listing, reconnect and publication.
-        // Closing admission skips the probe without fabricating a failure.
-        let Ok(_rolling) = self.enter_rolling() else {
-            return Ok(false);
-        };
         if config.oauth.is_some()
             && let Some(subject) = oauth_subject
         {
@@ -1761,7 +1701,3 @@ mod readiness_tests {
         assert!(!pool.upstream_is_ready("up", Readiness::Connection).await);
     }
 }
-
-#[cfg(test)]
-#[path = "ensure_rolling_tests.rs"]
-mod rolling_tests;

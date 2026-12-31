@@ -664,55 +664,6 @@ async fn a_terminal_is_stopped_before_labby_when_memory_runs_out() {
     shows(&mut alice, T1, &format!("score={more}")).await;
 }
 
-#[tokio::test]
-async fn terminal_update_admission_refuses_new_shell_and_holds_existing_shell_until_cleanup() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    struct Count(Arc<AtomicUsize>);
-    impl Drop for Count {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-    let (host, ..) = host(Limits::default());
-    let paused = Arc::new(AtomicBool::new(true));
-    let active = Arc::new(AtomicUsize::new(0));
-    let admit = {
-        let paused = paused.clone();
-        let active = active.clone();
-        Arc::new(move || {
-            if paused.load(Ordering::SeqCst) {
-                return None;
-            }
-            active.fetch_add(1, Ordering::SeqCst);
-            Some(crate::host::UpdateLease::new(Count(active.clone())))
-        })
-    };
-    host.set_update_admission(admit, Arc::new(|| Some(crate::host::UpdateLease::new(()))));
-    let mut client = Client::new(&host, "alice");
-    client.initialize("c1").await;
-    let result = client
-        .call(
-            "createTerminal",
-            json!({"channel":T1,"claim":by_client("c1"),"cwd":"file:///tmp"}),
-        )
-        .await;
-    assert!(result.get("error").is_some(), "{result}");
-    assert_eq!(active.load(Ordering::SeqCst), 0);
-    paused.store(false, Ordering::SeqCst);
-    open(&mut client, T1, by_client("c1")).await;
-    assert_eq!(active.load(Ordering::SeqCst), 1);
-    paused.store(true, Ordering::SeqCst);
-    client.call("disposeTerminal", json!({"channel": T1})).await;
-    host.dispatcher().close_terminals().await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while active.load(Ordering::SeqCst) != 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-
 /// A person whose shell is `name` with these startup files, at their own Labby.
 struct Person {
     host: TestHost,
@@ -1043,4 +994,30 @@ async fn a_flood_of_marks_waits_for_a_slow_client() {
     }
     let state = host.dispatcher().lock().terminal_state(T1).unwrap();
     assert!(state.to_string().len() < 2 << 20);
+}
+
+/// Wait until this many terminals are at work. Counted for the whole process.
+#[cfg(target_os = "linux")]
+async fn terminals_at_work(count: usize) {
+    use labby_runtime::work::{Kind, running};
+
+    let start = Instant::now();
+    while running().get(&Kind::Terminal).copied().unwrap_or(0) != count {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", running());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_update_waits_for_a_command_but_not_for_a_prompt() {
+    let (host, ..) = host(Limits::default());
+    let mut client = with_terminal(&host, "alice").await;
+    client.dispatch(T1, 1, input("echo re''ady\r")).await;
+    shows(&mut client, T1, "ready").await;
+    terminals_at_work(0).await;
+    client.dispatch(T1, 2, input("sleep 600\r")).await;
+    terminals_at_work(1).await;
+    client.dispatch(T1, 3, input("\u{3}")).await;
+    terminals_at_work(0).await;
 }
