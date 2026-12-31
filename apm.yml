@@ -3,7 +3,7 @@
 #   apm install -g dinglebear-ai/labby
 #
 # installs the nested plugins/labby APM package, whose .apm/skills directory
-# is canonical. It deploys six skills into ~/.claude/skills and
+# is canonical. It deploys five skills into ~/.claude/skills and
 # ~/.agents/skills, and registers the `labby` stdio MCP server (the npm
 # launcher, `npx -y @dinglebear/labby mcp`) in Claude Code and Codex. It does
 # not install the labby binary or provision a gateway host: run the

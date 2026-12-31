@@ -78,7 +78,7 @@ def build(target: str, output: Path) -> None:
         f"# Labby for {target}\n\n"
         "This directory is a self-contained Labby Agent Plugin. Install this "
         "directory with a client that supports Agent Plugins 1.0. "
-        "It includes the six Labby skills and, where supported, a stdio MCP "
+        "It includes the five Labby skills and, where supported, a stdio MCP "
         "connection through `npx -y @dinglebear/labby mcp`.\n\n"
         "The client-native files in hidden directories are provided for "
         "clients that load skills and MCP settings directly. Copy the skill "
