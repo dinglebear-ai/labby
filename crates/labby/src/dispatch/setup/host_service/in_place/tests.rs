@@ -95,7 +95,9 @@ async fn a_version_that_is_ready_is_released() {
         copying.copied();
     });
     let released = Cell::new(false);
-    release(root.path(), "new", BRIEF, &released).await.unwrap();
+    release(root.path(), "new", BRIEF, async || true, &released)
+        .await
+        .unwrap();
     assert!(released.get() && door.is_released());
     refuse_unfinished(root.path()).unwrap();
 }
@@ -104,20 +106,28 @@ async fn a_version_that_is_ready_is_released() {
 async fn one_that_is_not_is_never_released() {
     let root = root();
     let released = Cell::new(false);
-    release(root.path(), "new", BRIEF, &released)
+    release(root.path(), "new", BRIEF, async || true, &released)
         .await
         .unwrap_err();
     let (_control, door) = new_version(root.path(), false).await;
     for expected in ["copying", "ready"] {
-        let error = release(root.path(), "new", BRIEF, &released)
+        let error = release(root.path(), "new", BRIEF, async || true, &released)
             .await
             .unwrap_err();
         assert!(error.user_message().contains(expected), "{error:?}");
         door.copied();
     }
-    release(root.path(), "newer", BRIEF, &released)
+    release(root.path(), "newer", BRIEF, async || true, &released)
         .await
         .unwrap_err();
+    let patient = Patience {
+        starting: Duration::from_mins(5),
+        ..BRIEF
+    };
+    let error = release(root.path(), "new", patient, async || false, &released)
+        .await
+        .unwrap_err();
+    assert!(error.user_message().contains("ended"), "{error:?}");
     assert!(!released.get() && !door.is_released());
     refuse_unfinished(root.path()).unwrap_err();
 }

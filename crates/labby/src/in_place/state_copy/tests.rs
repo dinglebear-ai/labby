@@ -77,6 +77,26 @@ fn whatever_the_new_version_did_is_undone() {
 }
 
 #[test]
+fn a_process_with_the_newer_database_open_cannot_reach_the_older_one() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root.join("a.db"), "old", 0o600);
+    write(root.join("b"), "no database", 0o600);
+    take(root, "one", &[]).unwrap();
+    // Its changes are still in the log only.
+    write(root.join("a.db-wal"), "new", 0o600);
+    let mut open = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("a.db"))
+        .unwrap();
+    let untouched = fs::metadata(root.join("b")).unwrap().ino();
+    put_back(root, "one").unwrap();
+    open.write_all(b"new").unwrap();
+    assert_eq!(fs::read(root.join("a.db")).unwrap(), b"old");
+    assert_eq!(fs::metadata(root.join("b")).unwrap().ino(), untouched);
+}
+
+#[test]
 fn a_file_in_place_of_a_folder_is_undone() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();

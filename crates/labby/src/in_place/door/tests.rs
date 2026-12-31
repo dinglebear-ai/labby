@@ -30,7 +30,6 @@ async fn a_door_closed_for_nothing_opens_again() {
     assert!(admitted(&door).await);
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn requests_wait_for_the_new_version_and_the_order_goes_first() {
     use super::super::order;
@@ -53,7 +52,6 @@ async fn requests_wait_for_the_new_version_and_the_order_goes_first() {
     assert!(waiting.await.unwrap());
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test(start_paused = true)]
 async fn a_request_does_not_wait_forever() {
     let door = Door::held(Path::new("/nonexistent"));

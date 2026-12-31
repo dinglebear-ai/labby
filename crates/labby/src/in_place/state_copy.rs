@@ -176,8 +176,16 @@ pub(crate) fn put_back(root: &Path, order: &str) -> Result<bool> {
         .iter()
         .map(|file| (file.from.as_path(), file.stamp))
         .collect();
+    // A process that still has the newer database open would write its log into
+    // the file it knows. So a database with a log gets a new file in any case.
+    let logged = |path: &Path| {
+        let mut log = path.as_os_str().to_owned();
+        log.push("-wal");
+        let log = Path::new(&log);
+        present.contains_key(log) || kept.contains(log)
+    };
     for (at, file) in list.files.iter().enumerate() {
-        if present.get(file.from.as_path()) == Some(&file.stamp) {
+        if present.get(file.from.as_path()) == Some(&file.stamp) && !logged(&file.from) {
             continue;
         }
         let parent = file.from.parent().context("a file without a folder")?;

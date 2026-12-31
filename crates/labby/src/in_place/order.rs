@@ -64,8 +64,9 @@ pub(crate) fn read(root: &Path) -> Result<Option<Order>> {
         Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
     };
     let metadata = file.metadata()?;
+    // Neither the group nor others have any right.
     ensure!(
-        metadata.is_file() && metadata.mode() & 0o077 == 0 && metadata.len() <= LONGEST,
+        metadata.is_file() && metadata.mode().trailing_zeros() >= 6 && metadata.len() <= LONGEST,
         "{} is not a private update order",
         path.display()
     );

@@ -12,7 +12,9 @@ use crate::in_place::order::{self, Order};
 use crate::in_place::state_copy;
 
 const LOOK: Duration = Duration::from_millis(100);
-/// How often the log says what is waited for.
+/// How often a new version that does not answer is looked at.
+const CHECK: Duration = Duration::from_millis(500);
+/// How often the person is told what is waited for.
 const REMIND: Duration = Duration::from_secs(60);
 /// Keeps the optional watchdog from restarting a version that does not answer
 /// yet.
@@ -61,17 +63,16 @@ impl Handoff {
         }
     }
 
-    /// A restart that brings up the program `source` in place of `installed`.
-    pub(super) fn update(
-        wait: Wait,
-        source: &Path,
-        installed: Option<&[u8]>,
-    ) -> Result<Self, ToolError> {
+    /// A restart that brings up the program `source`.
+    pub(super) fn update(wait: Wait, source: &Path) -> Result<Self, ToolError> {
         let mut handoff = Self::restart(wait);
         if handoff.root.is_dir() {
             refuse_unfinished(&handoff.root)?;
             let digest = order::digest(source).map_err(|error| failed(&error))?;
-            if installed.map(sha256).as_deref() != Some(&digest) {
+            let installed = Path::new(SYSTEM_BINARY);
+            if !installed.exists()
+                || order::digest(installed).map_err(|error| failed(&error))? != digest
+            {
                 handoff.order = Some(Order::new(digest));
             }
         }
@@ -118,7 +119,12 @@ impl Handoff {
                 Ok(answer) => answer,
                 Err(error) => {
                     // It does not run, or is from before there was this socket.
-                    tracing::info!(error = %format!("{error:#}"), "cannot ask Labby what it does; not waiting");
+                    // Said once, at the first look.
+                    if ask == Ask::Status {
+                        eprintln!(
+                            "Not waiting, since Labby cannot be asked what it does: {error:#}"
+                        );
+                    }
                     return Ok(());
                 }
             };
@@ -136,7 +142,10 @@ impl Handoff {
                 });
             }
             if now >= remind {
-                tracing::info!(running = %in_words(&answer.running), "waiting until Labby has nothing to do");
+                eprintln!(
+                    "Waiting until Labby has nothing to do: {}",
+                    in_words(&answer.running)
+                );
                 remind = now + REMIND;
             }
             tokio::time::sleep(LOOK).await;
@@ -161,7 +170,13 @@ impl Handoff {
         .await?;
         host_checkpoint("restart")?;
         if let Some(order) = &self.order {
-            release(&self.root, &order.sha256, PATIENCE, &self.released).await?;
+            let (_, started) = systemctl_service_identity().await?;
+            let runs = async || {
+                systemctl_service_identity()
+                    .await
+                    .is_ok_and(|(_, pid)| pid.is_some() && pid == started)
+            };
+            release(&self.root, &order.sha256, PATIENCE, runs, &self.released).await?;
         }
         Ok(restarted)
     }
@@ -219,6 +234,8 @@ pub(super) async fn undo_unfinished(root: &Path) -> Result<Undone, ToolError> {
         return Ok(Undone::Served);
     }
     run_systemctl(&["stop", SERVICE_NAME]).await?;
+    // It may have ended so often that systemd starts nothing more for now.
+    drop(run_systemctl(&["reset-failed", SERVICE_NAME]).await);
     // It may have released itself until it was stopped.
     let Some(order) = read_order(root)? else {
         return Ok(Undone::Served);
@@ -272,28 +289,33 @@ async fn put_back_as_owner(root: &Path, order: &str) -> Result<(), ToolError> {
     )))
 }
 
-/// Wait until the new version could serve, then have it serve.
+/// Wait until the new version could serve, then have it serve. `runs` tells
+/// whether the process that was started still does.
 async fn release(
     root: &Path,
     sha256: &str,
     patience: Patience,
+    runs: impl AsyncFn() -> bool,
     released: &Cell<bool>,
 ) -> Result<(), ToolError> {
     let start = tokio::time::Instant::now();
     let mut heard = start;
+    let mut checked = start;
     let mut copied = None;
-    let mut pid = None;
     loop {
         let now = tokio::time::Instant::now();
+        if now - checked >= CHECK {
+            checked = now;
+            if !runs().await {
+                return Err(not_up("it ended while it started"));
+            }
+        }
         match control::ask(root, Ask::Status).await {
             Ok(answer) if answer.sha256 != sha256 => {
                 return Err(not_up("another version answers"));
             }
             Ok(answer) => {
                 heard = now;
-                if pid.replace(answer.pid).is_some_and(|pid| pid != answer.pid) {
-                    return Err(not_up("it ended while it started"));
-                }
                 match answer.door {
                     Position::Copying if now - start >= patience.copying => {
                         return Err(not_up("copying the state took too long"));

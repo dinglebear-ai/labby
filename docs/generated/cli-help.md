@@ -8536,6 +8536,14 @@ Options:
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
 
+      --wait <MINUTES>
+          Wait up to this many minutes until Labby has nothing to do, and change nothing if it still has
+
+          [default: 30]
+
+      --now
+          Restart at once, and cut off what is running
+
   -q, --quiet
           Suppress console logs, but always report command errors
 
@@ -8619,6 +8627,14 @@ Options:
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --wait <MINUTES>
+          Wait up to this many minutes until Labby has nothing to do, and change nothing if it still has
+
+          [default: 30]
+
+      --now
+          Restart at once, and cut off what is running
 
   -q, --quiet
           Suppress console logs, but always report command errors

@@ -38,7 +38,6 @@ pub(crate) enum Ask {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Answer {
-    pub(crate) pid: u32,
     pub(crate) sha256: String,
     pub(crate) door: Position,
     /// Whether it could serve.
@@ -67,8 +66,9 @@ impl Control {
     /// Listen in `root`, whose lifecycle lock the caller owns.
     pub(crate) async fn start(root: &Path, door: Arc<Door>, sha256: String) -> Result<Self> {
         let folder = fs::symlink_metadata(root)?;
+        // Neither the group nor others have any right.
         ensure!(
-            folder.is_dir() && folder.mode() & 0o077 == 0,
+            folder.is_dir() && folder.mode().trailing_zeros() >= 6,
             "{} is not private",
             root.display()
         );
@@ -201,7 +201,6 @@ async fn answer(stream: UnixStream, shared: &Shared, owner: u32) -> Result<()> {
         }
     }
     let answer = Answer {
-        pid: std::process::id(),
         sha256: shared.sha256.clone(),
         door: shared.door.position(),
         ready: shared.is_ready().await,

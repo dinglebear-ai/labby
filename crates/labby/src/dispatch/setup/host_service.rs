@@ -1126,6 +1126,7 @@ pub(crate) async fn install_self_transaction(
 ) -> Result<HostServiceOutcome, ToolError> {
     let _transactions = acquire_binary_transaction_locks()?;
     let kept_unfinished = prepare_host_service_mutation().await?;
+    let handoff = in_place::Handoff::update(wait, source)?;
     let address = preflight_port_available("install").await?;
     let path = unit_path();
     let text = unit_text();
@@ -1137,7 +1138,6 @@ pub(crate) async fn install_self_transaction(
     // one before it, and must not be replaced by the one being installed.
     let finishes_unfinished = kept_unfinished && prior_binary == read_optional(source)?;
     let changed = snapshot.unit.as_deref() != Some(text.as_bytes());
-    let handoff = in_place::Handoff::update(wait, source, prior_binary.as_deref())?;
     handoff.wait().await?;
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),

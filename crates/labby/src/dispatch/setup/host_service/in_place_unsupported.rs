@@ -9,7 +9,7 @@ impl Handoff {
         Self
     }
 
-    pub(super) fn update(_: Wait, _: &Path, _: Option<&[u8]>) -> Result<Self, ToolError> {
+    pub(super) fn update(_: Wait, _: &Path) -> Result<Self, ToolError> {
         Ok(Self)
     }
 

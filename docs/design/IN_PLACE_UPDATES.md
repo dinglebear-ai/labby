@@ -102,5 +102,7 @@ same, since they belong to the new version and the controller.
 - Linux with the systemd service only. macOS updates through launchd as before.
 - There is a pause: the copy plus the start of the new version. Requests wait up
   to 60 seconds and get `503` after that.
+- When a new version is undone, connections are refused for about a second, and
+  requests that waited for it end without an answer.
 - Going back to an older version after the new one has served does not bring
   the older state back.
