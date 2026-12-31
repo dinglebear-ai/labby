@@ -351,7 +351,8 @@ upstream rather than removing the reference to bypass the failure.
 A token saved through the gateway (`bearer_token_value`) goes into a variable
 that no other upstream uses. When the requested or generated name is taken, the
 upstream gets a numbered one, such as `ACME_TOKEN_2`, and `bearer_token_env`
-shows it. An upstream that already has a variable keeps it.
+shows it. An upstream that already has a variable keeps it,
+unless an older Labby generated the same one for another upstream too.
 
 Saving a changed bearer token in `.env` reconnects the upstreams that reference it, through the config watcher. This includes the host service: a key that systemd's `EnvironmentFile=` pre-loaded with the same value as the file counts as file-managed. A token set to a different value in the external process environment does not hot-apply; restart Labby. `gateway.reload` still re-reads every `bearer_token_env` on demand.
 
@@ -1325,7 +1326,8 @@ printf '%s\n%s\n' "$KEY_A" "$KEY_B" | labby server set figma --env FIGMA_API_KEY
   `bearer_token_value`, under `LABBY_GW_<UPSTREAM>_ENV_<NAME>`. If another
   upstream already uses that variable, as `git-hub` and `git_hub` would, the new
   one gets a number: `LABBY_GW_<UPSTREAM>_2_ENV_<NAME>`. A later `set`
-  rotates the same key, also after a rename. `set` adds or replaces only the
+  rotates the same key, also after a rename, unless an older Labby gave it to
+  two upstreams: then this one gets a number. `set` adds or replaces only the
   named values and keeps every other `env` and `secret_env` entry; a plain
   `env` entry with the same name becomes secret. A failed reconcile restores the
   previous values. `server remove` leaves the credential-file entries in place,
