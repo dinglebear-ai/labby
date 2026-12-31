@@ -254,6 +254,47 @@ fn write_line<'js>(
     write("\n")
 }
 
+/// Read JSON that the engine wrote. It writes half of a surrogate pair, which a
+/// script gets by cutting an emoji in two, as an escape that names no character.
+/// Those become U+FFFD, as they do in [`val_to_string`].
+pub(crate) fn parse_json(text: &str) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_str(text).or_else(|error| {
+        let replaced = replace_lone_surrogates(text);
+        serde_json::from_str(&replaced).map_err(|_| error)
+    })
+}
+
+/// The engine escapes only the halves that stand alone.
+fn replace_lone_surrogates(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    let mut rest = json;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = match rest.as_bytes() {
+            [
+                _,
+                b'u',
+                b'd' | b'D',
+                b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F',
+                _,
+                _,
+                ..,
+            ] => {
+                out.push('\u{FFFD}');
+                6
+            }
+            _ => {
+                let len = 2.min(rest.len());
+                out.push_str(&rest[..len]);
+                len
+            }
+        };
+        rest = &rest[len..];
+    }
+    out + rest
+}
+
 /// JavaScript's `String(value)`. Lone surrogates become U+FFFD.
 pub(crate) fn val_to_string<'js>(cx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<String> {
     if let Some(symbol) = value.as_symbol() {

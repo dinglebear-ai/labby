@@ -219,7 +219,7 @@ pub(super) fn js_emit_tool_call<'js>(
     if let Err(error) = crate::protocol::check_tool_params_bytes(params_json.len()) {
         return Err(call_error_to_js(&cx, &error));
     }
-    let params: Value = serde_json::from_str(&params_json).map_err(|err| {
+    let params: Value = js::parse_json(&params_json).map_err(|err| {
         js_type_error(
             cx.clone(),
             format!("callTool params must be JSON-serializable: {err}"),
@@ -322,7 +322,7 @@ pub(super) fn js_emit_snippet_resolve<'js>(
         .map(|input| input.to_string())
         .transpose()?
         .unwrap_or_else(|| "{}".to_string());
-    let input: Value = serde_json::from_str(&input_json).map_err(|err| {
+    let input: Value = js::parse_json(&input_json).map_err(|err| {
         js_type_error(
             cx.clone(),
             format!("snippet input must be JSON-serializable: {err}"),
@@ -395,7 +395,7 @@ pub(super) fn js_emit_step_result<'js>(
         .map(|value| value.to_string())
         .transpose()?
         .unwrap_or_else(|| "null".to_string());
-    let value: Value = serde_json::from_str(&value_json).map_err(|err| {
+    let value: Value = js::parse_json(&value_json).map_err(|err| {
         js_type_error(
             cx.clone(),
             format!("codemode.step result must be JSON-serializable: {err}"),
@@ -440,7 +440,7 @@ pub(super) fn js_main_promise_state(runtime: &js::Runtime) -> Result<JsMainPromi
                         match cx.json_stringify(val) {
                             Ok(Some(json_str)) => {
                                 let json_text = json_str.to_string()?;
-                                let value: Value = match serde_json::from_str(&json_text) {
+                                let value: Value = match js::parse_json(&json_text) {
                                     Ok(value) => value,
                                     Err(err) => {
                                         return Ok(JsMainPromiseState::Rejected(format!(
