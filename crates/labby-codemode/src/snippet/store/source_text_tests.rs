@@ -49,3 +49,39 @@ fn a_header_that_cannot_be_read_is_refused() {
         assert!(frontmatter(&with_header(header)).is_err(), "{header}");
     }
 }
+
+const FENCE_SCRIPTS: [&str; 4] = [
+    r#"async () => ["```json", "{}", "```"].join("\n")"#,
+    "async () => {\n  /* Returns\n```json\n{}\n```\n*/\n  return {};\n}",
+    "async () => {\n  /*\n```js\n1\n```\n````\n*/\n  return 1;\n}",
+    "async () => 1 // as in ```js",
+];
+
+#[test]
+fn a_script_with_three_backticks_is_saved_whole() {
+    for script in FENCE_SCRIPTS {
+        let (home, _) = add(script);
+        let stored = resolve_snippet(home.path(), home.path(), "report").unwrap();
+        assert_eq!(code_for_snippet(&stored).unwrap(), script);
+        // Reading a bare source in place finds the same script.
+        validate_snippet_body("report", script).unwrap();
+        for format in [
+            SnippetSourceFormat::Markdown,
+            SnippetSourceFormat::JavaScript,
+        ] {
+            let inline = resolve_inline_snippet("report", script, format).unwrap();
+            assert_eq!(code_for_snippet(&inline).unwrap(), script);
+        }
+    }
+}
+
+#[test]
+fn a_markdown_snippet_may_hold_other_blocks_and_longer_fences() {
+    let body =
+        "Runs async () => work.\n\n```sh\nls\n```\n\n````js\nasync () => 1 /*\n```\n*/\n````\n";
+    assert_eq!(
+        extract_javascript_block(body).unwrap(),
+        "async () => 1 /*\n```\n*/"
+    );
+    validate_snippet_body("report", body).unwrap();
+}
