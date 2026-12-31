@@ -802,7 +802,6 @@ async fn draft_commit_with_audit(
     }
     // Without `force`, the merge keeps the values that the file has.
     let saved: std::collections::BTreeSet<_> = labby_runtime::dotenv::valid_assignments(&env)
-        .into_iter()
         .map(|(key, _)| key)
         .collect();
     let mut changes = draft_snapshot.entries.clone();

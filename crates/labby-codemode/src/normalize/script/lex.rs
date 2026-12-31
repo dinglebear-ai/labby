@@ -8,9 +8,9 @@ pub(in crate::normalize) fn skip_blank(code: &str, mut at: usize) -> (usize, boo
         let rest = &code[at..];
         let blank = if rest.starts_with("//") {
             rest.find('\n').unwrap_or(rest.len())
-        } else if rest.starts_with("/*") {
+        } else if let Some(comment) = rest.strip_prefix("/*") {
             // The `*` that opens it cannot close it too, as in `/*/`.
-            rest[2..].find("*/").map_or(rest.len(), |end| end + 4)
+            comment.find("*/").map_or(rest.len(), |end| end + 4)
         } else {
             rest.find(|ch: char| !ch.is_whitespace())
                 .unwrap_or(rest.len())
