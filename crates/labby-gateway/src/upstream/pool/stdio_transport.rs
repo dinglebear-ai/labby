@@ -483,6 +483,10 @@ impl Transport<RoleClient> for DiagnosticChildTransport {
 }
 
 #[cfg(test)]
+#[path = "stdio_transport_limit_tests.rs"]
+mod limit_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
