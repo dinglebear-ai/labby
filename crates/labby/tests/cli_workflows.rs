@@ -845,6 +845,27 @@ async fn server_test_exits_nonzero_when_the_server_does_not_connect() {
 
 #[cfg(feature = "gateway")]
 #[tokio::test]
+async fn server_import_exits_nonzero_when_a_name_was_not_imported() {
+    let answer = json!({"imported": [], "errors": [{"name": "githbu", "message": "not found"}]});
+    let gateway = daemon_answering("gateway.import", answer.clone()).await;
+    let home = tempfile::tempdir().unwrap();
+    let args = [
+        "--json",
+        "--server",
+        &gateway.uri(),
+        "server",
+        "import",
+        "--name",
+        "githbu",
+    ];
+    let output = run(home.path(), &args).await;
+    let printed: Value = serde_json::from_slice(&output.stdout).expect("the full result");
+    assert_eq!(printed, answer);
+    assert!(!output.status.success(), "{printed}");
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test]
 async fn context_pins_daemon_and_team_without_forwarding_another_targets_token() {
     let home = tempfile::tempdir().unwrap();
     let chosen = daemon().await;
