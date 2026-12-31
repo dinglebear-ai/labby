@@ -64,6 +64,60 @@ fn preserve_backup_and_idempotently_register_both_clients() {
         );
     }
 }
+/// Claude Code locks its configuration by creating the folder
+/// `.claude.json.lock`. Any file left there breaks its lock for good.
+#[test]
+fn registration_leaves_the_lock_of_claude_code_free() {
+    let directory = home();
+    let lock = directory.path().join(".claude.json.lock");
+    let plan = plan(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        "https://example.com/mcp",
+    )
+    .unwrap();
+    let register = |version: &str| {
+        register(
+            directory.path(),
+            ExternalClient::ClaudeCode,
+            &plan.gateway_url,
+            version,
+        )
+        .unwrap()
+    };
+    let registered = register(&plan.config_version);
+    assert!(registered.changed);
+    assert!(!lock.exists(), "left behind: {}", lock.display());
+
+    // What an older Labby left behind goes with the next registration.
+    std::fs::write(&lock, b"").unwrap();
+    assert!(!register(&registered.plan.config_version).changed);
+    assert!(!lock.exists(), "still there: {}", lock.display());
+}
+
+#[test]
+fn registration_does_not_write_while_claude_code_holds_its_lock() {
+    let directory = home();
+    let lock = directory.path().join(".claude.json.lock");
+    std::fs::create_dir(&lock).unwrap();
+    let plan = plan(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        "https://example.com/mcp",
+    )
+    .unwrap();
+    let error = register(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        &plan.gateway_url,
+        &plan.config_version,
+    )
+    .expect_err("Claude Code holds its lock");
+    assert!(error.to_string().contains("Claude Code"), "{error:#}");
+    assert!(lock.is_dir(), "the lock is for Claude Code to remove");
+    assert!(!directory.path().join(".claude.json").exists());
+}
+
 #[test]
 fn malformed_configuration_errors_do_not_echo_existing_secrets() {
     let error = render(
