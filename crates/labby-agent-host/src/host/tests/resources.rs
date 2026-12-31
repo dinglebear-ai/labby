@@ -1838,6 +1838,8 @@ async fn a_keeper_gets_each_version_as_it_was_when_shown() {
     save(&desk, "run1", "out/a.html", "text/html", "three");
     save(&desk, "run1", "data.json", "application/json", "{}");
     save(&desk, "run2", "out/a.html", "text/html", "four");
+    // Code Mode can delete a run while its files wait.
+    std::fs::remove_dir_all(desk.top.join("labby/code-mode-artifacts/run2")).unwrap();
 
     let mut all = Vec::new();
     for _ in 0..4 {

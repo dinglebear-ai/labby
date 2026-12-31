@@ -166,3 +166,33 @@ async fn a_restart_keeps_versions_and_finishes_the_one_that_was_written() {
     assert_eq!(stored(&temp), 3);
     after.shutdown().await;
 }
+
+/// Another version is no other file, so only the bytes can refuse it.
+#[tokio::test]
+async fn a_full_stash_still_takes_versions() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime(&temp).await;
+    save(&runtime, "one", "a.html", "first").await;
+    let store = runtime.store().await.unwrap();
+    let reserve = |id: &str, bytes: u64| {
+        let key = pending_name_key(id);
+        store.reserve_upload_with_instance_limit(
+            "owner".into(),
+            "a.html".into(),
+            key,
+            bytes,
+            i64::MAX,
+            100,
+            100,
+            1,
+            1,
+            Some(id.into()),
+        )
+    };
+    for (id, bytes) in [("two", 1), ("one", 96)] {
+        let refused = reserve(id, bytes).await;
+        assert!(matches!(refused, Err(FileStashStoreError::QuotaExceeded)));
+    }
+    reserve("one", 95).await.unwrap();
+    runtime.shutdown().await;
+}

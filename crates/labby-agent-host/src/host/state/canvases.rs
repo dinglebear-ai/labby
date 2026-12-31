@@ -223,11 +223,17 @@ impl Dispatcher {
                 }),
             },
         };
+        // Opened now, as the run can be deleted while others wait to be kept.
+        let keeping = self.lock().keeping.clone();
+        let opened = keeping.map(|keeping| keeping::open(&shown.file, keeping.max_bytes()));
         let shown = {
             let mut core = self.lock();
             // Also when the chat has no room to show it.
-            let about = core.about(&uri, &shown);
-            core.keep(about, Content::Saved(shown.file.clone()));
+            match opened {
+                Some(Ok(content)) => core.keep(core.about(&uri, &shown), content),
+                Some(Err(why)) => keeping::not_kept(&uri, &why),
+                None => {}
+            }
             core.show_canvas(&uri, shown)
         };
         tracing::info!(

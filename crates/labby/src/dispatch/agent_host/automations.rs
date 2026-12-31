@@ -60,7 +60,7 @@ impl AdministratorGate {
 
     /// What saves the artifacts of agents, where there is a Stash.
     pub(super) fn keeper(&self) -> Option<StashKeeper> {
-        let stash = self.stash.clone()?;
+        let stash = self.stash.clone().filter(|stash| stash.is_served())?;
         Some(StashKeeper::new(
             self.clone(),
             Arc::clone(&self.access),

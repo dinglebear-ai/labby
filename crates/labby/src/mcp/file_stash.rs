@@ -353,7 +353,8 @@ impl LabMcpServer {
                         base64::engine::general_purpose::STANDARD.encode(bytes),
                         uri.to_owned(),
                     )
-                    .with_mime_type("application/octet-stream")
+                    // As the listing says it.
+                    .with_mime_type(metadata.content_type)
                 };
                 Ok(ReadResourceResult::new(vec![contents]).into())
             },

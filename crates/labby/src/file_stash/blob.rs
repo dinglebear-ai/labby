@@ -145,7 +145,13 @@ impl BlobStore {
     ) -> Result<(UploadReservation, UploadAdmission)> {
         let key = super::artifacts::pending_name_key(&ulid::Ulid::new().to_string());
         let (reservation, admission) = self
-            .reserve_for_owner(owner.as_str(), name, key, bytes)
+            .reserve_bytes(
+                owner.as_str(),
+                name,
+                key,
+                bytes,
+                Some(artifact.artifact_id.clone()),
+            )
             .await?;
         let id = reservation.upload_id.clone();
         let described = self
@@ -164,6 +170,18 @@ impl BlobStore {
         display_name: String,
         collision_key: String,
         declared_bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(owner, display_name, collision_key, declared_bytes, None)
+            .await
+    }
+
+    async fn reserve_bytes(
+        &self,
+        owner: &str,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+        artifact_id: Option<String>,
     ) -> Result<(UploadReservation, UploadAdmission)> {
         if declared_bytes > self.limits.max_file_bytes {
             return Err(FileStashStoreError::QuotaExceeded);
@@ -184,6 +202,7 @@ impl BlobStore {
                 self.limits.instance_quota_bytes,
                 self.limits.max_live_files_per_principal,
                 self.limits.max_live_files_per_instance,
+                artifact_id,
             )
             .await?;
         self.active_uploads

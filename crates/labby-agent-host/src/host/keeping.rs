@@ -9,6 +9,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest as _, Sha256};
 use tokio::sync::mpsc;
@@ -18,6 +19,8 @@ use crate::OwnerId;
 
 /// Most versions that wait for the keeper. Each one is a file on disk.
 const QUEUE: usize = 256;
+/// All of them together have at most the bytes of this many of the largest.
+const QUEUE_OF_LARGEST: u64 = 4;
 
 /// One version of an artifact, for a [`Keeper`].
 #[derive(Debug)]
@@ -61,6 +64,11 @@ pub(in crate::host) struct Waiting {
     pub(in crate::host) content: Content,
 }
 
+/// The content of a version and its size: a copy of a file that its agent can
+/// change, or the open file of a Code Mode run, which stays readable when the
+/// run is deleted.
+pub(in crate::host) type Content = (File, u64);
+
 /// What is known of a version before its content is read.
 pub(in crate::host) struct About {
     pub(in crate::host) owner: OwnerId,
@@ -73,18 +81,11 @@ pub(in crate::host) struct About {
     pub(in crate::host) content_type: Option<&'static str>,
 }
 
-/// Where the content of a version is.
-pub(in crate::host) enum Content {
-    /// A copy, because the agent can change the file at once.
-    Copied(File, u64),
-    /// The file of a Code Mode run, which nothing writes again.
-    Saved(ShownFile),
-}
-
 /// The way to the keeper.
 #[derive(Clone)]
 pub(in crate::host) struct Keeping {
     waiting: mpsc::Sender<Waiting>,
+    waiting_bytes: Arc<AtomicU64>,
     max_bytes: u64,
 }
 
@@ -93,37 +94,32 @@ impl Keeping {
     pub(in crate::host) fn start(keeper: Arc<dyn Keeper>) -> Self {
         let (waiting, mut versions) = mpsc::channel::<Waiting>(QUEUE);
         let max_bytes = keeper.max_bytes();
+        let waiting_bytes = Arc::new(AtomicU64::new(0));
+        let kept_bytes = Arc::clone(&waiting_bytes);
         tokio::spawn(async move {
             while let Some(Waiting { about, content }) = versions.recv().await {
-                let opened = tokio::task::spawn_blocking(move || match content {
-                    Content::Copied(file, size) => Ok((file, size)),
-                    Content::Saved(file) => open(&file, max_bytes),
-                });
-                let opened = opened
-                    .await
-                    .unwrap_or_else(|_| Err("reading it broke off".to_owned()));
-                match opened {
-                    Ok((file, size)) => {
-                        keeper
-                            .keep(MadeArtifact {
-                                owner: about.owner,
-                                id: about.id,
-                                session: about.session,
-                                chat: about.chat,
-                                agent: about.agent,
-                                title: about.title,
-                                name: about.name,
-                                content_type: about.content_type,
-                                file,
-                                size,
-                            })
-                            .await;
-                    }
-                    Err(why) => not_kept(&about.session, &why),
-                }
+                let (file, size) = content;
+                let made = MadeArtifact {
+                    owner: about.owner,
+                    id: about.id,
+                    session: about.session,
+                    chat: about.chat,
+                    agent: about.agent,
+                    title: about.title,
+                    name: about.name,
+                    content_type: about.content_type,
+                    file,
+                    size,
+                };
+                keeper.keep(made).await;
+                kept_bytes.fetch_sub(size, Ordering::Relaxed);
             }
         });
-        Self { waiting, max_bytes }
+        Self {
+            waiting,
+            waiting_bytes,
+            max_bytes,
+        }
     }
 
     pub(in crate::host) const fn max_bytes(&self) -> u64 {
@@ -131,7 +127,15 @@ impl Keeping {
     }
 
     pub(in crate::host) fn hand_over(&self, waiting: Waiting) {
+        let size = waiting.content.1;
+        let before = self.waiting_bytes.fetch_add(size, Ordering::Relaxed);
+        if before.saturating_add(size) > self.max_bytes.saturating_mul(QUEUE_OF_LARGEST) {
+            self.waiting_bytes.fetch_sub(size, Ordering::Relaxed);
+            not_kept(&waiting.about.session, "too many others wait to be saved");
+            return;
+        }
         if let Err(error) = self.waiting.try_send(waiting) {
+            self.waiting_bytes.fetch_sub(size, Ordering::Relaxed);
             let (mpsc::error::TrySendError::Full(refused)
             | mpsc::error::TrySendError::Closed(refused)) = error;
             not_kept(&refused.about.session, "too many others wait to be saved");
@@ -167,13 +171,14 @@ pub(in crate::host) fn id_of(session: &str, file: &ShownFile) -> String {
     uuid::Builder::from_custom_bytes(id).into_uuid().to_string()
 }
 
+/// Open the file of a Code Mode run, which nothing writes again.
 #[cfg(unix)]
-fn open(file: &ShownFile, max_bytes: u64) -> Result<(File, u64), String> {
+pub(in crate::host) fn open(file: &ShownFile, max_bytes: u64) -> Result<Content, String> {
     super::resources::open_saved(file, max_bytes)
 }
 
 #[cfg(not(unix))]
-fn open(_: &ShownFile, _: u64) -> Result<(File, u64), String> {
+pub(in crate::host) fn open(_: &ShownFile, _: u64) -> Result<Content, String> {
     Err("this needs Unix".to_owned())
 }
 
@@ -197,7 +202,7 @@ pub(in crate::host) fn copy(
         return Err(too_large(max_bytes));
     }
     copy.rewind().map_err(failed)?;
-    Ok(Content::Copied(copy, size))
+    Ok((copy, size))
 }
 
 #[cfg(not(unix))]
@@ -208,3 +213,6 @@ pub(in crate::host) fn copy(_: Vec<PathBuf>, _: &ShownFile, _: u64) -> Result<Co
 pub(in crate::host) fn too_large(max_bytes: u64) -> String {
     format!("it is larger than {max_bytes} bytes")
 }
+
+#[cfg(test)]
+mod tests;

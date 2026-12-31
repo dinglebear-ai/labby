@@ -155,7 +155,7 @@ answer as for an unknown file, also for a grantee's agent. Authenticated HTTP, w
 people's apps use, always shows it to the owner and grantees. The owner switches it
 over HTTP with `stash.set_agent_access` (`file_id`, `allowed`). An MCP caller can
 switch off a file that is on, but cannot find one that is off to switch it on. A
-name that such a file holds still answers `conflict`.
+name that such a file holds still answers `conflict`, and `stash.stats` counts it.
 
 Agents' artifacts start off. Uploads and saved documents start on, and files from
 before schema v4 stay on. This is a filter by surface, not by credential: a program
@@ -193,7 +193,8 @@ same Labby identity. MCP `resources/read` returns saved Markdown as native text
 with `text/markdown`, or plain text with `text/plain`. `stash.read_text` is a tool
 fallback: it returns at most 16 KiB of UTF-8 content plus `next_cursor`; continue
 with the same URI and that cursor until it is null. Every continuation rechecks
-file access. Ordinary uploaded files retain binary MCP resources regardless of
+file access, and answers `conflict` when the file got a new version meanwhile: start
+again without a cursor. Ordinary uploaded files retain binary MCP resources regardless of
 filename extension; saving text explicitly selects text resource behavior.
 
 Documents are capped at 512 KiB and also consume ordinary Stash quota. The save

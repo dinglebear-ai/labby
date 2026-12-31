@@ -271,17 +271,31 @@ impl FileStashStore {
         .await
     }
 
-    /// Whether the newest version of this artifact already has this content. Its
-    /// title follows then, as no version is made for it.
+    /// Whether the newest version of this artifact already has this content.
     pub(crate) async fn has_artifact(&self, owner: String, new: NewArtifact) -> Result<bool> {
+        self.with_read_connection(move |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM artifacts WHERE owner_principal_id=?1 AND artifact_id=?2 AND digest=?3)",
+                    params![owner, new.artifact_id, new.digest],
+                    |row| row.get(0),
+                )
+                .map_err(FileStashStoreError::sqlite)
+        })
+        .await
+    }
+
+    /// Let the title follow, where the content is the same and no version is
+    /// made for it.
+    pub(crate) async fn retitle_artifact(&self, owner: String, new: NewArtifact) -> Result<()> {
         self.with_connection(move |connection| {
-            let changed = connection
+            connection
                 .execute(
                     "UPDATE artifacts SET title=?4 WHERE owner_principal_id=?1 AND artifact_id=?2 AND digest=?3",
                     params![owner, new.artifact_id, new.digest, new.title],
                 )
-                .map_err(FileStashStoreError::sqlite)?;
-            Ok(changed == 1)
+                .map(|_| ())
+                .map_err(FileStashStoreError::sqlite)
         })
         .await
     }

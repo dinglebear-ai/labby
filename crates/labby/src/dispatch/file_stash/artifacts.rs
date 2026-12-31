@@ -73,7 +73,7 @@ impl FileStashService {
     }
 
     /// Save an artifact, as a new item or the next version of the one it has.
-    /// `check` is asked last, before the bytes are written. Returns the item's
+    /// `check` is asked last, before anything is written. Returns the item's
     /// ID, or `None` when it has this content already.
     pub(crate) async fn save_artifact<G>(
         &self,
@@ -85,9 +85,11 @@ impl FileStashService {
         let (name, _) = normalize_name(&content.name)?;
         let (store, blobs) = self.stores().await?;
         let owner = principal.as_str().to_owned();
-        let known = store.has_artifact(owner, artifact.clone());
+        let known = store.has_artifact(owner.clone(), artifact.clone());
         if known.await.map_err(map_error)? {
-            return Ok(None);
+            let _authority = check_final_authority(check).await?;
+            let retitled = store.retitle_artifact(owner, artifact).await;
+            return retitled.map(|()| None).map_err(map_error);
         }
         let (reservation, admission) = blobs
             .reserve_artifact(

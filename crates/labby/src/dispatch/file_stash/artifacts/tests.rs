@@ -28,29 +28,36 @@ async fn desk() -> Desk {
     }
 }
 
+fn content_of(text: &str) -> ArtifactFile {
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file.rewind().unwrap();
+    ArtifactFile {
+        name: "report.md".into(),
+        content_type: "text/markdown".into(),
+        file,
+        size: text.len() as u64,
+    }
+}
+
 impl Desk {
-    async fn save(
-        &self,
-        text: &str,
-        check: Result<(), ToolError>,
-    ) -> Result<Option<String>, ToolError> {
-        let artifact = NewArtifact {
+    fn artifact(&self, text: &str) -> NewArtifact {
+        NewArtifact {
             artifact_id: "one".into(),
             title: "Report".into(),
             agent: "claude".into(),
             session: "ahp-session:/s".into(),
             chat: "ahp-chat:/c".into(),
             digest: text.into(),
-        };
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(text.as_bytes()).unwrap();
-        file.rewind().unwrap();
-        let content = ArtifactFile {
-            name: "report.md".into(),
-            content_type: "text/markdown".into(),
-            file,
-            size: text.len() as u64,
-        };
+        }
+    }
+
+    async fn save(
+        &self,
+        text: &str,
+        check: Result<(), ToolError>,
+    ) -> Result<Option<String>, ToolError> {
+        let (artifact, content) = (self.artifact(text), content_of(text));
         self.person
             .save_artifact(&self.owner, artifact, content, async { check })
             .await
@@ -171,5 +178,53 @@ async fn an_owner_who_may_no_longer_save_leaves_nothing_behind() {
     assert_eq!(refused.await.unwrap_err().kind(), "not_found");
     let stats = desk.person.stats(&desk.owner).await.unwrap();
     assert_eq!((stats.owned_file_count, stats.owned_reserved_bytes), (0, 0));
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_title_follows_only_for_an_owner_who_may_still_save() {
+    let desk = desk().await;
+    let id = desk.save("one", Ok(())).await.unwrap().unwrap();
+    let store = desk.runtime.store().await.unwrap();
+    let title = async || {
+        let owner = desk.owner.as_str().to_owned();
+        let file = store.authorized_file(owner, id.clone()).await.unwrap();
+        file.artifact.unwrap().title
+    };
+    let mut renamed = desk.artifact("one");
+    renamed.title = "Other".into();
+    let save = async |check: Result<(), ToolError>| {
+        let content = content_of("one");
+        let check = async { check };
+        let saved = desk
+            .person
+            .save_artifact(&desk.owner, renamed.clone(), content, check);
+        saved.await
+    };
+    let refused = save(Err(service_error("not_found", "gone"))).await;
+    assert_eq!(refused.unwrap_err().kind(), "not_found");
+    assert_eq!(title().await, "Report");
+    assert_eq!(save(Ok(())).await.unwrap(), None);
+    assert_eq!(title().await, "Other");
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_text_is_never_read_on_into_another_version() {
+    let desk = desk().await;
+    let long = "a".repeat(40_000);
+    let id = desk.save(&long, Ok(())).await.unwrap().unwrap();
+    let uri = format!("stash://me/files/{id}");
+    let page = desk
+        .person
+        .read_text(&desk.owner, &uri, None)
+        .await
+        .unwrap();
+    let cursor = page.next_cursor.unwrap();
+    let next = desk.person.read_text(&desk.owner, &uri, Some(&cursor));
+    assert!(next.await.unwrap().next_cursor.is_some());
+    desk.save(&"b".repeat(40_000), Ok(())).await.unwrap();
+    let next = desk.person.read_text(&desk.owner, &uri, Some(&cursor));
+    assert_eq!(next.await.err().unwrap().kind(), "conflict");
     desk.runtime.shutdown().await;
 }

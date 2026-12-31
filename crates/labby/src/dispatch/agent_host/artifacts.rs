@@ -61,7 +61,8 @@ impl StashKeeper {
             file,
             size,
         } = made;
-        let (file, digest) = tokio::task::spawn_blocking(move || digest(file))
+        let is_text = matches!(content_type, Some("text/markdown" | "text/plain"));
+        let (file, digest, is_utf8) = tokio::task::spawn_blocking(move || digest(file))
             .await
             .map_err(unreadable)?
             .map_err(unreadable)?;
@@ -73,6 +74,8 @@ impl StashKeeper {
             chat,
             digest,
         };
+        // Stash gives these types out as text, which must be UTF-8.
+        let content_type = content_type.filter(|_| !is_text || is_utf8);
         let service = FileStashService::new(
             Arc::clone(&self.stash),
             Arc::clone(&self.access),
@@ -188,15 +191,30 @@ fn unreadable(error: impl std::fmt::Display) -> ToolError {
     }
 }
 
-fn digest(mut file: std::fs::File) -> std::io::Result<(std::fs::File, String)> {
+/// The SHA-256 of a file, and whether all of it is UTF-8.
+fn digest(mut file: std::fs::File) -> std::io::Result<(std::fs::File, String, bool)> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
+    let (mut is_utf8, mut held) = (true, 0);
     loop {
-        let read = file.read(&mut buffer)?;
+        // What is held is the start of a character that the last read cut off.
+        let read = file.read(&mut buffer[held..])?;
         if read == 0 {
-            return Ok((file, hex::encode(hash.finalize())));
+            return Ok((file, hex::encode(hash.finalize()), is_utf8 && held == 0));
         }
-        hash.update(&buffer[..read]);
+        hash.update(&buffer[held..held + read]);
+        let end = held + read;
+        held = 0;
+        if let Err(error) = std::str::from_utf8(&buffer[..end])
+            && is_utf8
+        {
+            if error.error_len().is_some() {
+                is_utf8 = false;
+            } else {
+                held = end - error.valid_up_to();
+                buffer.copy_within(error.valid_up_to()..end, 0);
+            }
+        }
     }
 }
 

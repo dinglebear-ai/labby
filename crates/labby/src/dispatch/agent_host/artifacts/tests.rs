@@ -55,3 +55,31 @@ async fn what_an_owners_agent_makes_is_in_their_stash_and_nobody_elses() {
     assert_eq!(all.len(), 2);
     stash.shutdown().await;
 }
+
+#[test]
+fn text_is_told_from_other_bytes_across_reads() {
+    let long = "é".repeat(100_000);
+    let odd = format!("a{long}");
+    for (bytes, text) in [
+        (long.as_bytes(), true),
+        (odd.as_bytes(), true),
+        (&odd.as_bytes()[..odd.len() - 1], false),
+        (b"caf\xe9 au lait", false),
+        (b"", true),
+    ] {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        file.rewind().unwrap();
+        let (_, hash, is_utf8) = digest(file).unwrap();
+        assert_eq!(is_utf8, text);
+        assert_eq!(hash, hex::encode(Sha256::digest(bytes)));
+    }
+}
+
+#[test]
+fn a_labby_without_a_stash_keeps_nothing() {
+    let access = Arc::new(AccessRuntime::blocked_unavailable());
+    let gate = AdministratorGate::new(access, None, true);
+    let gate = gate.with_stash(Arc::new(FileStashRuntime::blocked()));
+    assert!(gate.keeper().is_none());
+}

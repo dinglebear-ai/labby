@@ -442,6 +442,9 @@ pub(crate) struct FileView {
     /// Same code on every file of one owner, as this caller sees them. It
     /// never says who the owner is.
     pub owner_ref: String,
+    /// Changes with each version of its content.
+    #[serde(skip)]
+    pub(crate) blob_key: String,
     /// Whether agents may find and read it.
     pub agent_access: bool,
     /// Set for an artifact that Labby saved for the caller.
@@ -486,6 +489,7 @@ impl From<StashFile> for FileView {
             updated_at: file.updated_at,
             owned: file.owned,
             owner_ref: file.owner_ref,
+            blob_key: file.blob_key,
             agent_access: file.agent_access,
             artifact: file.artifact,
         }
