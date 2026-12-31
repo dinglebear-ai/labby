@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
@@ -742,7 +743,9 @@ pub(super) async fn dispatch_command(
                 return Ok(ExitCode::SUCCESS);
             }
 
-            return run_confirmable_action_command(
+            let failed = AtomicBool::new(false);
+            let failed = &failed;
+            let exit = run_confirmable_action_command(
                 "gateway",
                 crate::dispatch::gateway::ACTIONS,
                 action,
@@ -750,11 +753,28 @@ pub(super) async fn dispatch_command(
                 confirmed,
                 format,
                 |action, params| async move {
-                    dispatch_gateway_action(manager, config, action, params).await
+                    let result =
+                        dispatch_gateway_action(manager, config, action.clone(), params).await?;
+                    failed.store(reports_failure(&action, &result), Ordering::Relaxed);
+                    Ok(result)
                 },
             )
-            .await;
+            .await?;
+            return Ok(if failed.load(Ordering::Relaxed) {
+                ExitCode::FAILURE
+            } else {
+                exit
+            });
         }
+    }
+}
+
+/// Whether a result that is printed as usual says that what was asked for did
+/// not happen, which the exit status has to tell a script.
+fn reports_failure(action: &str, result: &Value) -> bool {
+    match action {
+        "gateway.test" => result["connected"] == false,
+        _ => false,
     }
 }
 
