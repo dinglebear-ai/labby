@@ -152,6 +152,11 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual({'branches': ['main'], 'paths': workflow['on']['pull_request']['paths']},
                          workflow['on']['push'])
         self.assertTrue(workflow['on']['schedule'][0]['cron'])
+        # Push, nightly, and manual runs share refs/heads/main. Only a newer
+        # run of the same event may cancel one.
+        self.assertEqual(
+            'arm64-package-smoke-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
+            workflow['concurrency']['group'])
         paths = set(workflow['on']['pull_request']['paths'])
         for build_input in ('rust-toolchain.toml', '.cargo/**', 'crates/*/build.rs', '.github/actions/build-gateway-admin/**', '.github/actions/setup-rust-kache/**', '.github/workflows/release.yml'):
             self.assertIn(build_input, paths)

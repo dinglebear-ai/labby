@@ -25,7 +25,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: arm64-package-smoke-${{ github.event.pull_request.number || github.ref }}
+  # Pushes, nightly runs and manual runs on main must not cancel each other.
+  group: arm64-package-smoke-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:

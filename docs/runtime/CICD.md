@@ -525,7 +525,8 @@ inputs: the workflow itself, `release.yml`, the native build actions, the
 toolchain pin, `.cargo/`, crate build scripts, and the installers. Cargo
 manifest and lockfile changes (dependency and release version bumps) are
 covered by the nightly smoke instead. Main is also smoked nightly at 08:17 UTC
-and on manual dispatch. Every release builds ARM64 natively.
+and on manual dispatch. A newer run cancels only an older run of the same event,
+so a merge never cancels the nightly smoke. Every release builds ARM64 natively.
 
 ## GitHub-hosted runners
 
