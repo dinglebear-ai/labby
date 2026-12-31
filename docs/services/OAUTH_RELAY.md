@@ -43,8 +43,8 @@ A check without `source` takes the registered machine of that name, or else the
 one in `config.toml`.
 
 `callback_url` is the redirect address to give the client. It is built on
-Labby's public URL (`LABBY_PUBLIC_URL` or `[public_urls].app`) and left out when
-that is not set, and for a `config` machine, whose callback arrives on the
+Labby's public URL (`LABBY_PUBLIC_URL` or `[public_urls].app`), with the path of
+that URL in front of `/callback/`, and left out when it is not set, and for a `config` machine, whose callback arrives on the
 browser's own machine. A target that carries credentials is never returned, and
 a query or fragment is cut off.
 

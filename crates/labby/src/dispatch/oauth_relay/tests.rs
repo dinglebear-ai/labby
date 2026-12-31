@@ -252,7 +252,7 @@ async fn a_check_says_whether_the_machine_answers() {
 }
 
 #[test]
-fn the_callback_address_is_built_on_the_origin_alone() {
+fn the_callback_address_is_built_on_the_public_url_and_its_path() {
     let mut config = LabConfig::default();
     config.public_urls = Some(crate::config::PublicUrlsConfig {
         app: Some("https://labby.example.com/base/?x=1".into()),
@@ -269,7 +269,7 @@ fn the_callback_address_is_built_on_the_origin_alone() {
     assert_eq!(view.source, RelaySource::Registry);
     assert_eq!(
         view.callback_url.as_deref(),
-        Some("https://labby.example.com/callback/devhost")
+        Some("https://labby.example.com/base/callback/devhost")
     );
 }
 

@@ -340,7 +340,6 @@ fn prefers_saved_sign_in(surface: &str, token: Option<&str>) -> bool {
 /// The first gateway of `candidates` that runs and has a usable saved sign-in.
 /// The sign-in goes only to the exact address it was made for.
 async fn detect_signed_in(candidates: &[Url]) -> Result<Option<LiveGateway>, ToolError> {
-    let mut client = None;
     for base_url in candidates {
         if !matches!(
             crate::oauth::cli_session::stored_identity(base_url),
@@ -348,25 +347,22 @@ async fn detect_signed_in(candidates: &[Url]) -> Result<Option<LiveGateway>, Too
         ) {
             continue;
         }
-        let client = match &client {
-            Some(client) => client,
-            None => client.insert(probe_client()?),
-        };
+        let client = probe_client(base_url)?;
         // A renewal must not wait for a server that is not there.
-        if probe_health(client, base_url).await.is_err() {
+        if probe_health(&client, base_url).await.is_err() {
             continue;
         }
         // `cli_session` logs why a sign-in cannot be used.
         let Ok(Some(token)) = crate::oauth::cli_session::token(base_url).await else {
             continue;
         };
-        if let Ok(actions) = probe_target(client, base_url, Some(&token), false).await {
+        if let Ok(actions) = probe_target(&client, base_url, Some(&token), false).await {
             return Ok(Some(LiveGateway::new(
                 base_url.clone(),
                 false,
                 "opportunistic",
                 Some(token),
-                client.clone(),
+                client,
                 actions,
             )));
         }
@@ -374,14 +370,22 @@ async fn detect_signed_in(candidates: &[Url]) -> Result<Option<LiveGateway>, Too
     Ok(None)
 }
 
-fn probe_client() -> Result<reqwest::Client, ToolError> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| ToolError::Sdk {
-            sdk_kind: "service_unavailable".to_string(),
-            message: format!("remote Labby client initialization failed: {error}"),
-        })
+/// A client for the Labby at `base_url` alone.
+fn probe_client(base_url: &Url) -> Result<reqwest::Client, ToolError> {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if is_loopback_url(base_url) {
+        // The credential stays on this computer, whatever proxy is set and
+        // wherever `localhost` leads. Port 0 stands for the one in the address.
+        let here = [
+            (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+        ];
+        builder = builder.no_proxy().resolve_to_addrs("localhost", &here);
+    }
+    builder.build().map_err(|error| ToolError::Sdk {
+        sdk_kind: "service_unavailable".to_string(),
+        message: format!("remote Labby client initialization failed: {error}"),
+    })
 }
 
 /// Connect using a credential already read from a protected, authority-bound
@@ -476,9 +480,9 @@ async fn detect_targets(
     discovery_timeout: Duration,
     surface: &'static str,
 ) -> Result<Option<LiveGateway>, ToolError> {
-    let client = probe_client()?;
     match targets {
         TargetSet::Explicit { base_url, source } => {
+            let client = probe_client(&base_url)?;
             let started = Instant::now();
             match probe_target(&client, &base_url, token.as_deref(), true).await {
                 Ok(actions) => Ok(Some(LiveGateway::new(
@@ -511,24 +515,25 @@ async fn detect_targets(
         TargetSet::Opportunistic(candidates) => {
             let future = async {
                 for base_url in candidates {
+                    let client = probe_client(&base_url)?;
                     if let Ok(actions) =
                         probe_target(&client, &base_url, token.as_deref(), false).await
                     {
-                        return Some(LiveGateway::new(
+                        return Ok(Some(LiveGateway::new(
                             base_url,
                             false,
                             "opportunistic",
                             token.clone(),
-                            client.clone(),
+                            client,
                             actions,
-                        ));
+                        )));
                     }
                 }
-                None
+                Ok(None)
             };
-            Ok(tokio::time::timeout(discovery_timeout, future)
+            tokio::time::timeout(discovery_timeout, future)
                 .await
-                .unwrap_or(None))
+                .unwrap_or(Ok(None))
         }
     }
 }

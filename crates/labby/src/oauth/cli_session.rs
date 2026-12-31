@@ -618,7 +618,7 @@ async fn logout_of_profile(path: &Path) -> Result<bool> {
     clear_profile_credentials(path, &store).await
 }
 
-/// Returns no session only when this authority has never been configured.
+/// Returns no session only when none is saved for this authority.
 /// Broken/expired sessions fail closed and do not launch a browser implicitly.
 pub(crate) async fn token(server: &Url) -> Result<Option<String>> {
     let Ok(server) = server_url(server.as_str()) else {
@@ -678,10 +678,11 @@ async fn client_at_profile(
     }
     crate::installation::InstallationPaths::from_root(path)?.prepare_root()?;
     let _lock = lock_profile(path, Doing::Using).await?;
-    let key = private_key(path, false)?;
-    let profile = read_profile(path)?;
     // A sign-in that never finished, or one that was signed out, leaves the folder.
-    let profile = profile.ok_or_else(|| failure::not_signed_in(server))?;
+    let Some(profile) = read_profile(path)? else {
+        return Ok(None);
+    };
+    let key = private_key(path, false)?;
     let mut config = upstream(server, &profile.registration)?;
     config.name = profile.upstream_name;
     let runtime = build_upstream_oauth_runtime_with_redirect(
@@ -1002,7 +1003,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sign_in_that_never_finished_is_not_a_broken_one() {
+    async fn a_sign_in_that_never_finished_is_none() {
         // Unit tests bypass the entrypoint that installs our TLS provider.
         drop(rustls::crypto::ring::default_provider().install_default());
         let root = tempfile::tempdir().unwrap();
@@ -1013,13 +1014,8 @@ mod tests {
             .prepare_root()
             .unwrap();
         private_key(&path, true).unwrap();
-        let error = client_at_profile(&path, &server, reqwest::Client::new())
-            .await
-            .err()
-            .unwrap();
-        let error = failure::of_saved(&server, &error);
-        assert_eq!(error.kind(), "auth_required");
-        assert!(error.user_message().contains("not signed in"));
+        let found = client_at_profile(&path, &server, reqwest::Client::new()).await;
+        assert!(found.unwrap().is_none());
     }
 
     #[tokio::test(start_paused = true)]

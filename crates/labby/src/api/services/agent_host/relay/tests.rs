@@ -642,6 +642,25 @@ async fn a_session_moves_to_a_machine_that_joined() {
     );
 }
 
+/// A linked server can have the name of a machine that joined, and nobody could
+/// tell which of the two opens.
+#[tokio::test]
+async fn a_name_that_a_link_and_a_joined_machine_share_is_refused() {
+    let (folder, main, server, laptop, _work) = two().await;
+    let desk = Labby::start(&folder, "desk");
+    desk.join_as(&main, &server, "desk", json!(true)).await;
+    let twice = main.relay.refuse_twice(&main.owner, "laptop").await;
+    assert_eq!(twice.unwrap_err().kind(), "conflict");
+    let eve = OwnerId::new("eve");
+    main.relay.refuse_twice(&eve, "laptop").await.unwrap();
+    // It opens no chats, so the name can only mean the link.
+    main.relay.refuse_twice(&main.owner, "desk").await.unwrap();
+    // As `join --main-upstream main` leaves it: both are the same Labby.
+    laptop.connected().await;
+    let same = laptop.relay.refuse_twice(&laptop.owner, "main").await;
+    same.unwrap();
+}
+
 #[tokio::test]
 async fn a_machine_only_borrows_unless_more_is_asked_for() {
     let (folder, main, server, _laptop, _work) = two().await;

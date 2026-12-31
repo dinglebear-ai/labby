@@ -500,8 +500,10 @@ for subsequent commands.
 For a Labby on this computer, plain http works too:
 `labby auth login --server http://127.0.0.1:8765`. One sign-in is enough there:
 later commands find that Labby and use the sign-in without `--server`. Only a
-loopback address or `localhost` is taken, and nothing is sent if `localhost`
-resolves to another computer. Use the address that `LABBY_PUBLIC_URL` names. On
+loopback address or `localhost` is taken. Commands reach that Labby on this
+computer alone, past any proxy that is set, and the sign-in stops if `localhost`
+resolves to another computer. After `labby auth logout`, or a sign-in that did
+not finish, commands go on without one. Use the address that `LABBY_PUBLIC_URL` names. On
 plain http nothing proves who listens on the port, so on a computer that other
 people have accounts on, use https.
 

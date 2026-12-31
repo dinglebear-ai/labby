@@ -21,8 +21,9 @@ the host while the connection is down, so Phoenix looks for it by its id on the 
 
 A page of the web UI whose address has `chat=<session URI>` opens Phoenix with that chat,
 and `machine=<name>` names the linked machine that it runs on, as in
-`/?chat=ahp-session%3A%2F<id>&machine=attic`. The parameters leave the address once they
-are read. Another AHP client can use this to link to the session that it shows.
+`/?chat=ahp-session%3A%2F<id>&machine=attic`. The address is read when the page
+loads, and the parameters then leave it, so a reload does not open the chat again.
+Another AHP client can use this to link to the session that it shows.
 
 The approval card shows all of the input that the host sends with the call: a
 command, a path, the old and new text of an edit, each field in full. Long input

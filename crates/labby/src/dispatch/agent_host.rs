@@ -198,7 +198,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "accounts",
                 ty: "object",
                 required: false,
-                description: "For a session with chats of several agents: the account there for each, such as {\"codex\": \"…\"}. An agent that is not named keeps its account",
+                description: "By agent, the account there for its chats whose own account that Labby does not have or cannot use, such as {\"codex\": \"…\"}. Every other chat keeps its account",
             },
         ],
         returns: "MovedSession",

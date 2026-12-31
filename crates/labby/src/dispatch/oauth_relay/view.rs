@@ -37,9 +37,16 @@ pub(super) struct RelayView {
 
 impl RelayView {
     pub(super) fn registered(entry: &PublicRelayEntry, public_url: Option<&Url>) -> Self {
-        let callback_url = public_url
-            .and_then(|url| url.join(&format!("/callback/{}", entry.machine_id)).ok())
-            .map(String::from);
+        // Below the path that a proxy serves Labby at, as an upstream's callback.
+        let callback_url = public_url.map(|url| {
+            let mut url = url.clone();
+            let base = url.path().trim_end_matches('/');
+            let path = format!("{base}/callback/{}", entry.machine_id);
+            url.set_path(&path);
+            url.set_query(None);
+            url.set_fragment(None);
+            url.into()
+        });
         Self {
             machine: PublicRelayMachineView::from_entry(entry),
             source: RelaySource::Registry,
