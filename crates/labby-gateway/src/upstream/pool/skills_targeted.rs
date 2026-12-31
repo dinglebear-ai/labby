@@ -36,9 +36,7 @@ impl UpstreamPool {
                 .read()
                 .await
                 .get(&config.name)
-                .map_or(self.call_concurrency, |semaphore| {
-                    semaphore.available_permits()
-                })
+                .map_or(self.call_concurrency, super::UpstreamCallSlots::free)
                 >= 2;
         let catalog = self.upstream_skills_snapshot(config, subject);
         let candidate = async {

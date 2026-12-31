@@ -31,11 +31,13 @@ mod test_log;
 mod types;
 
 pub use error::{AgentHostError, Result};
+pub use map::OwnNames;
 pub use types::{
-    AccountId, AccountLaunch, AccountResolver, ForkPoint, KeptReply, LimitReached, McpEndpoint,
-    OwnerId, ProviderEvent, ProviderEventSink, ProviderKind, ProviderRuntime, SecretValue,
-    SessionExtras, SessionId, SessionRecord, SessionStore, SignInSpec, StartSession,
-    StartedSession, StoredSession, Turnstile, WaitingInput,
+    AccountId, AccountLaunch, AccountResolver, AgentHistory, AttachedChat, ForkPoint, KeptLook,
+    KeptReply, LimitReached, Looked, McpEndpoint, OwnerId, ProviderEvent, ProviderEventSink,
+    ProviderKind, ProviderRuntime, SecretValue, SessionExtras, SessionId, SessionRecord,
+    SessionStore, SignInSpec, StartSession, StartedSession, StoredSession, Turnstile,
+    UsableAccount, WaitingInput,
 };
 
 /// How long to wait before the try after `failures` failed ones: longer each

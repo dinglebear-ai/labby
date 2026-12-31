@@ -1803,6 +1803,79 @@ async fn a_saved_file_swapped_for_a_link_opens_nothing_else() {
     );
 }
 
+struct Shelf(mpsc::UnboundedSender<crate::host::MadeArtifact>);
+
+impl crate::host::Keeper for Shelf {
+    fn max_bytes(&self) -> u64 {
+        10
+    }
+
+    fn keep(
+        &self,
+        made: crate::host::MadeArtifact,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.0.send(made).unwrap();
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[tokio::test]
+async fn a_keeper_gets_each_version_as_it_was_when_shown() {
+    let desk = Desk::new().await;
+    let (kept, mut made) = mpsc::unbounded_channel();
+    desk.host.set_keeper(Arc::new(Shelf(kept)));
+    let dispatcher = desk.host.dispatcher();
+    let show = async |text: &str| {
+        desk.write("work/a.html", text);
+        let asked = json!({"arguments": {"path": "a.html", "title": "Plan"}});
+        let answer = crate::host::canvases::show(&dispatcher, SESSION, None, &asked).await;
+        assert_eq!(answer["isError"], false, "{answer}");
+    };
+    show("one").await;
+    show("two").await;
+    // Too large to keep, but shown all the same.
+    show("more than ten bytes").await;
+    save(&desk, "run1", "out/a.html", "text/html", "three");
+    save(&desk, "run1", "data.json", "application/json", "{}");
+    save(&desk, "run2", "out/a.html", "text/html", "four");
+    // Code Mode can delete a run while its files wait.
+    std::fs::remove_dir_all(desk.top.join("labby/code-mode-artifacts/run2")).unwrap();
+
+    let mut all = Vec::new();
+    for _ in 0..4 {
+        let next = tokio::time::timeout(Duration::from_secs(5), made.recv()).await;
+        let mut one = next.unwrap().unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut one.file, &mut text).unwrap();
+        assert_eq!(one.size, text.len() as u64);
+        all.push((text, one));
+    }
+    assert!(made.try_recv().is_err());
+    let texts: Vec<&str> = all.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(texts, ["one", "two", "three", "four"]);
+    let (first, third) = (&all[0].1, &all[2].1);
+    assert_eq!(
+        (first.title.as_str(), first.name.as_str()),
+        ("Plan", "a.html")
+    );
+    assert_eq!((first.owner.as_str(), first.agent), ("alice", "claude"));
+    assert_eq!(first.session, SESSION);
+    let chat = desk.host.dispatcher().session_state(SESSION).unwrap();
+    assert_eq!(Some(&first.chat), chat.default_chat.as_ref());
+    assert_eq!(first.id, all[1].1.id);
+    assert_eq!(third.id, all[3].1.id);
+    assert_ne!(first.id, third.id);
+
+    // Its canvas names it the same way.
+    let chat = desk.host.dispatcher().chat_state(&first.chat).unwrap();
+    let canvases = chat.canvases.unwrap();
+    let ids: Vec<String> = (canvases.iter())
+        .map(|one| desk.host.dispatcher().lock().canvas_state(&one.resource))
+        .map(|state| state.unwrap().instance_id)
+        .collect();
+    assert_eq!(ids, [first.id.clone(), third.id.clone()]);
+}
+
 /// An approval refers to the text of a file change this way.
 #[tokio::test]
 async fn text_in_its_own_address_reads_as_that_text() {

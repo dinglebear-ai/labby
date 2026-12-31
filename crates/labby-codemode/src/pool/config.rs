@@ -11,6 +11,8 @@ pub(crate) const POOL_SIZE_ENV: &str = "LABBY_CODE_MODE_POOL_SIZE";
 pub(crate) const RECYCLE_AFTER_ENV: &str = "LABBY_CODE_MODE_POOL_RECYCLE_AFTER";
 /// Max concurrent ephemeral (overflow) runners spawned when the pool is saturated.
 pub(crate) const MAX_OVERFLOW_ENV: &str = "LABBY_CODE_MODE_POOL_MAX_OVERFLOW";
+/// Client names whose executions go before the others', by how the names start.
+pub(crate) const PRIORITY_CLIENTS_ENV: &str = "LABBY_CODE_MODE_PRIORITY_CLIENTS";
 /// Process-wide cap on live Microsandbox-backed runners. Unlike the ordinary
 /// pool knobs, this is aggregate across every `RunnerPool` in the process.
 pub(crate) const MICROSANDBOX_MAX_RUNNERS_ENV: &str = "LABBY_CODE_MODE_MICROSANDBOX_MAX_RUNNERS";
@@ -25,8 +27,10 @@ const MAX_POOL_SIZE: usize = 16;
 /// insurance against native-side fragmentation/leaks in the long-lived process.
 const DEFAULT_RECYCLE_AFTER: u64 = 100;
 /// Default cap on simultaneous overflow (ephemeral) runners. Bounds total
-/// concurrent runner processes to `pool_size + max_overflow`.
-const DEFAULT_MAX_OVERFLOW: usize = 8;
+/// concurrent runner processes to `pool_size + max_overflow`. A run holds its
+/// runner while it waits for upstream calls, so a handful of slow runs could
+/// fill a lower cap and leave short reads, such as VML's issue pages, queued.
+const DEFAULT_MAX_OVERFLOW: usize = 64;
 /// Hard ceiling on overflow runners so a typo cannot permit unbounded process
 /// fan-out. The disabled-pool path must still honor lower explicit values.
 pub(crate) const MAX_OVERFLOW: usize = 64;
@@ -77,6 +81,29 @@ impl PoolConfig {
     }
 }
 
+/// Whether executions of the client that calls itself NAME go before the
+/// others'. The name is what the client says, so this orders work and grants
+/// nothing. VML's by default: a person waits for its pages.
+#[must_use]
+pub fn client_goes_first(name: &str) -> bool {
+    static FIRST: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        name_starts(&std::env::var(PRIORITY_CLIENTS_ENV).unwrap_or_else(|_| "vml".to_owned()))
+    });
+    starts_with_any(name, &FIRST)
+}
+
+fn name_starts(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|one| one.trim().to_lowercase())
+        .filter(|one| !one.is_empty())
+        .collect()
+}
+
+fn starts_with_any(name: &str, starts: &[String]) -> bool {
+    let name = name.trim().to_lowercase();
+    starts.iter().any(|start| name.starts_with(start))
+}
+
 fn parse_env(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
@@ -96,6 +123,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_client_goes_first_by_how_its_name_starts() {
+        let starts = name_starts(" VML, ,studio ");
+        assert_eq!(starts, ["vml", "studio"]);
+        for name in ["vml", "vml-next-dashboard", "VML dashboard", "Studio 2"] {
+            assert!(starts_with_any(name, &starts), "{name}");
+        }
+        for name in ["", "claude-code", "not-vml"] {
+            assert!(!starts_with_any(name, &starts), "{name}");
+        }
+        assert!(
+            !starts_with_any("vml", &name_starts("")),
+            "set empty, none does"
+        );
+    }
+
+    #[test]
     fn default_pool_config_is_conservative() {
         // No env vars set in this test process for these names by default.
         let cfg = PoolConfig {
@@ -106,6 +149,8 @@ mod tests {
         assert!(!cfg.is_disabled());
         assert_eq!(cfg.size, 2);
         assert_eq!(cfg.recycle_after, 100);
+        assert_eq!(cfg.max_overflow, 64);
+        assert_eq!(cfg.capacity(), 66);
     }
 
     #[test]

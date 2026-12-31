@@ -192,10 +192,15 @@ fn check(definition: &AutomationDefinition) -> Result<(), String> {
     if message.text.is_empty() && message.attachments.iter().flatten().next().is_none() {
         return Err("the message is empty".to_owned());
     }
+    let mut attached = message.attachments.iter().flatten();
+    if attached.any(|one| matches!(one, ahp_types::state::MessageAttachment::Chat(_))) {
+        return Err("an automation's message cannot attach a chat".to_owned());
+    }
     let session = &definition.session;
     if session.model.is_some() || message.model.is_some() {
         return Err(
-            "this host lists no models to select; name one in session.config instead".to_owned(),
+            "this host picks no model for an automation; name one in session.config instead"
+                .to_owned(),
         );
     }
     if session.agent.is_some() || message.agent.is_some() {

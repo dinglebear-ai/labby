@@ -8,6 +8,7 @@
 //! ref = "main"          # optional; default is the remote's default branch
 //! path = "skills"       # optional; default is `skills/` when present, else the repo root
 //! interval_secs = 300   # optional; how often to fetch
+//! disabled_skills = ["old-notes"]   # optional; skills in it that agents never see
 //! ```
 
 use std::collections::BTreeSet;
@@ -20,6 +21,8 @@ pub const DEFAULT_SKILL_SOURCE_INTERVAL_SECS: u64 = 300;
 pub const MIN_SKILL_SOURCE_INTERVAL_SECS: u64 = 30;
 /// Most git skill sources one Labby keeps in sync.
 pub const MAX_SKILL_SOURCES: usize = 32;
+/// Most skills of one source that can be turned off.
+pub const MAX_DISABLED_SKILLS: usize = 1024;
 
 /// The `[skills]` table.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,6 +52,11 @@ pub struct GitSkillSourceConfig {
     /// Seconds between fetches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_secs: Option<u64>,
+    /// Skill folder names that are turned off: the source keeps syncing them,
+    /// but Labby serves none of them. A name stays here when the repository
+    /// drops the skill, so it is still off if the skill comes back.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_skills: BTreeSet<String>,
 }
 
 impl GitSkillSourceConfig {
@@ -56,6 +64,15 @@ impl GitSkillSourceConfig {
     pub fn interval_secs(&self) -> u64 {
         self.interval_secs
             .unwrap_or(DEFAULT_SKILL_SOURCE_INTERVAL_SECS)
+    }
+
+    /// Whether `other` differs from this source in nothing but its switches,
+    /// so changing one into the other needs no fetch.
+    pub fn same_except_switches(&self, other: &Self) -> bool {
+        Self {
+            disabled_skills: other.disabled_skills.clone(),
+            ..self.clone()
+        } == *other
     }
 }
 
@@ -131,9 +148,32 @@ impl SkillsPreferences {
                     "source {name:?} interval_secs must be at least {MIN_SKILL_SOURCE_INTERVAL_SECS}"
                 ));
             }
+            if source.disabled_skills.len() > MAX_DISABLED_SKILLS {
+                return Err(format!(
+                    "source {name:?} can turn off at most {MAX_DISABLED_SKILLS} skills"
+                ));
+            }
+            if !source
+                .disabled_skills
+                .iter()
+                .all(|skill| is_skill_folder_name(skill))
+            {
+                return Err(format!(
+                    "source {name:?} disabled_skills must be plain skill folder names"
+                ));
+            }
         }
         Ok(())
     }
+}
+
+/// Whether `name` can be the folder of a skill directly under a source's root.
+fn is_skill_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -147,6 +187,7 @@ mod tests {
             git_ref: None,
             path: None,
             interval_secs: None,
+            disabled_skills: BTreeSet::new(),
         }
     }
 

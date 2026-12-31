@@ -11,7 +11,7 @@ mod dispatch;
 use labby_primitives::plugin::{Category, PluginMeta};
 
 pub use catalog::ACTIONS;
-pub use dispatch::dispatch;
+pub use dispatch::{dispatch, dispatch_for_agent};
 
 /// Compile-time metadata for git skill sources.
 pub const META: PluginMeta = PluginMeta {

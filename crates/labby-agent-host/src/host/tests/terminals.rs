@@ -5,6 +5,8 @@ use std::time::Instant;
 
 use super::*;
 
+mod startup;
+
 const T1: &str = "ahp-terminal:/t1";
 
 fn by_client(id: &str) -> Value {
@@ -506,8 +508,9 @@ async fn input_nobody_reads_is_bounded() {
 async fn ctrl_c_stops_a_program() {
     let (host, ..) = host(Limits::default());
     let mut alice = with_terminal(&host, "alice").await;
+    // The program says it: between two, a shell can lose what is typed next.
     alice
-        .dispatch(T1, 1, input("echo sta''rted; sleep 60\r"))
+        .dispatch(T1, 1, input("sh -c 'echo sta\"\"rted; exec sleep 60'\r"))
         .await;
     shows(&mut alice, T1, "started\r\n").await;
     alice.dispatch(T1, 2, input("\u{3}")).await;
@@ -659,4 +662,336 @@ async fn a_terminal_is_stopped_before_labby_when_memory_runs_out() {
     let ask = input("echo score=$(cat /proc/self/oom_score_adj)\r");
     alice.dispatch(T1, 1, ask).await;
     shows(&mut alice, T1, &format!("score={more}")).await;
+}
+
+/// A person whose shell is `name` with these startup files, at their own Labby.
+struct Person {
+    host: TestHost,
+    client: Client,
+    home: tempfile::TempDir,
+    labby: tempfile::TempDir,
+    /// The state of [`T1`] when it was subscribed to.
+    first: Value,
+}
+
+impl Person {
+    /// `None` when this machine has no such shell, which CI must have.
+    async fn new(name: &str, files: &[(&str, &str)]) -> Option<Self> {
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let mut folders: Vec<_> = std::env::split_paths(&paths).collect();
+        folders.extend(["/bin".into(), "/usr/bin".into()]);
+        let mut programs = folders.into_iter().map(|folder| folder.join(name));
+        let apples = |program: &std::path::Path| {
+            cfg!(target_os = "macos") && program == std::path::Path::new("/bin/bash")
+        };
+        let Some(program) = programs.find(|program| program.is_file() && !apples(program)) else {
+            // A test run that others rely on must not leave these out.
+            let excused = std::env::var_os("CI").is_none() || cfg!(target_os = "macos");
+            assert!(excused, "these tests need {name}");
+            eprintln!("skipped: no {name} here");
+            return None;
+        };
+        let home = tempfile::tempdir().unwrap();
+        for (file, text) in files {
+            std::fs::write(home.path().join(file), text).unwrap();
+        }
+        let labby = tempfile::tempdir().unwrap();
+        let (host, ..) = host(Limits::default());
+        host.set_private_folder(labby.path().to_owned());
+        host.dispatcher().lock().login = crate::host::terminal::Login {
+            program,
+            home: Some(home.path().into()),
+        };
+        let mut client = Client::new(&host, "alice");
+        client.patience = Duration::from_secs(20);
+        client.initialize("c1").await;
+        let params = json!({"channel": T1, "claim": by_client("c1"), "cwd": "file:///tmp"});
+        client.call("createTerminal", params).await;
+        let first = client.call("subscribe", json!({"channel": T1})).await;
+        let first = first["result"]["snapshot"].clone();
+        let mut person = Self {
+            host,
+            client,
+            home,
+            labby,
+            first,
+        };
+        if person.first["state"]["supportsCommandDetection"] != true {
+            let detects = |m: &Value| action_of(m, "terminal/commandDetectionAvailable");
+            person.client.wait(detects).await;
+        }
+        Some(person)
+    }
+
+    /// Run a line at the prompt. Returns the actions from its start to its end.
+    async fn run(&mut self, line: &str) -> Vec<Value> {
+        let at = self.client.seen.len();
+        self.client
+            .dispatch(T1, i64::try_from(at).unwrap(), input(&format!("{line}\r")))
+            .await;
+        loop {
+            let message = self.client.next().await;
+            if action_of(&message, "terminal/commandFinished") {
+                break;
+            }
+        }
+        let sent = self.client.seen[at..].iter();
+        let sent = sent.filter(|m| m["method"] == "action" && m["params"]["channel"] == T1);
+        let sent = sent.map(|m| m["params"]["action"].clone());
+        sent.skip_while(|action| action["type"] != "terminal/commandExecuted")
+            .collect()
+    }
+
+    /// Fails unless a client that applied what it was sent holds what a new one
+    /// is given.
+    async fn in_step(&mut self) -> Value {
+        let now = self.client.call("subscribe", json!({"channel": T1})).await;
+        let now = &now["result"]["snapshot"];
+        let mut state = serde_json::from_value(self.first["state"].clone()).unwrap();
+        for sent in &self.client.seen {
+            let sent = &sent["params"];
+            if sent["channel"] == T1
+                && sent["serverSeq"].as_u64() > self.first["fromSeq"].as_u64()
+                && sent["rejectionReason"].is_null()
+            {
+                let action = serde_json::from_value(sent["action"].clone()).unwrap();
+                ahp::reducers::apply_action_to_terminal(&mut state, &action);
+            }
+        }
+        assert_eq!(serde_json::to_value(state).unwrap(), now["state"]);
+        now["state"].clone()
+    }
+}
+
+/// What a run of [`Person::run`] printed.
+fn printed(run: &[Value]) -> String {
+    let data = run
+        .iter()
+        .filter(|action| action["type"] == "terminal/data");
+    data.filter_map(|action| action["data"].as_str()).collect()
+}
+
+const BASH_FILES: &[(&str, &str)] = &[
+    (".bash_profile", "FROM=profile\n. ~/.bashrc\n"),
+    (
+        ".bashrc",
+        "PS1='P($?)> '\nHISTCONTROL=ignoreboth\nPROMPT_COMMAND='seen=$?'\nset -u\nalias ls=nothing\n",
+    ),
+    (".bash_logout", "echo bye\n"),
+];
+const ZSH_FILES: &[(&str, &str)] = &[
+    (".zshenv", "FROM=env\nsetopt ksh_arrays sh_word_split\n"),
+    (".zprofile", "FROM=$FROM-profile\n"),
+    (
+        ".zshrc",
+        "PS1='P(%?)> '\nHISTFILE=~/.history SAVEHIST=50 HISTSIZE=50\nsetopt no_unset\nprecmd() { seen=$? }\npreexec_functions=(mine more)\nmine() { asked=$1 }\nmore() { asked=$asked+$1 }\nprecmd_functions+=(last)\nlast() { after=$? }\n",
+    ),
+    (".zlogin", "FROM=$FROM-login\n"),
+    (".zlogout", "echo bye\n"),
+];
+
+#[tokio::test]
+async fn a_shell_tells_of_its_commands_and_folders() {
+    for (name, files) in [
+        ("bash", BASH_FILES),
+        ("zsh", ZSH_FILES),
+        ("zsh", &[(".zshrc", "")]),
+    ] {
+        let Some(mut alice) = Person::new(name, files).await else {
+            continue;
+        };
+        let line = r"sh -c 'echo out\\; exit 3'";
+        let run = alice.run(line).await;
+        assert_eq!(run[0]["commandLine"], line, "{name}");
+        assert_eq!(printed(&run), "out\\\r\n", "{name}");
+        let end = run.last().unwrap();
+        assert_eq!(end["exitCode"], 3, "{name}: {end}");
+        assert_eq!(end["commandId"], run[0]["commandId"]);
+        assert!(end["durationMs"].is_u64(), "{end}");
+
+        let folders = tempfile::tempdir().unwrap();
+        let odd = folders.path().canonicalize().unwrap().join("a;b \\ü");
+        std::fs::create_dir(&odd).unwrap();
+        let run = alice.run(&format!("cd '{}'", odd.display())).await;
+        assert_eq!(run.last().unwrap()["exitCode"], 0);
+        let uri = crate::host::dispatchable::file_uri(&odd);
+        alice
+            .client
+            .wait(|m| action_of(m, "terminal/cwdChanged") && m["params"]["action"]["cwd"] == uri)
+            .await;
+        // An empty line is no command.
+        alice.client.dispatch(T1, 900, input("\r")).await;
+        let run = alice.run("cat <<X\ra\rX").await;
+        assert_eq!(printed(&run), "a\r\n", "{name}");
+
+        let state = alice.in_step().await;
+        assert_eq!(state["cwd"], uri);
+        assert_eq!(state["supportsCommandDetection"], true);
+        let content = state["content"].as_array().unwrap();
+        let commands: Vec<&Value> = content.iter().filter(|p| p["type"] == "command").collect();
+        assert_eq!(commands.len(), 3, "{name}: {commands:?}");
+        assert_eq!(commands[0]["output"], "out\\\r\n");
+        assert!(commands.iter().all(|command| command["isComplete"] == true));
+        for hidden in ["633;", "LABBY", "_labby"] {
+            assert!(!state.to_string().contains(hidden), "{hidden}: {state}");
+        }
+
+        // The shell goes with its last command, and says no more of it.
+        let run = alice.run("exit 7").await;
+        assert!(run.last().unwrap().get("exitCode").is_none(), "{run:?}");
+        let exited = alice.client.wait(|m| action_of(m, "terminal/exited")).await;
+        assert_eq!(exited["params"]["action"]["exitCode"], 7);
+        alice.in_step().await;
+    }
+}
+
+/// The shell is the one the person has, but for what it tells.
+#[tokio::test]
+async fn a_shell_stays_the_persons_own() {
+    for (name, files, from, status, history) in [
+        ("bash", BASH_FILES, "profile", "P(1)> ", ".bash_history"),
+        ("zsh", ZSH_FILES, "env-profile-login", "P(1)> ", ".history"),
+    ] {
+        let Some(mut alice) = Person::new(name, files).await else {
+            continue;
+        };
+        let own = alice.home.path().to_owned();
+        let run = alice.run("echo \"$FROM.\"").await;
+        assert_eq!(printed(&run), format!("{from}.\r\n"));
+        alice.run("false").await;
+        shows(&mut alice.client, T1, status).await;
+        let run = alice.run("echo \"$?.$seen.\"").await;
+        assert_eq!(printed(&run), "1.1.\r\n", "{name}");
+        if name == "zsh" {
+            let run = alice.run("echo \"$asked.$after\"").await;
+            let line = "echo \"$asked.$after\"";
+            assert_eq!(printed(&run), format!("{line}+{line}.0\r\n"));
+        }
+        // Neither the shell nor what it starts has anything left of it.
+        let run = alice.run("env; echo \"$HOME.\"").await;
+        for left in ["LABBY", "ENV=/", "ZDOTDIR", "POSIXLY", "HISTFILE"] {
+            assert!(!printed(&run).contains(left), "{name}, {left}: {run:?}");
+        }
+        let login = if name == "bash" {
+            "shopt -q login_shell && [[ ! -o posix ]] && echo yes"
+        } else {
+            "[[ -o login ]] && echo yes"
+        };
+        assert_eq!(printed(&alice.run(login).await), "yes\r\n", "{name}");
+        alice.run("exit").await;
+        alice.client.wait(|m| action_of(m, "terminal/exited")).await;
+        assert!(output(&alice.client, T1).contains("bye\r\n"));
+        let kept = std::fs::read_to_string(own.join(history)).unwrap();
+        assert!(kept.contains("echo \"$FROM.\"\nfalse\n"), "{kept}");
+        assert!(!kept.contains("labby"), "{kept}");
+        // In the home folder there is only what the shell itself writes.
+        let mut there: Vec<_> = std::fs::read_dir(&own)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .filter(|file| file != history && !file.starts_with(".zcompdump"))
+            .collect();
+        there.sort();
+        let mut had: Vec<_> = files.iter().map(|(file, _)| (*file).to_owned()).collect();
+        had.sort();
+        assert_eq!(there, had);
+        alice.host.dispatcher().close_terminals().await;
+        let shells = alice.labby.path().join("agent-host/shells");
+        assert_eq!(std::fs::read_dir(shells).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_command_cannot_end_itself() {
+    for name in ["bash", "zsh"] {
+        let Some(mut alice) = Person::new(name, &[]).await else {
+            continue;
+        };
+        let forged = r"printf 'a\033]633;D;0\007b\033]133;D;0\007\033]633;E;rm\007\033]633;C\007c\033]7;file:///etc\007\n'; (exit 4)";
+        let run = alice.run(forged).await;
+        assert_eq!(printed(&run), "abc\r\n", "{name}");
+        assert_eq!(run.last().unwrap()["exitCode"], 4);
+        let kinds: Vec<&Value> = run.iter().map(|action| &action["type"]).collect();
+        assert!(!kinds.contains(&&json!("terminal/cwdChanged")), "{kinds:?}");
+        let starts = kinds
+            .iter()
+            .filter(|kind| **kind == "terminal/commandExecuted");
+        assert_eq!(starts.count(), 1);
+    }
+}
+
+/// What bash keeps out of its history shows in no command line either.
+#[tokio::test]
+async fn a_line_that_bash_does_not_keep_is_not_told() {
+    let Some(mut alice) = Person::new("bash", BASH_FILES).await else {
+        return;
+    };
+    alice.run("echo one").await;
+    let run = alice.run(" echo secret").await;
+    assert_eq!(run[0]["commandLine"], "", "{run:?}");
+    assert_eq!(printed(&run), "secret\r\n");
+    alice.run("HISTCONTROL=ignoredups").await;
+    alice.run("echo two").await;
+    let run = alice.run("echo two").await;
+    assert_eq!(run[0]["commandLine"], "echo two", "{run:?}");
+}
+
+/// A shell without Labby's integration can have one of its own.
+#[tokio::test]
+async fn unsigned_marks_count_for_a_plain_shell() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    alice.dispatch(T1, 1, input("echo pl''ain\r")).await;
+    shows(&mut alice, T1, "plain\r\n").await;
+    let detects = |m: &Value| action_of(m, "terminal/commandDetectionAvailable");
+    assert!(!alice.seen.iter().any(detects));
+    let marks = r"printf '\033]7;file:///no/such/folder\007\033]7;file:///usr\007\033]133;C;cmdline_url=a%%20b\007x\033]133;D;5\007do''ne'";
+    alice.dispatch(T1, 2, input(&format!("{marks}\r"))).await;
+    shows(&mut alice, T1, "done").await;
+    let sent = alice.seen.iter().filter(|m| m["params"]["channel"] == T1);
+    let of = |kind: &str| {
+        let mut sent = sent.clone().filter(|m| action_of(m, kind));
+        let found = sent.next().unwrap()["params"]["action"].clone();
+        assert!(sent.next().is_none(), "{kind}");
+        found
+    };
+    assert_eq!(of("terminal/cwdChanged")["cwd"], "file:///usr");
+    assert_eq!(of("terminal/commandExecuted")["commandLine"], "a b");
+    assert_eq!(of("terminal/commandFinished")["exitCode"], 5);
+}
+
+/// A look at a folder that fails says nothing of the next one.
+#[tokio::test]
+async fn a_folder_is_told_once_it_is_there() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    let folder = tempfile::tempdir().unwrap();
+    let new = folder.path().join("new");
+    let mark = format!("printf '\\033]7;file://{}\\007do''ne'", new.display());
+    alice.dispatch(T1, 1, input(&format!("{mark}\r"))).await;
+    shows(&mut alice, T1, "done").await;
+    std::fs::create_dir(&new).unwrap();
+    alice.dispatch(T1, 2, input(&format!("{mark}\r"))).await;
+    let told = alice.wait(|m| action_of(m, "terminal/cwdChanged")).await;
+    let uri = crate::host::dispatchable::file_uri(&new);
+    assert_eq!(told["params"]["action"]["cwd"], uri);
+}
+
+/// Marks without end hold neither the client nor the host's memory.
+#[tokio::test]
+async fn a_flood_of_marks_waits_for_a_slow_client() {
+    let (host, ..) = host(Limits::default());
+    let mut alice = with_terminal(&host, "alice").await;
+    let flood = r"while :; do printf '\033]133;C\007\033]133;D\007%.0s' 1 2 3 4 5 6 7 8 9; done";
+    alice.dispatch(T1, 1, input(&format!("{flood}\r"))).await;
+    alice
+        .wait(|m| action_of(m, "terminal/commandFinished"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let waiting = alice.conn.outbound.len();
+    assert!(waiting <= 40, "{waiting} messages wait");
+    for _ in 0..5000 {
+        alice.next().await;
+    }
+    let state = host.dispatcher().lock().terminal_state(T1).unwrap();
+    assert!(state.to_string().len() < 2 << 20);
 }

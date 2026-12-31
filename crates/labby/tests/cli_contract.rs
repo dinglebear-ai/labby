@@ -761,6 +761,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth account relay unshare"
         | "auth account relay remove"
         | "auth account relay join"
+        | "auth account relay settings"
         | "auth account relay leave"
         | "auth account relay retry"
         | "auth provider google revoke" => LeafPlan::Exempt(
@@ -825,6 +826,8 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "snippet run"
         | "snippet add"
         | "snippet validate"
+        | "snippet enable"
+        | "snippet disable"
         | "snippet remove"
         | "snippet test"
         | "snippet fixture"

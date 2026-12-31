@@ -236,6 +236,9 @@ async fn run(
         if let Some(applied) = reload_gateway(&manager, credentials_changed).await {
             state.pending_credentials.clear();
             apply_host_sections(&applied, &mut state);
+            if let Some(relay) = crate::dispatch::agent_host::relay::installation_relay() {
+                relay.settings_changed().await;
+            }
         }
     }
 }
@@ -359,7 +362,7 @@ fn apply_host_sections(
     }
 
     #[cfg(feature = "skills")]
-    crate::skills::git_sources::reconfigure(&config.skills);
+    drop(crate::skills::git_sources::reconfigure(&config.skills));
 
     let pending = restart_bound_changes(&state.startup, table);
     if !pending.is_empty() && pending != state.reported {

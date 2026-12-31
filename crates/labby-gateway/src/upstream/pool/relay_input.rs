@@ -48,7 +48,7 @@ use std::time::Duration;
 use rmcp::model::{ErrorData as McpError, InputRequest, ServerResult};
 use rmcp::service::ServiceError;
 use serde_json::json;
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::relay::{RelayClientHandler, RelayRouteState};
@@ -213,7 +213,7 @@ pub(super) struct RelayInputPark {
     pub(super) binding: RelayInputBinding,
     pub(super) relay_key: RelayCacheKey,
     pub(super) active_calls: Option<Arc<()>>,
-    pub(super) permit: Option<OwnedSemaphorePermit>,
+    pub(super) permit: Option<super::UpstreamCallPermit>,
     pub(super) timeout: Duration,
     parked: bool,
     handler: Option<RelayClientHandler>,
@@ -225,7 +225,7 @@ impl RelayInputPark {
         binding: RelayInputBinding,
         relay_key: RelayCacheKey,
         active_calls: Arc<()>,
-        permit: OwnedSemaphorePermit,
+        permit: super::UpstreamCallPermit,
         timeout: Duration,
     ) -> Self {
         Self {

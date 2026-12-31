@@ -101,6 +101,7 @@ pub(super) fn v1_view(result: &Value) -> Value {
             "archive",
             "delete",
             "fork",
+            "options",
             "systemPrompt",
             "title",
         ] {
@@ -345,6 +346,7 @@ impl Translator {
                 }
                 Asked::Setup(text(&params, "sessionId").map(str::to_owned))
             }
+            "session/options" => Asked::Setup(None),
             "session/prompt" => {
                 let id = text(&params, "sessionId").unwrap_or_default().to_owned();
                 let session = self.session(&id);
@@ -834,11 +836,7 @@ impl Terminal {
         }
         if let Some(exit) = update.get("exitStatus") {
             let code = exit.get("exitCode").and_then(Value::as_i64);
-            self.exit = match (text(exit, "signal"), code) {
-                (Some(signal), _) => Some(format!("[stopped by {signal}]")),
-                (None, Some(code)) if code != 0 => Some(format!("[exit code {code}]")),
-                _ => None,
-            };
+            self.exit = crate::map::exit_note(text(exit, "signal"), code);
         }
         true
     }

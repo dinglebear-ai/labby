@@ -44,8 +44,13 @@ struct ExactDestructiveConfirmationClient {
 
 impl ExactDestructiveConfirmationClient {
     fn expect(&self, service: &str, action: &str) -> String {
+        let name = if action.starts_with(&format!("{service}.")) {
+            action.to_owned()
+        } else {
+            format!("{service}.{action}")
+        };
         let message = format!(
-            "Action `{service}.{action}` is destructive and cannot be undone. Set `confirm` to true to proceed."
+            "Action `{name}` is destructive and cannot be undone. Set `confirm` to true to proceed."
         );
         self.expected_messages
             .lock()

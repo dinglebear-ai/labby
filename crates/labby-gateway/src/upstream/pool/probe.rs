@@ -393,12 +393,7 @@ impl UpstreamPool {
         // With every call slot taken, the listing would queue behind the calls
         // and its timeout would count against a server that is only busy. The
         // calls themselves report whether it answers.
-        if self
-            .upstream_call_semaphore(&config.name)
-            .await
-            .available_permits()
-            == 0
-        {
+        if self.upstream_call_slots(&config.name).await.free() == 0 {
             return Heartbeat::Stale;
         }
         match catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)

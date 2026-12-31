@@ -101,7 +101,7 @@ export function phoenixContextWindow(events: PhoenixEvent[]): number | undefined
 }
 
 /** One MCP or dynamic tool call, merged from its started and completed items. */
-export type PhoenixToolCall = { id: string; name: string; args?: string; server?: string; status?: string; durationMs?: number }
+export type PhoenixToolCall = { id: string; name: string; args?: string; server?: string; status?: string; exitCode?: number; durationMs?: number }
 
 export function isPhoenixToolCallEvent(event: PhoenixEvent): boolean {
   if (event.method !== 'item/started' && event.method !== 'item/completed') return false
@@ -139,6 +139,8 @@ export function phoenixToolCalls(events: PhoenixEvent[]): PhoenixToolCall[] {
     call.args = argumentSummary({ ...record(args.params), ...rest }) ?? call.args
     call.server = firstText(entry, ['server', 'serverName']) ?? call.server
     call.status = firstText(entry, ['status']) ?? call.status
+    const exitCode = numberAt(entry, ['exitCode', 'exit_code'])
+    if (exitCode !== undefined) call.exitCode = exitCode
     call.durationMs = numberAt(entry, ['durationMs', 'duration_ms']) ?? call.durationMs
     const at = phoenixEventTime(event)
     if (event.method === 'item/started') call.startedAt ??= at

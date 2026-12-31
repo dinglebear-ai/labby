@@ -110,6 +110,7 @@
 
 .phoenix-head-actions { display: flex; align-items: center; flex: none; }
 .phoenix-head-actions .orbit-icon-btn { width: 32px; height: 32px; }
+.phoenix-head-actions .orbit-icon-btn[data-unfinished] { color: var(--aurora-warn); }
 .phoenix-head-actions .orbit-icon-btn[aria-expanded='true'] { color: var(--aurora-accent-strong); background: var(--aurora-hover-bg); }
 
 /* Threads and settings popovers under the header. */
@@ -501,4 +502,132 @@
     border-radius: 0;
     border-inline: 0;
   }
+}
+
+/* What changed in the folders of the open chat: a line over the composer, and
+   the dialog with the files and their differences that it opens. */
+.phoenix-changes-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  max-width: calc(100% - 28px);
+  min-height: 28px;
+  margin: 0 14px 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--aurora-text-muted);
+  font: 600 12px/1.3 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.phoenix-changes-entry:hover { color: var(--aurora-text-primary); background: var(--aurora-hover-bg); }
+.phoenix-changes-entry > svg { width: 14px; height: 14px; flex: none; }
+:is(.phoenix-changes-entry, .phoenix-change, .phoenix-diff, .phoenix-diff button):focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: -2px; }
+
+.phoenix-change-lines { display: inline-flex; gap: 6px; flex: none; font: 600 11px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; }
+.phoenix-change-lines [data-line='added'], [data-line='added'] > .phoenix-diff-sign { color: var(--aurora-success); }
+.phoenix-change-lines [data-line='removed'], [data-line='removed'] > .phoenix-diff-sign { color: var(--aurora-error); }
+
+.phoenix-changes {
+  gap: 0;
+  max-width: calc(100% - 1rem);
+  max-height: calc(100svh - 1rem);
+  padding: 0;
+  border-color: var(--aurora-border-strong);
+  border-radius: 16px;
+  background: var(--aurora-panel-strong);
+  color: var(--aurora-text-primary);
+}
+.phoenix-changes-head { padding: 16px 44px 12px 16px; border-bottom: 1px solid var(--aurora-border-default); text-align: left; }
+.phoenix-changes-body { display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 14px 16px 16px; overflow-y: auto; }
+.phoenix-changes-body :is(p, h3, ul) { margin: 0; }
+.phoenix-changes-folder { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.phoenix-changes-folder > h3 { display: flex; align-items: center; gap: 8px; color: var(--aurora-text-muted); font: 600 12px/1.4 var(--font-mono); overflow-wrap: anywhere; }
+.phoenix-changes-folder > h3 > svg { width: 14px; height: 14px; flex: none; }
+.phoenix-changes-folder > ul { display: flex; flex-direction: column; gap: 4px; padding: 0; list-style: none; }
+.phoenix-changes-folder li { border: 1px solid var(--aurora-border-default); border-radius: 10px; background: color-mix(in srgb, var(--aurora-control-surface) 55%, transparent); overflow: hidden; }
+
+.phoenix-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--aurora-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.phoenix-change:hover { background: var(--aurora-hover-bg); }
+.phoenix-change > svg { width: 14px; height: 14px; flex: none; color: var(--aurora-text-muted); transition: transform var(--motion-duration-fast) var(--motion-ease-out); }
+.phoenix-change[aria-expanded='true'] > svg { transform: rotate(90deg); }
+.phoenix-change-path { display: flex; flex: 1; min-width: 0; font: 400 12px/1.4 var(--font-mono); white-space: pre; }
+.phoenix-change-path > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--aurora-text-muted); }
+.phoenix-change-path > strong { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.phoenix-change-path > span + strong { flex-shrink: 0.01; }
+.phoenix-change-kind { flex: none; color: var(--aurora-text-muted); font: 600 11px/1.4 var(--font-sans); }
+.phoenix-change-kind[data-kind='new'] { color: var(--aurora-success); }
+.phoenix-change-kind[data-kind='deleted'] { color: var(--aurora-error); }
+.phoenix-change-detail { display: flex; flex-direction: column; gap: 10px; padding: 4px 10px 10px; }
+
+/* The lines keep their length, and the box scrolls sideways. */
+.phoenix-diff { max-height: 62svh; overflow: auto; border: 1px solid var(--aurora-border-default); border-radius: 8px; background: var(--aurora-control-surface); }
+.phoenix-diff table { min-width: 100%; border-collapse: collapse; font: 400 12px/1.55 var(--font-mono); tab-size: 4; }
+.phoenix-diff td { padding: 0; vertical-align: top; }
+.phoenix-diff .phoenix-diff-number { min-width: 3ch; padding: 0 4px; color: color-mix(in srgb, var(--aurora-text-muted) 80%, var(--aurora-text-primary)); font-size: 10.5px; line-height: 18.6px; text-align: right; user-select: none; }
+.phoenix-diff .phoenix-diff-sign { width: 2ch; font-weight: 700; text-align: center; user-select: none; }
+.phoenix-diff .phoenix-diff-text { width: 100%; padding-right: 12px; white-space: pre; }
+.phoenix-diff em { color: var(--aurora-text-muted); font: italic 500 11px/1 var(--font-sans); user-select: none; }
+.phoenix-diff tr[data-line='added'] { background: color-mix(in srgb, var(--aurora-success) var(--aurora-tint-subtle), transparent); }
+.phoenix-diff tr[data-line='removed'] { background: color-mix(in srgb, var(--aurora-error) var(--aurora-tint-subtle), transparent); }
+.phoenix-diff tr[data-line='fold'] button { position: sticky; left: 0; min-height: 28px; padding: 0 12px; border: 0; background: transparent; color: var(--aurora-accent-strong); font: 600 11.5px/1.4 var(--font-sans); cursor: pointer; }
+.phoenix-diff tr[data-line='fold'] { background: color-mix(in srgb, var(--aurora-accent-primary) 6%, transparent); }
+
+.phoenix-discard-place { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font: 400 12px/1.5 var(--font-mono); }
+.phoenix-discard-place dt { color: var(--aurora-text-muted); font-family: var(--font-sans); }
+.phoenix-discard-place dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (min-width: 640px) {
+  .phoenix-changes { max-width: min(960px, calc(100% - 2rem)); max-height: calc(100svh - 2rem); }
+}
+@media (pointer: coarse) {
+  .phoenix-changes-entry, .phoenix-change, .phoenix-diff tr[data-line='fold'] button { min-height: 44px; }
+  .phoenix-changes-entry { margin-bottom: 0; }
+}
+@media (max-width: 480px) {
+  /* The sign of a new or deleted file is in its counts too, so the path gets the room. */
+  .phoenix-change { flex-wrap: wrap; }
+  .phoenix-change-path { flex-basis: calc(100% - 24px); }
+  .phoenix-change-kind { margin-left: 22px; }
+}
+
+/* A file, folder or chat that a message names, in the composer and once it is sent. */
+.phoenix-mention, .phoenix-sent-with li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 200px;
+  padding: 3px 7px;
+  border: 1px solid color-mix(in srgb, var(--aurora-accent-primary) var(--aurora-tint-medium), transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--aurora-accent-primary) var(--aurora-tint-subtle), transparent);
+  color: var(--aurora-text-primary);
+  font: 500 11px/1.4 var(--font-sans);
+}
+.phoenix-mention { flex: none; cursor: pointer; }
+.phoenix-mention:hover { border-color: var(--aurora-accent-primary); }
+.phoenix-mention:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: -2px; }
+:is(.phoenix-mention, .phoenix-sent-with li) > svg { flex: none; color: var(--aurora-text-muted); }
+:is(.phoenix-mention, .phoenix-sent-with li) > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.phoenix-sent-with { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 85%; margin: 2px 0 0; padding: 0; list-style: none; }
+
+@media (pointer: coarse) {
+  .phoenix-mention { min-height: 44px; }
 }

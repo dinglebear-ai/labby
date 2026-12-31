@@ -73,7 +73,7 @@ mod verified_identity;
 mod viewer_domain_tests;
 
 pub use verified_identity::{
-    Authenticator, PrincipalLink, VerifiedIdentity, VerifiedIdentityError,
+    Authenticator, PrincipalLink, VerifiedIdentity, VerifiedIdentityError, static_bearer_identity,
     verified_browser_session_identity, verified_identity_from_access_claims,
 };
 

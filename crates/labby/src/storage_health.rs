@@ -19,6 +19,9 @@ const LOW_SPACE_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Space {
     pub(crate) available_bytes: u64,
+    // Only the Stash budget, which is Linux only, reads this.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) total_bytes: u64,
     /// As `df` shows it: rounded up, without the blocks reserved for root.
     pub(crate) used_percent: u64,
     read_only: bool,
@@ -43,19 +46,30 @@ impl Space {
 /// as some network and pooled file systems do.
 #[cfg(unix)]
 pub(crate) fn space(path: &Path) -> io::Result<Option<Space>> {
-    let volume = rustix::fs::statvfs(path)?;
+    Ok(space_of(&rustix::fs::statvfs(path)?))
+}
+
+/// Like [`space`], for a directory that is already open.
+#[cfg(target_os = "linux")]
+pub(crate) fn space_at(directory: &std::fs::File) -> io::Result<Option<Space>> {
+    Ok(space_of(&rustix::fs::fstatvfs(directory)?))
+}
+
+#[cfg(unix)]
+fn space_of(volume: &rustix::fs::StatVfs) -> Option<Space> {
     if volume.f_blocks == 0 {
-        return Ok(None);
+        return None;
     }
     let used = volume.f_blocks.saturating_sub(volume.f_bfree);
     let usable = used.saturating_add(volume.f_bavail);
-    Ok(Some(Space {
+    Some(Space {
         available_bytes: volume.f_bavail.saturating_mul(volume.f_frsize),
+        total_bytes: volume.f_blocks.saturating_mul(volume.f_frsize),
         used_percent: used.saturating_mul(100).div_ceil(usable.max(1)),
         read_only: volume
             .f_flag
             .contains(rustix::fs::StatVfsMountFlags::RDONLY),
-    }))
+    })
 }
 
 /// Write a nameless temporary file in `directory` and wait until it is stored.

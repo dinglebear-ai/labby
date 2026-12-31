@@ -675,6 +675,10 @@ fn cli_action_cases() -> std::collections::BTreeSet<CliActionCase> {
             &["snippet", "remove", MISSING, "--yes", "--json"],
         ),
         (
+            "snippets:snippets.set_agent_access",
+            &["snippet", "enable", MISSING, "--json"],
+        ),
+        (
             "snippets:snippets.test",
             &["snippet", "test", MISSING, "--json"],
         ),

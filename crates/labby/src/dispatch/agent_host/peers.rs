@@ -540,7 +540,7 @@ pub(super) mod tests {
         key: EncryptionKey,
         issuer: String,
         config: UpstreamConfig,
-        manager: Arc<GatewayManager>,
+        pub(in crate::dispatch::agent_host) manager: Arc<GatewayManager>,
     }
 
     fn key() -> EncryptionKey {
@@ -605,7 +605,7 @@ pub(super) mod tests {
             self.stored(&filed, token).await;
         }
 
-        async fn stored(&self, filed: &str, token: &str) {
+        pub(in crate::dispatch::agent_host) async fn stored(&self, filed: &str, token: &str) {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

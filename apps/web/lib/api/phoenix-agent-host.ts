@@ -3,19 +3,24 @@
 // subscriptions, the reducers that apply each action and dispatch. This file
 // only keeps one connection, mirrors the root, session and chat channels, and
 // answers the calls Phoenix's panel makes.
-import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type CompletionItemKind, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
-import { AhpClient, AhpStateMirror, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
+import { listAgentSessionMoves, type AgentSessionMove } from './agent-moves-client.ts'
+import { SUPPORTED_PROTOCOL_VERSIONS, chatReducer, type ActionEnvelope, type ChatAction, type ChatState, type ChangesetOperationTargetKind, type CompletionItemKind, type ContentEncoding, type SessionSummary, type Snapshot, type StateAction } from '@microsoft/agent-host-protocol'
+import { AhpClient, AhpClientError, AhpStateMirror, RpcError, type SubscriptionEvent } from '@microsoft/agent-host-protocol/client'
 import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { performServiceAction } from './service-action-client.ts'
 import { PhoenixApiError, type PhoenixAttachment, type PhoenixModel, type PhoenixSession, type PhoenixSessionList, type PhoenixSessionSummary, type PhoenixStatus, type PhoenixTurnControl } from './phoenix-client.ts'
 import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, type PhoenixSettingValue, type PhoenixSettings } from './phoenix-agent-settings.ts'
 import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
+import type { PhoenixMention } from './phoenix-mentions.ts'
+import { MOST_READ, PhoenixDiscardError, contentOf, type PhoenixContent, type PhoenixFolderChanges } from './phoenix-changes.ts'
 import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixApprovalOption, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
 const IN_PROGRESS = 8
 const CLOSED = 'This chat was closed somewhere else'
+/** The operation of a changeset that puts one file back. */
+export const DISCARD = 'revert'
 
 /** What to say of the earlier messages that a chat restored after a restart does not show, if it has some. */
 function unreadHistory(meta: Record<string, unknown> | undefined): string | undefined {
@@ -34,6 +39,10 @@ export function recoveryWaitResult(connected: boolean, opening: boolean, recover
 }
 // How long each try to open a dropped connection waits, about a minute in all.
 const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
+// Longer than the host waits for a chat that guidance attaches (labby-agent-host READ_WAIT, 10 s) before it refuses it.
+const STEER_ANSWER_MS = 15_000
+/** What guidance says that the host has not answered: it may have arrived. */
+export const STEER_UNANSWERED = 'The agent host has not answered, so your guidance may or may not have reached the agent. Check the chat before you send it again.'
 // A connection that lasts this long ends a row of tries.
 const STEADY_MS = 20_000
 
@@ -51,29 +60,69 @@ export type AgentHostAccounts = () => Promise<string[]>
 
 // The host advertises every agent it can run, with or without an account, so
 // Phoenix asks which ones this caller can sign in to.
-async function listAccountProviders(): Promise<string[]> {
+async function listAccountProviders(machine = ''): Promise<string[]> {
   const accounts = await performServiceAction<Array<{ provider?: string }>, PhoenixApiError>({
     action: 'agent_host.accounts.list',
     params: {},
     serviceLabel: 'Agent host',
-    url: '/v1/agent-host',
+    url: agentHostPath(machine),
     source: 'agent-host',
     createError: (message, status, code) => new PhoenixApiError(status, message, code),
   })
   return [...new Set((Array.isArray(accounts) ? accounts : []).map((account) => String(account.provider ?? '')).filter(Boolean))]
 }
 
-function socketUrl(): string {
-  const url = new URL('/v1/agent-host', window.location.href)
+/** Of this Labby's agent host, or, with a name, of a linked machine's, which this Labby relays. */
+function agentHostPath(machine: string): string {
+  return machine ? `/v1/agent-host/peers/${encodeURIComponent(machine)}` : '/v1/agent-host'
+}
+
+function socketUrl(machine: string): string {
+  const url = new URL(agentHostPath(machine), window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.toString()
 }
 
-async function openBrowserClient(): Promise<AgentHostClient> {
-  const transport = await WebSocketTransport.connect(socketUrl())
+export async function openBrowserClient(machine = ''): Promise<AgentHostClient> {
+  const transport = await WebSocketTransport.connect(socketUrl(machine))
   const client = new AhpClient(transport)
   client.connect()
   return client
+}
+
+/** AHP's code for a request that names a state which is not the current one any more. */
+const CONFLICT = -32011
+
+/** The code of a refusal that the host itself sent. Nothing when the request had no answer. */
+const refusalCode = (reason: unknown): number | undefined => {
+  const code = (reason as { code?: unknown } | undefined)?.code
+  return typeof code === 'number' ? code : undefined
+}
+
+/** What the host said, without the client's note that it was a call. */
+const saidBy = (reason: unknown): string => (reason instanceof Error ? reason.message : String(reason)).replace(/^RPC error -?\d+: /, '')
+
+/** Whether a request ended without a word from the host: too late, or with its connection. */
+const isUnanswered = (reason: unknown): boolean => reason instanceof AhpClientError && !(reason instanceof RpcError)
+
+/** `reason`, in plain words when it is only the client's. */
+const plainly = (reason: unknown): unknown => isUnanswered(reason) ? new Error('The agent host did not answer, or the connection to it was lost.', { cause: reason }) : reason
+
+/** A chat as the list shows it. */
+function listed(summary: SessionSummary): PhoenixSessionSummary {
+  const { resource, title, provider, status, activity, changes, project } = summary
+  const running = Boolean(Number(status) & IN_PROGRESS)
+  return {
+    session_id: resource,
+    title: title || 'Phoenix',
+    preview: '',
+    model: provider,
+    message_count: 0,
+    turn_status: running ? 'in_progress' : 'ready',
+    ...(running && activity ? { activity } : {}),
+    ...(changes?.files ? { changes: { files: changes.files, added: changes.additions ?? 0, removed: changes.deletions ?? 0 } } : {}),
+    ...(project?.displayName ? { project: project.displayName } : {}),
+  }
 }
 
 function uuid(): string {
@@ -86,9 +135,13 @@ function decodeBase64Text(dataUrl: string): string {
   return new TextDecoder().decode(bytes)
 }
 
+/** What can go with a message: a file from this browser, or something of the host's that the message names. */
+export type PhoenixSent = PhoenixAttachment | PhoenixMention
+
 /** Phoenix attachments as AHP message attachments the host turns into ACP prompt blocks. */
-export function agentHostAttachments(attachments: PhoenixAttachment[]) {
+export function agentHostAttachments(attachments: PhoenixSent[]) {
   return attachments.map((attachment) => {
+    if (attachment.type === 'mention') return attachment.attachment
     if (attachment.type === 'text') {
       return { type: 'simple', label: attachment.name, modelRepresentation: `File ${attachment.name}:\n${decodeBase64Text(attachment.url)}` }
     }
@@ -98,21 +151,22 @@ export function agentHostAttachments(attachments: PhoenixAttachment[]) {
   })
 }
 
-const FOLDER_KEY = 'labby.phoenix.agentHostFolder'
+/** Each machine has folders of its own. */
+const folderKey = (machine: string) => 'labby.phoenix.agentHostFolder' + (machine && `:${machine}`)
 
-/** The host folder agent sessions start in, as the operator set it in Phoenix settings. */
-export function agentHostWorkingFolder(): string {
+/** The folder that agent sessions start in on a machine, as the operator set it in Phoenix settings. */
+export function agentHostWorkingFolder(machine = ''): string {
   try {
-    return globalThis.localStorage?.getItem(FOLDER_KEY)?.trim() ?? ''
+    return globalThis.localStorage?.getItem(folderKey(machine))?.trim() ?? ''
   } catch {
     return ''
   }
 }
 
-export function setAgentHostWorkingFolder(folder: string): void {
+export function setAgentHostWorkingFolder(folder: string, machine = ''): void {
   try {
-    if (folder.trim()) globalThis.localStorage?.setItem(FOLDER_KEY, folder.trim())
-    else globalThis.localStorage?.removeItem(FOLDER_KEY)
+    if (folder.trim()) globalThis.localStorage?.setItem(folderKey(machine), folder.trim())
+    else globalThis.localStorage?.removeItem(folderKey(machine))
   } catch {
     // Storage can be unavailable; the folder then lasts for this page only.
   }
@@ -129,7 +183,7 @@ export const AGENT_HOST_MESSAGE_LIMIT = 4 << 20
 // Room for the JSON-RPC envelope around the message.
 const ENVELOPE_ALLOWANCE = 16 << 10
 
-export function userMessage(text: string, attachments: PhoenixAttachment[]) {
+export function userMessage(text: string, attachments: PhoenixSent[]) {
   const items = agentHostAttachments(attachments)
   const message = { text, origin: { kind: 'user' }, ...(items.length ? { attachments: items } : {}) }
   const size = new TextEncoder().encode(JSON.stringify(message)).length
@@ -177,6 +231,14 @@ export class PhoenixAgentHost {
   private shutdowns = 0
   private readonly listeners = new Set<() => void>()
   private readonly rejected = new Map<string, string>()
+  /** The sessions as they were last listed, with what the host said of them since. */
+  private known = new Map<string, SessionSummary>()
+  private knownViews: ReadonlyMap<string, PhoenixSessionSummary> = new Map()
+  /** Guidance whose answer from the host is waited for, by its id. */
+  private readonly steered = new Map<string, (rejectionReason?: string) => void>()
+  /** The same by chat. The host tells a refusal there, so a chat is not let go before. */
+  private readonly unanswered = new Map<string, Promise<unknown>>()
+  private triggers = ['/']
   // Sessions another client closed, or closed the first chat of: nothing more is said on them.
   private readonly removed = new Set<string>()
   // Sessions the host no longer has. It says nothing to what is asked of them.
@@ -190,13 +252,19 @@ export class PhoenixAgentHost {
   private readonly settingViews = new Map<string, { config: unknown; view: PhoenixSettings }>()
   /** What each state of a chat reads as; the reducers never change a state in place. */
   private readonly views = new WeakMap<ChatState, { view: PhoenixChatView; others?: AgentHostSession; session: PhoenixSession }>()
+  /** One entry for each place that shows the file changes of a session. */
+  private readonly followers = new Set<{ sessionId: string }>()
+  /** Why a changeset could not be subscribed to. */
+  private readonly changeErrors = new Map<string, string>()
+  private readonly changeViews = new Map<string, PhoenixFolderChanges[]>()
   /** Chats that were only answered, whose refusals this connection listens to. */
   private readonly answered = new Set<string>()
 
   private providers?: Promise<string[]>
   private accountsFailure?: Error
 
-  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders, private readonly retries = RETRY_MS) {}
+  /** `machine` is the linked one whose agent host this is. */
+  constructor(private readonly open: AgentHostOpener = openBrowserClient, private readonly accounts: AgentHostAccounts = listAccountProviders, private readonly retries = RETRY_MS, private readonly machine = '') {}
 
   /**
    * The host's agents this caller can run, in the host's order: Claude and
@@ -204,7 +272,7 @@ export class PhoenixAgentHost {
    * which brings its own login.
    */
   private async usableAgents() {
-    this.providers ??= this.accounts().then(
+    this.providers ??= (this.machine ? this.providersThere() : this.accounts()).then(
       (providers) => { this.accountsFailure = undefined; return providers },
       (reason: unknown) => { this.accountsFailure = reason instanceof Error ? reason : new Error(String(reason)); return [] },
     )
@@ -212,8 +280,21 @@ export class PhoenixAgentHost {
     return this.mirror.root.agents.filter((agent) => !ACCOUNT_PROVIDERS.has(agent.provider) || providers.includes(agent.provider))
   }
 
+  /**
+   * This Labby cannot list the accounts of every linked machine, so the agent
+   * host there is asked: it offers an account for each agent that has one.
+   */
+  private async providersThere(): Promise<string[]> {
+    const client = await this.connection()
+    const providers = this.mirror.root.agents.map(({ provider }) => provider).filter((provider) => ACCOUNT_PROVIDERS.has(provider))
+    const offers = await Promise.all(providers.map((provider) => client.request('resolveSessionConfig', { channel: ROOT, provider })))
+    return providers.filter((_, index) => offers[index].schema.properties.account)
+  }
+
   private noAgentReason(): Pick<PhoenixStatus, 'reason' | 'needsAccount'> {
     if (this.accountsFailure) return { reason: `Phoenix could not read your agent accounts: ${this.accountsFailure.message}` }
+    if (this.machine && this.mirror.root.agents.length === 0) return { reason: `The agent host on ${this.machine} has no agents to run. Install claude-agent-acp or codex-acp there, then restart its Labby.` }
+    if (this.machine) return { reason: `You have no Claude or Codex account on ${this.machine} yet. Add one for a device under Settings, Devices, and for a linked Labby in its own settings.` }
     if (this.mirror.root.agents.length === 0) return { reason: "This Labby's agent host has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby." }
     return { reason: "You have no Claude or Codex account on this Labby's agent host yet. Add one in Settings, Agent accounts, then reopen Phoenix.", needsAccount: true }
   }
@@ -230,7 +311,16 @@ export class PhoenixAgentHost {
 
   private async connection(): Promise<AgentHostClient> {
     if (this.client?.connectionState.status === 'connected') return this.client
-    this.opening ??= this.connect().finally(() => { this.opening = undefined; this.changed() })
+    if (!this.opening) {
+      const flight: Promise<AgentHostClient> = this.connect().finally(() => {
+        // One that was let go ends late, when the next can be under way.
+        if (this.opening !== flight) return
+        this.opening = undefined
+        this.syncChanges()
+        this.changed()
+      })
+      this.opening = flight
+    }
     return this.opening
   }
 
@@ -262,16 +352,20 @@ export class PhoenixAgentHost {
   // chat Phoenix watches is subscribed again; the fresh snapshots replace the old state.
   private async connect(): Promise<AgentHostClient> {
     const shutdowns = this.shutdowns
-    const client = await this.open()
+    const client = await this.open().catch((reason: unknown) => { throw this.unreachable(reason) })
     try {
       await this.startOn(client, () => {
         if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent host connection')
       })
     } catch (reason) {
       void client.shutdown().catch(() => undefined)
-      throw reason
+      throw isUnanswered(reason) ? this.unreachable(reason) : reason
     }
     return client
+  }
+
+  private unreachable(cause: unknown): Error {
+    return new Error(`Phoenix could not connect to ${this.machine || 'the agent host'}. Check that ${this.machine ? 'it' : 'Labby'} runs and can be reached, then try again.`, { cause })
   }
 
   private async startOn(client: AgentHostClient, checkWanted: () => void): Promise<void> {
@@ -288,15 +382,24 @@ export class PhoenixAgentHost {
     this.failure = undefined
     this.removed.clear()
     this.gone.clear()
+    this.changeErrors.clear()
     void this.pump(client, this.generation, client.attachSubscription(ROOT))
     const result = await client.initialize({ clientId: uuid(), protocolVersions: SUPPORTED_PROTOCOL_VERSIONS, initialSubscriptions: [ROOT] })
     checkWanted()
     for (const snapshot of result.snapshots ?? []) this.applySnapshot(snapshot)
     this.subscribed.add(ROOT)
+    this.triggers = result.completionTriggerCharacters ?? ['/']
     this.client = client
     this.openedAt = Date.now()
     // A channel that fails here stays unsubscribed, so the next read of it subscribes again.
-    for (const sessionId of [...this.watching]) await this.restore(client, sessionId).catch(() => undefined)
+    for (const sessionId of [...this.watching]) {
+      // Let go meanwhile. What is watched now is the business of the next connection.
+      if (client !== this.client) break
+      await this.restore(client, sessionId).catch(() => undefined)
+    }
+    checkWanted()
+    // What the list says of each chat can have changed while nobody heard of it.
+    if (this.known.size > 0) void this.list().catch(() => undefined)
   }
 
   private async restore(client: AgentHostClient, sessionId: string): Promise<void> {
@@ -310,11 +413,13 @@ export class PhoenixAgentHost {
   private applySnapshot(snapshot: Snapshot) {
     if (snapshot.resource.startsWith('ahp-chat:')) this.chats.set(snapshot.resource, snapshot.state as ChatState)
     else this.mirror.applySnapshot(snapshot)
+    if (snapshot.resource.startsWith('ahp-session:')) this.syncChanges()
     this.changed()
   }
 
   private applyAction(envelope: ActionEnvelope) {
-    const action = envelope.action as StateAction & { turnId?: string; requestId?: string; toolCallId?: string; chat?: string }
+    const action = envelope.action as StateAction & { id?: string; turnId?: string; requestId?: string; toolCallId?: string; chat?: string }
+    if (action.type === 'chat/pendingMessageSet' && action.id) this.steered.get(action.id)?.(envelope.rejectionReason)
     if (envelope.rejectionReason) {
       if (action.type === 'chat/turnStarted' && action.turnId) this.rejected.set(action.turnId, envelope.rejectionReason)
       if (action.type === 'chat/inputCompleted' && action.requestId) this.rejected.set(`${envelope.channel} ${action.requestId}`, envelope.rejectionReason)
@@ -337,6 +442,7 @@ export class PhoenixAgentHost {
       const before = this.mirror.getSession(envelope.channel)?._meta?.acpSession
       this.mirror.apply(envelope)
       if (action.type === 'session/configChanged' || action.type === 'session/metaChanged') this.noteSettings(envelope.channel, before)
+      if (action.type === 'session/changesetsChanged') this.syncChanges()
     }
     this.changed()
   }
@@ -428,7 +534,8 @@ export class PhoenixAgentHost {
         else if (event.type === 'sessionRemoved') {
           this.gone.add(event.params.session)
           this.sessionClosed(event.params.session)
-        }
+        } else if (event.type === 'sessionAdded') this.noteSummary(event.params.summary.resource, {}, event.params.summary)
+        else if (event.type === 'sessionSummaryChanged') this.noteSummary(event.params.session, event.params.changes)
       }
     } catch (error) {
       failure = error
@@ -445,6 +552,19 @@ export class PhoenixAgentHost {
     this.changed()
   }
 
+  private noteSummary(sessionId: string, changes: Partial<SessionSummary>, before = this.known.get(sessionId)) {
+    if (!before) return
+    const now = { ...before, ...changes, resource: sessionId }
+    this.known.set(sessionId, now)
+    this.knownViews = new Map(this.knownViews).set(sessionId, listed(now))
+    this.changed()
+  }
+
+  /** The listed sessions as they are by now. The same object until one differs. */
+  summaries(): ReadonlyMap<string, PhoenixSessionSummary> {
+    return this.knownViews
+  }
+
   // The host closes a session without an action that ends its turn.
   private sessionClosed(sessionId: string) {
     this.removed.add(sessionId)
@@ -452,6 +572,7 @@ export class PhoenixAgentHost {
     const uri = this.mirror.getSession(sessionId)?.defaultChat
     const chat = uri ? this.chats.get(uri) : undefined
     if (uri && chat?.activeTurn) this.chats.set(uri, chatReducer(chat, cancelled(chat.activeTurn)))
+    this.syncChanges()
     this.changed()
   }
 
@@ -476,7 +597,7 @@ export class PhoenixAgentHost {
 
   private async subscribeOn(client: AgentHostClient, uri: string) {
     const generation = this.generation
-    const { result, subscription } = await client.subscribe(uri)
+    const { result, subscription } = await client.subscribe(uri).catch((reason: unknown) => { throw plainly(reason) })
     // Answered on a socket replaced meanwhile: the new one subscribes for itself.
     if (generation !== this.generation) return
     this.subscribed.add(uri)
@@ -537,12 +658,14 @@ export class PhoenixAgentHost {
     // The session lists what every chat of it waits for, so the others need no subscription. A closed one waits for nothing.
     const others = !this.removed.has(sessionId) && state?.inputNeeded?.some((request) => request.chat !== chatUri) ? state as unknown as AgentHostSession : undefined
     const unread = unreadHistory(state?._meta)
+    // The chat's own word on it counts, since the session can have others that work.
+    const activity = chat?.activeTurn ? chat.activity ?? state?.activity : undefined
     const known = chat && this.views.get(chat)
-    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats && known.session.unread === unread) return known.session
+    if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats && known.session.unread === unread && known.session.activity === activity) return known.session
     const view = known?.view ?? this.view(chatUri)
     const provider = state?.provider
     const { approvals, inputs } = others ? projectAgentHostWaits(others, view) : view
-    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running, ...(unread ? { unread } : {}) }
+    const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running, ...(unread ? { unread } : {}), ...(activity ? { activity } : {}) }
     if (chat) this.views.set(chat, { view, others, session })
     return session
   }
@@ -594,22 +717,23 @@ export class PhoenixAgentHost {
 
   async list(): Promise<PhoenixSessionList> {
     const client = await this.connection()
-    const sessions: PhoenixSessionSummary[] = []
+    const known = new Map<string, SessionSummary>()
     let cursor: string | undefined
     do {
       const page = await client.request('listSessions', { channel: ROOT, limit: 100, cursor })
-      for (const item of page.items) {
-        sessions.push({ session_id: item.resource, title: item.title || 'Phoenix', preview: '', model: item.provider, message_count: 0, turn_status: (Number(item.status) & IN_PROGRESS) ? 'in_progress' : 'ready' })
-      }
+      for (const item of page.items) known.set(item.resource, item)
       cursor = page.nextCursor
     } while (cursor)
-    return { sessions }
+    this.known = known
+    this.knownViews = new Map([...known].map(([id, summary]) => [id, listed(summary)]))
+    this.changed()
+    return { sessions: [...this.knownViews.values()] }
   }
 
   /** `model` is the agent to start, as `models` lists it, and `config` its settings. */
   async start(model?: string, _effort?: string, _signal?: AbortSignal, config: Record<string, PhoenixSettingValue> = {}): Promise<PhoenixSession> {
-    const folder = agentHostWorkingFolder()
-    if (!folder) throw new Error('Choose a working folder on the host in Phoenix settings, then send again.')
+    const folder = agentHostWorkingFolder(this.machine)
+    if (!folder) throw new Error(`Choose a working folder on ${this.machine || 'the host'} in Phoenix settings, then send again.`)
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
     await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}), ...(Object.keys(config).length ? { config } : {}) })
@@ -652,7 +776,7 @@ export class PhoenixAgentHost {
    * connection drops, so the wait goes on too, over the next connection, and
    * ends when retries run out unless the caller can wait for the chat to reopen.
    */
-  async send(sessionId: string, input: string, attachments: PhoenixAttachment[] = [], waitForReopen = false): Promise<PhoenixSession> {
+  async send(sessionId: string, input: string, attachments: PhoenixSent[] = [], waitForReopen = false): Promise<PhoenixSession> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
     this.checkOpen(sessionId)
@@ -693,11 +817,28 @@ export class PhoenixAgentHost {
     return session
   }
 
-  async steer(sessionId: string, input: string, attachments: PhoenixAttachment[] = []): Promise<PhoenixTurnControl> {
+  async steer(sessionId: string, input: string, attachments: PhoenixSent[] = []): Promise<PhoenixTurnControl> {
     const chat = await this.chatOf(sessionId)
     const client = await this.connection()
     this.checkOpen(sessionId)
-    client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id: uuid(), message: userMessage(input, attachments) } as unknown as StateAction)
+    const id = uuid()
+    // The host refuses a chat that is gone or not the caller's, and says so only in its answer.
+    const answered = attachments.some(({ type }) => type === 'mention')
+      ? new Promise<{ refused?: string } | undefined>((resolve) => {
+        const timer = setTimeout(resolve, STEER_ANSWER_MS)
+        this.steered.set(id, (refused) => { clearTimeout(timer); resolve({ refused }) })
+      }).finally(() => this.steered.delete(id))
+      : undefined
+    if (answered) {
+      const flight: Promise<unknown> = Promise.all([this.unanswered.get(chat), answered]).finally(() => { if (this.unanswered.get(chat) === flight) this.unanswered.delete(chat) })
+      this.unanswered.set(chat, flight)
+    }
+    client.dispatch(chat, { type: 'chat/pendingMessageSet', kind: 'steering', id, message: userMessage(input, attachments) } as unknown as StateAction)
+    if (answered) {
+      const answer = await answered
+      if (!answer) throw new Error(STEER_UNANSWERED)
+      if (answer.refused) throw new Error(`The agent host refused this message: ${answer.refused}`)
+    }
     return { session_id: sessionId, status: 'steered' }
   }
 
@@ -710,12 +851,114 @@ export class PhoenixAgentHost {
     return { session_id: sessionId, status: 'interrupting', turn_id: active?.id }
   }
 
+  /** What a word starts with that the host completes. */
+  completionTriggers(): string[] {
+    return this.triggers
+  }
+
   /** What the host offers for a message being typed, with the cursor at `offset`. */
   async completions(sessionId: string, text: string, offset: number): Promise<PhoenixCompletion[]> {
     const client = await this.connection()
     const channel = this.mirror.getSession(sessionId)?.defaultChat ?? sessionId
     const { items } = await client.request('completions', { channel, kind: 'userMessage' as CompletionItemKind, text, offset })
     return phoenixCompletions(items, offset)
+  }
+
+  /** Whether what is shown here follows the host now. */
+  online(): boolean {
+    return this.connected
+  }
+
+  /** The changesets of a session, one for each of its folders. */
+  private changesetsOf(sessionId: string) {
+    // A template with a part to fill in is for one turn, and needs that turn.
+    return (this.mirror.getSession(sessionId)?.changesets ?? []).filter(({ uriTemplate }) => uriTemplate.startsWith('ahp-changeset:') && !uriTemplate.includes('{'))
+  }
+
+  /**
+   * What differs in the folders of a watched session, for as long as somebody
+   * follows it. Nothing when the host lists none. The same object until it differs.
+   */
+  fileChanges(sessionId: string): PhoenixFolderChanges[] | undefined {
+    const changesets = this.removed.has(sessionId) ? [] : this.changesetsOf(sessionId)
+    if (changesets.length === 0) return undefined
+    const view = changesets.map(({ uriTemplate: uri, label, description }): PhoenixFolderChanges => {
+      const state = this.subscribed.has(uri) ? this.mirror.changesets.get(uri) : undefined
+      const error = this.changeErrors.get(uri)
+      return { uri, label, folder: description ?? '', ...(state ? { state } : {}), ...(error ? { error } : {}) }
+    })
+    const known = this.changeViews.get(sessionId)
+    const same = known?.length === view.length && view.every((folder, index) => (['uri', 'label', 'folder', 'state', 'error'] as const).every((key) => folder[key] === known[index][key]))
+    if (known && same) return known
+    this.changeViews.set(sessionId, view)
+    return view
+  }
+
+  /**
+   * Keeps `fileChanges` of a session up to date until the returned function is
+   * called. The host looks at the folders every few seconds meanwhile.
+   */
+  followChanges(sessionId: string): () => void {
+    const follower = { sessionId }
+    if (![...this.followers].some((each) => each.sessionId === sessionId)) for (const { uriTemplate } of this.changesetsOf(sessionId)) this.changeErrors.delete(uriTemplate)
+    this.followers.add(follower)
+    this.syncChanges()
+    return () => { if (this.followers.delete(follower)) this.syncChanges() }
+  }
+
+  /** Subscribes to the changesets that somebody follows, and to no others. */
+  private syncChanges() {
+    const { client, generation } = this
+    if (!client || !this.connected) return
+    const wanted = new Set([...this.followers].flatMap(({ sessionId }) => this.removed.has(sessionId) ? [] : this.changesetsOf(sessionId).map(({ uriTemplate }) => uriTemplate)))
+    for (const uri of this.subscribed) {
+      if (!uri.startsWith('ahp-changeset:') || wanted.has(uri)) continue
+      this.subscribed.delete(uri)
+      void client.unsubscribe(uri).catch(() => undefined)
+    }
+    for (const uri of wanted) {
+      if (this.subscribed.has(uri) || this.subscribing.has(uri) || this.changeErrors.has(uri)) continue
+      void this.subscribeOnce(client, uri).catch((reason: unknown) => {
+        if (generation !== this.generation) return
+        // The host can still take up what it did not answer in time.
+        if (refusalCode(reason) === undefined) void client.unsubscribe(uri).catch(() => undefined)
+        this.changeErrors.set(uri, saidBy(reason))
+        this.changed()
+      // It can have been let go, or become another one, meanwhile.
+      }).then(() => this.syncChanges())
+    }
+  }
+
+  /** What stands at a content address of a changed file. */
+  async readContent(uri: string): Promise<PhoenixContent> {
+    const client = await this.connection()
+    const read = await client.request('resourceRead', { channel: ROOT, uri, encoding: 'utf-8' as ContentEncoding, position: 0, length: MOST_READ }).catch((reason: unknown) => { throw new Error(saidBy(plainly(reason)), { cause: reason }) })
+    return contentOf(read)
+  }
+
+  /**
+   * Makes one file as the last commit has it, if it still is as `nonce` says.
+   * That cannot be undone, so it is asked for once and on no other connection.
+   */
+  async discardChange(changeset: string, { id, nonce }: { id: string; nonce: string }): Promise<void> {
+    const { client } = this
+    if (!client || !this.connected) throw new PhoenixDiscardError('The connection to the agent host is down, so nothing was changed.')
+    try {
+      await client.request('invokeChangesetOperation', { channel: changeset, operationId: DISCARD, target: { kind: 'resource' as ChangesetOperationTargetKind.Resource, resource: id, nonce } })
+    } catch (reason) {
+      const code = refusalCode(reason)
+      if (code !== undefined) throw new PhoenixDiscardError(saidBy(reason), code === CONFLICT ? 'changed' : undefined)
+      this.lookAgain(client, changeset)
+      throw new PhoenixDiscardError('The agent host did not answer, so the changes may or may not have been discarded. Look at the list again.', 'unknown')
+    }
+  }
+
+  /** Asks for a changeset anew, on a connection that may not have told of its last changes. */
+  private lookAgain(client: AgentHostClient, changeset: string) {
+    if (client !== this.client || !this.subscribed.delete(changeset)) return
+    void client.unsubscribe(changeset).catch(() => undefined)
+    this.syncChanges()
+    this.changed()
   }
 
   async rename(sessionId: string, title: string): Promise<PhoenixSessionSummary> {
@@ -739,8 +982,14 @@ export class PhoenixAgentHost {
    */
   async release(sessionId: string): Promise<void> {
     const chat = this.mirror.getSession(sessionId)?.defaultChat
-    const client = this.client
     this.watching.delete(sessionId)
+    const answered = chat && this.unanswered.get(chat)
+    if (answered) {
+      await answered
+      // Somebody came back to it meanwhile.
+      if (this.watching.has(sessionId)) return
+    }
+    const client = this.client
     for (const uri of [chat, sessionId]) {
       if (!uri || !this.subscribed.has(uri)) continue
       this.forgetSettings(uri)
@@ -783,6 +1032,11 @@ export class PhoenixAgentHost {
     })
   }
 
+  /** The caller's session moves that are not long over. */
+  moves(signal?: AbortSignal): Promise<AgentSessionMove[]> {
+    return listAgentSessionMoves(signal)
+  }
+
   /** Answers a tool call's approval, or its result's, with what the operator picked of its options. Rejects with the reason when the agent host refuses the answer. */
   async confirm(sessionId: string, approval: PhoenixPendingApproval, option: PhoenixApprovalOption): Promise<void> {
     const { asker, toolCallId } = approval
@@ -807,8 +1061,11 @@ export class PhoenixAgentHost {
     // The end of the connection is no drop to recover from.
     this.generation += 1
     this.watching.clear()
+    this.followers.clear()
+    this.changeViews.clear()
     const client = this.client
     this.client = undefined
+    this.opening = undefined
     this.subscribed.clear()
     this.chats.clear()
     this.rejected.clear()
@@ -816,6 +1073,8 @@ export class PhoenixAgentHost {
     this.settingErrors.clear()
     this.configSeq.clear()
     this.settingViews.clear()
+    this.known.clear()
+    this.knownViews = new Map()
     this.providers = undefined
     this.mirror = new AhpStateMirror()
     this.failure = new Error('Phoenix closed its agent host connection')
@@ -826,27 +1085,35 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange'>
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'summaries' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
 
-let shared: { identity: string; host: PhoenixAgentHost } | undefined
-let testHost: PhoenixHost | undefined
+let shared: { identity: string; hosts: Map<string, PhoenixAgentHost> } | undefined
+let testHost: PhoenixHost | ((machine: string) => PhoenixHost) | undefined
 
-export function __setPhoenixHostForTests(host: PhoenixHost | undefined): void {
+export function __setPhoenixHostForTests(host: typeof testHost): void {
   testHost = host
 }
 
 /**
- * The page's agent host connection for the signed-in identity. Another
- * identity gets a new connection, and the old one is closed with its state.
+ * The page's agent host connection for the signed-in identity, to this machine
+ * or to a linked one. Each has its own, so nothing of one shows as another's.
+ * Another identity gets new ones, and the old ones are closed with their state.
  */
-export function phoenixAgentHost(identity = ''): PhoenixHost {
-  if (testHost) return testHost
+export function phoenixAgentHost(identity = '', machine = ''): PhoenixHost {
+  if (testHost) return typeof testHost === 'function' ? testHost(machine) : testHost
   if (shared && shared.identity !== identity) {
-    void shared.host.shutdown()
+    for (const host of shared.hosts.values()) void host.shutdown()
     shared = undefined
   }
-  shared ??= { identity, host: new PhoenixAgentHost() }
-  return shared.host
+  shared ??= { identity, hosts: new Map() }
+  const { hosts } = shared
+  if (!hosts.has(machine)) hosts.set(machine, new PhoenixAgentHost(() => openBrowserClient(machine), undefined, undefined, machine))
+  return hosts.get(machine)!
+}
+
+/** Ends the connection to a machine that is not shown any more. Its agents go on, and the next use of it connects again. */
+export function closePhoenixAgentHost(identity: string, machine: string): void {
+  if (shared?.identity === identity) void shared.hosts.get(machine)?.shutdown()
 }
 
 // The first connection starts the host, so it gets longer than a warm one needs.
@@ -864,24 +1131,52 @@ async function unreachableReason(accounts: AgentHostAccounts, cause: unknown): P
     if (status === 401 || status === 403) return `Phoenix needs a Labby administrator sign-in: ${detail}`
     return `Phoenix could not reach the agent host: ${detail}`
   }
-  return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (cause instanceof Error && cause.message ? ` (${cause.message})` : '')
+  // What the connection itself said, where Phoenix put it in plain words.
+  const said = cause instanceof Error && cause.cause instanceof Error ? cause.cause : cause
+  return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (said instanceof Error && said.message ? ` (${said.message})` : '')
+}
+
+/** A linked machine whose agent host could not be opened. */
+export class PhoenixMachineAwayError extends Error {
+  /** It is a linked Labby, which each person signs in to. */
+  readonly signIn: boolean
+
+  constructor(message: string, signIn: boolean, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'PhoenixMachineAwayError'
+    this.signIn = signIn
+  }
+}
+
+// This Labby answers for a device, and says of a linked Labby only that it is no device.
+async function machineAway(machine: string, accounts: AgentHostAccounts, cause: unknown): Promise<PhoenixMachineAwayError> {
+  const away = (reason: string, signIn = false) => new PhoenixMachineAwayError(reason, signIn, { cause })
+  try {
+    await accounts()
+  } catch (reason) {
+    if (reason instanceof PhoenixApiError && reason.code === 'unknown_instance') return away(`Phoenix could not open the agent host on ${machine}. Your chats there need your own sign-in to it. If you are signed in already, check that ${machine} runs and is still linked.`, true)
+    return away(`Phoenix could not reach ${machine}: ${reason instanceof Error ? reason.message : String(reason)}`)
+  }
+  return away(`Phoenix could not open its connection to ${machine}. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.`)
 }
 
 /**
  * The host's status for this caller. When Phoenix cannot run, the status or
  * the error says why; there is no other backend to fall back to.
  */
-export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, accounts: AgentHostAccounts = listAccountProviders, waitMs = AGENT_HOST_WAIT_MS): Promise<PhoenixStatus> {
+export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, accounts?: AgentHostAccounts, waitMs = AGENT_HOST_WAIT_MS, machine = ''): Promise<PhoenixStatus> {
+  const ask = accounts ?? (() => listAccountProviders(machine))
   let timer: ReturnType<typeof setTimeout> | undefined
   const slow = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs) })
   try {
     const status = await Promise.race([host.status(), slow])
     if (status) return status
   } catch (reason) {
-    const why = await Promise.race([unreachableReason(accounts, reason), slow])
-    if (why) throw new Error(why, { cause: reason })
+    const why = await Promise.race([machine ? machineAway(machine, ask, reason) : unreachableReason(ask, reason), slow])
+    if (why) throw why instanceof Error ? why : new Error(why, { cause: reason })
   } finally {
     clearTimeout(timer)
   }
+  if (machine) throw new PhoenixMachineAwayError(`${machine} did not answer within ${waitMs / 1_000} seconds. Check that it runs and can be reached, then try again.`, false)
   throw new Error(`The agent host did not answer within ${waitMs / 1_000} seconds. Check that it can start in the Labby server's logs, then reopen Phoenix.`)
 }

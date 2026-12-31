@@ -34,6 +34,11 @@ pub struct CodeModeHostContext {
     /// credential subject), so it identifies no one caller: such a caller
     /// owns no retrievable artifacts.
     pub shared_subject: bool,
+    /// The caller is no administrator, yet has no sign-ins of its own to
+    /// upstreams: it works for the operator, with the installation's.
+    pub installation_sign_ins: bool,
+    /// The client's executions go before the others' (`client_goes_first`).
+    pub goes_first: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -64,6 +69,8 @@ impl fmt::Debug for CodeModeHostContext {
             )
             .field("provider", &self.provider)
             .field("shared_subject", &self.shared_subject)
+            .field("installation_sign_ins", &self.installation_sign_ins)
+            .field("goes_first", &self.goes_first)
             .finish()
     }
 }
@@ -219,6 +226,12 @@ impl CodeModeCaller {
             Self::Scoped { host_context, .. } => Some(host_context),
             _ => None,
         }
+    }
+
+    /// Whether this caller's executions go before the others'.
+    #[must_use]
+    pub fn goes_first(&self) -> bool {
+        self.host_context().is_some_and(|host| host.goes_first)
     }
 
     #[must_use]

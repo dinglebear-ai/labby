@@ -120,6 +120,10 @@ pub struct AddArgs {
     /// piped to standard input. Codex: prints the command to run on the server.
     #[arg(long)]
     pub no_browser: bool,
+    /// Codex only: sign in with ChatGPT once for every machine the account is
+    /// shared with. Labby then keeps and renews the login.
+    #[arg(long, conflicts_with_all = ["no_browser", "machine_login"])]
+    pub chatgpt: bool,
     /// Use the login the server's machine already has (`~/.claude`,
     /// `~/.codex`) instead of a new one. Its config.toml must name you under
     /// `[agent_host]` `machine_login_owners`.
@@ -176,14 +180,18 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
             return relay::run(args.command, live, &accounts, format).await;
         }
         AccountCommand::Add(args) if !args.no_browser && !args.machine_login => {
-            let params = json!({ "provider": args.provider.as_str(), "label": args.label });
-            return sign_in(live, args.provider.as_str(), params, format).await;
+            let mut params = json!({ "provider": args.provider.as_str(), "label": args.label });
+            if args.chatgpt {
+                params["method"] = Value::String("chatgpt".into());
+            }
+            let asks = args.chatgpt || args.provider == AccountProvider::Claude;
+            return sign_in(live, asks, params, format).await;
         }
         AccountCommand::Login(wanted) => {
             let account = find_account(&accounts, &wanted)?;
-            let provider = account["provider"].as_str().unwrap_or_default();
+            let asks = account["chatgpt"] == true || account["provider"] == "claude";
             let params = json!({ "account_id": account["id"] });
-            return sign_in(live, provider, params, format).await;
+            return sign_in(live, asks, params, format).await;
         }
         AccountCommand::Add(args) => {
             let mut params = json!({ "provider": args.provider.as_str(), "label": args.label });
@@ -232,17 +240,18 @@ pub async fn run(args: AccountArgs, config: &LabConfig, format: OutputFormat) ->
     run_confirmable_action_command(SERVICE, ACTIONS, action, params, yes, format, send).await
 }
 
-/// Sign an account in through the caller's browser and print the account.
+/// Sign an account in through the caller's browser and print the account. The
+/// page can end with something that this `asks` for.
 async fn sign_in(
     live: LiveGateway,
-    provider: &str,
+    asks: bool,
     params: Value,
     format: OutputFormat,
 ) -> Result<ExitCode> {
     // Said before a sign-in starts, since that stops one open in a browser.
-    if provider == AccountProvider::Claude.as_str() && !interactive_allowed() {
+    if asks && !interactive_allowed() {
         return Err(ToolError::InvalidParam {
-            message: "Claude's page ends with a code to paste into a prompt, which --no-input, --json or a redirected terminal turns off. Run this in a terminal, or pipe a token with --no-browser. No account was changed.".into(),
+            message: "The page ends with something to paste into a prompt, which --no-input, --json or a redirected terminal turns off. Run this in a terminal, or for Claude pipe a token with --no-browser. No account was changed.".into(),
             param: "code".into(),
         }
         .into());
@@ -252,10 +261,15 @@ async fn sign_in(
         let started = live.dispatch_agent_host_action(&action, params).await?;
         let needs_code = started["needs_code"].as_bool().unwrap_or_default();
         eprintln!("{}", sign_in_steps(&started));
+        let ask = if takes_address(&started) {
+            ask_address
+        } else {
+            ask_code
+        };
         let result = tokio::select! {
-            result = finish_sign_in(&live, &started, needs_code.then_some(ask_code)) => result?,
+            result = finish_sign_in(&live, &started, needs_code.then_some(ask)) => result?,
             // Left alone, approving Codex's page later would still add the account.
-            // Claude's needs a code, and at its prompt Ctrl-C ends the command.
+            // The others ask for something, and at that prompt Ctrl-C ends the command.
             _ = tokio::signal::ctrl_c(), if !needs_code => {
                 cancel_sign_in(&live, &started).await;
                 return Err(ToolError::Sdk {
@@ -277,18 +291,34 @@ fn sign_in_steps(started: &Value) -> String {
         Some(code) => format!(
             "Open this link and sign in:\n\n  {url}\n\nType this code there:\n\n  {code}\n\nWaiting for you to approve it..."
         ),
+        None if takes_address(started) => format!(
+            "Open this link and allow Labby to use your ChatGPT plan:\n\n  {url}\n\nYour browser then ends on a page that does not load, which is right.\nCopy the whole address of that page and paste it here."
+        ),
         None => format!(
             "Open this link and sign in:\n\n  {url}\n\nThe page then shows a code to paste here."
         ),
     }
 }
 
+/// Whether the sign-in ends with the address of a page: ChatGPT's for Codex.
+fn takes_address(started: &Value) -> bool {
+    started["provider"] == "codex" && started["needs_code"] == true
+}
+
 fn ask_code() -> Result<String, ToolError> {
+    ask_hidden("Code (not shown)")
+}
+
+fn ask_address() -> Result<String, ToolError> {
+    ask_hidden("Address (not shown)")
+}
+
+fn ask_hidden(prompt: &str) -> Result<String, ToolError> {
     dialoguer::Password::new()
-        .with_prompt("Code (not shown)")
+        .with_prompt(prompt)
         .interact()
         .map_err(|error| ToolError::InvalidParam {
-            message: format!("failed to read the code: {error}"),
+            message: format!("failed to read it: {error}"),
             param: "code".into(),
         })
 }
@@ -317,9 +347,7 @@ async fn finish_sign_in(
             (Ok(result), _) if result["status"] == "done" => return Ok(result),
             (Ok(_), None) => tokio::time::sleep(WAIT_PAUSE).await,
             (Ok(_), Some(ask)) => {
-                eprintln!(
-                    "Claude has not answered. Paste the code again, or press Ctrl-C to stop."
-                );
+                eprintln!("There is no answer yet. Paste it again, or press Ctrl-C to stop.");
                 code = Some(code_or_cancel(live, started, ask).await?);
             }
             (Err(error), Some(ask)) if matches!(error.kind(), "invalid_param" | "conflict") => {
@@ -723,6 +751,8 @@ mod tests {
         assert!(steps.contains("https://codex.example/device") && steps.contains("ABCD-12345"));
         let claude = json!({ "url": "https://claude.example/authorize", "needs_code": true });
         assert!(sign_in_steps(&claude).contains("a code to paste here"));
+        let chatgpt = json!({ "url": "https://openai.example/authorize", "provider": "codex", "needs_code": true });
+        assert!(sign_in_steps(&chatgpt).contains("address of that page"));
     }
 
     #[test]

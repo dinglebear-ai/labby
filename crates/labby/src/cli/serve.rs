@@ -325,7 +325,8 @@ async fn initialize_selected_file_stash_runtime(
                     root,
                     config.file_stash.clone(),
                 )
-                .await,
+                .await
+                .with_public_url(config.public_urls().app.as_deref()),
             );
             if let crate::file_stash::FileStashStatus::Blocked(reason) = runtime.status().await {
                 health.record_degraded(
@@ -1565,7 +1566,11 @@ async fn run_http(
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
     #[cfg(feature = "gateway")]
-    let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
+    let agent_host = (
+        state.config.clone(),
+        Arc::clone(&state.access_runtime),
+        Arc::clone(&state.file_stash_runtime),
+    );
     // ── Single-master lock ────────────────────────────────────────────────────
     // Only one HTTP master instance may run per device at a time. Exits
     // immediately with a clear error if the lock is already held by another
@@ -1641,6 +1646,25 @@ async fn run_http(
         (state, None)
     };
 
+    // The state gets OAuth and the bearer token only as the router is built, so
+    // what starts before that is told of them here.
+    #[cfg(feature = "gateway")]
+    let agent_host_auth = auth_state.clone().map(Arc::new);
+    #[cfg(feature = "gateway")]
+    let (state, agent_tokens) = {
+        let own_mcp = match (&state.listener_host, &tcp_listener) {
+            (Some(host), Some(listener))
+                if mount_http_mcp
+                    && bearer_token.is_some()
+                    && state.trusted_host_verifier.is_none() =>
+            {
+                Some(format!("{host}:{}", listener.local_addr()?.port()))
+            }
+            _ => None,
+        };
+        state.with_agent_tokens(agent_host_auth.as_ref(), own_mcp.as_deref())
+    };
+
     let web_assets_enabled = state.web_assets_enabled();
     let bearer_token_configured = bearer_token.is_some();
     let resource_registry = auth_state
@@ -1663,12 +1687,13 @@ async fn run_http(
     {
         crate::dispatch::agent_host::relay::start(
             state.config.agent_host.clone(),
-            state.oauth_state.clone(),
+            agent_tokens.clone(),
             crate::dispatch::agent_host::automations::AdministratorGate::new(
                 Arc::clone(&state.access_runtime),
-                state.oauth_state.clone(),
-                state.bearer_token.is_some(),
-            ),
+                agent_host_auth.clone(),
+                bearer_token_configured,
+            )
+            .with_stash(Arc::clone(&state.file_stash_runtime)),
             installation.to_owned(),
             state.config.public_urls().app,
         );
@@ -1676,8 +1701,6 @@ async fn run_http(
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
-    #[cfg(feature = "gateway")]
-    let agent_host_auth = auth_state.clone().map(Arc::new);
     #[cfg(feature = "gateway")]
     let router = build_http_router(
         state,
@@ -1719,15 +1742,16 @@ async fn run_http(
     // The agent host is mounted only with credentials configured.
     #[cfg(feature = "gateway")]
     if bearer_token_configured || agent_host_auth.is_some() {
-        let (config, access) = agent_host;
+        let (config, access, stash) = agent_host;
         let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
             access,
             agent_host_auth.clone(),
             bearer_token_configured,
-        );
+        )
+        .with_stash(stash);
         crate::dispatch::agent_host::resume_installation_host(
             &config.agent_host,
-            agent_host_auth.as_ref(),
+            agent_tokens,
             gate,
         )
         .await;

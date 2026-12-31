@@ -24,7 +24,7 @@ type TurnLike = {
   id: string
   startedAt?: string
   duration?: number
-  message: { text?: string; attachments?: Array<{ label?: string }> }
+  message: { text?: string; attachments?: Array<{ label?: string; type?: string; displayKind?: string }> }
   responseParts: Part[]
   usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; _meta?: Record<string, unknown> } | undefined
   state?: string
@@ -32,6 +32,7 @@ type TurnLike = {
 export type AgentHostChat = {
   resource: string
   title?: string
+  activity?: string
   turns: TurnLike[]
   activeTurn?: TurnLike
   _meta?: Record<string, unknown>
@@ -161,6 +162,21 @@ function errorText(part: Part): string {
   return text(error.message) ?? 'The agent reported an error'
 }
 
+/**
+ * How the program of a finished command ended, which the agent host writes at
+ * the end of its output, and that output. The call itself shows a code, so the
+ * output then goes without: also without the first line in which Claude tells it.
+ */
+function commandEnd({ content }: ToolCall): { code?: number; output: string } | undefined {
+  const blocks = Array.isArray(content) ? content as Array<{ type?: unknown; text?: unknown }> : []
+  const output = blocks.flatMap(({ type, text }) => type === 'text' && typeof text === 'string' ? [text] : []).join('\n')
+  const end = /(?:^|\n)\[(?:exit code (-?\d+)|stopped by [^\]\n]+)\]\s*$/.exec(output)
+  if (!end) return undefined
+  if (end[1] === undefined) return { output }
+  const [first, ...rest] = output.slice(0, end.index).split('\n')
+  return { code: Number(end[1]), output: first === `Exit code ${end[1]}` ? rest.join('\n') : [first, ...rest].join('\n') }
+}
+
 const FINISHED = new Set(['completed', 'cancelled'])
 
 function userText(turn: TurnLike): string {
@@ -168,6 +184,12 @@ function userText(turn: TurnLike): string {
   const labels = (turn.message.attachments ?? []).map((attachment) => attachment.label).filter(Boolean)
   if (said) return said
   return labels.length ? `Attached: ${labels.join(', ')}` : ''
+}
+
+/** What went with a message. One without a text of its own already reads as this list. */
+function sentWith({ message }: TurnLike): Pick<PhoenixMessage, 'attachments'> {
+  const attachments = (message.attachments ?? []).flatMap(({ label, type, displayKind }) => label ? [{ name: label, kind: displayKind ?? type ?? '' }] : [])
+  return message.text?.trim() && attachments.length ? { attachments } : {}
 }
 
 const TEXT_URI = 'data:text/plain;charset=utf-8;base64,'
@@ -254,7 +276,7 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
   // One millisecond per part keeps the order within the turn.
   let tick = 0
   const at = () => base + ++tick
-  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id })
+  view.messages.push({ role: 'user', text: userText(turn), created_at_ms: base, ...time, turn_id: turn.id, ...sentWith(turn) })
   const answer: string[] = []
   const push = (method: string, params: Record<string, unknown>) => {
     view.events.push({ method, params: { turnId: turn.id, ...params }, received_at_ms: at(), sequence: view.events.length })
@@ -270,6 +292,8 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
       const input = parseInput(call.toolInput)
       // A failed tool still completes in AHP, with success false and an error.
       const failed = call.status === 'completed' && call.success === false
+      const end = call.status === 'completed' ? commandEnd(call) : undefined
+      const code = end?.code
       push(FINISHED.has(call.status) ? 'item/completed' : 'item/started', {
         item: {
           type: 'dynamicToolCall',
@@ -277,11 +301,13 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
           tool: call.displayName || call.toolName,
           status: failed ? 'failed' : call.status,
           arguments: input,
+          ...(code ? { exitCode: code } : {}),
         },
       })
       if (failed) {
         const error = call.error && typeof call.error === 'object' ? call.error as { message?: unknown } : {}
-        push('error', { message: text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
+        // Of a command the error is only how it ended, and what it said is in its output.
+        if (!code || end?.output.trim()) push('error', { message: text(end?.output) ?? text(error.message) ?? text(call.pastTenseMessage) ?? `${call.displayName || call.toolName} failed` })
       }
       const approval = finished ? undefined : pendingApproval(turn.id, call)
       if (approval) view.approvals.push(approval)

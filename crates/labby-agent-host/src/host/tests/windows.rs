@@ -160,10 +160,12 @@ async fn a_windowed_client_ends_with_the_state_of_the_host() {
         seq = next;
         let action = serde_json::from_value(message["params"]["action"].clone()).unwrap();
         ahp::reducers::apply_action_to_chat(&mut state, &action);
-        if action_of(&message, "chat/turnComplete") {
+        // The last one: with the turn goes what it was doing.
+        if action_of(&message, "chat/activityChanged") && state.activity.is_none() {
             break;
         }
     }
+    assert!(state.active_turn.is_none());
     assert_eq!(
         serde_json::to_value(&state).unwrap(),
         serde_json::to_value(host.dispatcher().chat_state(&chat).unwrap()).unwrap()
@@ -408,6 +410,9 @@ async fn a_client_sends_large_actions_in_frames() {
         while sent - credit >= 1 << 20 {
             let text = raw(&mut alice).await.expect("credit");
             let message: Value = serde_json::from_str(&text).unwrap();
+            if message["method"] == "root/sessionSummaryChanged" {
+                continue; // the session's project, found meanwhile
+            }
             assert_eq!(message["method"], "channel/credit", "{message}");
             credit = message["params"]["consumedBytes"].as_u64().unwrap();
             assert!(credit <= sent);
@@ -584,8 +589,10 @@ async fn after_credit(client: &mut Client, channel: &str) -> Vec<String> {
     late.received = 1 << 20;
     late.release(client).await;
     let mut got = Vec::new();
+    // Not only names it, as a session's channel does with its chats.
+    let on_it = format!("\"channel\":\"{channel}\"");
     while let Some(text) = raw(client).await {
-        if text.contains(channel) && !text.contains("root/") {
+        if text.contains(&on_it) && !text.contains("root/") {
             got.push(text);
         }
     }

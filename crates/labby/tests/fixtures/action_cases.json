@@ -4512,6 +4512,36 @@
   },
 {
     "service": "snippets",
+    "action": "snippets.set_agent_access",
+    "canonical_action": null,
+    "applicable_surfaces": [
+      "cli",
+      "mcp",
+      "api"
+    ],
+    "applicable_features": [
+      "all",
+      "default",
+      "gateway-host"
+    ],
+    "scenario_kind": "live_invoke",
+    "scenario_id": "live_invoke::snippets::snippets_set_agent_access",
+    "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home",
+    "fixture_params": {
+      "fixture": "isolated_snippets_workflow",
+      "parameters": {
+        "name": "$fixture.name",
+        "allowed": "$fixture.allowed"
+      }
+    },
+    "required": true,
+    "exclusion_reason": null,
+    "persistence_class": "durable",
+    "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "snippets",
     "action": "snippets.test",
     "canonical_action": null,
     "applicable_surfaces": [
@@ -4588,6 +4618,62 @@
     "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"filename": "$fixture.filename", "content": "$fixture.content", "format": "$fixture.format", "folder": "$fixture.folder"}},
     "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
   },
+ {
+    "service": "stash", "action": "stash.restore_version", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api", "web_ui"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "stateful_scenario", "scenario_id": "stateful_scenario::stash::stash_restore_version", "minimum_evidence": "live_restart_persistence",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.file_id", "version": "$fixture.version"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"
+  },
+{
+    "service": "stash", "action": "stash.save_file", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_save_file", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"filename": "$fixture.picture", "data": "$fixture.data", "folder": "$fixture.folder"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "stash", "action": "stash.upload_link", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_upload_link", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"filename": "$fixture.filename", "folder": "$fixture.folder"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "stash", "action": "stash.download_link", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_download_link", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.file_id"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "stash", "action": "stash.view", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_view", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.picture_id"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "stash", "action": "stash.compare", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_compare", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.picture_id", "other_file_id": "$fixture.picture_id"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "stash", "action": "stash.watch", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_watch", "minimum_evidence": "live_error_path",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_readonly", "parameters": {"folder": "$fixture.folder"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
 {
     "service": "stash", "action": "stash.read_text", "canonical_action": null,
     "applicable_surfaces": ["mcp", "api"],
@@ -4645,11 +4731,27 @@
     "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
   },
 {
+    "service": "stash", "action": "stash.versions", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api", "web_ui"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_versions", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_readonly", "parameters": {"file_id": "$fixture.file_id"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
+  },
+{
     "service": "stash", "action": "stash.rename", "canonical_action": null,
     "applicable_surfaces": ["mcp", "api", "web_ui"],
     "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
     "scenario_kind": "stateful_scenario", "scenario_id": "stateful_scenario::stash::stash_rename", "minimum_evidence": "live_restart_persistence",
     "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.file_id", "display_name": "$fixture.display_name"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"
+  },
+{
+    "service": "stash", "action": "stash.set_agent_access", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "stateful_scenario", "scenario_id": "stateful_scenario::stash::stash_set_agent_access", "minimum_evidence": "live_restart_persistence",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_workflow", "parameters": {"file_id": "$fixture.file_id", "allowed": "$fixture.allowed"}},
     "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"
   },
 {
@@ -4913,5 +5015,6 @@
 {"service": "skill_sources", "action": "skill_sources.sync", "canonical_action": null, "applicable_surfaces": ["mcp", "api"], "applicable_features": ["all", "default", "gateway-host", "skills"], "scenario_kind": "external_optional", "scenario_id": "external_optional::skill_sources::sync", "minimum_evidence": "live_error_path", "setup_ref": "disposable-home+synthetic-external", "fixture_params": {"fixture": "synthetic_external", "parameters": {"name": "$fixture.name"}}, "required": false, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "optional_external_runner"},
 {"service": "skill_sources", "action": "skill_sources.read", "canonical_action": null, "applicable_surfaces": ["mcp", "api"], "applicable_features": ["all", "default", "gateway-host", "skills"], "scenario_kind": "external_optional", "scenario_id": "external_optional::skill_sources::read", "minimum_evidence": "live_error_path", "setup_ref": "disposable-home+synthetic-external", "fixture_params": {"fixture": "synthetic_external", "parameters": {"name": "$fixture.name", "skill": "$fixture.skill"}}, "required": false, "exclusion_reason": null, "persistence_class": "reconstructed", "scenario_owner": "optional_external_runner"},
 {"service": "skill_sources", "action": "skill_sources.add", "canonical_action": null, "applicable_surfaces": ["mcp", "api"], "applicable_features": ["all", "default", "gateway-host", "skills"], "scenario_kind": "external_optional", "scenario_id": "external_optional::skill_sources::add", "minimum_evidence": "live_error_path", "setup_ref": "disposable-home+synthetic-external", "fixture_params": {"fixture": "synthetic_external", "parameters": {"name": "$fixture.name", "url": "$fixture.url"}}, "required": false, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "optional_external_runner"},
+{"service": "skill_sources", "action": "skill_sources.set_agent_access", "canonical_action": null, "applicable_surfaces": ["mcp", "api"], "applicable_features": ["all", "default", "gateway-host", "skills"], "scenario_kind": "external_optional", "scenario_id": "external_optional::skill_sources::set_agent_access", "minimum_evidence": "live_error_path", "setup_ref": "disposable-home+synthetic-external", "fixture_params": {"fixture": "synthetic_external", "parameters": {"name": "$fixture.name", "skill": "$fixture.skill", "allowed": "$fixture.allowed"}}, "required": false, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "optional_external_runner"},
 {"service": "skill_sources", "action": "skill_sources.remove", "canonical_action": null, "applicable_surfaces": ["mcp", "api"], "applicable_features": ["all", "default", "gateway-host", "skills"], "scenario_kind": "destructive_isolated", "scenario_id": "destructive_isolated::skill_sources::remove", "minimum_evidence": "live_state_transition", "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_skill_sources_destructive", "parameters": {"name": "$fixture.name"}}, "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"}
 ]

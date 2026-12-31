@@ -441,6 +441,30 @@ pub const ACTIONS: &[ActionSpec] = &[
         ],
     },
     ActionSpec {
+        name: "snippets.set_agent_access",
+        description: "Turn a snippet on or off for agents; while it is off, they cannot find or run it",
+        destructive: false,
+        requires_admin: true,
+        returns: "SnippetAccess",
+        output_schema: Some(
+            labby_primitives::action::schema_for::<labby_codemode::snippet::store::SnippetAccess>,
+        ),
+        params: &[
+            ParamSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+                description: "Snippet name, of a user snippet or a built-in one",
+            },
+            ParamSpec {
+                name: "allowed",
+                ty: "boolean",
+                required: true,
+                description: "true turns the snippet on, false turns it off",
+            },
+        ],
+    },
+    ActionSpec {
         name: "snippets.remove",
         description: "Remove a user snippet",
         destructive: true,

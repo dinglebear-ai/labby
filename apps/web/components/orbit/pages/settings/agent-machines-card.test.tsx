@@ -153,3 +153,36 @@ test('this Labby joins another one, says why it is away, and leaves it', async (
     assert.ok(page.button('Join another Labby'))
   } finally { await page.unmount() }
 })
+
+test('this Labby uses the settings of the one it joined only when told to', async () => {
+  let following = false
+  let problem: string | null = null
+  const status = () => ({ name: 'mac', machines: [], joined: { ...joined, state: 'connected', reason: null, settings: { following, taken_at: null, problem, needs_restart: following ? ['agent_host.idle_stop_minutes'] : [] } } })
+  const page = await open(status, (call) => {
+    if (call.params.follow === false) return refused('the store is busy')
+    following = true
+    return Response.json({})
+  })
+  const choice = () => document.getElementById('agent-follow-settings')!
+  try {
+    assert.equal(choice().getAttribute('aria-checked'), 'false')
+    assert.doesNotMatch(page.text(), /Restart this Labby/)
+    await page.toggle('agent-follow-settings')
+    await page.settle()
+    assert.deepEqual(page.sent('follow_settings'), [{ follow: true }])
+    assert.equal(choice().getAttribute('aria-checked'), 'true')
+    assert.match(page.text(), /Restart this Labby to use agent_host\.idle_stop_minutes too\./)
+    problem = 'tower gives no settings'
+    await page.toggle('agent-follow-settings')
+    await page.settle()
+    assert.match(page.text(), /the store is busy/)
+    assert.equal(choice().getAttribute('aria-checked'), 'true')
+  } finally { await page.unmount() }
+})
+
+test('a Labby that is too old to share settings offers no choice of them', async () => {
+  const page = await open(() => ({ name: 'mac', machines: [], joined }))
+  try {
+    assert.equal(document.getElementById('agent-follow-settings'), null)
+  } finally { await page.unmount() }
+})

@@ -97,6 +97,24 @@ pub trait ProductAccessGrantResolver: Send + Sync {
     ) -> ProductAccessGrantResolutionFuture<'a>;
 }
 
+/// Knows the tokens a product gave to agents that the owner of the static token
+/// started, on a server without OAuth, which signs no tokens. Asked on every
+/// request, so a token ends the moment the product forgets it.
+pub trait AgentTokenVerifier: Send + Sync {
+    /// What the agent that holds `token` may do, or `None` when no agent does.
+    fn verify(&self, token: &str) -> Option<AgentGrant>;
+}
+
+/// What an agent's token stands for. Its subject is always the static token's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentGrant {
+    /// Names the token without being it.
+    pub token_id: Arc<str>,
+    /// The client the token belongs to.
+    pub client: Arc<str>,
+    pub scopes: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequiredScopes(Vec<String>);
 
@@ -161,6 +179,7 @@ struct AuthLayerInner {
     product_access_grant_resolver: Option<Arc<dyn ProductAccessGrantResolver>>,
     project_session_state: Option<Arc<ProjectSessionState>>,
     static_browser_session_state: Option<Arc<crate::static_session::StaticBrowserSessionState>>,
+    agent_tokens: Option<Arc<dyn AgentTokenVerifier>>,
 }
 
 impl AuthLayer {
@@ -188,6 +207,7 @@ impl AuthLayer {
                 product_access_grant_resolver: None,
                 project_session_state: None,
                 static_browser_session_state: None,
+                agent_tokens: None,
             }),
         }
     }
@@ -220,6 +240,7 @@ impl AuthLayer {
                 product_access_grant_resolver: None,
                 project_session_state: None,
                 static_browser_session_state: None,
+                agent_tokens: None,
             }),
         }
     }
@@ -233,6 +254,14 @@ impl AuthLayer {
     #[must_use]
     pub fn with_static_token(self, token: Option<Arc<str>>) -> Self {
         self.with(|inner| inner.static_token = token)
+    }
+
+    /// Also take the tokens of agents that the static token's owner started.
+    /// They stand beside the static token, so without one, or while OAuth
+    /// replaces it, none is taken.
+    #[must_use]
+    pub fn with_agent_tokens(self, tokens: Option<Arc<dyn AgentTokenVerifier>>) -> Self {
+        self.with(|inner| inner.agent_tokens = tokens)
     }
 
     #[must_use]
@@ -565,11 +594,7 @@ async fn authenticate(
             && tokens_equal(&token, expected.as_ref())
         {
             let sub = "static-bearer".to_string();
-            let identity = VerifiedIdentity::local_credential(
-                Authenticator::StaticBearer,
-                "static-bearer:primary",
-            )
-            .expect("the configured static bearer slot has a stable non-empty identity");
+            let identity = crate::static_bearer_identity();
             let actor_key = derive_actor_key(layer.actor_key_deriver.as_deref(), &sub);
             let auth = AuthContext {
                 sub,
@@ -584,6 +609,36 @@ async fn authenticate(
                 return Err(response);
             }
             request.extensions_mut().insert(identity);
+            request.extensions_mut().insert(auth);
+            return Ok(request);
+        }
+
+        // 1b. The token of an agent that the static token's owner started. It
+        //     names no verified identity, as an agent is not its owner.
+        if !static_token_blocked
+            && layer.static_token.is_some()
+            && let Some(agents) = &layer.agent_tokens
+            && let Some(grant) = agents.verify(&token)
+        {
+            let sub = crate::static_session::STATIC_BEARER_SUBJECT.to_string();
+            let auth = AuthContext {
+                actor_key: derive_actor_key(layer.actor_key_deriver.as_deref(), &sub),
+                sub,
+                scopes: grant.scopes,
+                issuer: crate::auth_context::STATIC_TOKEN_AGENT_ISSUER.to_string(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            };
+            if let Some(response) = insufficient_scope_response(layer, &auth.scopes) {
+                return Err(response);
+            }
+            request
+                .extensions_mut()
+                .insert(AuthorizedClientId(grant.client));
+            request
+                .extensions_mut()
+                .insert(AccessTokenId(grant.token_id));
             request.extensions_mut().insert(auth);
             return Ok(request);
         }
@@ -728,11 +783,7 @@ async fn authenticate(
         if !session_csrf_valid(&request, &session) {
             return Err(csrf_error_response("missing or invalid csrf token"));
         }
-        let identity = VerifiedIdentity::local_credential(
-            Authenticator::StaticBearer,
-            "static-bearer:primary",
-        )
-        .expect("the configured static bearer slot has a stable non-empty identity");
+        let identity = crate::static_bearer_identity();
         let auth = crate::static_session::browser_session_auth_context(
             layer.actor_key_deriver.as_deref(),
             &layer.static_token_scopes,

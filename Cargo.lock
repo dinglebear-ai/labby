@@ -3213,6 +3213,7 @@ dependencies = [
  "labby-winjob",
  "landlock",
  "listenfd",
+ "mime_guess",
  "nix 0.31.3",
  "notify 8.2.0",
  "oauth2",
@@ -3280,8 +3281,10 @@ dependencies = [
  "pty-process",
  "rand 0.10.2",
  "regex",
+ "reqwest",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -3292,6 +3295,8 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vt100",
+ "wiremock",
+ "zstd 0.14.3",
 ]
 
 [[package]]
