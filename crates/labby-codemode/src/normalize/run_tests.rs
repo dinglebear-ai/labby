@@ -87,6 +87,10 @@ fn comments_around_a_function_do_not_stop_it() {
             &format!("/* one */\n// it's two\n{function}"),
             json!("done"),
         );
+        assert_runs(
+            &format!("/*//////\n  HELPERS\n//////*/\n{function}\n/*/ end /*/"),
+            json!("done"),
+        );
         assert_runs(&format!("{function}; // that's all"), json!("done"));
         assert_runs(&format!("{function}\n/* }} */\n// end"), json!("done"));
     }
@@ -99,6 +103,11 @@ fn an_entry_function_after_other_declarations_runs() {
         "async function main() {\n  await write(text());\n  return 'done';\n}\nfunction text() { return 'ran'; }",
         "function text() { return 'ran'; }\nasync function save() {\n  await write(text());\n  return 'done';\n}",
         "const text = 'ran';\nconst main = async () => {\n  await write(text);\n  return 'done';\n};",
+        "const text = 'ran';\nasync () => {\n  await write(text);\n  return 'done';\n}",
+        "const text = 'ran';\nasync function () {\n  await write(text);\n  return 'done';\n}",
+        "export default async function main() {\n  await write(text());\n  return 'done';\n}\nfunction text() { return 'ran'; }",
+        "export default async function () {\n  await write(text);\n  return 'done';\n}\nexport const text = 'ran';",
+        "export default async () => {\n  await write(text());\n  return 'done';\n};\nfunction text() { return 'ran'; }",
     ] {
         assert_runs(code, json!("done"));
     }
@@ -112,6 +121,8 @@ fn an_entry_function_the_script_calls_itself_runs_once() {
         "return await main();\nasync function main() {\n  await write('ran');\n  return 'done';\n}",
         "await main();\nasync function main() {\n  await write('ran');\n  return 'done';\n}",
         "const main = async () => {\n  await write('ran');\n  return 'done';\n}\nmain()",
+        "const main = async () => { await write('ran'); return 'done'; }, answer = await main();\nanswer",
+        "export default async function main() {\n  await write('ran');\n  return 'done';\n}\nmain()",
     ] {
         assert_runs(code, json!("done"));
     }

@@ -163,6 +163,21 @@ impl<'a> Script<'a> {
         (open + 1..self.tokens.len()).find(|&index| self.tokens[index].depth == opening.depth)
     }
 
+    /// Whether one of `tokens` is the variable `name`.
+    pub(super) fn mentions(&self, name: &str, tokens: std::ops::Range<usize>) -> bool {
+        tokens.into_iter().any(|at| {
+            self.tokens[at].is_word() && self.tokens[at].text == name && !self.is_property(at)
+        })
+    }
+
+    /// Whether the token at `index` belongs to a later part of `statement`, as
+    /// `b` does in `const a = 1, b = 2`.
+    pub(super) fn follows_comma(&self, statement: &Statement, index: usize) -> bool {
+        self.tokens[statement.tokens.start..index]
+            .iter()
+            .any(|token| token.text == "," && token.depth == 0)
+    }
+
     /// Whether the word at `index` names a property, as in `a.main`.
     pub(super) fn is_property(&self, index: usize) -> bool {
         index > 0 && matches!(self.tokens[index - 1].text, "." | "?.")

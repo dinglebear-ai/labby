@@ -49,8 +49,7 @@ fn normalize(code: &str, may_export: bool) -> String {
     {
         let inner = inner.trim_start();
         if inner.starts_with("async function") || inner.starts_with("function") {
-            let inner = strip_tail(inner, &Script::read(inner));
-            return format!("async () => {{\nreturn ({inner})();\n}}");
+            return call_default_function(inner);
         }
         if inner.starts_with("class") {
             let inner = strip_tail(inner, &Script::read(inner));
@@ -83,6 +82,33 @@ fn normalize(code: &str, may_export: bool) -> String {
         }
     }
     wrap_loose_code_as_async_arrow(code, &script)
+}
+
+/// The body that calls the function which `code`, the text after an `export
+/// default`, starts with. What follows it, such as helpers, runs first, as in a
+/// module.
+fn call_default_function(code: &str) -> String {
+    let script = Script::read(code);
+    let code = strip_tail(code, &script);
+    let [function, rest @ ..] = script.statements.as_slice() else {
+        return "async () => {}".to_string();
+    };
+    if rest.is_empty() {
+        return format!("async () => {{\nreturn ({code})();\n}}");
+    }
+    let (function_code, rest_code) = code.split_at(script.end_of(function));
+    let rest_code = strip_prologue_exports(rest_code.trim_start_matches(';'));
+    let Some(name) = function_name(&script, function) else {
+        return format!("async () => {{\n{rest_code}\nreturn ({function_code})();\n}}");
+    };
+    if rest
+        .iter()
+        .any(|statement| script.mentions(name, statement.tokens.clone()))
+    {
+        let code = format!("{function_code}\n{rest_code}");
+        return wrap_loose_code_as_async_arrow(&code, &Script::read(&code));
+    }
+    format!("async () => {{\n{function_code}\n{rest_code}\nreturn {name}();\n}}")
 }
 
 /// `code` without the comments and `;`s after its last statement.
@@ -134,10 +160,17 @@ fn wrap_loose_code_as_async_arrow(code: &str, script: &Script<'_>) -> String {
         return format!("async () => {{\n{code}\n}}");
     };
     let (start, end) = (script.start_of(last), script.end_of(last));
+    // A function is no answer: it was meant to run.
+    let answer = Script::read(&code[start..end]);
+    let call = if is_nameless_function(&answer) || is_arrow(&answer) {
+        "()"
+    } else {
+        ""
+    };
     let mut body = String::new();
     for part in [
         code[..start].trim_end(),
-        &format!("return ({})", &code[start..end]),
+        &format!("return ({}){call}", &code[start..end]),
         code[end..].trim_start_matches(';').trim(),
     ] {
         if !part.is_empty() {
@@ -180,10 +213,9 @@ fn call_to_uncalled_entry(script: &Script<'_>) -> Option<String> {
             .zip(script.tokens_of(statement))
             .filter(|(_, token)| token.is_word())
         {
-            if entries
-                .get(token.text)
-                .is_some_and(|(own, _)| *own != index && !script.is_property(at))
-            {
+            if entries.get(token.text).is_some_and(|(own, _)| {
+                (*own != index || script.follows_comma(statement, at)) && !script.is_property(at)
+            }) {
                 entries.remove(token.text);
             }
         }
