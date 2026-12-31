@@ -325,6 +325,21 @@ fn plan_connection(
 struct ClaudeCodeLock(PathBuf);
 
 impl ClaudeCodeLock {
+    /// Claude Code renews its lock every few seconds, and itself takes over one
+    /// that is 10 seconds old. This leaves it some more.
+    const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Whether whoever made the lock was stopped before removing it.
+    fn is_abandoned(path: &Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .and_then(|found| found.modified())
+            .is_ok_and(|renewed| {
+                renewed
+                    .elapsed()
+                    .is_ok_and(|age| age > Self::ABANDONED_AFTER)
+            })
+    }
+
     fn acquire(config_path: &Path) -> Result<Self> {
         let mut path = config_path.as_os_str().to_owned();
         path.push(".lock");
@@ -332,6 +347,10 @@ impl ClaudeCodeLock {
         // An older Labby left an empty file here, which Claude Code cannot lock.
         if std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_file() && found.len() == 0) {
             std::fs::remove_file(&path)?;
+        }
+        if Self::is_abandoned(&path) {
+            // Only an empty folder is a lock. Another process may be faster.
+            drop(std::fs::remove_dir(&path));
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {

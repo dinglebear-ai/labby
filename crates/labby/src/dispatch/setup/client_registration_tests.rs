@@ -116,6 +116,22 @@ fn registration_does_not_write_while_claude_code_holds_its_lock() {
     assert!(error.to_string().contains("Claude Code"), "{error:#}");
     assert!(lock.is_dir(), "the lock is for Claude Code to remove");
     assert!(!directory.path().join(".claude.json").exists());
+
+    // A Claude Code that was killed never removes it.
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_mins(5);
+    std::fs::File::open(&lock)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let registered = register(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        &plan.gateway_url,
+        &plan.config_version,
+    )
+    .expect("nobody holds the lock");
+    assert!(registered.changed);
+    assert!(!lock.exists());
 }
 
 /// Runs in a process of its own, whose environment names the folders.
