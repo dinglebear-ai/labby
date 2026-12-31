@@ -1663,7 +1663,7 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
         .iter()
         .find_map(|block| block.as_text().map(|text| text.text.clone()))
         .unwrap_or_default();
-    let payload = result
+    let mut payload = result
         .structured_content
         .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::String(text.clone())));
     if result.is_error == Some(true) {
@@ -1695,6 +1695,16 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
             .map(labby_runtime::redact::redact_secret_like_segments)
             .unwrap_or_else(|| "remote Code Mode tool returned an error".to_string());
         return Err(ToolError::Sdk { sdk_kind, message });
+    }
+    // The structured trace only counts the lines that the script logged. The
+    // lines themselves are in the text.
+    if payload["kind"] == "code_mode_execute_trace"
+        && let Some(trace) = payload.as_object_mut()
+        && let Ok(mut response) = serde_json::from_str::<Value>(&text)
+        && let Some(logs) = response.get_mut("logs").map(Value::take)
+        && logs.as_array().is_some_and(|logs| !logs.is_empty())
+    {
+        trace.entry("logs").or_insert(logs);
     }
     Ok(payload)
 }
