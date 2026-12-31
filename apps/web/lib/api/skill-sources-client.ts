@@ -4,6 +4,8 @@ import { performServiceAction, type ServiceActionError } from './service-action-
 /** A copy of a skill in another folder of the same source, which is not used. */
 export interface SkillCopy {
   folder: string
+  /** The plugin that folder is in. Absent from an older Labby. */
+  plugin?: string
   /** Whether its SKILL.md is the same file. A build for another tool usually differs, and so does a different skill. */
   same_skill_md: boolean
   /** Its description, when that differs from the one in use. */
@@ -34,6 +36,8 @@ export interface SourceSkill {
   plugin?: string
   /** `unlisted`: not in `expose_skills`, so only Code Mode finds it. `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
   status: 'served' | 'unlisted' | 'shadowed' | 'invalid'
+  /** Whether `expose_skills` picks it, also when it is shadowed or invalid. */
+  exposed?: boolean
   reason?: string
   /** Copies in other folders, in order of preference. */
   copies?: SkillCopy[]
@@ -81,6 +85,12 @@ export interface ListedPlugin {
   added_as?: string
 }
 
+/** One value a server needs, and where it goes. `labby_env`: Labby sends its own variable of that name. */
+export interface PluginServerAsk {
+  name: string
+  goes_to: 'text' | 'bearer_token' | 'secret_env' | 'labby_env'
+}
+
 /** An MCP server of a plugin. It runs only once `gateway.add` has added it. */
 export interface PluginServer {
   plugin: string
@@ -88,11 +98,26 @@ export interface PluginServer {
   /** What `gateway.add` takes as `spec`, with `${NAME}` left in for each `text` ask. */
   spec: PluginServerSpec | null
   /** Values its files leave to whoever turns it on. */
-  asks: { name: string; goes_to: 'text' | 'bearer_token' | 'secret_env' | 'labby_env' }[]
-  /** The upstream made from it. `outdated`: the plugin would now have Labby run something else. */
-  upstream?: { name: string; enabled: boolean; outdated: boolean }
+  asks: PluginServerAsk[]
+  /** The copy of its plugin's files that `spec` runs. */
+  files?: string
+  /** The upstream made from it. */
+  upstream?: PluginServerUpstream
   /** Why Labby cannot run it. */
   refusal?: string
+}
+
+export interface PluginServerUpstream {
+  name: string
+  enabled: boolean
+  /** What it runs or connects to: what was turned on. */
+  target: string
+  /** Whether the plugin would now have Labby run something else. */
+  outdated: boolean
+  /** Whether an update goes to another address, which gets no stored credential. */
+  moved: boolean
+  /** What an update needs and Labby does not have. */
+  asks: PluginServerAsk[]
 }
 
 export interface PluginServerSpec {
@@ -145,6 +170,8 @@ export interface SkillSourceInput {
   path?: string
   interval_secs?: number
   expose_skills?: string[]
+  /** Refuse when a source has that name, instead of updating it. */
+  create?: boolean
 }
 
 interface SkillSourceList {
@@ -231,6 +258,7 @@ export function addSkillSource(input: SkillSourceInput) {
   if (input.root?.trim()) params.root = input.root.trim()
   if (input.path?.trim()) params.path = input.path.trim()
   if (input.expose_skills) params.expose_skills = input.expose_skills
+  if (input.create) params.create = true
   if (input.interval_secs !== undefined) params.interval_secs = input.interval_secs
   return call('skill_sources.add', params)
 }
@@ -238,6 +266,11 @@ export function addSkillSource(input: SkillSourceInput) {
 /** Pick what one source gives out. `null` goes back to the default; a list left out stays. */
 export function exposeSkillSource(name: string, change: { skills?: string[] | null; agents?: string[] | null }) {
   return call('skill_sources.expose', { name, ...change })
+}
+
+/** Copy the files that a plugin's server runs, as they were listed. Its `spec` can be used after that. */
+export function keepServerFiles(source: string, server: PluginServer) {
+  return call('skill_sources.keep_server', { name: source, plugin: server.plugin, server: server.name, ...(server.files ? { files: server.files } : {}) })
 }
 
 /** Remove a source; its skills stop being served. */

@@ -16,6 +16,15 @@ use serde_json::Value;
 
 /// Largest plugin manifest that is read.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+/// Most plugins read from one checkout. A manifest of a megabyte can list tens
+/// of thousands, and each costs the reading of its own manifests.
+const MAX_PLUGINS: usize = 256;
+/// Most paths taken from one list of a manifest.
+const MAX_PATHS: usize = 256;
+/// Most MCP servers of one plugin, files that give some, and size of one.
+const MAX_SERVERS: usize = 64;
+const MAX_SERVER_FILES: usize = 8;
+const MAX_SERVER_BYTES: usize = 64 * 1024;
 
 /// One plugin whose files are in the checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +41,8 @@ pub(crate) struct LocalPlugin {
     /// the default `<dir>/skills`. Each is one skill or a folder of skills,
     /// relative to the repository, and need not exist.
     pub(crate) skills: Vec<String>,
-    /// Its MCP servers by name, each as its file has it.
-    pub(crate) servers: Vec<(String, Value)>,
+    /// The `mcpServers` of its marketplace entry; see [`servers`].
+    listed_servers: Option<Value>,
 }
 
 /// Where a plugin's manifests say its agents are.
@@ -48,8 +57,9 @@ pub(crate) struct AgentPaths {
 /// Folders a plugin's own manifest can be in, in the order they are read.
 const MANIFEST_FOLDERS: [&str; 4] = [".claude-plugin", ".codex-plugin", ".plugin", ""];
 
-/// The plugins a repository lists and holds itself, in manifest order. One that
-/// several manifests list appears once for each.
+/// The plugins a repository lists and holds itself, in manifest order, at most
+/// [`MAX_PLUGINS`]. One that is listed again appears again only when that entry
+/// adds something to it.
 pub(crate) fn local_plugins(checkout: &Path) -> Vec<LocalPlugin> {
     let mut plugins = Vec::new();
     for folder in [".claude-plugin", ".agents/plugins"] {
@@ -76,12 +86,28 @@ pub(crate) fn local_plugins(checkout: &Path) -> Vec<LocalPlugin> {
             } else {
                 &plugin_root
             };
-            if let Some(dir) = relative(base, source) {
-                plugins.push(plugin(checkout, dir, Some(entry)));
+            let Some(dir) = relative(base, source) else {
+                continue;
+            };
+            let adds = ["skills", "agents", "mcpServers"]
+                .iter()
+                .any(|field| entry.get(field).is_some());
+            if !adds && plugins.iter().any(|known: &LocalPlugin| known.dir == dir) {
+                continue;
             }
+            if plugins.len() == MAX_PLUGINS {
+                tracing::warn!(
+                    subsystem = "skills",
+                    limit = MAX_PLUGINS,
+                    "a repository lists more plugins than are read"
+                );
+                return plugins;
+            }
+            plugins.push(plugin(checkout, dir, Some(entry)));
         }
     }
-    if read_manifest(checkout, ".claude-plugin", "plugin.json").is_some() {
+    let root_known = plugins.iter().any(|known| known.dir.is_empty());
+    if !root_known && read_manifest(checkout, ".claude-plugin", "plugin.json").is_some() {
         plugins.push(plugin(checkout, String::new(), None));
     }
     plugins
@@ -100,7 +126,9 @@ pub(crate) fn all_plugins(checkout: &Path) -> Vec<LocalPlugin> {
     folders.push(String::new());
     for folder in folders {
         let listed = plugins.iter().any(|plugin| plugin.dir == folder);
-        if !listed && confined(checkout, &folder).is_some() {
+        // The repository itself is always one of them.
+        let full = plugins.len() >= MAX_PLUGINS && !folder.is_empty();
+        if !listed && !full && confined(checkout, &folder).is_some() {
             plugins.push(plugin(checkout, folder, None));
         }
     }
@@ -221,6 +249,7 @@ fn plugin(checkout: &Path, dir: String, entry: Option<&Value>) -> LocalPlugin {
             .iter()
             .filter_map(Value::as_str)
             .filter_map(|path| relative(&dir, path))
+            .take(MAX_PATHS)
             .collect(),
         Some(Value::String(path)) => relative(&dir, path).into_iter().collect(),
         _ => Vec::new(),
@@ -237,30 +266,34 @@ fn plugin(checkout: &Path, dir: String, entry: Option<&Value>) -> LocalPlugin {
         let name = manifest?.get("name")?.as_str()?.trim();
         (!name.is_empty()).then(|| name.to_string())
     };
-    let (listed, declared) = field("mcpServers");
-    let declared = declared.or_else(|| own.as_ref()?.get("mcpServers"));
-    let servers = servers(checkout, &dir, [declared, listed]);
     LocalPlugin {
         name: name(own.as_ref()).or_else(|| name(entry)),
         agents: AgentPaths { only, files },
+        listed_servers: entry.and_then(|entry| entry.get("mcpServers")).cloned(),
         dir,
         skills,
-        servers,
     }
 }
 
-/// The MCP servers of the plugin in `dir`: its `.mcp.json`, then what its
-/// manifests give, which is a file, a map of servers, or a list of these. The
-/// first of a name counts.
-fn servers(checkout: &Path, dir: &str, given: [Option<&Value>; 2]) -> Vec<(String, Value)> {
+/// The MCP servers of `plugin` by name, each as its file has it: its `.mcp.json`,
+/// then what its manifests give, which is a file, a map of servers, or a list of
+/// these. The first of a name counts. Read apart from the plugin, because only a
+/// listing of servers needs them.
+pub(crate) fn servers(checkout: &Path, plugin: &LocalPlugin) -> Vec<(String, Value)> {
+    let dir = plugin.dir.as_str();
+    let declared = MANIFEST_FOLDERS.iter().find_map(|folder| {
+        let manifest = read_manifest(checkout, &join(dir, folder), "plugin.json")?;
+        manifest.get("mcpServers").cloned()
+    });
     let read = |path: &str| {
         let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
         read_manifest(checkout, folder, file)
     };
     let mut maps = vec![read(&join(dir, ".mcp.json"))];
-    for value in given.into_iter().flatten() {
+    for value in declared.iter().chain(&plugin.listed_servers) {
         let one = std::slice::from_ref(value);
-        for value in value.as_array().map_or(one, Vec::as_slice) {
+        let given = value.as_array().map_or(one, Vec::as_slice);
+        for value in given.iter().take(MAX_SERVER_FILES) {
             maps.push(match value {
                 Value::String(path) => relative(dir, path).and_then(|path| read(&path)),
                 map => Some(map.clone()),
@@ -272,7 +305,11 @@ fn servers(checkout: &Path, dir: &str, given: [Option<&Value>; 2]) -> Vec<(Strin
         // The file holds the map itself or has it under `mcpServers`.
         let map = map.get("mcpServers").unwrap_or(&map).as_object().cloned();
         for (name, server) in map.into_iter().flatten() {
-            if server.is_object() && !servers.iter().any(|(known, _)| *known == name) {
+            if servers.len() < MAX_SERVERS
+                && server.is_object()
+                && server.to_string().len() <= MAX_SERVER_BYTES
+                && !servers.iter().any(|(known, _)| *known == name)
+            {
                 servers.push((name, server));
             }
         }

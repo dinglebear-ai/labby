@@ -8,10 +8,10 @@ import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, OrbitToolbar, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
-import { addSkillSource, exposeSkillSource, listSkillSources, syncSkillSources, type PluginServer, type SkillSource } from '@/lib/api/skill-sources-client'
+import { addSkillSource, exposeSkillSource, keepServerFiles, listSkillSources, syncSkillSources, type PluginServer, type SkillSource } from '@/lib/api/skill-sources-client'
 import { gatewayAction, gatewayApi } from '@/lib/api/gateway-client'
 import { confirmGatewayParams } from '@/lib/api/gateway-request'
-import { catalogPlugins, exposeList, remotePlugins, serverParams, sourceNameFor, type CatalogPlugin, type ItemKind, type RemotePlugin } from '@/lib/plugin-catalog'
+import { catalogPlugins, exposeList, remotePlugins, serverParams, serverUpdate, sourceNameFor, type CatalogPlugin, type ItemKind, type RemotePlugin } from '@/lib/plugin-catalog'
 import { getErrorMessage } from '@/lib/utils'
 import { PluginServerRow } from './plugin-server-row'
 
@@ -28,19 +28,21 @@ export function onCount(plugin: CatalogPlugin, kind: ItemKind): string {
 
 const countOf = (on: boolean[]) => on.length ? `${on.filter(Boolean).length} of ${on.length}` : '—'
 
-/** Add a plugin's server, or bring the one made from it up to date and turn it on. */
-async function turnServerOn(server: PluginServer, values: Record<string, string>) {
-  const params = serverParams(server, values)
-  const made = server.upstream
-  if (!made) {
-    await gatewayAction('gateway.add', confirmGatewayParams(params))
+/** Add a plugin's server, or turn the one made from it back on as it was. */
+async function turnServerOn(source: string, server: PluginServer, values: Record<string, string>) {
+  if (server.upstream) {
+    await gatewayApi.enableGateway(server.upstream.name)
     return
   }
-  if (made.outdated) {
-    const { command = null, args = [], url = null } = params.spec
-    await gatewayAction('gateway.update', confirmGatewayParams({ name: made.name, patch: { command, args, url } }))
-  }
-  if (!made.enabled) await gatewayApi.enableGateway(made.name)
+  if (server.spec?.command) await keepServerFiles(source, server)
+  await gatewayAction('gateway.add', confirmGatewayParams(serverParams(server, values)))
+}
+
+/** Have the server run what its plugin holds now. One that is off stays off. */
+async function updateServer(source: string, server: PluginServer, values: Record<string, string>) {
+  if (!server.upstream) return
+  if (server.spec?.command) await keepServerFiles(source, server)
+  await gatewayAction('gateway.update', confirmGatewayParams(serverUpdate(server, server.upstream, values)))
 }
 
 /** Gateway · Plugins: what every added repository holds, and what clients and chats get of it. */
@@ -107,7 +109,7 @@ export function PluginsPage() {
     setBusy(`add/${plugin.name}`)
     try {
       // Added with its skills off, so nothing reaches a client before it is picked.
-      await addSkillSource({ name, url: plugin.url, ref: plugin.ref, root: plugin.root, expose_skills: [] })
+      await addSkillSource({ name, url: plugin.url, ref: plugin.ref, root: plugin.root, expose_skills: [], create: true })
       const added = (await syncSkillSources(name)).find((source) => source.name === name)
       if (added?.last_error) toast.error(`${plugin.name}: ${added.last_error}`)
       else toast.success(`Added ${plugin.name}. Pick what to turn on.`)
@@ -221,7 +223,8 @@ export function PluginsPage() {
                     server={server}
                     busy={busy === `server/${server.name}`}
                     disabled={busy !== null}
-                    onTurnOn={(values) => void switchServer(server, () => turnServerOn(server, values))}
+                    onTurnOn={(values) => void switchServer(server, () => turnServerOn(detail.source, server, values))}
+                    onUpdate={(values) => void switchServer(server, () => updateServer(detail.source, server, values))}
                     onTurnOff={() => void switchServer(server, () => gatewayApi.disableGateway(server.upstream?.name ?? server.name))}
                   />)}
                 </ul>

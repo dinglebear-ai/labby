@@ -1,4 +1,4 @@
-import type { ListedPlugin, PluginServer, SkillSource } from './api/skill-sources-client'
+import type { ListedPlugin, PluginServer, PluginServerAsk, PluginServerUpstream, SkillSource } from './api/skill-sources-client'
 
 export type ItemKind = 'skill' | 'agent'
 
@@ -11,6 +11,8 @@ export interface CatalogItem {
   on: boolean
   /** What to know before turning it on, or why it is not given out. */
   notes: string[]
+  /** Other plugins of the source with a copy of it, which is used when this one is off. */
+  copies?: string[]
 }
 
 /** One plugin of a source, or what the source holds outside any plugin. */
@@ -43,7 +45,8 @@ export function catalogPlugins(sources: readonly SkillSource[]): CatalogPlugin[]
         kind: 'skill',
         name: skill.name,
         description: skill.description,
-        on: skill.status !== 'unlisted',
+        on: skill.exposed ?? skill.status !== 'unlisted',
+        copies: skill.copies?.flatMap((copy) => copy.plugin ?? []),
         notes: skill.reason ? [`${skill.status === 'shadowed' ? 'Not listed' : 'Not served'}: ${skill.reason}.`] : [],
       })
     }
@@ -72,7 +75,8 @@ export function remotePlugins(sources: readonly SkillSource[]): RemotePlugin[] {
 /**
  * The `expose_` list that turns `changed` of one plugin on or off and leaves the
  * rest of its source as it is. A plugin that is on as a whole stays so when it
- * gets something new. `null` is the default for skills: every one is listed.
+ * gets something new, unless that would turn on its copy of a skill that is off
+ * elsewhere. `null` is the default for skills: every one is listed.
  */
 export function exposeList(
   plugins: readonly CatalogPlugin[],
@@ -82,13 +86,16 @@ export function exposeList(
 ): string[] | null {
   const list: string[] = []
   let everything = true
+  const isOn = (plugin: CatalogPlugin, item: CatalogItem) => plugin.name === changed.plugin && changed.names.has(item.name) ? changed.on : item.on
+  const holdsOff = new Set(plugins.filter((plugin) => plugin.source === source).flatMap((plugin) =>
+    plugin.items.filter((item) => item.kind === kind && !isOn(plugin, item)).flatMap((item) => item.copies ?? [])))
   for (const plugin of plugins) {
     if (plugin.source !== source) continue
     const items = plugin.items.filter((item) => item.kind === kind)
-    const on = items.filter((item) => plugin.name === changed.plugin && changed.names.has(item.name) ? changed.on : item.on)
+    const on = items.filter((item) => isOn(plugin, item))
     if (on.length < items.length) everything = false
     if (!on.length) continue
-    if (on.length === items.length) list.push(`${plugin.name}:*`)
+    if (on.length === items.length && !holdsOff.has(plugin.name)) list.push(`${plugin.name}:*`)
     else list.push(...on.map((item) => `${plugin.name}:${item.name}`))
   }
   return kind === 'skill' && everything ? null : list
@@ -100,10 +107,22 @@ export function serverTarget(server: PluginServer): string {
   return command ? [command, ...args].join(' ') : url ?? ''
 }
 
-/** What `gateway.add` takes for a server, with `values` for what it asks. */
-export function serverParams(server: PluginServer, values: Readonly<Record<string, string>>) {
-  const given = (goesTo: string) => server.asks.filter((ask) => ask.goes_to === goesTo)
-  const fill = (text: string) => given('text').reduce((filled, { name }) => filled.replaceAll(`\${${name}}`, () => values[name] ?? ''), text)
+/** The host a server's address leads to, or the whole address while a part of it is still open. */
+export function serverHost(server: PluginServer): string {
+  const url = server.spec?.url ?? ''
+  return url.includes('${') || !URL.canParse(url) ? url : new URL(url).host
+}
+
+/** One name can go to two places, so each value is kept under both. */
+export const askKey = ({ name, goes_to }: PluginServerAsk) => `${goes_to}/${name}`
+
+type Values = Readonly<Record<string, string>>
+
+/** What `gateway.add` takes for a server, with `values` for what `asks` names. */
+export function serverParams(server: PluginServer, values: Values, asks: readonly PluginServerAsk[] = server.asks) {
+  const given = (goesTo: PluginServerAsk['goes_to']) => asks.filter((ask) => ask.goes_to === goesTo).map((ask) => ({ name: ask.name, value: values[askKey(ask)] ?? '' }))
+  const texts = new Map(given('text').map(({ name, value }) => [name, value]))
+  const fill = (text: string) => text.replace(/\$\{([^}]*)\}/g, (whole, name: string) => texts.get(name) ?? whole)
   const { command, args, url, ...rest } = server.spec ?? { name: server.name }
   const token = given('bearer_token')[0]
   const secrets = given('secret_env')
@@ -113,8 +132,22 @@ export function serverParams(server: PluginServer, values: Readonly<Record<strin
       ...(command === undefined ? {} : { command: fill(command), args: args?.map(fill) ?? [] }),
       ...(url === undefined ? {} : { url: fill(url) }),
     },
-    ...(token ? { bearer_token_value: values[token.name] } : {}),
-    ...(secrets.length ? { secret_env_values: Object.fromEntries(secrets.map(({ name }) => [name, values[name] ?? ''])) } : {}),
+    ...(token ? { bearer_token_value: token.value } : {}),
+    ...(secrets.length ? { secret_env_values: Object.fromEntries(secrets.map(({ name, value }) => [name, value])) } : {}),
+  }
+}
+
+/** What `gateway.update` takes to have the upstream made of a server run what the plugin holds now. */
+export function serverUpdate(server: PluginServer, made: PluginServerUpstream, values: Values) {
+  const { spec, ...credentials } = serverParams(server, values, made.asks)
+  const { command = null, args = [], url = null, env = {}, headers = {}, headers_env = {} } = spec
+  // A new token gets a variable of its own, which an old one may share with other servers.
+  const variable = `LABBY_GW_${made.name.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean).join('_')}_AUTH_HEADER`
+  const bearer = credentials.bearer_token_value === undefined ? {} : { bearer_token_env: variable }
+  return {
+    name: made.name,
+    patch: { command, args, url, env, headers, headers_env, ...(made.moved ? { bearer_token_env: null, oauth: null } : {}), ...bearer },
+    ...credentials,
   }
 }
 
