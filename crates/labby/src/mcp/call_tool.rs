@@ -2155,12 +2155,11 @@ impl LabMcpServer {
                 }
             } {
                 #[cfg(feature = "gateway")]
-                return self
-                    .call_snippets_contextual_impl(
-                        &action, params, &args, start, &subject, actor_key, &context,
-                    )
-                    .await
-                    .map(Into::into);
+                return Box::pin(self.call_snippets_contextual_impl(
+                    &action, params, &args, start, &subject, actor_key, &context,
+                ))
+                .await
+                .map(Into::into);
                 #[cfg(not(feature = "gateway"))]
                 unreachable!("snippet promotion is gateway-only")
             } else if matches!(action.as_str(), "help" | "schema") {
@@ -2480,7 +2479,10 @@ impl LabMcpServer {
             } else if service == "skill_sources" {
                 #[cfg(feature = "skills")]
                 {
-                    crate::dispatch::skill_sources::dispatch_for_agent(&action, params).await
+                    Box::pin(crate::dispatch::skill_sources::dispatch_for_agent(
+                        &action, params,
+                    ))
+                    .await
                 }
                 #[cfg(not(feature = "skills"))]
                 {

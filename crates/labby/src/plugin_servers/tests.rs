@@ -255,10 +255,6 @@ fn one_name_can_go_to_two_places_and_nothing_is_dropped() {
 }
 
 #[test]
-#[expect(
-    clippy::literal_string_with_formatting_args,
-    reason = "this is how a plugin names its folder"
-)]
 fn two_plugins_never_keep_their_data_in_one_folder() {
     let home = tempfile::tempdir().expect("tempdir");
     let data = |source: &str, plugin: &str| {

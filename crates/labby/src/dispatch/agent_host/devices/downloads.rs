@@ -170,7 +170,11 @@ impl Downloads {
         if done.is_err() {
             // A shell that was stopped leaves what it worked with.
             let part = part_of(&path);
-            blocking(move || Ok(delete(&part))).await?;
+            blocking(move || {
+                delete(&part);
+                Ok(())
+            })
+            .await?;
         }
         if missing {
             return Ok(None);

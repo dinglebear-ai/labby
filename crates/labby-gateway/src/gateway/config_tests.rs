@@ -2558,7 +2558,10 @@ fn a_patch_replaces_the_launch_environment_and_headers() {
         pairs.map(|(k, v)| (k.to_string(), v.to_string())).collect()
     };
     cfg.upstream[at].env = map(&[("LEVEL", "1"), ("OLD", "x")]);
-    cfg.upstream[at].secret_env = map(&[("KEY", "B_KEY"), ("REGION", "B_REGION")]);
+    cfg.upstream[at].secret_env = map(&[
+        ("KEY", "LABBY_GW_B_ENV_KEY"),
+        ("REGION", "LABBY_GW_B_ENV_REGION"),
+    ]);
     let mut patch = |patch: serde_json::Value| {
         update_upstream(&mut cfg, "b", serde_json::from_value(patch).unwrap()).unwrap();
         cfg.upstream[at].clone()
@@ -2570,7 +2573,7 @@ fn a_patch_replaces_the_launch_environment_and_headers() {
     // A name that becomes plain is no stored secret any more.
     let updated = patch(serde_json::json!({"env": {"LEVEL": "2", "REGION": "eu"}}));
     assert_eq!(updated.env, map(&[("LEVEL", "2"), ("REGION", "eu")]));
-    assert_eq!(updated.secret_env, map(&[("KEY", "B_KEY")]));
+    assert_eq!(updated.secret_env, map(&[("KEY", "LABBY_GW_B_ENV_KEY")]));
 
     // A launched server that becomes a remote one keeps nothing of its launch.
     let remote = patch(serde_json::json!({

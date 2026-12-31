@@ -33,7 +33,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SERVERS: usize = 256;
 /// How long a copy that no upstream uses stays, so that one can be made of it.
 #[cfg(feature = "gateway")]
-const UNUSED_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const UNUSED_FOR: std::time::Duration = std::time::Duration::from_hours(1);
 /// How the variables begin that Labby itself, or an agent it starts, reads. No
 /// plugin gets one.
 const OWN_VARIABLES: [&str; 8] = [
