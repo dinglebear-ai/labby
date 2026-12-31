@@ -2477,6 +2477,15 @@ impl LabMcpServer {
                 {
                     (entry.dispatch)(action.clone(), params).await
                 }
+            } else if service == "skill_sources" {
+                #[cfg(feature = "skills")]
+                {
+                    crate::dispatch::skill_sources::dispatch_for_agent(&action, params).await
+                }
+                #[cfg(not(feature = "skills"))]
+                {
+                    (entry.dispatch)(action.clone(), params).await
+                }
             } else {
                 (entry.dispatch)(action.clone(), params).await
             };

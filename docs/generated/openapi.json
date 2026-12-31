@@ -8498,6 +8498,8 @@
               "skill_sources.read",
               "skill_sources.add",
               "skill_sources.expose",
+              "skill_sources.keep_server",
+              "skill_sources.set_agent_access",
               "skill_sources.remove"
             ]
           },
@@ -8524,6 +8526,9 @@
           "url"
         ],
         "properties": {
+          "create": {
+            "type": "boolean"
+          },
           "expose_agents": {
             "type": "array",
             "items": {
@@ -8579,6 +8584,28 @@
           }
         }
       },
+      "Skill_sourcesSkill_sourcesKeep_serverParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "plugin",
+          "server"
+        ],
+        "properties": {
+          "files": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          }
+        }
+      },
       "Skill_sourcesSkill_sourcesReadParams": {
         "type": "object",
         "required": [
@@ -8601,6 +8628,25 @@
         ],
         "properties": {
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Skill_sourcesSkill_sourcesSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "skill",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "skill": {
             "type": "string"
           }
         }
@@ -8635,6 +8681,7 @@
               "snippets.create",
               "snippets.promote",
               "snippets.validate",
+              "snippets.set_agent_access",
               "snippets.remove",
               "snippets.test",
               "snippets.fixture"
@@ -8861,6 +8908,21 @@
           },
           "params": {
             "type": "object"
+          }
+        }
+      },
+      "SnippetsSnippetsSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

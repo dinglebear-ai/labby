@@ -9,6 +9,8 @@ export interface CatalogItem {
   description?: string
   /** Whether clients list the skill, or chats get the subagent. */
   on: boolean
+  /** Turned off for every agent, whatever `on` says. */
+  off?: boolean
   /** What to know before turning it on, or why it is not given out. */
   notes: string[]
   /** Other plugins of the source with a copy of it, which is used when this one is off. */
@@ -47,7 +49,8 @@ export function catalogPlugins(sources: readonly SkillSource[]): CatalogPlugin[]
         description: skill.description,
         on: skill.exposed ?? skill.status !== 'unlisted',
         copies: skill.copies?.flatMap((copy) => copy.plugin ?? []),
-        notes: skill.reason ? [`${skill.status === 'shadowed' ? 'Not listed' : 'Not served'}: ${skill.reason}.`] : [],
+        off: skill.agent_access === false,
+        notes: skill.status === 'off' ? ['Turned off: no agent gets it, not even through Code Mode.'] : skill.reason ? [`${skill.status === 'shadowed' ? 'Not listed' : 'Not served'}: ${skill.reason}.`] : [],
       })
     }
     for (const agent of source.agents ?? []) {

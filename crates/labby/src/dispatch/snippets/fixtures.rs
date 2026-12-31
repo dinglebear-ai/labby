@@ -1,6 +1,6 @@
 //! Metadata-only fixture generation; never invokes snippet code or upstream tools.
 use super::dispatch::SnippetDispatchContext;
-use super::store::{builtin_snippet_dir, merge_snippet_input, resolve_snippet};
+use super::store::merge_snippet_input;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::manager::GatewayManager;
 use labby_codemode::snippet::harness::{FixtureCall, MAX_FIXTURE_BYTES, SnippetFixture};
@@ -196,7 +196,7 @@ fn prepare(
     if let Some(fixture) = &params.check {
         validate_check_fixture(fixture)?;
     }
-    let snippet = resolve_snippet(home, &builtin_snippet_dir(), &params.name)?;
+    let snippet = super::dispatch::resolve_for(home, &params.name, context.is_agent())?;
     let input = if params.check.is_some() {
         // Contract comparison neither executes the snippet nor consumes its inputs.
         Value::Null

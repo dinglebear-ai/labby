@@ -125,7 +125,7 @@ async fn ensure_action_fixture(
         ))
     } else if matches!(
         intent.action.as_str(),
-        "snippets.test" | "snippets.validate"
+        "snippets.test" | "snippets.validate" | "snippets.set_agent_access"
     ) {
         Some((
             "/v1/snippets",

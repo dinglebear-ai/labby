@@ -524,7 +524,10 @@ async fn snippet_metadata_for_catalog(
     let lab_home = lab_home();
     let builtin_dir = builtin_snippet_dir();
     let list = tokio::task::spawn_blocking(move || {
-        list_snippets_with_diagnostics(&lab_home, &builtin_dir)
+        let mut list = list_snippets_with_diagnostics(&lab_home, &builtin_dir)?;
+        // Code Mode is an agent's surface: what is turned off is not in it.
+        list.snippets.retain(|snippet| snippet.agent_access);
+        Ok::<_, ToolError>(list)
     })
     .await
     .map_err(|err| ToolError::internal_message(format!("snippet metadata task failed: {err}")))??;
@@ -934,6 +937,7 @@ mod tests {
             source: SnippetSource::User,
             path: "summarize.md".into(),
             shadowed: false,
+            agent_access: true,
         });
 
         assert_ne!(

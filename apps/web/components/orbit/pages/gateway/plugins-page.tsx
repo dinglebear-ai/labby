@@ -23,7 +23,7 @@ const KINDS: { kind: ItemKind; title: string; hint: string }[] = [
 
 /** `3 of 5`, or a dash when a plugin has none of that kind. */
 export function onCount(plugin: CatalogPlugin, kind: ItemKind): string {
-  return countOf(plugin.items.filter((item) => item.kind === kind).map((item) => item.on))
+  return countOf(plugin.items.filter((item) => item.kind === kind).map((item) => item.on && !item.off))
 }
 
 const countOf = (on: boolean[]) => on.length ? `${on.filter(Boolean).length} of ${on.length}` : '—'
@@ -208,7 +208,7 @@ export function PluginsPage() {
                           {item.description ? <span className="line-clamp-2 text-xs text-aurora-text-muted" title={item.description}>{item.description}</span> : null}
                           {item.notes.map((note) => <span key={note} className="text-xs text-aurora-text-muted">{note}</span>)}
                         </label>
-                        <Switch id={id} aria-label={item.name} checked={item.on} disabled={busy !== null} onCheckedChange={(on) => void change(detail, kind, [item.name], on)} />
+                        <Switch id={id} aria-label={item.name} checked={item.on && !item.off} disabled={busy !== null || item.off} onCheckedChange={(on) => void change(detail, kind, [item.name], on)} />
                       </li>
                     })}
                   </ul>

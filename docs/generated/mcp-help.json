@@ -3761,6 +3761,30 @@
           "returns": "SnippetValidation"
         },
         {
+          "name": "snippets.set_agent_access",
+          "description": "Turn a snippet on or off for agents; while it is off, they cannot find or run it",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Snippet name, of a user snippet or a built-in one"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "true turns the snippet on, false turns it off"
+            }
+          ],
+          "returns": "SnippetAccess"
+        },
+        {
           "name": "snippets.remove",
           "description": "Remove a user snippet",
           "destructive": true,
@@ -4212,7 +4236,7 @@
         },
         {
           "name": "skill_sources.list",
-          "description": "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, MCP servers of its plugins with what `gateway.add` takes for each, and sync status of each",
+          "description": "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, MCP servers of its plugins with what `gateway.add` takes for each once `skill_sources.keep_server` copied its files, and sync status of each",
           "destructive": false,
           "requires_admin": true,
           "required_scopes": [
@@ -4319,6 +4343,12 @@
               "ty": "string[]",
               "required": false,
               "description": "Subagents to give to chats that Labby starts, in the same form; omit to keep the current choice, which is none for a new source"
+            },
+            {
+              "name": "create",
+              "ty": "boolean",
+              "required": false,
+              "description": "Refuse with `conflict` when a source has that name, instead of updating it"
             }
           ],
           "returns": "SkillSourceList"
@@ -4352,6 +4382,72 @@
             }
           ],
           "returns": "SkillSourceList"
+        },
+        {
+          "name": "skill_sources.keep_server",
+          "description": "Copy the plugin files that one MCP server runs, before its `spec` goes to `gateway.add` or `gateway.update`; it starts nothing",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name: lowercase letters, digits, and '-'"
+            },
+            {
+              "name": "plugin",
+              "ty": "string",
+              "required": true,
+              "description": "`plugin` of the server in `skill_sources.list`"
+            },
+            {
+              "name": "server",
+              "ty": "string",
+              "required": true,
+              "description": "`name` of the server in `skill_sources.list`"
+            },
+            {
+              "name": "files",
+              "ty": "string",
+              "required": false,
+              "description": "`files` of the server in `skill_sources.list`, if it has one; refused with `conflict` when the plugin has changed since"
+            }
+          ],
+          "returns": "SkillSourceList"
+        },
+        {
+          "name": "skill_sources.set_agent_access",
+          "description": "Turn one skill of a git skill source on or off; while it is off, Labby does not serve it",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name"
+            },
+            {
+              "name": "skill",
+              "ty": "string",
+              "required": true,
+              "description": "Skill folder name in that source"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "true turns the skill on, false turns it off"
+            }
+          ],
+          "returns": "SourceSkill"
         },
         {
           "name": "skill_sources.remove",

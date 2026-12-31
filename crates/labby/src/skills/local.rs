@@ -478,6 +478,9 @@ pub(crate) struct SkillRoot {
     /// What the source does not expose: loaded for Code Mode, after every listed
     /// skill, and listed by no client.
     pub(crate) unlisted: bool,
+    /// Skill folders that are turned off. They are skipped without a rejection
+    /// and without using their name, so a later root may provide it.
+    pub(crate) off: BTreeSet<String>,
 }
 
 impl SkillRoot {
@@ -489,6 +492,7 @@ impl SkillRoot {
             only: None,
             extra: false,
             unlisted: false,
+            off: BTreeSet::new(),
         }
     }
 
@@ -501,6 +505,7 @@ impl SkillRoot {
             only: None,
             extra: false,
             unlisted: false,
+            off: BTreeSet::new(),
         }
     }
 
@@ -649,6 +654,10 @@ fn load_skill_roots_with_hook(
             };
             if source.is_some() && !is_checkout_skill(name, &path) {
                 // Not a skill: a repository's docs, sources, or `.git`.
+                continue;
+            }
+            // Before anything else, so that no copy of it is served.
+            if skill_root.off.contains(name) {
                 continue;
             }
             if !skill_root.offers(name) {

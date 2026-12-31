@@ -9,6 +9,10 @@ use std::path::Path;
 use crate::config::host_write::{HostConfigLock, HostWriteError};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
+/// The key that lists the skills of one source that are turned off. An update
+/// through [`upsert`] leaves it as it is.
+const DISABLED: &str = "disabled_skills";
+
 /// Why a config edit was refused.
 #[derive(Debug)]
 pub(super) enum EditError {
@@ -172,6 +176,34 @@ pub(super) fn expose(
     commit(&lock, &document)
 }
 
+/// Turn the skill folder `skill` of the source `name` on or off.
+pub(super) fn switch_skill(
+    config_path: &Path,
+    name: &str,
+    skill: &str,
+    allowed: bool,
+) -> Result<SkillsPreferences, EditError> {
+    let lock = HostConfigLock::acquire(config_path)?;
+    let mut document = lock.read()?;
+    let entries = sources_array(&mut document)?;
+    let index = position(entries, name).ok_or(EditError::NotFound)?;
+    let entry = entries.get_mut(index).ok_or(EditError::NotFound)?;
+    if entry.get(DISABLED).is_none() {
+        entry[DISABLED] = toml_edit::value(toml_edit::Array::new());
+    }
+    let disabled = entry[DISABLED]
+        .as_array_mut()
+        .ok_or_else(|| EditError::Invalid(format!("skills.sources.{DISABLED} is not an array")))?;
+    disabled.retain(|item| item.as_str() != Some(skill));
+    if !allowed {
+        disabled.push(skill);
+    }
+    if disabled.is_empty() {
+        entry.remove(DISABLED);
+    }
+    commit(&lock, &document)
+}
+
 /// Remove the source named `name`.
 pub(super) fn remove(config_path: &Path, name: &str) -> Result<SkillsPreferences, EditError> {
     let lock = HostConfigLock::acquire(config_path)?;
@@ -213,6 +245,7 @@ mod tests {
             interval_secs: Some(600),
             expose_skills: None,
             expose_agents: None,
+            disabled_skills: Default::default(),
         }
     }
 

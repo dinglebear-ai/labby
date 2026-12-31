@@ -827,6 +827,8 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "snippet run"
         | "snippet add"
         | "snippet validate"
+        | "snippet enable"
+        | "snippet disable"
         | "snippet remove"
         | "snippet test"
         | "snippet fixture"

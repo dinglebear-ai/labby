@@ -317,6 +317,8 @@ impl LinkedView {
                     source: SnippetSource::User,
                     path: std::path::PathBuf::new(),
                     shadowed: false,
+                    // That Labby does not name the ones that are off there.
+                    agent_access: true,
                     name,
                 }))
             })

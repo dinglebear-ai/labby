@@ -98,3 +98,13 @@ test('an update replaces the whole launch and keeps what is stored unless the ad
   })
   assert.deepEqual(serverUpdate(server, { ...made, moved: true }, {}).patch, { ...patch, bearer_token_env: null, oauth: null })
 })
+
+test('a skill that is turned off says so and keeps its place in what the source exposes', () => {
+  const plugins = catalogPlugins([source({
+    skills: [{ ...skill('kit', 'one', 'off'), agent_access: false, exposed: true }, { ...skill('kit', 'two'), exposed: true }],
+  })])
+  const [one, two] = plugins[0].items
+  assert.deepEqual([one.on, one.off, two.on, two.off], [true, true, true, false])
+  assert.match(one.notes[0], /^Turned off: no agent gets it/)
+  assert.deepEqual(exposeList(plugins, plugins[0].source, 'skill', { plugin: 'kit', names: new Set(['two']), on: false }), ['kit:one'])
+})

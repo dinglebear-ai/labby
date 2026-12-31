@@ -7,7 +7,7 @@
 //! the snippet store. The crate never sees any of it.
 
 use labby_codemode::snippet::store::{
-    builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet,
+    builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet_for_agent,
 };
 use labby_codemode::{
     CatalogDescriptor, CodeModeCallError, CodeModeCaller, CodeModeCatalogKind, CodeModeConfig,
@@ -1052,7 +1052,7 @@ impl CodeModeHost for GatewayManager {
         let builtin_dir = builtin_snippet_dir();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || {
-            let resolved = resolve_snippet(&lab_home, &builtin_dir, &name)?;
+            let resolved = resolve_snippet_for_agent(&lab_home, &builtin_dir, &name)?;
             let input = merge_snippet_input(&resolved, input)?;
             let code = code_for_snippet(&resolved)?;
             Ok::<_, ToolError>(ResolvedSnippet {

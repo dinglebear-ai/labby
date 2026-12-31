@@ -17,7 +17,7 @@ import { addSkillSource, listSkillSources, readSourceSkill, removeSkillSource, s
 import { getErrorMessage } from '@/lib/utils'
 
 type SourceChip = 'all' | 'failing'
-type SkillChip = 'all' | 'served' | 'unlisted' | 'shadowed' | 'invalid'
+type SkillChip = 'all' | 'served' | 'unlisted' | 'off' | 'shadowed' | 'invalid'
 type View = 'repos' | 'skills'
 
 /** One row of the All skills view. */
@@ -26,6 +26,7 @@ export type SkillRow = { source: SkillSource; skill: SourceSkill }
 const SKILL_STATUS: Record<SourceSkill['status'], { label: string; tone: OrbitTone }> = {
   served: { label: 'Served', tone: 'success' },
   unlisted: { label: 'Code Mode only', tone: 'neutral' },
+  off: { label: 'Off', tone: 'neutral' },
   shadowed: { label: 'Shadowed', tone: 'neutral' },
   invalid: { label: 'Invalid', tone: 'error' },
 }
@@ -248,7 +249,7 @@ export function SkillSourcesPage() {
           placeholder={view === 'repos' ? 'Filter repositories and skills' : 'Filter skills by name, description or repository'}
           chips={view === 'repos'
             ? [{ id: 'all', label: 'All', count: sources.length }, { id: 'failing', label: 'Failing', count: failingCount }]
-            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'unlisted', label: 'Code Mode only', count: skillChipCount('unlisted') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Invalid', count: skillChipCount('invalid') }]}
+            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'unlisted', label: 'Code Mode only', count: skillChipCount('unlisted') }, { id: 'off', label: 'Off', count: skillChipCount('off') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Invalid', count: skillChipCount('invalid') }]}
           active={view === 'repos' ? chip : skillChip}
           onChip={(id) => (view === 'repos' ? setChip(id as SourceChip) : setSkillChip(id as SkillChip))}>
           <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />

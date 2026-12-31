@@ -34,9 +34,11 @@ export interface SourceSkill {
   uri: string
   /** The plugin it is in, or else its source's name. */
   plugin?: string
-  /** `unlisted`: not in `expose_skills`, so only Code Mode finds it. `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
-  status: 'served' | 'unlisted' | 'shadowed' | 'invalid'
-  /** Whether `expose_skills` picks it, also when it is shadowed or invalid. */
+  /** False while the skill is turned off; Labby then does not serve it. Absent from older servers. */
+  agent_access?: boolean
+  /** `off`: turned off, so no agent gets it. `unlisted`: not in `expose_skills`, so only Code Mode finds it. `shadowed`: an earlier source (or `$LABBY_HOME/skills`) serves the same name. */
+  status: 'served' | 'off' | 'unlisted' | 'shadowed' | 'invalid'
+  /** Whether `expose_skills` picks it, also when it is off, shadowed or invalid. */
   exposed?: boolean
   reason?: string
   /** Copies in other folders, in order of preference. */

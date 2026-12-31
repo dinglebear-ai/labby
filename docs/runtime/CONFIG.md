@@ -353,6 +353,7 @@ path = "skills"       # optional; default: every folder that commonly holds skil
 interval_secs = 300   # optional; default 300, minimum 30
 expose_skills = ["review-*"]       # optional; default: every skill
 expose_agents = ["review-kit:*"]   # optional; default: no subagent
+disabled_skills = ["old-notes"]    # optional; skill folders that are turned off
 ```
 
 `root` is for one plugin of a repository that holds many. Everything is looked

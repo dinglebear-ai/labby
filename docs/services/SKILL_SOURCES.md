@@ -17,15 +17,16 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 
 | Action | Effect |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
+| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, off, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given. With `create`, a name that is taken is refused with `conflict` |
 | `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default. Each list replaces the one before it, so when two people change one source at the same time, the last one wins |
 | `skill_sources.keep_server` | Copy the plugin files that one [MCP server](#mcp-servers-of-plugins) runs; it starts nothing |
+| `skill_sources.set_agent_access` | Turn one skill (`name`, `skill`, `allowed`) on or off, and answer once clients can or cannot load it |
 | `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its cache is deleted (destructive) |
 
-`add`, `expose` and `remove` edit `config.toml` under the host config lock with
+`add`, `expose`, `set_agent_access` and `remove` edit `config.toml` under the host config lock with
 `toml_edit`, so comments and other sections are preserved, and validate the
 whole file before writing. The running daemon applies the change immediately;
 the config watcher applies the same edit when it is made by hand.
@@ -76,7 +77,7 @@ folder, in the order the sources are listed, so what a repository keeps outside
 A skill that every client lists takes room in every chat. `expose_skills` picks
 the ones worth that. The rest of the source stays within reach: Code Mode's
 `codemode.search`, `codemode.listSkills` and `codemode.readSkill` cover every
-skill, listed or not, and an unlisted one can also be read by its URI.
+skill that is not [off](#turning-a-skill-off), listed or not, and an unlisted one can also be read by its URI.
 `skills/list`, `resources/list` and the `skills` service leave it out.
 
 Unlisted skills are loaded after all others. They never take a name or room from
@@ -85,6 +86,30 @@ break a [limit](#limits) are left out by themselves.
 
 In `skill_sources.list`, `exposed` says whether `expose_skills` picks a skill,
 also when another source has its name and it is not the one that is served.
+
+## Turning a skill off
+
+Every skill of a source starts on, also one that a later commit adds. While a
+skill is off, the source keeps syncing it but Labby does not serve it: it is not
+listed, `skills/get` and `resources/read` do not find it, and it uses no room in
+the limits. `skill_sources.list` marks it `off` and `agent_access: false`. Its
+name is free meanwhile, so a later source that has the same skill serves its own
+copy; each source has its own switch. Off covers every folder of the source that
+has the skill, so no other copy of it there takes its place, and it wins over
+[what the source exposes](#listed-or-found): Code Mode does not find it either.
+
+MCP callers do not see a skill that is off in `skill_sources.list`, and cannot
+read it or turn it on. The HTTP API shows it and switches it.
+
+The names are kept as `disabled_skills` of the source in `config.toml`. They
+survive `skill_sources.add` for the same source name, and a commit that drops the
+skill and one that brings it back. Removing the source forgets them. A Labby
+version from before this key refuses a `config.toml` that has it, so turn every
+skill on before going back to one.
+
+When a switch cannot be applied because the operator's own skills break a limit
+(see below), the action answers `conflict` and the skill stays `served` in the
+list until they fit.
 
 ## Plugins in other repositories
 
