@@ -120,6 +120,53 @@ const EMBEDDED_FILES: &[(&str, &str, &str)] = &[
         "agents/openai.yaml",
         include_str!("../../../plugins/labby/.apm/skills/using-snippets/agents/openai.yaml"),
     ),
+    (
+        "making-pages",
+        "SKILL.md",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/SKILL.md"),
+    ),
+    (
+        "making-pages",
+        "agents/openai.yaml",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/agents/openai.yaml"),
+    ),
+    (
+        "making-pages",
+        "references/boot.a2ui.json",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/references/boot.a2ui.json"),
+    ),
+    (
+        "making-pages",
+        "references/catalog.json",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/references/catalog.json"),
+    ),
+    (
+        "making-pages",
+        "references/logos-license.txt",
+        include_str!(
+            "../../../plugins/labby/.apm/skills/making-pages/references/logos-license.txt"
+        ),
+    ),
+    (
+        "making-pages",
+        "references/logos.json",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/references/logos.json"),
+    ),
+    (
+        "making-pages",
+        "scripts/draw-page.mjs",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/scripts/draw-page.mjs"),
+    ),
+    (
+        "making-pages",
+        "scripts/package.json",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/scripts/package.json"),
+    ),
+    (
+        "making-pages",
+        "scripts/package-lock.json",
+        include_str!("../../../plugins/labby/.apm/skills/making-pages/scripts/package-lock.json"),
+    ),
 ];
 
 /// Whether `uri` is the `SKILL.md` of a skill embedded in this binary.
@@ -244,6 +291,7 @@ mod tests {
         assert!(skills.contains_key("using-labby"));
         assert!(skills.contains_key("using-snippets"));
         assert!(skills.contains_key("using-codemode"));
+        assert!(skills.contains_key("making-pages"));
 
         for (name, skill) in &skills {
             let resources = skill.entry.resources.as_ref().expect("manifest present");

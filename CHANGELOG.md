@@ -19,6 +19,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **skills:** `making-pages` teaches an agent to turn tool data into an A2UI page: one
+  finding first, the drawing that fits the data, and a script that draws the page as a
+  picture without a browser and names its faults.
+
 - **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
   the owner's File Stash by itself, also with no client connected. A new version
   stays under the same item, which keeps its last 10 (`stash.versions`, download

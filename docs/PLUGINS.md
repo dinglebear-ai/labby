@@ -59,7 +59,7 @@ The [implementation workflow skill](../plugins/labby/.apm/skills/implement-in-mi
 
 The repository root is also an [APM](https://microsoft.github.io/apm/) package.
 `apm install -g dinglebear-ai/labby` installs the nested `plugins/labby` APM package.
-Its `.apm/skills/` directory is the source of the five skills. Root `skills/`
+Its `.apm/skills/` directory is the source of the six skills. Root `skills/`
 entries are symlinks to that same source for repository discovery. The nested
 package also registers the `labby` stdio MCP server through the npm launcher.
 That registration sets `LABBY_MCP_NO_BUNDLED_SKILLS=1`: the package installs the
@@ -82,7 +82,7 @@ caches and generated packages are never the source of truth.
 
 `plugins/labby/<client>/` contains checked-in, self-contained packages for
 APM's stable targets and its experimental target names. Every directory has a
-portable Agent Plugins `plugin.json` and copies of the five canonical skills;
+portable Agent Plugins `plugin.json` and copies of the six canonical skills;
 supported clients also have APM-generated native skill and MCP paths. The
 source of truth is `plugins/labby/.apm/skills/`. Run
 `python3 scripts/generate-native-plugins.py --check` to detect drift.

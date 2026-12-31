@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "What draw-page.mjs needs: npm install in a copy of this folder",
+  "dependencies": {
+    "@fontsource/inter": "5.3.2",
+    "@resvg/resvg-js": "2.6.2",
+    "lucide-static": "1.96.0",
+    "satori": "0.67.2"
+  }
+}

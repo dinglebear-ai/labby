@@ -1,0 +1,4 @@
+interface:
+  display_name: "Making Pages"
+  short_description: "Turn tool data into a page worth looking at"
+  default_prompt: "Use $making-pages to make a page from what my Labby tools say, and look at it before you show it."
