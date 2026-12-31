@@ -318,3 +318,39 @@ async fn saving_a_name_again_keeps_the_older_copy_without_being_told_to() {
     runtime.shutdown().await;
     drop(temp);
 }
+
+#[tokio::test]
+async fn a_restored_version_brings_back_whether_the_file_expires() {
+    let (service, _runtime, _temp) = fixture().await;
+    let owner = PrincipalId::for_test("owner");
+    let save = |content: &str, seconds: Option<u64>| {
+        let mut params = serde_json::json!({"filename":"plan.md","content":content});
+        if let Some(seconds) = seconds {
+            params["expires_in_seconds"] = seconds.into();
+        }
+        call(&service, &owner, "stash.save_text", params)
+    };
+    let restore = |file: &Value, version: i64| {
+        call(
+            &service,
+            &owner,
+            "stash.restore_version",
+            serde_json::json!({"file_id": file["file_id"], "version": version}),
+        )
+    };
+    let kept = save("kept", None).await.unwrap();
+    assert_eq!(kept["expires_at"], Value::Null);
+    let soon = save("soon", Some(60)).await.unwrap()["expires_at"]
+        .as_i64()
+        .unwrap();
+    let later = save("later", Some(3600)).await.unwrap();
+    let later = later["expires_at"].as_i64().unwrap();
+    assert!(soon < later);
+
+    // Going back to a version never makes the file go sooner.
+    let restored = restore(&kept, 2).await.unwrap();
+    assert_eq!(restored["expires_at"], later);
+    let restored = restore(&kept, 1).await.unwrap();
+    assert_eq!(text(&service, &owner, &kept).await, "kept");
+    assert_eq!(restored["expires_at"], Value::Null);
+}
