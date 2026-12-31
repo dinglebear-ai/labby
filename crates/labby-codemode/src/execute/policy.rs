@@ -306,6 +306,9 @@ pub struct ToolScope {
     // namespace: a scope that names the link includes what is behind it.
     #[serde(skip)]
     linked_namespaces: BTreeMap<String, String>,
+    // Links to other gateways that the run's own request came through.
+    #[serde(skip)]
+    link_hops: u64,
 }
 
 impl fmt::Debug for ToolScope {
@@ -355,6 +358,7 @@ impl ToolScope {
         Self {
             link_namespaces: namespaces.clone().filter(|_| scoped),
             linked_namespaces: BTreeMap::new(),
+            link_hops: 0,
             namespaces,
             tools: clean_set(tools),
             access: CodeModeToolAccess::Full,
@@ -410,6 +414,18 @@ impl ToolScope {
     #[must_use]
     pub fn linked_namespaces(&self) -> &BTreeMap<String, String> {
         &self.linked_namespaces
+    }
+
+    /// Tell the run how many links to other gateways its request came through,
+    /// so that what it sends on is counted from there.
+    pub fn set_link_hops(&mut self, hops: u64) {
+        self.link_hops = hops;
+    }
+
+    /// What [`Self::set_link_hops`] was given.
+    #[must_use]
+    pub fn link_hops(&self) -> u64 {
+        self.link_hops
     }
 
     /// Whether the namespace filter lets `namespace` through, by its own name

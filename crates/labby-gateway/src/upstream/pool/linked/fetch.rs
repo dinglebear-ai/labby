@@ -13,7 +13,7 @@ use super::super::entries::resolve_request_exposure_policy;
 use super::super::helpers::{cached_upstream_tool, max_response_bytes};
 use super::super::linked_wire::{
     LINKED_EXTENSION_KEY, LINKED_LIST_METHOD, LinkedEntry, LinkedListParams, LinkedListResult,
-    instance_id, usable_name,
+    MAX_LINK_HOPS, instance_id, usable_name,
 };
 use super::{
     CODE_MODE_TOOL, LinkedCatalog, LinkedKey, LinkedSnippet, LinkedTool, MAX_LINKED_ENTRIES,
@@ -23,8 +23,24 @@ use crate::upstream::types::UpstreamCapability;
 
 #[derive(Debug)]
 pub(super) enum Fetched {
-    New(LinkedCatalog),
-    Unchanged { partial: bool },
+    /// A new list, and whether it was still being built.
+    New(LinkedCatalog, bool),
+    Unchanged {
+        partial: bool,
+    },
+}
+
+#[derive(Debug)]
+pub(super) enum FetchError {
+    Service(ServiceError),
+    /// The list is larger than this Labby takes from one link.
+    Bounds,
+}
+
+impl From<ServiceError> for FetchError {
+    fn from(error: ServiceError) -> Self {
+        Self::Service(error)
+    }
 }
 
 impl UpstreamPool {
@@ -54,7 +70,7 @@ impl UpstreamPool {
             },
         };
         if !declares_linked(&peer) {
-            return Ok(Fetched::New(LinkedCatalog::default()));
+            return Ok(Fetched::New(LinkedCatalog::default(), false));
         }
         let held = self
             .linked
@@ -69,13 +85,17 @@ impl UpstreamPool {
             .filter(|revision| !revision.is_empty());
         // A list that changes between two pages starts over, once.
         let mut attempt = fetch_pages(config, &peer, held).await;
-        if matches!(attempt, Err(ServiceError::McpError(_))) {
+        if matches!(attempt, Err(FetchError::Service(ServiceError::McpError(_)))) {
             attempt = fetch_pages(config, &peer, None).await;
         }
-        attempt.map_err(|error| {
-            bounded(&super::super::capability_call::bounded_service_error_text(
-                &error,
-            ))
+        attempt.map_err(|error| match error {
+            FetchError::Service(error) => bounded(
+                &super::super::capability_call::bounded_service_error_text(&error),
+            ),
+            FetchError::Bounds => format!(
+                "it lists more than the {MAX_LINKED_ENTRIES} entries or {} bytes taken from one linked Labby; narrow what it exposes",
+                max_response_bytes()
+            ),
         })
     }
 }
@@ -84,11 +104,28 @@ fn bounded(error: &str) -> String {
     labby_runtime::agent_error::sanitize_error_text(error, 512)
 }
 
+/// Add a page to what was read so far. A part of the list under the revision of
+/// the whole would never be completed, so a list over the limits is an error.
+pub(super) fn add_page(
+    entries: &mut Vec<serde_json::Value>,
+    bytes: &mut usize,
+    page: Vec<serde_json::Value>,
+) -> Result<(), FetchError> {
+    for entry in page {
+        *bytes = bytes.saturating_add(serialized_len(&entry));
+        if entries.len() >= MAX_LINKED_ENTRIES || *bytes > max_response_bytes() {
+            return Err(FetchError::Bounds);
+        }
+        entries.push(entry);
+    }
+    Ok(())
+}
+
 async fn fetch_pages(
     config: &UpstreamConfig,
     peer: &Peer<RoleClient>,
     held: Option<String>,
-) -> Result<Fetched, ServiceError> {
+) -> Result<Fetched, FetchError> {
     let mut params = LinkedListParams {
         via: vec![instance_id().to_owned()],
         cursor: None,
@@ -104,46 +141,27 @@ async fn fetch_pages(
             });
         }
         params.revision = None;
-        for entry in page.entries {
-            bytes = bytes.saturating_add(serialized_len(&entry));
-            if entries.len() >= MAX_LINKED_ENTRIES || bytes > max_response_bytes() {
-                tracing::warn!(
-                    surface = "dispatch",
-                    service = "upstream.pool",
-                    action = "linked.list",
-                    upstream = %config.name,
-                    entries = entries.len(),
-                    bytes,
-                    "a linked Labby lists more than this Labby keeps; the rest is left out"
-                );
-                return Ok(Fetched::New(build_catalog(
-                    config,
-                    page.instance,
-                    page.revision,
-                    page.partial,
-                    page.max_programmatic_response_bytes,
-                    entries,
-                )));
-            }
-            entries.push(entry);
-        }
+        add_page(&mut entries, &mut bytes, page.entries)?;
         match page.next_cursor {
-            Some(cursor) if params.cursor.as_ref() != Some(&cursor) => {
-                params.cursor = Some(cursor);
+            Some(cursor) if params.cursor.as_ref() == Some(&cursor) => {
+                return Err(ServiceError::UnexpectedResponse.into());
             }
-            _ => {
-                return Ok(Fetched::New(build_catalog(
-                    config,
-                    page.instance,
-                    page.revision,
+            Some(cursor) => params.cursor = Some(cursor),
+            None => {
+                return Ok(Fetched::New(
+                    build_catalog(
+                        config,
+                        page.instance,
+                        page.revision,
+                        page.max_programmatic_response_bytes,
+                        entries,
+                    ),
                     page.partial,
-                    page.max_programmatic_response_bytes,
-                    entries,
-                )));
+                ));
             }
         }
     }
-    Err(ServiceError::UnexpectedResponse)
+    Err(FetchError::Bounds)
 }
 
 async fn request_page(
@@ -175,7 +193,6 @@ pub(super) fn build_catalog(
     config: &UpstreamConfig,
     instance: String,
     revision: String,
-    partial: bool,
     max_programmatic_response_bytes: u64,
     entries: Vec<serde_json::Value>,
 ) -> LinkedCatalog {
@@ -183,12 +200,12 @@ pub(super) fn build_catalog(
     let exposure = resolve_request_exposure_policy(&config.name, config.expose_tools.clone());
     let mut catalog = LinkedCatalog {
         revision,
-        partial,
         max_programmatic_response_bytes,
         ..LinkedCatalog::default()
     };
     let mut skipped = 0_usize;
     for entry in entries {
+        let bytes = serialized_len(&entry);
         let Ok(entry) = serde_json::from_value::<LinkedEntry>(entry) else {
             skipped += 1;
             continue;
@@ -202,6 +219,7 @@ pub(super) fn build_catalog(
             LinkedEntry::Tool {
                 namespace,
                 mut tool,
+                address,
                 path,
             } => {
                 let name = tool.name.to_string();
@@ -209,6 +227,8 @@ pub(super) fn build_catalog(
                     || !usable_name(&name)
                     || namespace.starts_with("__")
                     || crate::upstream::is_transport_local_tool(&tool)
+                    || address.len() as u64 > MAX_LINK_HOPS + 1
+                    || !address.iter().all(|name| usable_name(name))
                 {
                     skipped += 1;
                     continue;
@@ -220,11 +240,15 @@ pub(super) fn build_catalog(
                 tool.name = id.into();
                 let mut tool = cached_upstream_tool(tool, &link).1;
                 mark_linked(&mut tool.tool);
+                if !address.is_empty() {
+                    catalog.addresses.insert(namespace.clone(), address);
+                }
                 catalog.namespaces.entry(namespace).or_default().insert(
                     name,
                     LinkedTool {
                         tool,
                         path: through(path),
+                        bytes,
                     },
                 );
             }
@@ -257,6 +281,7 @@ pub(super) fn build_catalog(
                         tags: tags.iter().map(|tag| sanitize_tool_text(tag, 64)).collect(),
                         inputs,
                         path: through(path),
+                        bytes,
                     },
                 );
             }

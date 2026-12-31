@@ -352,6 +352,37 @@ async fn questions_and_errors_pass_through_two_links() {
     assert!(error.contains("tracker::forge.error"), "{error}");
     assert!(!error.contains("main::tracker"), "{error}");
 
+    let answer = run(
+        &client,
+        "async () => { const prompt = await codemode.getPrompt('tracker/fixture.prompt'); const { resources } = await codemode.listResources('tracker'); const status = resources.find((entry) => entry.uri.endsWith('fixture://status')); return { prompt, status: await codemode.readResource(status.uri) }; }",
+    )
+    .await
+    .to_string();
+    assert!(answer.contains("fixture prompt result"), "{answer}");
+    assert!(answer.contains("fixture-ready"), "{answer}");
+
+    client.cancel().await.expect("client stops");
+    finish(vec![near, middle, leaf]).await;
+}
+
+/// A Labby without Code Mode is an ordinary server to the ones further away.
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_of_a_labby_without_code_mode_pass_through_a_link() {
+    let plain = code_mode().replace("enabled = true", "enabled = false");
+    let leaf = start(plain + &fixture("tracker")).await;
+    let middle = start(code_mode() + &link("deep", &leaf.connection().base_url, "")).await;
+    let near = start(code_mode() + &link("main", &middle.connection().base_url, "")).await;
+    let client = connect(&near).await;
+
+    let ids = search_ids(&client, "safe primitive forge tool").await;
+    assert!(ids.contains(&"deep::forge.safe".to_owned()), "{ids:?}");
+    let answer = run(
+        &client,
+        "async () => (await callTool('deep::forge.safe', {})).tool",
+    )
+    .await;
+    assert_eq!(answer, "forge.safe");
+
     client.cancel().await.expect("client stops");
     finish(vec![near, middle, leaf]).await;
 }
@@ -547,7 +578,7 @@ async fn a_linked_labby_that_goes_away_holds_nothing_up() {
         "async () => await callTool('tracker::forge.safe', {})",
     )
     .await;
-    assert!(error.contains("main"), "{error}");
+    assert!(error.contains("linked Labby `main`"), "{error}");
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "{:?}",

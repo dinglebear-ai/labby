@@ -23,6 +23,9 @@ use crate::mcp::context::{
 };
 use crate::mcp::server::LabMcpServer;
 
+/// Name of the route of a call that another Labby marked.
+pub(crate) const LINKED_ROUTE: &str = "linked_labby";
+
 /// How much of Code Mode a caller may use here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
@@ -35,6 +38,19 @@ fn forbidden(message: &str) -> ToolError {
         message: message.to_owned(),
         required_scopes: vec!["lab".to_owned(), "lab:admin".to_owned()],
     }
+}
+
+/// Refuse a call of NAME that came through too many links.
+pub(crate) fn check_hops(name: &str, hops: u64) -> Result<(), ToolError> {
+    if hops <= MAX_LINK_HOPS {
+        return Ok(());
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "invalid_param".to_owned(),
+        message: format!(
+            "`{name}` was passed through more than {MAX_LINK_HOPS} linked Labbys; check them for a loop"
+        ),
+    })
 }
 
 fn as_error_data(error: &ToolError) -> ErrorData {
@@ -142,25 +158,21 @@ impl LabMcpServer {
     }
 
     /// The tool named by a call that a linked Labby marked, or why it may not
-    /// run. HOPS counts the Labbys the call already passed through.
+    /// run. HOPS counts the Labbys the call already passed through. READ_ONLY
+    /// says that it comes from a run that may only read.
     pub(crate) async fn resolve_marked_call(
         &self,
         id: &str,
         hops: u64,
+        read_only: bool,
         context: &RequestContext<RoleServer>,
     ) -> Result<PreResolvedUpstreamTool, ToolError> {
-        if hops > MAX_LINK_HOPS {
-            return Err(ToolError::Sdk {
-                sdk_kind: "invalid_param".to_owned(),
-                message: format!(
-                    "`{id}` was passed through more than {MAX_LINK_HOPS} linked Labbys; check them for a loop"
-                ),
-            });
-        }
+        check_hops(id, hops)?;
         let reach = self
             .linked_reach(context)
             .await
             .ok_or_else(|| forbidden("calling a tool behind this Labby requires a lab scope"))?;
+        let reach = if read_only { Reach::ReadOnly } else { reach };
         let Some(manager) = &self.gateway_manager else {
             return Err(ToolError::Sdk {
                 sdk_kind: "unknown_tool".to_owned(),
@@ -182,13 +194,13 @@ impl LabMcpServer {
             .await?;
         if reach == Reach::ReadOnly && !upstream_tool_is_read_only(&tool.tool) {
             return Err(forbidden(&format!(
-                "`{id}` is not read-only; it requires one of scopes: lab, lab:admin"
+                "`{id}` is not read-only; it requires a run that may write and one of scopes: lab, lab:admin"
             )));
         }
         Ok(PreResolvedUpstreamTool {
             upstream_name,
             tool,
-            route: "linked_labby",
+            route: LINKED_ROUTE,
         })
     }
 

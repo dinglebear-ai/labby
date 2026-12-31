@@ -745,14 +745,18 @@ url = "https://labby.example.com/mcp"
 ```
 
 - **Names:** a name that is already used here keeps its meaning here. The one
-  behind the link is then `main.tracker`, which always works.
+  behind the link is then `main.tracker`, which always works. A link keeps its
+  names while it is down.
 - **Permissions:** the linked Labby shows and runs only what it would for the
-  same caller in its own Code Mode.
+  same caller in its own Code Mode. In a read-only run here it runs only tools
+  that are read-only there.
 - **Exposure:** `expose_tools` on the link matches these tools as
   `tracker::find`. `["codemode*", "tracker::*"]` passes on one server, and
   `["codemode*"]` none.
 - **When it is down:** its tools leave the search results, and a call to one says
   that the link could not be reached.
+- **Size:** a link that lists more than 5,000 entries, or more bytes than one
+  response may have, is left out. Narrow what it exposes.
 
 MCP `tools/list` does not change. See the
 [contract](../contracts/linked-labby.md) for loops, chains and the wire format.

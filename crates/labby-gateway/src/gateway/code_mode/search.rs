@@ -197,21 +197,23 @@ pub(crate) async fn build_tools_render(
         .linked_discovery(scope, oauth_subject, &raw_tools)
         .await;
     let (linked_tools, linked_snippets) = {
+        let mut room = linked.room();
         let shown = raw_tools
             .iter()
             .map(|tool| tool.upstream_name.as_ref())
             .collect();
+        let tools = linked.discovery_tools(&shown, &mut room);
         let snippets = if include_snippets {
             let local = saved_snippets(manager)
                 .await?
                 .into_iter()
                 .map(|info| info.name)
                 .collect();
-            linked.discovery_snippets(&shown, &local)
+            linked.discovery_snippets(&shown, &local, &mut room)
         } else {
             Vec::new()
         };
-        (linked.discovery_tools(&shown), snippets)
+        (tools, snippets)
     };
     linked.name_metadata(&mut metadata_entries);
     // The pool's generation says nothing about what a linked Labby lists.

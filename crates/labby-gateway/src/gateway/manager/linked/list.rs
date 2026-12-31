@@ -4,7 +4,8 @@
 //! The rows are the caller's own Code Mode catalog, so a linked Labby never
 //! learns of more than this caller could already find with `codemode.search`.
 //! Left out are Labby's own services and the entry tools of further Labbys,
-//! which every Labby has itself, and the snippets that ship with Labby.
+//! which every Labby has itself, and the snippets that ship with Labby. A
+//! further Labby without Code Mode is an ordinary server here.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -61,8 +62,8 @@ fn starting(subject: Option<&str>) -> bool {
     now.duration_since(*first) < STARTING_FOR
 }
 
-/// A list that did not fit one page. TOKEN is random and only its caller has
-/// it, so a cursor cannot name another caller's list.
+/// A list that did not fit one page. TOKEN is random and only callers that were
+/// shown exactly this list have it, so a cursor cannot name anyone else's.
 struct KeptList {
     token: String,
     result: LinkedListResult,
@@ -104,6 +105,38 @@ fn answer(kept: &KeptList, offset: usize) -> LinkedListResult {
         next_cursor: next.map(|next| format!("{}:{next}", kept.token)),
         ..kept.result.clone()
     }
+}
+
+/// The first page of ENTRIES, which are kept when there are more pages. Callers
+/// that see the same list share it.
+fn first_page(result: LinkedListResult, entries: Vec<Value>) -> LinkedListResult {
+    let mut list = KeptList {
+        token: uuid::Uuid::new_v4().simple().to_string(),
+        result,
+        entries: entries.into(),
+        kept_at: Instant::now(),
+    };
+    let first = answer(&list, 0);
+    if first.next_cursor.is_none() {
+        return first;
+    }
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.retain(|list| list.kept_at.elapsed() < KEPT_FOR);
+    let same = kept.iter().position(|other| {
+        other.result.revision == list.result.revision && other.result.partial == list.result.partial
+    });
+    if let Some(same) = same.and_then(|same| kept.remove(same)) {
+        list.token = same.token;
+        list.entries = same.entries;
+    }
+    let first = answer(&list, 0);
+    kept.push_back(list);
+    while kept.len() > KEPT_LISTS {
+        kept.pop_front();
+    }
+    first
 }
 
 fn continue_list(cursor: &str) -> Result<LinkedListResult, ToolError> {
@@ -165,6 +198,9 @@ impl GatewayManager {
             entries
         };
         let mut digest = Sha256::new();
+        // After a restart the asker must learn the new id, or it no longer sees
+        // that an entry leads back here.
+        digest.update(instance_id());
         for entry in &entries {
             digest.update(serde_json::to_vec(entry).unwrap_or_default());
             digest.update(b"\n");
@@ -175,24 +211,7 @@ impl GatewayManager {
             result.unchanged = true;
             return Ok(result);
         }
-        let list = KeptList {
-            token: uuid::Uuid::new_v4().simple().to_string(),
-            result,
-            entries: entries.into(),
-            kept_at: Instant::now(),
-        };
-        let first = answer(&list, 0);
-        if first.next_cursor.is_some() {
-            let mut kept = KEPT
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            kept.retain(|list| list.kept_at.elapsed() < KEPT_FOR);
-            kept.push_back(list);
-            while kept.len() > KEPT_LISTS {
-                kept.pop_front();
-            }
-        }
-        Ok(first)
+        Ok(first_page(result, entries))
     }
 
     async fn linked_entries(
@@ -224,7 +243,7 @@ impl GatewayManager {
         for row in &tools {
             let namespace = row.upstream_name.as_ref();
             if namespace.starts_with(IN_PROCESS_UPSTREAM_PREFIX)
-                || view.is_labby(namespace)
+                || view.leaves_out(namespace, row.tool.name.as_ref())
                 || !scope.allows(namespace, row.tool.name.as_ref())
                 || (scope.is_read_only() && !tool_is_explicitly_read_only(row))
             {
@@ -237,6 +256,7 @@ impl GatewayManager {
             entries.push(LinkedEntry::Tool {
                 namespace: namespace.to_owned(),
                 tool,
+                address: Vec::new(),
                 path: Vec::new(),
             });
         }
@@ -265,6 +285,9 @@ impl GatewayManager {
                 entries.push(LinkedEntry::Tool {
                     namespace: namespace.name.clone(),
                     tool,
+                    address: std::iter::once(namespace.link.clone())
+                        .chain(namespace.address())
+                        .collect(),
                     path: linked.path.clone(),
                 });
             }

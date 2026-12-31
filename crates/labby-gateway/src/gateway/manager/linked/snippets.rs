@@ -50,6 +50,7 @@ impl GatewayManager {
         scope: &ToolScope,
     ) -> Result<Option<LinkedSnippetTarget>, ToolError> {
         let allowed = self.scope_links(scope).await;
+        let link = self.named_link(name).await;
         for lookup in [
             LinkedLookup::Connected(RESOLVE_WAIT),
             LinkedLookup::Refresh(RESOLVE_WAIT),
@@ -57,6 +58,7 @@ impl GatewayManager {
             let mut found = self
                 .linked_view(
                     allowed.as_ref(),
+                    link.as_deref(),
                     oauth_subject(caller),
                     lookup,
                     &BTreeSet::new(),
@@ -95,6 +97,7 @@ impl GatewayManager {
         let allowed = self.scope_links(scope).await;
         self.linked_view(
             allowed.as_ref(),
+            Some(link),
             oauth_subject(caller),
             LinkedLookup::Connected(RESOLVE_WAIT),
             &BTreeSet::new(),
@@ -145,6 +148,7 @@ impl GatewayManager {
                 target.response_bytes,
                 caller,
                 surface,
+                scope,
                 ctx,
             )
             .await?;

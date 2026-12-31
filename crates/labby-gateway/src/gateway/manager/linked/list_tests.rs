@@ -26,3 +26,31 @@ fn a_cursor_names_only_a_kept_list() {
         assert_eq!(continue_list(cursor).unwrap_err().kind(), "invalid_param");
     }
 }
+
+#[test]
+fn callers_with_the_same_list_share_its_pages() {
+    let entries = || {
+        (0..=PAGE_ENTRIES)
+            .map(|index| json!(index))
+            .collect::<Vec<_>>()
+    };
+    let result = |revision: &str| LinkedListResult {
+        revision: revision.into(),
+        ..LinkedListResult::default()
+    };
+    let cursor = |revision: &str| {
+        first_page(result(revision), entries())
+            .next_cursor
+            .expect("a second page")
+    };
+    let first = cursor("shared-pages");
+    // More callers than there are kept lists.
+    for _ in 0..=KEPT_LISTS {
+        assert_eq!(cursor("shared-pages"), first);
+    }
+    assert_ne!(cursor("other-pages"), first);
+    assert_eq!(
+        continue_list(&first).expect("still kept").entries,
+        [json!(PAGE_ENTRIES)]
+    );
+}

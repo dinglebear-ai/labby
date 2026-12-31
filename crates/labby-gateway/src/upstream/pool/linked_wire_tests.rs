@@ -16,6 +16,7 @@ fn a_tool_entry_round_trips_with_its_descriptor() {
     let entry = LinkedEntry::Tool {
         namespace: "tracker".into(),
         tool,
+        address: vec!["deep".into(), "tracker".into()],
         path: vec!["b".into()],
     };
     let value = serde_json::to_value(&entry).unwrap();
@@ -29,10 +30,12 @@ fn a_tool_entry_round_trips_with_its_descriptor() {
 fn the_marker_is_read_bumped_and_removed() {
     let mut meta = None;
     assert_eq!(marked_hops(meta.as_ref()), None);
-    mark_hops(&mut meta, 3);
+    mark(&mut meta, 3, false);
     assert_eq!(marked_hops(meta.as_ref()), Some(3));
-    mark_hops(&mut meta, 4);
+    assert!(!marked_read_only(meta.as_ref()));
+    mark(&mut meta, 4, true);
     assert_eq!(marked_hops(meta.as_ref()), Some(4));
+    assert!(marked_read_only(meta.as_ref()));
     clear_mark(&mut meta);
     assert_eq!(marked_hops(meta.as_ref()), None);
 }
