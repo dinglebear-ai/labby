@@ -1431,6 +1431,9 @@ impl ArtifactStore {
         };
         pending.transaction_digest = pending.compute_digest()?;
         self.persist_pending_skill_transaction(&pending, &mut fault)?;
+        // Store the files before the commit names them: a skill that cannot be
+        // stored must fail while the library still is as it was.
+        self.persist_revision(&artifact_id, &pending.revision, &files)?;
 
         let mut state = current;
         if matches!(mutation, LibraryMutation::Save { .. }) {
@@ -1953,6 +1956,18 @@ impl ArtifactStore {
         if committed {
             let _artifact_lock = self.lock(&pending.artifact_id)?;
             self.promote_pending_skill_transaction(&pending, &mut |_| Ok(()))?;
+        } else if current_record
+            .is_none_or(|record| !record.revision_ids.contains(&pending.revision_id))
+        {
+            // The commit never came, so nothing names the files stored for it.
+            let _artifact_lock = self.lock(&pending.artifact_id)?;
+            let stored = super::local_io::revision_dir(
+                &self.artifact_dir(&pending.artifact_id)?,
+                &pending.revision_id,
+            );
+            if stored.exists() {
+                std::fs::remove_dir_all(stored)?;
+            }
         }
         self.clear_pending_skill_transaction(&pending.transaction_digest, &mut |_| Ok(()))
     }
