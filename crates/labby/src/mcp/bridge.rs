@@ -1236,6 +1236,10 @@ impl ServerHandler for BridgeServerHandler {
 }
 
 #[cfg(test)]
+#[path = "bridge_error_tests.rs"]
+mod error_tests;
+
+#[cfg(test)]
 mod tests {
     //! End-to-end proof that `BridgeServerHandler`/`BridgeClientHandler`
     //! actually forward across two independent in-memory connections, rather
