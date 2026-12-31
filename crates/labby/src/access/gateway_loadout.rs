@@ -361,6 +361,7 @@ fn map_access_error(error: AccessStoreError) -> GatewayLoadoutAssignmentError {
         | AccessStoreError::TeamUnavailable
         | AccessStoreError::TeamCredentialBindingUnavailable
         | AccessStoreError::IdentifierTaken(_)
+        | AccessStoreError::TeamMembershipExists
         | AccessStoreError::ProjectionWatermarkRegressed
         | AccessStoreError::LastActiveTeamOwner
         | AccessStoreError::InvalidArtifactDistributionInput
