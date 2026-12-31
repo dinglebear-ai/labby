@@ -974,6 +974,10 @@ fn assert_action_count_const() {
 }
 
 #[cfg(test)]
+#[path = "settings_env_startup_tests.rs"]
+mod settings_env_startup_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::await_holding_lock, clippy::panic)]
 
