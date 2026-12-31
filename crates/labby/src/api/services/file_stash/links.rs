@@ -56,14 +56,22 @@ async fn send(
             return Err(stable("not_found"));
         };
         let (taken, owner, _lease) = stash.take_link(&token).await?;
-        let opened = match stash.open_download(&owner, &file_id, false).await {
-            Ok((file, opened)) => attachment(opened, &file, false, started, peer),
-            Err(error) => Err(error.into()),
-        };
-        if opened.is_err() {
-            stash.return_link(taken).await;
+        match stash.open_download(&owner, &file_id, false).await {
+            // The body owns the link from here: a response that fails to
+            // build, is dropped unread, or fails its first read gives it back.
+            Ok((file, opened)) => attachment_or(
+                opened,
+                &file,
+                false,
+                started,
+                peer,
+                Some(give_back(stash, taken)),
+            ),
+            Err(error) => {
+                stash.return_link(taken).await;
+                Err(error.into())
+            }
         }
-        opened
     }
     .await;
     // Once a body exists it records its own terminal outcome.
@@ -71,6 +79,17 @@ async fn send(
         observe_failure("stash.download", started, error);
     }
     sent
+}
+
+/// Give `taken` back from wherever the download body ends, which is not async.
+fn give_back(stash: FileStashService, taken: crate::dispatch::file_stash::TakenLink) -> Unsent {
+    Box::new(move || {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { stash.return_link(taken).await });
+        } else {
+            tracing::warn!("file stash one-time link was not given back: no runtime");
+        }
+    })
 }
 
 async fn receive(

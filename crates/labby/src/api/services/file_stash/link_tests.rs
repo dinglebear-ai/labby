@@ -198,3 +198,63 @@ async fn a_link_takes_no_more_than_it_was_made_for() {
     );
     runtime.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_download_that_sends_nothing_gives_the_link_back() {
+    let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+    let file = service
+        .save_text(&principal, "note.md", "kept", None, None)
+        .await
+        .unwrap();
+    let down = link(
+        &router,
+        "stash.download_link",
+        serde_json::json!({"file_id":file.file_id}),
+    )
+    .await;
+    let down = path(&down);
+    // The caller went away before the first byte was read.
+    let unread = send(&router, "GET", &down, b"").await;
+    assert_eq!(unread.status(), StatusCode::OK);
+    drop(unread);
+    // The link comes back from a task of its own, so give it a moment.
+    let mut got = send(&router, "GET", &down, b"").await;
+    for _ in 0..100 {
+        if got.status() == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        got = send(&router, "GET", &down, b"").await;
+    }
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(
+        got.into_body().collect().await.unwrap().to_bytes(),
+        &b"kept"[..]
+    );
+    // A download that sent the file used the link up for good.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        send(&router, "GET", &down, b"").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_action_body_has_room_for_a_whole_inline_file() {
+    use base64::Engine as _;
+
+    let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+    // Base64 makes three bytes four, so this body is past 4 MiB.
+    let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 3 * 1024 * 1024]);
+    let saved = ask(
+        &router,
+        "stash.save_file",
+        serde_json::json!({"filename":"big.bin","data":data}),
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let stats = service.stats(&principal).await.unwrap();
+    assert_eq!(stats.owned_file_count, 1);
+    runtime.shutdown().await;
+}

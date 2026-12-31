@@ -41,16 +41,24 @@ use crate::{
 
 mod send_queue;
 
+/// The largest `/v1/stash` action body: text that JSON may expand into a
+/// six-byte escape per UTF-8 byte, or a whole inline file as base64, which
+/// takes four bytes for every three, whichever is longer.
+const ACTION_BODY_LIMIT: usize = {
+    let text = 6 * crate::dispatch::file_stash::MAX_DOCUMENT_BYTES;
+    let file = crate::dispatch::file_stash::MAX_INLINE_FILE_BYTES.div_ceil(3) * 4;
+    (if text > file { text } else { file }) + 16 * 1024
+};
+
 pub fn routes(_state: AppState) -> RouteGroup {
     descriptors()
         .into_iter()
         .fold(RouteGroup::empty(), |group, descriptor| {
             let method = match (descriptor.method, descriptor.path.as_str()) {
                 ("GET", "/") => get(list),
-                // JSON can expand each UTF-8 byte into a six-byte escape.
-                ("POST", "/") => post(action).layer(axum::extract::DefaultBodyLimit::max(
-                    6 * crate::dispatch::file_stash::MAX_DOCUMENT_BYTES + 16 * 1024,
-                )),
+                ("POST", "/") => {
+                    post(action).layer(axum::extract::DefaultBodyLimit::max(ACTION_BODY_LIMIT))
+                }
                 ("GET", "/stats") => get(stats),
                 ("GET", "/folders") => get(folders),
                 ("POST", "/recipients") => post(recipients),
@@ -1252,6 +1260,22 @@ fn attachment(
     started: std::time::Instant,
     peer: Option<SocketAddr>,
 ) -> Result<Response, ApiError> {
+    attachment_or(opened, file, head, started, peer, None)
+}
+
+/// What to do when a download ends before any byte was handed to the HTTP
+/// layer, so that whatever the download used up can be given back.
+type Unsent = Box<dyn FnOnce() + Send>;
+
+/// [`attachment`], with `unsent` run if the body ends having sent nothing.
+fn attachment_or(
+    opened: crate::file_stash::OpenedBlob,
+    file: &crate::dispatch::file_stash::FileView,
+    head: bool,
+    started: std::time::Instant,
+    peer: Option<SocketAddr>,
+    unsent: Option<Unsent>,
+) -> Result<Response, ApiError> {
     let size = opened.size;
     // `HEAD` declares the size but transfers no content, so it has no body
     // to observe and gives its admission back here.
@@ -1259,7 +1283,7 @@ fn attachment(
         drop(opened);
         Body::empty()
     } else {
-        blob_body(opened, file.file_id.clone(), started, peer)
+        blob_body_or(opened, file.file_id.clone(), started, peer, unsent)
     };
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::OK;
@@ -1311,6 +1335,8 @@ struct HeldBlob {
     remaining: u64,
     release: crate::file_stash::DownloadRelease,
     observation: DownloadObservation,
+    /// Run when the body ends before its first byte was handed over.
+    unsent: Option<Unsent>,
 }
 
 impl HeldBlob {
@@ -1339,7 +1365,13 @@ impl HeldBlob {
             blob,
             release,
             observation,
+            unsent: None,
         }
+    }
+
+    fn or_unsent(mut self, unsent: Option<Unsent>) -> Self {
+        self.unsent = unsent;
+        self
     }
 }
 
@@ -1372,6 +1404,8 @@ impl AsyncRead for HeldBlob {
                     )));
                 };
                 this.remaining = remaining;
+                // From here the caller has part of the file.
+                this.unsent = None;
                 this.observation.add_bytes(count);
                 if remaining == 0 {
                     this.observation.finish("success", None);
@@ -1388,6 +1422,9 @@ impl AsyncRead for HeldBlob {
                     "service_unavailable"
                 };
                 this.observation.finish("error", Some(kind));
+                if let Some(unsent) = this.unsent.take() {
+                    unsent();
+                }
                 Poll::Ready(Err(error))
             }
             Poll::Pending => Poll::Pending,
@@ -1453,6 +1490,9 @@ impl Drop for HeldBlob {
             self.observation.finish("success", None);
         } else {
             self.observation.finish("error", Some("cancelled"));
+            if let Some(unsent) = self.unsent.take() {
+                unsent();
+            }
         }
     }
 }
@@ -1552,15 +1592,26 @@ impl Drop for DownloadObservation {
     }
 }
 
+#[cfg(test)]
 fn blob_body(
     opened: crate::file_stash::OpenedBlob,
     file_id: String,
     started: std::time::Instant,
     peer: Option<SocketAddr>,
 ) -> Body {
-    Body::from_stream(ReaderStream::new(HeldBlob::new(
-        opened, file_id, started, peer,
-    )))
+    blob_body_or(opened, file_id, started, peer, None)
+}
+
+fn blob_body_or(
+    opened: crate::file_stash::OpenedBlob,
+    file_id: String,
+    started: std::time::Instant,
+    peer: Option<SocketAddr>,
+    unsent: Option<Unsent>,
+) -> Body {
+    Body::from_stream(ReaderStream::new(
+        HeldBlob::new(opened, file_id, started, peer).or_unsent(unsent),
+    ))
 }
 
 fn validate_header_budget(headers: &HeaderMap, limit: usize) -> Result<(), ApiError> {

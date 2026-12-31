@@ -9,7 +9,10 @@ mod links;
 mod pictures;
 pub(crate) use confirm::Question;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
-pub(crate) use files::{lifetime, saver, stored_type, uploaded_type, with_artifact};
+pub(crate) use files::{
+    MAX_INLINE_FILE_BYTES, lifetime, saver, stored_type, uploaded_type, with_artifact,
+};
+pub(crate) use links::TakenLink;
 pub(crate) use pictures::take_picture;
 
 use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
