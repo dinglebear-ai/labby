@@ -506,7 +506,13 @@ impl GatewayManager {
                     &credentials_of_others(&cfg, name),
                 )?
             } else if let Some(existing_env) = existing_env {
-                existing_env.to_string()
+                // Only an older Labby gave two upstreams the same usual name.
+                let others = credentials_of_others(&cfg, name);
+                if existing_env == default_gateway_bearer_env_name(name) {
+                    resolve_gateway_bearer_env_name(name, None, &others)?
+                } else {
+                    existing_env.to_string()
+                }
             } else {
                 return Err(ToolError::InvalidParam {
                     message: "bearer_token_env is required when providing bearer_token_value: \

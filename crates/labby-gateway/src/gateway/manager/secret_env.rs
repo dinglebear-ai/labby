@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use labby_runtime::error::ToolError;
-use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
+use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig, UpstreamOauthRegistration};
 
 use crate::gateway::config::default_secret_env_credential_name;
 use crate::security::stdio_secret_env::{
@@ -42,6 +42,17 @@ pub(super) fn credentials_of_others(cfg: &GatewayConfig, name: &str) -> BTreeSet
             names
                 .chain(upstream.secret_env.values())
                 .chain(upstream.headers_env.values())
+                .chain(
+                    upstream
+                        .oauth
+                        .iter()
+                        .filter_map(|oauth| match &oauth.registration {
+                            UpstreamOauthRegistration::Preregistered {
+                                client_secret_env, ..
+                            } => client_secret_env.as_ref(),
+                            _ => None,
+                        }),
+                )
         })
         .cloned()
         .collect()
@@ -66,7 +77,8 @@ pub(super) fn free_credential_name(
 ///
 /// Each child variable keeps its existing credential name, so a renamed
 /// upstream rotates the same key, or gets a derived name on first write that no
-/// other upstream uses (`taken`). A
+/// other upstream uses (`taken`). It also gets one if an older Labby derived the
+/// same name for another upstream. A
 /// plain `env` entry with the same name is replaced. Errors never include a
 /// value.
 pub(super) fn stage_secret_env_values(
@@ -98,7 +110,13 @@ pub(super) fn stage_secret_env_values(
     Ok(values
         .into_iter()
         .map(|(child, value)| {
-            let credential = spec.secret_env.get(&child).cloned().unwrap_or_else(|| {
+            let derived_twice = |credential: &String| {
+                taken.contains(credential)
+                    && *credential == default_secret_env_credential_name(&spec.name, &child)
+            };
+            let existing = spec.secret_env.get(&child).cloned();
+            let existing = existing.filter(|credential| !derived_twice(credential));
+            let credential = existing.unwrap_or_else(|| {
                 free_credential_name(taken, |suffix| {
                     let name = format!("{}{suffix}", spec.name);
                     default_secret_env_credential_name(&name, &child)
