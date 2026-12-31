@@ -683,3 +683,123 @@ fn a_protected_route_backend_cannot_redirect_to_another_server() {
     assert_eq!((away.status, away.body.as_str()), (302, ""));
     assert!(other_heads.lock().unwrap().is_empty());
 }
+
+/// A small MCP server with one tool named `tool`, over HTTP.
+fn tool_server(tool: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let Some(message) = read_json_request(&mut stream) else {
+                    return;
+                };
+                let result = match message["method"].as_str().unwrap_or_default() {
+                    "server/discover" => serde_json::json!({
+                        "resultType": "complete", "supportedVersions": ["2026-07-28"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": tool, "version": "1"},
+                        "ttlMs": 0, "cacheScope": "private"
+                    }),
+                    "tools/list" => serde_json::json!({
+                        "tools": [{"name": tool, "inputSchema": {"type": "object"}}]
+                    }),
+                    "tools/call" => serde_json::json!({
+                        "content": [{"type": "text", "text": format!("{tool} ran")}]
+                    }),
+                    _ => {
+                        drop(stream.write_all(response("202 Accepted", "", "").as_bytes()));
+                        return;
+                    }
+                };
+                let answer =
+                    serde_json::json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
+                let answer = response(
+                    "200 OK",
+                    "Content-Type: application/json\r\n",
+                    &answer.to_string(),
+                );
+                drop(stream.write_all(answer.as_bytes()));
+            });
+        }
+    });
+    port
+}
+
+fn read_json_request(stream: &mut TcpStream) -> Option<serde_json::Value> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).ok()?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|length| length.trim().parse().ok())?;
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn call_tool(port: u16, name: &str) -> String {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": {}, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }}
+    })
+    .to_string();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let head = format!(
+        "POST /mcp HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+         Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\n\
+         MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\nMcp-Name: {name}\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).unwrap();
+    String::from_utf8_lossy(&reply).into_owned()
+}
+
+/// A client keeps the tool names it was given while Labby restarts.
+#[test]
+fn listed_tools_can_be_called_right_after_a_restart() {
+    let home = private_home();
+    let config = format!(
+        r#"
+[code_mode]
+enabled = false
+
+[[upstream]]
+name = "first"
+url = "http://127.0.0.1:{}/mcp"
+
+[[upstream]]
+name = "second"
+url = "http://127.0.0.1:{}/mcp"
+"#,
+        tool_server("alpha_tool"),
+        tool_server("beta_tool"),
+    );
+    write_private(&home.path().join(".labby/config.toml"), config.as_bytes());
+    let daemon = start(home.path(), "", &[]);
+
+    for tool in ["alpha_tool", "beta_tool"] {
+        let reply = call_tool(daemon.port, tool);
+        assert!(reply.contains(&format!("{tool} ran")), "{reply}");
+    }
+}
