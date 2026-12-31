@@ -234,6 +234,16 @@ fn unused<const N: usize>(taken: &BTreeSet<String>, names: [String; N]) -> Optio
     names.into_iter().find(|name| !taken.contains(name))
 }
 
+/// What is said of a subagent whose own Codex version stands in for one that is
+/// held to some tools.
+fn tools_note(found: &FoundAgent) -> Option<String> {
+    let doc = &found.markdown.as_ref()?.doc;
+    let limited = found.codex.is_some() && doc.tools.is_some();
+    limited.then(|| {
+        "Codex uses the repository's own version, where these tool limits do not apply.".to_owned()
+    })
+}
+
 fn describe(found: &FoundAgent, status: &'static str) -> SourceAgent {
     let doc = found.markdown.as_ref().map(|file| &file.doc);
     let native = found.codex.is_some();
@@ -250,7 +260,7 @@ fn describe(found: &FoundAgent, status: &'static str) -> SourceAgent {
         codex_lost: doc
             .filter(|_| !native)
             .map_or_else(Vec::new, |doc| doc.lost.clone()),
-        notes: Vec::new(),
+        notes: tools_note(found).into_iter().collect(),
     }
 }
 
@@ -271,7 +281,8 @@ fn put_away(
     codex_names: &mut BTreeSet<String>,
 ) -> std::io::Result<ShelfPlugin> {
     let source = &checkout.source;
-    let mut notes: Vec<Vec<String>> = vec![Vec::new(); found.len()];
+    let notes = found.iter().map(|agent| tools_note(agent).into_iter());
+    let mut notes: Vec<Vec<String>> = notes.map(Iterator::collect).collect();
     // The files of the plugin's folders that a subagent refers to. A plugin has
     // more than one only when its source and its built form are both there.
     let mut kept: BTreeMap<&str, Vec<Kept>> = BTreeMap::new();

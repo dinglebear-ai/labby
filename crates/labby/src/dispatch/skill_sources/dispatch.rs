@@ -4,6 +4,7 @@ use serde_json::Value;
 use crate::config::skill_sources::GitSkillSourceConfig;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, require_str, to_json};
+use crate::plugin_servers::KeepError;
 use crate::skills::git_sources::{self, SourceStatus, SyncRequestError};
 
 use super::catalog::ACTIONS;
@@ -39,6 +40,18 @@ struct AddParams {
     expose_skills: Option<Vec<String>>,
     #[serde(default)]
     expose_agents: Option<Vec<String>>,
+    #[serde(default)]
+    create: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepServerParams {
+    name: String,
+    plugin: String,
+    server: String,
+    #[serde(default)]
+    files: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,26 +88,65 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
 }
 
 async fn list() -> Result<Value, ToolError> {
-    listed(git_sources::statuses()).await
+    listed(git_sources::statuses().await).await
 }
 
 async fn listed(sources: Vec<SourceStatus>) -> Result<Value, ToolError> {
     #[cfg(feature = "gateway")]
-    let sources = with_upstreams(sources).await;
+    let sources = with_upstreams(sources).await?;
     to_json(SourceList { sources })
 }
 
 #[cfg(feature = "gateway")]
-async fn with_upstreams(mut sources: Vec<SourceStatus>) -> Vec<SourceStatus> {
+async fn with_upstreams(mut sources: Vec<SourceStatus>) -> Result<Vec<SourceStatus>, ToolError> {
     if sources.iter().any(|source| !source.servers.is_empty())
         && let Some(manager) = labby_gateway::gateway::current_gateway_manager()
     {
         let config = manager.current_config().await;
+        // The file also names what is no upstream's, such as an artifact source's.
+        let file = tokio::fs::read_to_string(manager.config_path()).await;
+        let file = file
+            .ok()
+            .and_then(|text| toml::from_str::<Value>(&text).ok());
+        let mut configs = vec![to_json(&config)?];
+        configs.extend(file);
         for source in &mut sources {
-            crate::plugin_servers::find_upstreams(&mut source.servers, &config.upstream);
+            crate::plugin_servers::find_upstreams(
+                &source.name,
+                &mut source.servers,
+                &config.upstream,
+                &configs,
+            );
         }
     }
-    sources
+    Ok(sources)
+}
+
+/// Remove copies of plugin files that no upstream runs any more.
+async fn prune_files() {
+    #[cfg(feature = "gateway")]
+    if let Some(manager) = labby_gateway::gateway::current_gateway_manager() {
+        let upstreams = manager.current_config().await.upstream;
+        let prune = move || crate::plugin_servers::prune(&labby_runtime::lab_home(), &upstreams);
+        let _done = tokio::task::spawn_blocking(prune).await;
+    }
+}
+
+fn keep_error(error: KeepError) -> ToolError {
+    match error {
+        KeepError::NotFound => ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: "no plugin of that source has that server".to_string(),
+        },
+        KeepError::Changed => ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: "the plugin has changed since it was listed; look at it again".to_string(),
+        },
+        KeepError::Failed(reason) => ToolError::Sdk {
+            sdk_kind: "internal_error".to_string(),
+            message: format!("Labby cannot run it: {reason}"),
+        },
+    }
 }
 
 fn sync_error(error: SyncRequestError) -> ToolError {
@@ -119,6 +171,10 @@ fn edit_error(error: EditError) -> ToolError {
         EditError::Invalid(message) => ToolError::InvalidParam {
             message,
             param: "params".to_string(),
+        },
+        EditError::Exists(name) => ToolError::Conflict {
+            message: format!("a git skill source is already named `{name}`"),
+            existing_id: name,
         },
         EditError::NotFound => ToolError::Sdk {
             sdk_kind: "not_found".to_string(),
@@ -195,6 +251,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
         }
         "skill_sources.add" => {
             let params: AddParams = parse(params)?;
+            let create = params.create;
             let source = GitSkillSourceConfig {
                 name: params.name.trim().to_string(),
                 url: params.url.trim().to_string(),
@@ -207,7 +264,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 expose_skills: params.expose_skills,
                 expose_agents: params.expose_agents,
             };
-            edit(move |path| config_write::upsert(path, &source)).await?;
+            edit(move |path| config_write::upsert(path, &source, create)).await?;
             list().await
         }
         "skill_sources.expose" => {
@@ -225,9 +282,30 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
             edit(move |path| config_write::expose(path, name.trim(), skills, agents)).await?;
             list().await
         }
+        "skill_sources.keep_server" => {
+            let KeepServerParams {
+                name,
+                plugin,
+                server,
+                files,
+            } = parse(params)?;
+            // Before the copy, which no upstream runs yet.
+            prune_files().await;
+            let keep =
+                move || git_sources::keep_server(name.trim(), &plugin, &server, files.as_deref());
+            tokio::task::spawn_blocking(keep)
+                .await
+                .map_err(|error| ToolError::Sdk {
+                    sdk_kind: "internal_error".to_string(),
+                    message: format!("copy worker failed: {error}"),
+                })?
+                .map_err(keep_error)?;
+            list().await
+        }
         "skill_sources.remove" => {
             let name = require_str(&params, "name")?.trim().to_string();
             edit(move |path| config_write::remove(path, &name)).await?;
+            prune_files().await;
             list().await
         }
         unknown => Err(ToolError::UnknownAction {

@@ -52,7 +52,7 @@ use serde::Serialize;
 use crate::chat_library::{self, PluginNames, SourceAgent};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 use crate::plugin_layout::{confined, read_capped, real_dir, remote_plugins};
-use crate::plugin_servers::{self, PluginServer};
+use crate::plugin_servers::{self, KeepError, PluginServer};
 
 use super::discovery::{skill_dirs, skill_folders};
 use super::local::SkillRoot;
@@ -695,6 +695,8 @@ pub(crate) struct SourceFolder {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct SkillCopy {
     pub(crate) folder: String,
+    /// The plugin that folder is in.
+    pub(crate) plugin: String,
     /// Whether its `SKILL.md` is byte for byte the one in use. A copy built for
     /// another tool usually differs, and so does a different skill.
     pub(crate) same_skill_md: bool,
@@ -723,6 +725,9 @@ pub(crate) struct SourceSkill {
     /// `shadowed` (an earlier root has the same name), or `invalid` (not served,
     /// for the given reason).
     pub(crate) status: &'static str,
+    /// Whether `expose_skills` picks it. A skill that is shadowed or invalid is
+    /// not listed either way.
+    pub(crate) exposed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
     /// Copies in other folders of the same source, which are not used.
@@ -758,13 +763,19 @@ fn source_refusal<'a>(
         .map(|rejection| rejection.reason.as_str())
 }
 
-/// Why the current generation left out one folder of a source, if it did.
+/// Why the current generation left out one folder of a source, or what the source
+/// does not expose of it, if it did.
 fn folder_refusal<'a>(
     source: &str,
     folder: &str,
+    unlisted: bool,
     rejected: &'a [super::local::LocalSkillRejection],
 ) -> Option<&'a str> {
-    let key = super::local::source_rejection_key(source);
+    let key = if unlisted {
+        super::local::unlisted_rejection_key(source)
+    } else {
+        super::local::source_rejection_key(source)
+    };
     rejected
         .iter()
         .find(|rejection| rejection.skill == key && rejection.folder.as_deref() == Some(folder))
@@ -780,12 +791,20 @@ struct Live<'a> {
     stalled: Option<String>,
 }
 
+/// A copy that is not used.
+struct Copied {
+    folder: String,
+    plugin: String,
+    dir: PathBuf,
+    /// Why it could not be served, if it was tried.
+    reason: Option<String>,
+}
+
 /// The copies of one skill name in a source, while its folders are walked.
 struct Listed {
     skill: SourceSkill,
     dir: PathBuf,
-    /// Folder, directory, and the reason it could not be served, if any.
-    copies: Vec<(String, PathBuf, Option<String>)>,
+    copies: Vec<Copied>,
 }
 
 impl Listed {
@@ -795,10 +814,12 @@ impl Listed {
         skill.copies = self
             .copies
             .into_iter()
-            .map(|(folder, dir, reason)| {
-                let skill_md = read_skill_md(&dir);
+            .map(|copy| {
+                let skill_md = read_skill_md(&copy.dir);
+                let reason = copy.reason;
                 SkillCopy {
-                    folder,
+                    folder: copy.folder,
+                    plugin: copy.plugin,
                     same_skill_md: skill_md.is_some() && skill_md == chosen,
                     description: skill_md
                         .as_deref()
@@ -845,7 +866,7 @@ fn skill_status(
         })
         .map(|rejection| rejection.reason.as_str())
         .or_else(|| source_refusal(source, live.rejected))
-        .or_else(|| folder_refusal(source, &root.folder, live.rejected));
+        .or_else(|| folder_refusal(source, &root.folder, root.unlisted, live.rejected));
     if let Some(reason) = invalid {
         ("invalid", Some(reason.to_string()))
     } else if !live.uris.contains(uri) {
@@ -873,13 +894,19 @@ fn list_folder(
     taken: &mut BTreeSet<String>,
     live: &Live<'_>,
 ) {
+    let copied = |dir, reason| Copied {
+        folder: root.folder.clone(),
+        plugin: plugins.of(&root.folder).to_string(),
+        dir,
+        reason,
+    };
     for name in offered_skills(root) {
         let dir = root.path.join(&name);
         let known = listed.iter().position(|item| item.skill.name == name);
         if let Some(known) = known
             && listed[known].skill.status != "invalid"
         {
-            listed[known].copies.push((root.folder.clone(), dir, None));
+            listed[known].copies.push(copied(dir, None));
             continue;
         }
         let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
@@ -887,9 +914,7 @@ fn list_folder(
         if let Some(known) = known
             && status == "invalid"
         {
-            listed[known]
-                .copies
-                .push((root.folder.clone(), dir, reason));
+            listed[known].copies.push(copied(dir, reason));
             continue;
         }
         let mut status = status;
@@ -906,6 +931,7 @@ fn list_folder(
             folder: root.folder.clone(),
             plugin: plugins.of(&root.folder).to_string(),
             status,
+            exposed: !root.unlisted,
             reason,
             copies: Vec::new(),
         };
@@ -915,8 +941,15 @@ fn list_folder(
                 let item = &mut listed[known];
                 let before = std::mem::replace(&mut item.skill, skill);
                 let before_dir = std::mem::replace(&mut item.dir, dir);
-                item.copies
-                    .insert(0, (before.folder, before_dir, before.reason));
+                item.copies.insert(
+                    0,
+                    Copied {
+                        folder: before.folder,
+                        plugin: before.plugin,
+                        dir: before_dir,
+                        reason: before.reason,
+                    },
+                );
             }
             None => listed.push(Listed {
                 skill,
@@ -1168,7 +1201,7 @@ impl Runtime {
                     .map(|root| SourceFolder {
                         path: root.folder.clone(),
                         skills: offered_skills(root).len(),
-                        reason: folder_refusal(&source.name, &root.folder, rejected)
+                        reason: folder_refusal(&source.name, &root.folder, false, rejected)
                             .map(str::to_string),
                     })
                     .filter(|folder| folder.skills > 0)
@@ -1187,9 +1220,10 @@ impl Runtime {
     /// Serialized, so a slower call never installs roots older than a faster one.
     async fn republish(&self) -> Result<(), String> {
         let _held = self.publish.lock().await;
-        let roots = cached_roots(&self.home, &self.prefs());
+        let (home, prefs) = (self.home.clone(), self.prefs());
         let manager = self.manager;
         let published = super::watch::publish(self.on_change.as_ref(), move || {
+            let roots = cached_roots(&home, &prefs);
             manager.set_source_roots(roots);
             manager.rescan_local_skills()
         })
@@ -1223,17 +1257,18 @@ impl Runtime {
         record: &Current,
     ) -> Result<(), String> {
         let _held = self.publish.lock().await;
-        let roots = load_order(self.prefs().sources.iter().filter_map(|configured| {
-            if configured == source {
-                exposed_folders(&self.home, configured, record)
-            } else {
-                cached_exposed(&self.home, configured)
-            }
-        }));
+        let (home, prefs) = (self.home.clone(), self.prefs());
+        let (updated, commit) = (source.clone(), record.clone());
         let manager = self.manager;
-        let name = source.name.clone();
         super::watch::publish(self.on_change.as_ref(), move || {
-            manager.publish_source_update(roots, &name)
+            let roots = load_order(prefs.sources.iter().filter_map(|configured| {
+                if *configured == updated {
+                    exposed_folders(&home, configured, &commit)
+                } else {
+                    cached_exposed(&home, configured)
+                }
+            }));
+            manager.publish_source_update(roots, &updated.name)
         })
         .await?;
         write_current(&Layout::new(&self.home, &source.name), record).await?;
@@ -1245,14 +1280,17 @@ impl Runtime {
     /// of its folders, is left out of the live generation, or that generation is
     /// behind.
     fn held_back(&self, name: &str) -> bool {
-        let key = super::local::source_rejection_key(name);
+        let keys = [
+            super::local::source_rejection_key(name),
+            super::local::unlisted_rejection_key(name),
+        ];
         self.manager.stalled().is_some()
             || self
                 .manager
                 .generation()
                 .rejected
                 .iter()
-                .any(|rejection| rejection.skill == key)
+                .any(|rejection| keys.contains(&rejection.skill))
     }
 
     /// Sync one source now, publish any change, and record the outcome.
@@ -1418,9 +1456,36 @@ fn refresh_agents(home: &Path, prefs: &SkillsPreferences) {
     chat_library::refresh(home, checkouts.collect());
 }
 
-/// Status of every configured git skill source, in configured order.
-pub(crate) fn statuses() -> Vec<SourceStatus> {
-    RUNTIME.get().map_or_else(Vec::new, Runtime::statuses)
+/// Status of every configured git skill source, in configured order. Read off the
+/// async runtime: it goes through every checkout.
+pub(crate) async fn statuses() -> Vec<SourceStatus> {
+    let Some(runtime) = RUNTIME.get() else {
+        return Vec::new();
+    };
+    let read = tokio::task::spawn_blocking(|| runtime.statuses()).await;
+    read.unwrap_or_else(|error| {
+        tracing::error!(
+            subsystem = "skills",
+            action = "skills.git_sync",
+            error = %error,
+            "could not read the status of the skill sources"
+        );
+        Vec::new()
+    })
+}
+
+/// Copy what one MCP server of a source's plugin runs, as `files` names it, so
+/// that an upstream can be made of it. Blocking.
+pub(crate) fn keep_server(
+    source: &str,
+    plugin: &str,
+    server: &str,
+    files: Option<&str>,
+) -> Result<(), KeepError> {
+    let runtime = RUNTIME.get().ok_or(KeepError::NotFound)?;
+    let config = runtime.lookup(source).ok_or(KeepError::NotFound)?;
+    let checkout = live_checkout(&runtime.home, &config).ok_or(KeepError::NotFound)?;
+    plugin_servers::keep_server(&runtime.home, &checkout, source, plugin, server, files)
 }
 
 /// Read one skill of one source from its served checkout.
@@ -1488,8 +1553,8 @@ pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, Sy
         .iter()
         .map(|source| source.name.as_str())
         .collect::<Vec<_>>();
-    Ok(runtime
-        .statuses()
+    Ok(statuses()
+        .await
         .into_iter()
         .filter(|status| wanted.contains(&status.name.as_str()))
         .collect())

@@ -81,7 +81,7 @@ test('a switch exposes one subagent, and a marketplace plugin is added with its 
     assert.match(view.container.textContent ?? '', /acme\/far/)
     await click('[aria-label="Add Far"]')
     assert.deepEqual(calls.slice(1), [
-      { action: 'skill_sources.add', params: { name: 'far', url: 'https://github.com/acme/far.git', ref: 'v1', root: 'plugins/far', expose_skills: [] } },
+      { action: 'skill_sources.add', params: { name: 'far', url: 'https://github.com/acme/far.git', ref: 'v1', root: 'plugins/far', expose_skills: [], create: true } },
       { action: 'skill_sources.sync', params: { name: 'far' } },
     ])
   } finally {

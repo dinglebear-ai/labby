@@ -864,3 +864,54 @@ async fn what_a_source_does_not_expose_is_loaded_last_and_unlisted() {
         "nothing to tell anyone about"
     );
 }
+
+#[tokio::test]
+async fn an_unlisted_part_without_room_says_nothing_of_the_listed_one() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    commit_skills(remote.path(), &["alpha", "beta", "gamma"]);
+    let mut source = source(remote.path());
+    source.expose_skills = Some(vec!["alpha".into()]);
+    let runtime = runtime(home.path(), std::slice::from_ref(&source), 2);
+    runtime.sync("team").await.unwrap().unwrap();
+    assert!(live(&runtime, "alpha") && !live(&runtime, "beta"));
+    let status = runtime.statuses().remove(0);
+    assert_eq!(
+        (status.last_error, &status.folders[0].reason),
+        (None, &None)
+    );
+    let told: Vec<_> = (status.skills.iter())
+        .map(|skill| (&*skill.name, skill.status, skill.exposed))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("alpha", "served", true),
+            ("beta", "invalid", false),
+            ("gamma", "invalid", false),
+        ]
+    );
+    let reason = status.skills[1].reason.as_deref().unwrap();
+    assert!(reason.contains("unlisted skills are served"), "{reason}");
+    assert!(runtime.held_back("team"), "room brings them back");
+}
+
+#[tokio::test]
+async fn a_skill_that_is_not_exposed_says_so_also_when_its_name_is_taken() {
+    let (remote, home) = (upstream(), tempfile::tempdir().unwrap());
+    let alpha = skill_md("alpha", "x");
+    commit_files(
+        remote.path(),
+        &[
+            ("skills/alpha/SKILL.md", alpha.as_str()),
+            ("plugins/kit/skills/alpha/SKILL.md", alpha.as_str()),
+        ],
+    );
+    write(&home.path().join("skills/alpha/SKILL.md"), &alpha);
+    let mut source = source(remote.path());
+    source.expose_skills = Some(Vec::new());
+    let runtime = runtime(home.path(), std::slice::from_ref(&source), 9);
+    runtime.sync("team").await.unwrap().unwrap();
+    let skill = runtime.statuses().remove(0).skills.remove(0);
+    assert_eq!((skill.status, skill.exposed), ("shadowed", false));
+    assert_eq!(skill.copies[0].plugin, "kit");
+}

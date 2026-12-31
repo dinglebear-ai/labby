@@ -115,6 +115,12 @@ pub(crate) fn source_rejection_key(source: &str) -> String {
     format!("<source:{source}>")
 }
 
+/// The same for the skills of a folder that its source does not expose. It says
+/// nothing of the ones that the source does.
+pub(crate) fn unlisted_rejection_key(source: &str) -> String {
+    format!("<unlisted:{source}>")
+}
+
 impl LocalSkillLoad {
     /// Record that a part of a git skill source was refused for breaking
     /// `limit`. Publication logs it, so a scan that is not published stays quiet.
@@ -128,8 +134,13 @@ impl LocalSkillLoad {
             "none of this {what} skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
             limit.kind, limit.limit, limit.actual
         );
+        let key = if unit.unlisted {
+            unlisted_rejection_key
+        } else {
+            source_rejection_key
+        };
         self.rejections.push(LocalSkillRejection {
-            skill: source_rejection_key(&unit.source),
+            skill: key(&unit.source),
             reason,
             source: Some(unit.source.clone()),
             folder: unit.folder.clone(),

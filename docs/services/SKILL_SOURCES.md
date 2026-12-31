@@ -1,7 +1,7 @@
 ---
 title: "Skill Sources Service"
 created: "2026-12-11"
-updated: "2026-12-29"
+updated: "2026-12-31"
 ---
 
 # Skill Sources Service
@@ -20,8 +20,9 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 | `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
-| `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given |
-| `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default |
+| `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given. With `create`, a name that is taken is refused with `conflict` |
+| `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default. Each list replaces the one before it, so when two people change one source at the same time, the last one wins |
+| `skill_sources.keep_server` | Copy the plugin files that one [MCP server](#mcp-servers-of-plugins) runs; it starts nothing |
 | `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its cache is deleted (destructive) |
 
 `add`, `expose` and `remove` edit `config.toml` under the host config lock with
@@ -50,7 +51,7 @@ of them. A skill is a folder with a `SKILL.md`.
 Plugins that a marketplace lists from another repository are not fetched until
 you [add one](#plugins-in-other-repositories). Symlinks are never followed. A `SKILL.md` at
 the top level of the repository itself is not served. At most 256 folders are
-scanned for one source.
+scanned for one source, and at most 256 plugins and 256 of their MCP servers are read.
 
 A skill may hold any kind of file, fonts and pictures included. Only its
 `SKILL.md` has to be text. A file that is not text is read as base64 `blob`.
@@ -82,6 +83,9 @@ Unlisted skills are loaded after all others. They never take a name or room from
 a listed one, whichever source it is in, and one folder's unlisted skills that
 break a [limit](#limits) are left out by themselves.
 
+In `skill_sources.list`, `exposed` says whether `expose_skills` picks a skill,
+also when another source has its name and it is not the one that is served.
+
 ## Plugins in other repositories
 
 A marketplace often lists plugins that live elsewhere. `skill_sources.list` names
@@ -103,22 +107,37 @@ one, which starts with everything off.
 A plugin can bring MCP servers, in its `.mcp.json` or under `mcpServers` in its
 manifest. `skill_sources.list` names them under `servers`, and Labby starts or
 contacts none of them until you turn one on: in **Gateway, Plugins**, which shows
-first what it runs or connects to, or by passing its `spec` to `gateway.add`. From
+first what it runs or connects to, or by passing its `spec` to `gateway.add`. When
+it has `files`, call `skill_sources.keep_server` with them first. From
 then on it is an upstream like any other, with the same checks, sharing rules and
 [exposure](GATEWAY.md).
 
 - **`asks`** names the values that the plugin leaves to you, and where each goes:
   `text` replaces `${NAME}` in the `spec`, `bearer_token` is
   `bearer_token_value`, `secret_env` is an entry of `secret_env_values`, and
-  `labby_env` has to be in Labby's own environment.
-- **`upstream`** is there once it was turned on.
-- **`refusal`** says why Labby cannot run it.
+  `labby_env` is a variable in Labby's own environment that the plugin wants sent
+  to its server. The web UI shows its name and the host it goes to, and adds the
+  server only after you allow it.
+- **`upstream`** is there once it was turned on, with the `target` that it runs or
+  connects to now.
+- **`refusal`** says why Labby cannot run it. Labby refuses a server that asks for
+  a variable that Labby itself or the credential of another upstream uses, one
+  that sets `cwd`, and one with an argument, variable or header that is not text.
 
 A server that runs a file of its plugin (`${CLAUDE_PLUGIN_ROOT}`) runs it from a
-copy in `$LABBY_HOME/plugin-files/`. When the repository changes the plugin later,
-the copy stays as it is and `upstream.outdated` is true, so an update runs only
-after you ask for it. What such a server keeps under `${CLAUDE_PLUGIN_DATA}` is in
-`$LABBY_HOME/plugin-data/`.
+copy in `$LABBY_HOME/plugin-files/`. Listing copies nothing: `skill_sources.keep_server`
+makes the copy, and refuses with `conflict` when the plugin has changed since it was
+listed. A copy that no upstream runs is removed after an hour, the next time a copy
+is made or a source is removed. What such a server keeps under
+`${CLAUDE_PLUGIN_DATA}` is in `$LABBY_HOME/plugin-data/<source>/<plugin>/`.
+
+**When the plugin changes.** The server you turned on stays as it is, and
+`upstream.outdated` is true when the plugin now has another command, address,
+environment, header or file. The switch only turns on or off what you approved
+before. **Update** shows what the plugin holds now and asks for its values again.
+It replaces the command or address, the environment and the headers together.
+Credentials that are stored apart stay, unless the address now has another scheme,
+host or port: then `upstream.asks` names them again, and `upstream.moved` is true.
 
 A server you turned on stays when its source is removed; remove it like any other.
 

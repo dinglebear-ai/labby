@@ -58,8 +58,6 @@ fn reads_local_plugins_of_every_manifest_and_skips_the_rest() {
             plugin("kits/dotted", &["kits/dotted/more"]),
             // The top level is a plugin itself, so its own manifest counts too.
             plugin("", &["skills/one", ".claude/skills"]),
-            plugin("kits/bare", &["kits/bare/own"]),
-            plugin("", &[".claude/skills"]),
         ]
     );
 }
@@ -180,5 +178,47 @@ fn a_marketplace_names_plugins_of_other_repositories() {
             ),
             plugin("ssh", "git@git.example:acme/one.git", None, ""),
         ]
+    );
+}
+
+#[test]
+fn a_manifest_cannot_make_one_plugin_be_read_without_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = |entry: &str, times: usize| {
+        let entries = vec![entry; times].join(",");
+        let manifest = format!(r#"{{"plugins":[{entries}]}}"#);
+        file(dir.path(), ".claude-plugin/marketplace.json", &manifest);
+    };
+    list(r#"{"source":"./"}"#, 60_000);
+    assert_eq!(local_plugins(dir.path()).len(), 1, "it adds nothing again");
+    list(r#"{"source":"./","skills":["./a"]}"#, 30_000);
+    assert_eq!(local_plugins(dir.path()).len(), MAX_PLUGINS);
+    // The repository itself is read all the same.
+    list(r#"{"source":"./kit","skills":["./a"]}"#, 20_000);
+    let all = all_plugins(dir.path());
+    assert_eq!(all.len(), MAX_PLUGINS + 1);
+    assert_eq!(all.last().unwrap().dir, "");
+
+    let paths = vec![r#""./a""#; 100_000].join(",");
+    let many = |map: &str| format!(r#"{{"skills":[{paths}],"mcpServers":{{{map}}}}}"#);
+    let names: Vec<_> = (0..MAX_SERVERS + 5)
+        .map(|at| format!(r#""s{at}":{{}}"#))
+        .collect();
+    file(
+        dir.path(),
+        ".claude-plugin/plugin.json",
+        &many(&names.join(",")),
+    );
+    list(r#"{"source":"./"}"#, 1);
+    let plugin = super::local_plugins(dir.path()).remove(0);
+    assert_eq!(plugin.skills.len(), MAX_PATHS);
+    assert_eq!(servers(dir.path(), &plugin).len(), MAX_SERVERS);
+    let large = "x".repeat(MAX_SERVER_BYTES);
+    let map = format!(r#""large":{{"command":"{large}"}},"small":{{"command":"x"}}"#);
+    file(dir.path(), ".claude-plugin/plugin.json", &many(&map));
+    let left = servers(dir.path(), &plugin);
+    assert_eq!(
+        left.iter().map(|(name, _)| &**name).collect::<Vec<_>>(),
+        ["small"]
     );
 }

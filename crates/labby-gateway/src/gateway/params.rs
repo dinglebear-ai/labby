@@ -358,6 +358,12 @@ pub(crate) struct GatewayUpdatePatch {
     pub command: Option<Option<String>>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
+    /// Replace the plain launch environment; an empty map clears it.
+    #[serde(default)]
+    pub env: Option<BTreeMap<String, String>>,
+    /// Replace the plain HTTP headers; an empty map clears them.
+    #[serde(default)]
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
     pub bearer_token_env: Option<Option<String>>,
     /// Replace environment-backed HTTP headers; an empty map clears them.

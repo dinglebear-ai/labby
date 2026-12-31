@@ -110,7 +110,16 @@ fn a_codex_version_in_the_repository_is_used_as_it_is() {
     assert_eq!(codex[0].agents[0].name, "sec_review");
     let file = codex[0].agents[0].codex_file.as_ref().unwrap();
     assert_eq!(fs::read_to_string(file).unwrap(), native);
-    assert_eq!(codex[0].notes, Vec::<String>::new());
+    // It holds to its own file, not to the tools of the one for Claude.
+    assert_eq!(shown.notes.len(), 1);
+    assert!(shown.notes[0].contains("tool limits do not apply"));
+    assert_eq!(codex[0].notes, [format!("sec-review: {}", shown.notes[0])]);
+    let off = Shelf::make(home.path(), vec![checkout("team", repo.path(), &[])]);
+    assert_eq!(
+        off.agents_of("team")[0].notes,
+        shown.notes,
+        "said before it is on"
+    );
 }
 
 #[test]

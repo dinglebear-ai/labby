@@ -16,6 +16,8 @@ pub(super) enum EditError {
     Invalid(String),
     /// `remove` named a source that is not configured.
     NotFound,
+    /// A new source was to get the name of this one.
+    Exists(String),
     /// The file could not be locked, read, or written.
     Host(HostWriteError),
 }
@@ -118,15 +120,17 @@ fn commit(
     Ok(config.skills)
 }
 
-/// Add `source`, or replace the entry with its name in place.
+/// Add `source`, or replace the entry with its name in place unless `create`.
 pub(super) fn upsert(
     config_path: &Path,
     source: &GitSkillSourceConfig,
+    create: bool,
 ) -> Result<SkillsPreferences, EditError> {
     let lock = HostConfigLock::acquire(config_path)?;
     let mut document = lock.read()?;
     let entries = sources_array(&mut document)?;
     let index = match position(entries, &source.name) {
+        Some(_) if create => return Err(EditError::Exists(source.name.clone())),
         Some(index) => index,
         None => {
             entries.push(toml_edit::Table::new());
@@ -217,7 +221,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[skills]\nsources = []\n").unwrap();
-        let prefs = upsert(&path, &source("team")).unwrap();
+        let prefs = upsert(&path, &source("team"), false).unwrap();
         assert_eq!(prefs.sources, vec![source("team")]);
     }
 
@@ -230,7 +234,7 @@ mod tests {
             "[skills]\nsources = [{ name = \"old\", url = \"https://github.com/acme/old.git\" }]\n",
         )
         .unwrap();
-        let prefs = upsert(&path, &source("team")).unwrap();
+        let prefs = upsert(&path, &source("team"), false).unwrap();
         let names: Vec<_> = prefs.sources.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["old", "team"]);
         let prefs = remove(&path, "old").unwrap();
@@ -243,18 +247,24 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "# keep me\n[log]\nfilter = \"info\"\n").unwrap();
 
-        let prefs = upsert(&path, &source("team")).unwrap();
+        let prefs = upsert(&path, &source("team"), false).unwrap();
         assert_eq!(prefs.sources, vec![source("team")]);
         let mut edited = source("team");
         edited.git_ref = None;
-        upsert(&path, &edited).unwrap();
-        let prefs = upsert(&path, &source("other")).unwrap();
+        upsert(&path, &edited, false).unwrap();
+        let prefs = upsert(&path, &source("other"), false).unwrap();
         assert_eq!(prefs.sources, vec![edited, source("other")]);
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(
             raw.starts_with("# keep me\n[log]\nfilter = \"info\"\n"),
             "{raw}"
         );
+
+        assert!(matches!(
+            upsert(&path, &source("other"), true),
+            Err(EditError::Exists(name)) if name == "other"
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
 
         assert!(matches!(remove(&path, "nope"), Err(EditError::NotFound)));
         remove(&path, "team").unwrap();
@@ -269,7 +279,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "").unwrap();
-        upsert(&path, &source("team")).unwrap();
+        upsert(&path, &source("team"), false).unwrap();
         let agents = Some(Some(vec!["review-kit:*".to_string()]));
         let prefs = expose(&path, "team", Some(Some(Vec::new())), agents.clone()).unwrap();
         let mut wanted = source("team");
@@ -277,7 +287,7 @@ mod tests {
         wanted.expose_agents = agents.flatten();
         assert_eq!(prefs.sources, vec![wanted.clone()]);
 
-        let prefs = upsert(&path, &source("team")).unwrap();
+        let prefs = upsert(&path, &source("team"), false).unwrap();
         assert_eq!(prefs.sources, vec![wanted.clone()]);
         let prefs = expose(&path, "team", Some(None), None).unwrap();
         wanted.expose_skills = None;
@@ -292,7 +302,10 @@ mod tests {
             expose(&path, "nope", None, None),
             Err(EditError::NotFound)
         ));
-        assert_eq!(upsert(&path, &source("team")).unwrap().sources, [wanted]);
+        assert_eq!(
+            upsert(&path, &source("team"), false).unwrap().sources,
+            [wanted]
+        );
     }
 
     #[test]
@@ -302,7 +315,10 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         let mut bad = source("team");
         bad.url = "--upload-pack=touch /tmp/x".into();
-        assert!(matches!(upsert(&path, &bad), Err(EditError::Invalid(_))));
+        assert!(matches!(
+            upsert(&path, &bad, false),
+            Err(EditError::Invalid(_))
+        ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 }
