@@ -37,14 +37,12 @@ async fn seed_principal(store: &AccessStore, principal_id: &str, subject: &str) 
                     .execute(
                         "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES(?1,'bootstrap-local','user','active',NULL,2,2)",
                         [&principal_id],
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 connection
                     .execute(
                         "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'external','https://accounts.google.com',?3,NULL,'active',1,1,2,2)",
                         params![format!("link-{principal_id}"), principal_id, subject],
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 Ok(())
             })
             .await
@@ -61,8 +59,7 @@ async fn seed_project(store: &AccessStore, project_id: &str) {
                     .execute(
                         "INSERT INTO projects(project_id,organization_id,name,status,project_policy_epoch,created_at,updated_at) VALUES(?1,'bootstrap-local','Private','active',1,2,2)",
                         [&project_id],
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 Ok(())
             })
             .await
@@ -541,7 +538,7 @@ async fn effective_project_role_is_max_of_direct_and_team_derived() {
         .unwrap();
     store
             .with_connection(|connection| {
-                connection.execute("INSERT INTO project_memberships VALUES('direct-viewer','bootstrap-local','bootstrap-default','project-principal','viewer','active','bootstrap-owner',3,3)",[]).map_err(map_sqlite_error)?;
+                connection.execute("INSERT INTO project_memberships VALUES('direct-viewer','bootstrap-local','bootstrap-default','project-principal','viewer','active','bootstrap-owner',3,3)",[])?;
                 Ok(())
             })
             .await

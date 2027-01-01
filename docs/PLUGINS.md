@@ -80,10 +80,10 @@ caches and generated packages are never the source of truth.
 
 ## Direct client packages
 
-`plugins/labby/<client>/` contains checked-in, self-contained packages for
-APM's stable targets and its experimental target names. Every directory has a
-portable Agent Plugins `plugin.json` and copies of the six canonical skills;
-supported clients also have APM-generated native skill and MCP paths. The
+`plugins/labby/claude/` and `plugins/labby/codex/` are checked-in,
+self-contained packages. Each has a portable Agent Plugins `plugin.json`,
+copies of the six canonical skills, and APM-generated native skill paths.
+Other clients can connect to Labby over MCP but have no package here. The
 source of truth is `plugins/labby/.apm/skills/`. Run
 `python3 scripts/generate-native-plugins.py --check` to detect drift.
 The `native-plugins` CI job runs that generator into its `plugins/labby/`
@@ -92,8 +92,6 @@ from the commit. It also verifies the separate installer plugin's skill copy
 against the canonical source. Run the generator locally and commit its output
 whenever canonical skills or plugin metadata change; CI's checkout is temporary.
 
-The portable manifest is useful for clients that load Agent Plugins directly.
-Other clients load the native file paths documented in each package README.
 The Claude usage plugin at `plugins/labby/` stays available for existing
 marketplace consumers; `plugins/install-labby/` owns the HTTP MCP client setup.
 

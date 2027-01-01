@@ -88,20 +88,17 @@ fn subfolders(
              FROM (SELECT substr(f.folder,length(?2)+1) AS rest FROM files f WHERE f.owner_principal_id=?1 AND substr(f.folder,1,length(?2))=?2 AND {LIVE} AND {visible}) \
              WHERE rest<>'' AND name>?4 ORDER BY name LIMIT ?5",
             visible = visible_to("f.", 3)
-        ))
-        .map_err(FileStashStoreError::sqlite)?;
-    let rows = statement
-        .query_map(
-            params![
-                owner,
-                below(folder),
-                reader.filter(),
-                after,
-                i64::try_from(limit).unwrap_or(i64::MAX)
-            ],
-            |row| row.get(0),
-        )
-        .map_err(FileStashStoreError::sqlite)?;
+        ))?;
+    let rows = statement.query_map(
+        params![
+            owner,
+            below(folder),
+            reader.filter(),
+            after,
+            i64::try_from(limit).unwrap_or(i64::MAX)
+        ],
+        |row| row.get(0),
+    )?;
     rows.collect::<rusqlite::Result<_>>()
         .map_err(FileStashStoreError::sqlite)
 }
@@ -127,16 +124,13 @@ fn all_folders(c: &Connection, owner: &str, reader: &Reader) -> Result<HashSet<S
         .prepare(&format!(
             "SELECT DISTINCT f.folder FROM files f WHERE f.owner_principal_id=?1 AND f.folder<>'' AND {LIVE} AND {visible}",
             visible = visible_to("f.", 2)
-        ))
-        .map_err(FileStashStoreError::sqlite)?;
-    let rows = statement
-        .query_map(params![owner, reader.filter()], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(FileStashStoreError::sqlite)?;
+        ))?;
+    let rows = statement.query_map(params![owner, reader.filter()], |row| {
+        row.get::<_, String>(0)
+    })?;
     let mut folders = HashSet::new();
     for folder in rows {
-        let folder = folder.map_err(FileStashStoreError::sqlite)?;
+        let folder = folder?;
         let mut path = folder.as_str();
         while folders.insert(path.to_owned()) {
             match path.rsplit_once('/') {
@@ -220,8 +214,7 @@ impl FileStashStore {
         let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             let tx = connection
-                .unchecked_transaction()
-                .map_err(FileStashStoreError::sqlite)?;
+                .unchecked_transaction()?;
             let folders = if after_file.is_some() {
                 Vec::new()
             } else {
@@ -239,8 +232,7 @@ impl FileStashStore {
                 .prepare(&format!(
                     "SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.owner_principal_id=?1 AND f.folder=?2 AND {LIVE} AND {visible} AND f.display_name>?4 ORDER BY f.display_name LIMIT ?5",
                     visible = visible_to("f.", 3)
-                ))
-                .map_err(FileStashStoreError::sqlite)?;
+                ))?;
             let files = statement
                 .query_map(
                     params![
@@ -251,10 +243,8 @@ impl FileStashStore {
                         i64::try_from(room).unwrap_or(i64::MAX)
                     ],
                     |row| owner_refs.file(&owner, row),
-                )
-                .map_err(FileStashStoreError::sqlite)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(FileStashStoreError::sqlite)?;
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let siblings: HashSet<String> = if files.is_empty() {
                 HashSet::new()
             } else {
@@ -290,8 +280,7 @@ impl FileStashStore {
                 .prepare(&format!(
                     "SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE {GRANTED} AND {LIVE} AND {visible} AND (f.display_name,f.file_id)>(?3,?4) ORDER BY f.display_name,f.file_id LIMIT ?5",
                     visible = visible_to("f.", 2)
-                ))
-                .map_err(FileStashStoreError::sqlite)?;
+                ))?;
             let rows = statement
                 .query_map(
                     params![
@@ -302,8 +291,7 @@ impl FileStashStore {
                         i64::try_from(limit).unwrap_or(i64::MAX)
                     ],
                     |row| owner_refs.file(&principal, row),
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+                )?;
             rows.collect::<rusqlite::Result<_>>()
                 .map_err(FileStashStoreError::sqlite)
         })
@@ -343,8 +331,7 @@ impl FileStashStore {
                      AND (?7 IS NULL OR (shared,CASE WHEN shared THEN f.display_name ELSE path END,f.file_id)>(?7,?9,?10)) \
                      ORDER BY shared,CASE WHEN shared THEN f.display_name ELSE path END,f.file_id LIMIT ?11",
                     visible = visible_to("f.", 2)
-                ))
-                .map_err(FileStashStoreError::sqlite)?;
+                ))?;
             let mut rows = statement
                 .query(params![
                     principal,
@@ -358,27 +345,25 @@ impl FileStashStore {
                     after.as_ref().map(|at| at.path.as_str()),
                     after.as_ref().map(|at| at.file_id.as_str()),
                     SCAN_ROWS as i64 + 1,
-                ])
-                .map_err(FileStashStoreError::sqlite)?;
+                ])?;
             let mut found = Vec::new();
             let mut last = None;
             let mut looked_at = 0;
             let mut folders = None;
-            while let Some(row) = rows.next().map_err(FileStashStoreError::sqlite)? {
+            while let Some(row) = rows.next()? {
                 // One more row than is used shows that there is more to see.
                 if looked_at == SCAN_ROWS || found.len() == query.limit {
                     return Ok((found, last));
                 }
                 looked_at += 1;
                 let file = owner_refs
-                    .file(&principal, row)
-                    .map_err(FileStashStoreError::sqlite)?;
+                    .file(&principal, row)?;
                 let shared = !file.owned;
                 let path = if shared {
                     // Where its owner keeps it is the owner's business.
                     file.display_name.clone()
                 } else {
-                    row.get(21).map_err(FileStashStoreError::sqlite)?
+                    row.get(21)?
                 };
                 let position = TreePosition {
                     shared,
@@ -397,7 +382,7 @@ impl FileStashStore {
                         shadowed,
                         position,
                         file,
-                        snippet: row.get(20).map_err(FileStashStoreError::sqlite)?,
+                        snippet: row.get(20)?,
                     });
                 }
             }
@@ -424,13 +409,11 @@ impl FileStashStore {
                 .prepare(&format!(
                     "SELECT 'f/'||f.display_name||'/'||f.file_id FROM files f WHERE f.owner_principal_id=?1 AND f.folder=?2 AND {LIVE} AND {visible} ORDER BY f.display_name",
                     visible = visible_to("f.", 3)
-                ))
-                .map_err(FileStashStoreError::sqlite)?;
+                ))?;
             let files = statement
-                .query_map(params![owner, folder, reader.filter()], |row| row.get(0))
-                .map_err(FileStashStoreError::sqlite)?;
+                .query_map(params![owner, folder, reader.filter()], |row| row.get(0))?;
             for line in files {
-                state.push(line.map_err(FileStashStoreError::sqlite)?);
+                state.push(line?);
             }
             Ok(state)
         })

@@ -105,12 +105,10 @@ impl SqliteStore {
         self.with_conn(move |conn| {
             let transaction = write_transaction(conn)?;
             let rows = {
-                let mut statement = transaction
-                    .prepare(
-                        "SELECT subject, client_id, access_token, refresh_token
+                let mut statement = transaction.prepare(
+                    "SELECT subject, client_id, access_token, refresh_token
                          FROM google_provider_credentials",
-                    )
-                    .map_err(sqlite_error)?;
+                )?;
                 statement
                     .query_map([], |row| {
                         Ok((
@@ -119,10 +117,8 @@ impl SqliteStore {
                             row.get::<_, Option<String>>(2)?,
                             row.get::<_, String>(3)?,
                         ))
-                    })
-                    .map_err(sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_error)?
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
             };
             #[cfg(test)]
             if let Some((reached, resume)) = LEGACY_ENCRYPTION_SNAPSHOT_HOOK
@@ -173,18 +169,16 @@ impl SqliteStore {
                 if next_access.is_none() && next_refresh.is_none() {
                     continue;
                 }
-                transaction
-                    .execute(
-                        "UPDATE google_provider_credentials
+                transaction.execute(
+                    "UPDATE google_provider_credentials
                          SET access_token = COALESCE(?2, access_token),
                              refresh_token = COALESCE(?3, refresh_token)
                          WHERE subject = ?1",
-                        params![subject, next_access, next_refresh],
-                    )
-                    .map_err(sqlite_error)?;
+                    params![subject, next_access, next_refresh],
+                )?;
                 updated += 1;
             }
-            transaction.commit().map_err(sqlite_error)?;
+            transaction.commit()?;
             Ok(updated)
         })
         .await
@@ -206,14 +200,14 @@ impl SqliteStore {
         self.with_conn(move |conn| {
             let mut statement = conn.prepare(
                 "SELECT subject, email FROM google_provider_credentials",
-            ).map_err(sqlite_error)?;
+            )?;
             let rows = statement.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            }).map_err(sqlite_error)?;
+            })?;
             let mut subjects = std::collections::HashSet::new();
             let mut emails = std::collections::HashMap::<String, Option<String>>::new();
             for row in rows {
-                let (subject, email) = row.map_err(sqlite_error)?;
+                let (subject, email) = row?;
                 subjects.insert(subject.clone());
                 if let Some(email) = email {
                     emails.entry(email.to_ascii_lowercase())
@@ -267,14 +261,12 @@ impl SqliteStore {
                         params![selector],
                         row_from_sql,
                     )
-                    .optional()
-                    .map_err(sqlite_error)?;
+                    .optional()?;
                 if let Some(row) = exact_subject {
                     vec![row]
                 } else {
-                    let mut statement = conn
-                        .prepare(
-                            "SELECT subject, email, client_id, granted_scopes_json,
+                    let mut statement = conn.prepare(
+                        "SELECT subject, email, client_id, granted_scopes_json,
                                     access_token, refresh_token, token_received_at,
                                     access_token_expires_at, issuer, last_refresh_at,
                                     last_scope_upgrade_at, generation, created_at, updated_at
@@ -282,31 +274,24 @@ impl SqliteStore {
                              WHERE email = ?1 COLLATE NOCASE
                              ORDER BY created_at ASC
                              LIMIT 2",
-                        )
-                        .map_err(sqlite_error)?;
+                    )?;
                     statement
-                        .query_map(params![selector], row_from_sql)
-                        .map_err(sqlite_error)?
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                        .map_err(sqlite_error)?
+                        .query_map(params![selector], row_from_sql)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
                 }
             } else {
-                let mut statement = conn
-                    .prepare(
-                        "SELECT subject, email, client_id, granted_scopes_json,
+                let mut statement = conn.prepare(
+                    "SELECT subject, email, client_id, granted_scopes_json,
                                 access_token, refresh_token, token_received_at,
                                 access_token_expires_at, issuer, last_refresh_at,
                                 last_scope_upgrade_at, generation, created_at, updated_at
                          FROM google_provider_credentials
                          ORDER BY created_at ASC
                          LIMIT 2",
-                    )
-                    .map_err(sqlite_error)?;
+                )?;
                 statement
-                    .query_map([], row_from_sql)
-                    .map_err(sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_error)?
+                    .query_map([], row_from_sql)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
             };
 
             match rows.as_slice() {
@@ -393,9 +378,8 @@ impl SqliteStore {
         let scope_upgraded = i64::from(scope_upgraded);
 
         self.with_conn(move |conn| {
-            let updated = conn
-                .execute(
-                    "UPDATE google_provider_credentials SET
+            let updated = conn.execute(
+                "UPDATE google_provider_credentials SET
                         email = COALESCE(?2, email),
                         client_id = ?3,
                         granted_scopes_json = ?4,
@@ -412,24 +396,23 @@ impl SqliteStore {
                      WHERE subject = ?1 AND generation = ?13
                        AND COALESCE((SELECT epoch FROM google_provider_revocations
                                      WHERE subject = '*'), 0) = ?14",
-                    params![
-                        subject,
-                        email,
-                        client_id,
-                        granted_scopes_json,
-                        encrypted_access_token,
-                        encrypted_refresh_token,
-                        token_received_at,
-                        access_token_expires_at,
-                        issuer,
-                        refreshed,
-                        scope_upgraded,
-                        now,
-                        expected_generation,
-                        expected_revocation_epoch,
-                    ],
-                )
-                .map_err(sqlite_error)?;
+                params![
+                    subject,
+                    email,
+                    client_id,
+                    granted_scopes_json,
+                    encrypted_access_token,
+                    encrypted_refresh_token,
+                    token_received_at,
+                    access_token_expires_at,
+                    issuer,
+                    refreshed,
+                    scope_upgraded,
+                    now,
+                    expected_generation,
+                    expected_revocation_epoch,
+                ],
+            )?;
             Ok(updated == 1)
         })
         .await
@@ -478,9 +461,8 @@ impl SqliteStore {
         let refreshed = i64::from(refreshed);
         let scope_upgraded = i64::from(scope_upgraded);
         self.with_conn(move |conn| {
-            let inserted = conn
-                .execute(
-                    "INSERT OR IGNORE INTO google_provider_credentials (
+            let inserted = conn.execute(
+                "INSERT OR IGNORE INTO google_provider_credentials (
                     subject, email, client_id, granted_scopes_json, access_token,
                     refresh_token, token_received_at, access_token_expires_at, issuer,
                     last_refresh_at, last_scope_upgrade_at, generation, created_at, updated_at
@@ -491,23 +473,22 @@ impl SqliteStore {
                     1, ?12, ?12
                  WHERE COALESCE((SELECT epoch FROM google_provider_revocations
                                  WHERE subject = '*'), 0) = ?13",
-                    params![
-                        subject,
-                        email,
-                        client_id,
-                        granted_scopes_json,
-                        encrypted_access_token,
-                        encrypted_refresh_token,
-                        token_received_at,
-                        access_token_expires_at,
-                        issuer,
-                        refreshed,
-                        scope_upgraded,
-                        now,
-                        expected_revocation_epoch
-                    ],
-                )
-                .map_err(sqlite_error)?;
+                params![
+                    subject,
+                    email,
+                    client_id,
+                    granted_scopes_json,
+                    encrypted_access_token,
+                    encrypted_refresh_token,
+                    token_received_at,
+                    access_token_expires_at,
+                    issuer,
+                    refreshed,
+                    scope_upgraded,
+                    now,
+                    expected_revocation_epoch
+                ],
+            )?;
             Ok(inserted == 1)
         })
         .await
@@ -632,7 +613,7 @@ mod membership_scaling_tests {
         assert_eq!(memberships.next().unwrap().unwrap(), None);
 
         store.with_conn(|conn| {
-            conn.execute("UPDATE google_provider_credentials SET email = 'other@example.com' WHERE subject <> 'account-a'", []).map_err(sqlite_error)?;
+            conn.execute("UPDATE google_provider_credentials SET email = 'other@example.com' WHERE subject <> 'account-a'", [])?;
             Ok(())
         }).await.unwrap();
         let memberships = store
@@ -704,7 +685,7 @@ mod membership_scaling_tests {
             .await
             .unwrap();
         store.with_conn(|conn| {
-            conn.execute("UPDATE google_provider_credentials SET email = 'old@example.com' WHERE subject = 'account-a'", []).map_err(sqlite_error)?;
+            conn.execute("UPDATE google_provider_credentials SET email = 'old@example.com' WHERE subject = 'account-a'", [])?;
             Ok(())
         }).await.unwrap();
         store

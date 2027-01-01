@@ -6,12 +6,10 @@ async fn recorded_state(store: &AccessStore) -> Vec<String> {
     store
         .with_connection(|connection| {
             // Backdate timestamps so a rewrite within the same second still shows.
-            connection
-                .execute_batch(
-                    "UPDATE groups SET updated_at=1;
+            connection.execute_batch(
+                "UPDATE groups SET updated_at=1;
                          UPDATE team_memberships SET updated_at=1;",
-                )
-                .map_err(map_sqlite_error)?;
+            )?;
             read_recorded_state(connection)
         })
         .await
@@ -26,11 +24,9 @@ fn read_recorded_state(connection: &mut Connection) -> AccessStoreResult<Vec<Str
                  UNION ALL SELECT 'revision|'||global_revision FROM access_metadata
                  UNION ALL SELECT 'audit|'||count(*) FROM access_audit
                  ORDER BY 1",
-            )
-            .map_err(map_sqlite_error)?;
+            )?;
     statement
-        .query_map([], |row| row.get(0))
-        .map_err(map_sqlite_error)?
+        .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()
         .map_err(map_sqlite_error)
 }

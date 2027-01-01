@@ -742,37 +742,22 @@ mod tests {
 
     fn admin_auth_context() -> AuthContext {
         AuthContext {
-            sub: "admin-user".to_string(),
-            actor_key: None,
-            scopes: vec!["lab:admin".to_string()],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
             email: Some("admin@example.com".to_string()),
+            ..AuthContext::new("admin-user", vec!["lab:admin".to_string()], "test")
         }
     }
 
     fn read_only_auth_context() -> AuthContext {
         AuthContext {
-            sub: "read-only-user".to_string(),
-            actor_key: None,
-            scopes: vec!["lab:read".to_string()],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
             email: Some("reader@example.com".to_string()),
+            ..AuthContext::new("read-only-user", vec!["lab:read".to_string()], "test")
         }
     }
 
     fn manage_auth_context(subject: &str) -> AuthContext {
         AuthContext {
-            sub: subject.to_string(),
-            actor_key: None,
-            scopes: vec!["lab".to_string()],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
             email: Some("personal@example.com".to_string()),
+            ..AuthContext::new(subject.to_string(), vec!["lab".to_string()], "test")
         }
     }
 
@@ -1736,34 +1721,13 @@ mod tests {
         let manager = test_manager();
         manager
             .replace_config_for_tests(vec![UpstreamConfig {
-                secret_env: Default::default(),
-                display_name: None,
-                lifecycle: None,
-                enabled: true,
                 name: "fixture-http".to_string(),
                 url: Some("https://fixture.example.com/mcp".to_string()),
-                transport: None,
-                socket_path: None,
-                headers: Default::default(),
-                headers_env: Default::default(),
-                agent_host_url: None,
                 bearer_token_env: Some("FIXTURE_HTTP_TOKEN".to_string()),
-                command: None,
-                args: Vec::new(),
-                env: std::collections::BTreeMap::new(),
                 proxy_resources: false,
                 proxy_prompts: false,
-                expose_tools: None,
-                expose_resources: None,
-                expose_prompts: None,
-                proxy_skills: false,
                 proxy_apps: false,
-                share_with_members: false,
-                expose_skills: None,
-                code_mode_hint: None,
-                oauth: None,
-                imported_from: None,
-                priority: 1.0,
+                ..UpstreamConfig::default()
             }])
             .await;
 

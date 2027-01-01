@@ -115,15 +115,12 @@ fn binding(binding_id: &str, rotated_at_millis: u64) -> PutTeamCredentialBinding
 async fn audit_rows(store: &super::super::AccessStore) -> Vec<(String, String, String)> {
     store
         .with_connection(|connection| {
-            let mut statement = connection
-                .prepare(
-                    "SELECT action,reason_code,metadata_json FROM access_audit
+            let mut statement = connection.prepare(
+                "SELECT action,reason_code,metadata_json FROM access_audit
                          WHERE target_kind='team_gateway_credential' ORDER BY rowid",
-                )
-                .map_err(map_sqlite_error)?;
+            )?;
             statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                .map_err(map_sqlite_error)?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(map_sqlite_error)
         })

@@ -95,7 +95,7 @@ Fork requires artifact.fork and source license/publisher policy that permits for
 
 Export moves Artifact bytes outside Labby's managed source/destination relationship.
 
-It uses the existing safe export path and requires artifact.export plus license/publisher permission. Secret-detection and path/executable safety rules from the Artifact subsystem remain mandatory.
+Labby has no export path today. Building one requires artifact.export plus license/publisher permission, and these checks: read one exact immutable revision and verify its sizes and digests, block text that matches the secret detector unless the caller opts in, and refuse unsafe paths, a destination inside the Artifact store, and a non-empty destination unless forced.
 
 Export is the clearest point where source Labby loses technical control of a copy. UI and audit should communicate that distinction.
 
@@ -310,4 +310,4 @@ At minimum:
 9. Loadout transfer cannot smuggle a forbidden required dependency.
 10. project overlay refuses a locally owned Artifact when the Project policy forbids that overlay kind/runtime authority.
 11. ArtifactInterchange v1 conformance fixture remains byte-identical.
-12. secret-safe export behavior remains enforced for detached export.
+12. detached export, once built, blocks secret-like text by default.

@@ -190,15 +190,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let auth = labby_auth::auth_context::AuthContext {
-            sub: "reader".to_owned(),
-            actor_key: None,
-            scopes: vec!["lab".to_owned()],
-            issuer: "test".to_owned(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth =
+            labby_auth::auth_context::AuthContext::new("reader", vec!["lab".to_owned()], "test");
         let guard = register_personal_authority(
             access,
             identity,
@@ -332,15 +325,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let auth = labby_auth::auth_context::AuthContext {
-            sub: "reader".to_owned(),
-            actor_key: None,
-            scopes: vec!["lab".to_owned()],
-            issuer: "test".to_owned(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth =
+            labby_auth::auth_context::AuthContext::new("reader", vec!["lab".to_owned()], "test");
         let guard = register_personal_authority(
             access.clone(),
             identity,

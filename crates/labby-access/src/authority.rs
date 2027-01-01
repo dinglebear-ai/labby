@@ -195,11 +195,10 @@ pub async fn authorize_action(
 ) -> AccessStoreResult<AuthorityLease> {
     store
         .with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
             let lease = authorize_action_in_transaction(&transaction, request)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(lease)
         })
         .await
@@ -278,11 +277,10 @@ pub async fn refresh_authority_epochs(
 ) -> AccessStoreResult<AuthorityEpochVector> {
     store
         .with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
             let resolved = resolve_authority(&transaction, &identity, &owner, capability)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(resolved.epochs)
         })
         .await
@@ -296,11 +294,10 @@ pub async fn resolve_personal_owner(
 ) -> AccessStoreResult<OwnerScope> {
     let principal_id = store
         .with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
             let principal = resolve_principal(&transaction, &identity).map_err(collapse_denial)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(principal.id)
         })
         .await?;
@@ -316,14 +313,12 @@ fn resolve_authority(
     capability: Capability,
 ) -> AccessStoreResult<ResolvedAuthority> {
     let principal = resolve_principal(transaction, identity).map_err(collapse_denial)?;
-    let is_platform_admin: bool = transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM platform_administrators
+    let is_platform_admin: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM platform_administrators
              WHERE principal_id=?1 AND status='active')",
-            [&principal.id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        [&principal.id],
+        |row| row.get(0),
+    )?;
 
     let (
         role,
@@ -373,7 +368,7 @@ fn resolve_authority(
                      WHERE g.group_id=?2 AND g.kind='team'",
                     params![principal.id, team_id.as_str()],
                     |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,Option<i64>>(5)?)),
-                ).optional().map_err(map_sqlite_error)?.ok_or(AccessStoreError::NotAuthorized)?;
+                ).optional()?.ok_or(AccessStoreError::NotAuthorized)?;
             // Platform administrators retain recovery authority over suspended teams so they can
             // reactivate them. Ordinary membership authority remains fail-closed while suspended.
             if row.1 != "active" && !(is_platform_admin && row.1 == "suspended") {
@@ -418,8 +413,7 @@ fn resolve_authority(
                         ))
                     },
                 )
-                .optional()
-                .map_err(map_sqlite_error)?
+                .optional()?
                 .ok_or(AccessStoreError::NotAuthorized)?;
             if project.1 != "active" {
                 return Err(AccessStoreError::NotAuthorized);
@@ -457,13 +451,11 @@ fn resolve_authority(
     {
         return Err(AccessStoreError::NotAuthorized);
     }
-    let (schema_generation, installation_epoch) = transaction
-        .query_row(
-            "SELECT schema_version,global_revision FROM access_metadata WHERE singleton=1",
-            [],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )
-        .map_err(map_sqlite_error)?;
+    let (schema_generation, installation_epoch) = transaction.query_row(
+        "SELECT schema_version,global_revision FROM access_metadata WHERE singleton=1",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )?;
     let organization_epoch: i64 = transaction
         .query_row(
             "SELECT policy_epoch FROM organizations WHERE organization_id=?1 AND status='active'",
@@ -537,8 +529,7 @@ pub(super) fn effective_project_role(
             params![organization_id, project_id, principal_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let (mut best, membership_epoch): (Option<ProjectRole>, Option<u64>) = match direct {
         Some((role, epoch)) => (
             Some(ProjectRole::from_persisted(&role).ok_or(AccessStoreError::MalformedVocabulary)?),
@@ -546,9 +537,8 @@ pub(super) fn effective_project_role(
         ),
         None => (None, None),
     };
-    let mut statement = transaction
-        .prepare(
-            "SELECT tm.team_id,tm.membership_epoch,a.role
+    let mut statement = transaction.prepare(
+        "SELECT tm.team_id,tm.membership_epoch,a.role
              FROM team_memberships tm
              JOIN groups g ON g.organization_id=tm.organization_id AND g.group_id=tm.team_id
              JOIN team_project_assignments a
@@ -556,20 +546,17 @@ pub(super) fn effective_project_role(
              WHERE tm.organization_id=?1 AND tm.principal_id=?2 AND a.project_id=?3
                AND tm.status='active' AND g.kind='team' AND g.status='active' AND a.status='active'
              ORDER BY tm.team_id COLLATE BINARY",
-        )
-        .map_err(map_sqlite_error)?;
-    let rows = statement
-        .query_map(params![organization_id, principal_id, project_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(map_sqlite_error)?;
+    )?;
+    let rows = statement.query_map(params![organization_id, principal_id, project_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
     let mut team_epochs = Vec::new();
     for row in rows {
-        let (team_id, epoch, role) = row.map_err(map_sqlite_error)?;
+        let (team_id, epoch, role) = row?;
         let role =
             ProjectRole::from_persisted(&role).ok_or(AccessStoreError::MalformedVocabulary)?;
         best = Some(best.map_or(role, |current| current.max_with(role)));

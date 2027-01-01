@@ -15,74 +15,48 @@ const MAX_USES: u64 = 1_000_000;
 const AGENT_LIFETIME_SECONDS: u32 = 7 * 86_400;
 
 pub(super) const CREATE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "Your own file to open to the public",
-    },
-    ParamSpec {
-        name: "slug",
-        ty: "string",
-        required: false,
-        description: "Last part of the address, 3 to 64 lowercase letters, digits, and hyphens; a random one unless given",
-    },
-    ParamSpec {
-        name: "expires_in_seconds",
-        ty: "integer",
-        required: false,
-        description: "Turn the link off after this long, from 60 seconds to 365 days; unless given, a link an agent makes ends after 7 days and any other stays on",
-    },
-    ParamSpec {
-        name: "password",
-        ty: "string",
-        required: false,
-        description: "Password a visitor must give, 6 to 256 bytes",
-    },
-    ParamSpec {
-        name: "email_domains",
-        ty: "string[]",
-        required: false,
-        description: "Only for visitors who sign in with an address at one of these domains, such as example.com",
-    },
-    ParamSpec {
-        name: "max_uses",
-        ty: "integer",
-        required: false,
-        description: "How many times the link can be opened, from 1 to 1000000",
-    },
-    ParamSpec {
-        name: "show_name",
-        ty: "boolean",
-        required: false,
-        description: "Name the file on the page that asks for the password or sign-in; without it that page says only what kind of file it is, its size, and when the link ends",
-    },
+    ParamSpec::required("file_id", "string", "Your own file to open to the public"),
+    ParamSpec::optional(
+        "slug",
+        "string",
+        "Last part of the address, 3 to 64 lowercase letters, digits, and hyphens; a random one unless given",
+    ),
+    ParamSpec::optional(
+        "expires_in_seconds",
+        "integer",
+        "Turn the link off after this long, from 60 seconds to 365 days; unless given, a link an agent makes ends after 7 days and any other stays on",
+    ),
+    ParamSpec::optional(
+        "password",
+        "string",
+        "Password a visitor must give, 6 to 256 bytes",
+    ),
+    ParamSpec::optional(
+        "email_domains",
+        "string[]",
+        "Only for visitors who sign in with an address at one of these domains, such as example.com",
+    ),
+    ParamSpec::optional(
+        "max_uses",
+        "integer",
+        "How many times the link can be opened, from 1 to 1000000",
+    ),
+    ParamSpec::optional(
+        "show_name",
+        "boolean",
+        "Name the file on the page that asks for the password or sign-in; without it that page says only what kind of file it is, its size, and when the link ends",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
 pub(super) const LIST_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: false,
-        description: "Only the links of this file",
-    },
+    ParamSpec::optional("file_id", "string", "Only the links of this file"),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
 pub(super) const REVOKE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "Opaque immutable file ID",
-    },
-    ParamSpec {
-        name: "link_id",
-        ty: "string",
-        required: true,
-        description: "Opaque link ID",
-    },
+    ParamSpec::required("file_id", "string", "Opaque immutable file ID"),
+    ParamSpec::required("link_id", "string", "Opaque link ID"),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

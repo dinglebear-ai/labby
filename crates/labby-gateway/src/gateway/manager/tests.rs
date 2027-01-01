@@ -593,69 +593,25 @@ async fn fixture_oauth_resources(dir: &tempfile::TempDir) -> (SqliteStore, Encry
 
 fn fixture_stdio_upstream(name: &str) -> UpstreamConfig {
     UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
-        name: name.to_string(),
-        url: None,
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
-        bearer_token_env: None,
-        // This placeholder must exit promptly. Bare npx waits for input and
+        name: name.to_string(), // This placeholder must exit promptly. Bare npx waits for input and
         // consumes the full handshake timeout on every config reload.
         command: Some("node".to_string()),
         args: vec!["--version".to_string()],
-        env: BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     }
 }
 
 fn fixture_http_upstream(name: &str) -> UpstreamConfig {
     UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: name.to_string(),
         url: Some("http://127.0.0.1:9/mcp".to_string()),
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
-        bearer_token_env: None,
-        command: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     }
 }
 

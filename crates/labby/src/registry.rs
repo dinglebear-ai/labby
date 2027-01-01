@@ -417,53 +417,6 @@ impl labby_gateway::gateway::service_registry::GatewayServiceRegistry for ToolRe
     }
 }
 
-const ALWAYS_VISIBLE_SERVICES: &[&str] = &[
-    "browser",
-    "setup",
-    "doctor",
-    "gateway",
-    "help",
-    "completions",
-    "server_logs",
-    "snippets",
-];
-
-#[must_use]
-pub fn lab_show_all_enabled() -> bool {
-    crate::config::resolved_show_all()
-}
-
-#[must_use]
-pub fn filter_by_configured_env(registry: &ToolRegistry) -> ToolRegistry {
-    let mut filtered = ToolRegistry::new();
-    for service in registry.services() {
-        if service_visible_with_env(service.name) {
-            match registry.dispatch_capability(service.name) {
-                Some(DispatchCapability::CallerBound) => {
-                    filtered.register_caller_bound(service.clone())
-                }
-                _ => filtered.register(service.clone()),
-            }
-        }
-    }
-    filtered
-}
-
-#[must_use]
-pub fn service_visible_with_env(service: &str) -> bool {
-    ALWAYS_VISIBLE_SERVICES.contains(&service) || service_configured_by_env(service)
-}
-
-#[must_use]
-pub fn service_configured_by_env(service: &str) -> bool {
-    let Some(meta) = service_meta(service) else {
-        return false;
-    };
-    meta.required_env
-        .iter()
-        .all(|var| std::env::var(var.name).is_ok_and(|value| !value.trim().is_empty()))
-}
-
 #[must_use]
 #[cfg(test)]
 pub fn is_built_in_upstream_api_service(service: &str) -> bool {
@@ -799,15 +752,7 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send>> {
             Box::pin(async { Ok(Value::Null) })
         }
-        static ACTIONS: &[ActionSpec] = &[ActionSpec {
-            name: "probe.read",
-            description: "probe",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "null",
-            output_schema: None,
-        }];
+        static ACTIONS: &[ActionSpec] = &[ActionSpec::new("probe.read", "probe", "null")];
         let service = |name: &'static str| {
             RegisteredService::bootstrap_operator(name, "probe", "bootstrap", ACTIONS, dispatch)
         };
@@ -1058,45 +1003,13 @@ mod tests {
     }
 
     const ACTIONS_ONE: &[ActionSpec] = &[
-        ActionSpec {
-            name: "health.list",
-            description: "List health checks",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
-        ActionSpec {
-            name: "status.get",
-            description: "Get status",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
+        ActionSpec::new("health.list", "List health checks", "object"),
+        ActionSpec::new("status.get", "Get status", "object"),
     ];
 
     const ACTIONS_TWO: &[ActionSpec] = &[
-        ActionSpec {
-            name: "status.get",
-            description: "Get status again",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
-        ActionSpec {
-            name: "metrics.list",
-            description: "List metrics",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
+        ActionSpec::new("status.get", "Get status again", "object"),
+        ActionSpec::new("metrics.list", "List metrics", "object"),
     ];
 
     fn noop_dispatch(
@@ -1232,15 +1145,7 @@ mod tests {
 
     #[test]
     fn bootstrap_operator_constructor_sets_available_status_for_actions() {
-        static ACTIONS: &[ActionSpec] = &[ActionSpec {
-            name: "demo.list",
-            description: "Demo action",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "null",
-            output_schema: None,
-        }];
+        static ACTIONS: &[ActionSpec] = &[ActionSpec::new("demo.list", "Demo action", "null")];
 
         let service = RegisteredService::bootstrap_operator(
             "demo",

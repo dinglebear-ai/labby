@@ -4,7 +4,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::domain::{Permission, ProjectRole, validate_loadout_name};
 use super::error::{AccessStoreError, AccessStoreResult};
-use super::store::map_sqlite_error;
 
 #[derive(Clone)]
 pub struct AssignProjectLoadoutInput {
@@ -83,8 +82,7 @@ pub(super) fn resolve_project_manager(
                 ))
             },
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
     let role = ProjectRole::from_persisted(&row.0).ok_or(AccessStoreError::MalformedVocabulary)?;
     if !matches!(row.1.as_str(), "active" | "suspended" | "disabled")
@@ -111,16 +109,12 @@ pub(super) fn assign(
     connection: &mut Connection,
     input: &AssignProjectLoadoutInput,
 ) -> AccessStoreResult<AssignProjectLoadoutOutcome> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
-    let prior_global_revision: i64 = transaction
-        .query_row(
-            "SELECT global_revision FROM access_metadata WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let prior_global_revision: i64 = transaction.query_row(
+        "SELECT global_revision FROM access_metadata WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
     let manager = resolve_project_manager(&transaction, &input.identity, &input.project_id)?;
     let principal = &manager.principal;
     let existing = transaction
@@ -129,8 +123,7 @@ pub(super) fn assign(
             params![principal.organization_id, input.project_id],
             |r| r.get::<_, String>(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     if existing
         .as_deref()
         .is_some_and(|name| validate_loadout_name(name).is_err())
@@ -139,7 +132,7 @@ pub(super) fn assign(
     }
     match existing.as_deref() {
         Some(name) if name == input.loadout_name => {
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             return Ok(AssignProjectLoadoutOutcome::AlreadyApplied);
         }
         Some(_) => return Err(AccessStoreError::ProjectLoadoutConflict),
@@ -149,16 +142,16 @@ pub(super) fn assign(
     transaction.execute(
         "INSERT INTO project_loadouts(organization_id,project_id,loadout_name,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)",
         params![principal.organization_id, input.project_id, input.loadout_name, principal.id, now],
-    ).map_err(map_sqlite_error)?;
+    )?;
     let global_revision: i64 = transaction.query_row(
         "UPDATE access_metadata SET global_revision=global_revision+1, updated_at=?1 WHERE singleton=1 RETURNING global_revision",
-        [now], |r| r.get(0)).map_err(map_sqlite_error)?;
+        [now], |r| r.get(0))?;
     let organization_epoch: i64 = transaction.query_row(
         "UPDATE organizations SET policy_epoch=policy_epoch+1, updated_at=?1 WHERE organization_id=?2 RETURNING policy_epoch",
-        params![now,principal.organization_id], |r| r.get(0)).map_err(map_sqlite_error)?;
+        params![now,principal.organization_id], |r| r.get(0))?;
     let project_epoch: i64 = transaction.query_row(
         "UPDATE projects SET project_policy_epoch=project_policy_epoch+1, updated_at=?1 WHERE organization_id=?2 AND project_id=?3 RETURNING project_policy_epoch",
-        params![now,principal.organization_id,input.project_id], |r| r.get(0)).map_err(map_sqlite_error)?;
+        params![now,principal.organization_id,input.project_id], |r| r.get(0))?;
     if global_revision
         != prior_global_revision
             .checked_add(1)
@@ -181,8 +174,8 @@ pub(super) fn assign(
     transaction.execute(
         "INSERT INTO access_audit(event_id,occurred_at,correlation_id,actor_principal_id,organization_id,project_id,action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json) VALUES(?1,?2,NULL,?3,?4,?5,'access.project_loadout.assign','project_loadout',?6,'allow','project_manage',?7,'{}')",
         params![event_id,now,principal.id,principal.organization_id,input.project_id,fingerprint,organization_epoch],
-    ).map_err(map_sqlite_error)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    )?;
+    transaction.commit()?;
     Ok(AssignProjectLoadoutOutcome::Assigned)
 }
 

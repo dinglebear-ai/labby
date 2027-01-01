@@ -164,8 +164,7 @@ pub(super) fn replace_content(
             content.saved_by,
             content.retain_seconds
         ],
-    )
-    .map_err(FileStashStoreError::sqlite)?;
+    )?;
     next_artifact_version(c, file_id)?;
     prune(c, file_id).map(Some)
 }
@@ -189,8 +188,7 @@ pub(super) fn restore(c: &Connection, owner: &str, file_id: &str, version: i64) 
                 ))
             },
         )
-        .optional()
-        .map_err(FileStashStoreError::sqlite)?;
+        .optional()?;
     let Some((blob_key, size_bytes, content_type, saved_by, expires_at)) = found else {
         return Err(FileStashStoreError::NotFound);
     };
@@ -207,8 +205,7 @@ pub(super) fn restore(c: &Connection, owner: &str, file_id: &str, version: i64) 
             saved_by,
             expires_at
         ],
-    )
-    .map_err(FileStashStoreError::sqlite)?;
+    )?;
     next_artifact_version(c, file_id)?;
     c.execute("DELETE FROM file_versions WHERE blob_key=?1", [blob_key])
         .map(|_| ())
@@ -230,8 +227,7 @@ impl FileStashStore {
     ) -> Result<Vec<String>> {
         self.with_settling_connection(move |connection| {
             let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(FileStashStoreError::sqlite)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let run = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
                 tx.execute(sql, values).map_err(FileStashStoreError::sqlite)
             };
@@ -268,7 +264,7 @@ impl FileStashStore {
                     &[&file_id, &owner, &blob_key],
                 )?;
             }
-            tx.commit().map_err(FileStashStoreError::sqlite)?;
+            tx.commit()?;
             // Nothing to undo: the file was deleted, its content with it.
             Ok(if undone == 0 { Vec::new() } else { vec![blob_key] })
         })

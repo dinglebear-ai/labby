@@ -48,133 +48,92 @@ struct BrowserPairingListSchema {
 }
 
 pub const ACTIONS: &[ActionSpec] = &[
-    ActionSpec {
-        name: "browser.status",
-        description: "Show browser bridge health and live connection counts",
-        destructive: false,
-        requires_admin: false,
-        returns: "BrowserBridgeStatus",
-        output_schema: Some(crate::dispatch::schema::for_type::<BrowserStatusSchema>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "browser.list",
-        description: "List paired browsers and current connection state",
-        destructive: false,
-        requires_admin: true,
-        returns: "BrowserList",
-        output_schema: Some(crate::dispatch::schema::for_type::<BrowserListSchema>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "browser.revoke",
-        description: "Revoke one paired browser identity and close its active sessions",
-        destructive: false,
-        requires_admin: true,
-        returns: "Browser",
-        output_schema: Some(crate::dispatch::schema::for_type::<BrowserRecord>),
-        params: &[ParamSpec {
-            name: "browser_id",
-            ty: "string",
-            required: true,
-            description: "Paired browser id",
-        }],
-    },
-    ActionSpec {
-        name: "browser.pairing.list",
-        description: "List pending browser-extension pairing requests",
-        destructive: false,
-        requires_admin: true,
-        returns: "BrowserPairingList",
-        output_schema: Some(crate::dispatch::schema::for_type::<BrowserPairingListSchema>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "browser.pairing.approve",
-        description: "Approve one pending browser-extension pairing request",
-        destructive: false,
-        requires_admin: true,
-        returns: "Browser",
-        output_schema: Some(crate::dispatch::schema::for_type::<BrowserRecord>),
-        params: &[
-            ParamSpec {
-                name: "pairing_id",
-                ty: "string",
-                required: true,
-                description: "Pending pairing request id",
-            },
-            ParamSpec {
-                name: "pairing_fingerprint",
-                ty: "string",
-                required: true,
-                description: "Fingerprint displayed by the requesting browser extension",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "browser.sessions",
-        description: "List a bounded page of observed browser document summaries",
-        destructive: false,
-        requires_admin: true,
-        returns: "BrowserSessionList",
-        output_schema: Some(crate::dispatch::schema::for_type::<SessionPage>),
-        params: &[
-            ParamSpec {
-                name: "cursor",
-                ty: "string",
-                required: false,
-                description: "Opaque cursor from the previous page",
-            },
-            ParamSpec {
-                name: "limit",
-                ty: "integer",
-                required: false,
-                description: "Page size from 1 through 100",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "browser.session.get",
-        description: "Fetch one exact observed document including its bounded WebMCP catalog",
-        destructive: false,
-        requires_admin: true,
-        returns: "BrowserSession",
-        output_schema: Some(crate::dispatch::schema::for_type::<DocumentSession>),
-        params: &[ParamSpec {
-            name: "session_id",
-            ty: "string",
-            required: true,
-            description: "Observed document session id",
-        }],
-    },
-    ActionSpec {
-        name: "browser.session.enable",
-        description: "Enable or disable WebMCP calls for one exact observed document",
-        destructive: false,
-        requires_admin: true,
-        returns: "BrowserSession",
-        output_schema: Some(crate::dispatch::schema::for_type::<DocumentSession>),
-        params: &[
-            ParamSpec {
-                name: "session_id",
-                ty: "string",
-                required: true,
-                description: "Observed document session id",
-            },
-            ParamSpec {
-                name: "catalog_digest",
-                ty: "string",
-                required: true,
-                description: "Server-computed catalog digest returned by browser.session.get",
-            },
-            ParamSpec {
-                name: "enabled",
-                ty: "boolean",
-                required: true,
-                description: "Whether calls are allowed",
-            },
-        ],
-    },
+    ActionSpec::new(
+        "browser.status",
+        "Show browser bridge health and live connection counts",
+        "BrowserBridgeStatus",
+    )
+    .output(crate::dispatch::schema::for_type::<BrowserStatusSchema>),
+    ActionSpec::new(
+        "browser.list",
+        "List paired browsers and current connection state",
+        "BrowserList",
+    )
+    .admin()
+    .output(crate::dispatch::schema::for_type::<BrowserListSchema>),
+    ActionSpec::new(
+        "browser.revoke",
+        "Revoke one paired browser identity and close its active sessions",
+        "Browser",
+    )
+    .admin()
+    .params(&[ParamSpec::required(
+        "browser_id",
+        "string",
+        "Paired browser id",
+    )])
+    .output(crate::dispatch::schema::for_type::<BrowserRecord>),
+    ActionSpec::new(
+        "browser.pairing.list",
+        "List pending browser-extension pairing requests",
+        "BrowserPairingList",
+    )
+    .admin()
+    .output(crate::dispatch::schema::for_type::<BrowserPairingListSchema>),
+    ActionSpec::new(
+        "browser.pairing.approve",
+        "Approve one pending browser-extension pairing request",
+        "Browser",
+    )
+    .admin()
+    .params(&[
+        ParamSpec::required("pairing_id", "string", "Pending pairing request id"),
+        ParamSpec::required(
+            "pairing_fingerprint",
+            "string",
+            "Fingerprint displayed by the requesting browser extension",
+        ),
+    ])
+    .output(crate::dispatch::schema::for_type::<BrowserRecord>),
+    ActionSpec::new(
+        "browser.sessions",
+        "List a bounded page of observed browser document summaries",
+        "BrowserSessionList",
+    )
+    .admin()
+    .params(&[
+        ParamSpec::optional("cursor", "string", "Opaque cursor from the previous page"),
+        ParamSpec::optional("limit", "integer", "Page size from 1 through 100"),
+    ])
+    .output(crate::dispatch::schema::for_type::<SessionPage>),
+    ActionSpec::new(
+        "browser.session.get",
+        "Fetch one exact observed document including its bounded WebMCP catalog",
+        "BrowserSession",
+    )
+    .admin()
+    .params(&[ParamSpec::required(
+        "session_id",
+        "string",
+        "Observed document session id",
+    )])
+    .output(crate::dispatch::schema::for_type::<DocumentSession>),
+    ActionSpec::new(
+        "browser.session.enable",
+        "Enable or disable WebMCP calls for one exact observed document",
+        "BrowserSession",
+    )
+    .admin()
+    .params(&[
+        ParamSpec::required("session_id", "string", "Observed document session id"),
+        ParamSpec::required(
+            "catalog_digest",
+            "string",
+            "Server-computed catalog digest returned by browser.session.get",
+        ),
+        ParamSpec::required("enabled", "boolean", "Whether calls are allowed"),
+    ])
+    .output(crate::dispatch::schema::for_type::<DocumentSession>),
     ActionSpec {
         name: "browser.call",
         description: "Invoke one WebMCP tool on an exact browser document and catalog revision",
@@ -184,54 +143,22 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "PageToolResult",
         output_schema: None,
         params: &[
-            ParamSpec {
-                name: "browser_id",
-                ty: "string",
-                required: true,
-                description: "Paired browser id",
-            },
-            ParamSpec {
-                name: "tab_id",
-                ty: "integer",
-                required: true,
-                description: "Chrome tab id",
-            },
-            ParamSpec {
-                name: "document_id",
-                ty: "string",
-                required: true,
-                description: "Immutable Chrome document id",
-            },
-            ParamSpec {
-                name: "catalog_revision",
-                ty: "integer",
-                required: true,
-                description: "Observed catalog revision",
-            },
-            ParamSpec {
-                name: "catalog_digest",
-                ty: "string",
-                required: true,
-                description: "Server-computed catalog digest returned by browser.session.get",
-            },
-            ParamSpec {
-                name: "tool_name",
-                ty: "string",
-                required: true,
-                description: "WebMCP tool name",
-            },
-            ParamSpec {
-                name: "arguments",
-                ty: "object",
-                required: false,
-                description: "Tool arguments",
-            },
-            ParamSpec {
-                name: "timeout_ms",
-                ty: "integer",
-                required: false,
-                description: "Bounded call deadline in milliseconds",
-            },
+            ParamSpec::required("browser_id", "string", "Paired browser id"),
+            ParamSpec::required("tab_id", "integer", "Chrome tab id"),
+            ParamSpec::required("document_id", "string", "Immutable Chrome document id"),
+            ParamSpec::required("catalog_revision", "integer", "Observed catalog revision"),
+            ParamSpec::required(
+                "catalog_digest",
+                "string",
+                "Server-computed catalog digest returned by browser.session.get",
+            ),
+            ParamSpec::required("tool_name", "string", "WebMCP tool name"),
+            ParamSpec::optional("arguments", "object", "Tool arguments"),
+            ParamSpec::optional(
+                "timeout_ms",
+                "integer",
+                "Bounded call deadline in milliseconds",
+            ),
         ],
     },
 ];

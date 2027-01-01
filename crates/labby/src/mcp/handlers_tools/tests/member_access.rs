@@ -547,15 +547,7 @@ fn a_snippet_reaches_only_the_upstreams_its_caller_does() {
 
 async fn over_http(state: crate::api::state::AppState, scope: &str, action: &Value) -> String {
     use tower::ServiceExt;
-    let auth = labby_auth::auth_context::AuthContext {
-        sub: "reader".to_owned(),
-        actor_key: None,
-        scopes: vec![scope.to_owned()],
-        issuer: "test".to_owned(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+    let auth = labby_auth::auth_context::AuthContext::new("reader", vec![scope.to_owned()], "test");
     let response = crate::api::services::snippets::routes(state.clone())
         .router
         .layer(axum::Extension(auth))

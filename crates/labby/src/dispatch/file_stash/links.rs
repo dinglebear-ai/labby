@@ -37,38 +37,30 @@ async fn first_bytes<R: AsyncRead + Unpin>(
     start
 }
 
-const VALID_FOR_PARAM: ParamSpec = ParamSpec {
-    name: "valid_for_seconds",
-    ty: "integer",
-    required: false,
-    description: "How long the link works if unused, from 60 to 3600; defaults to 600",
-};
+const VALID_FOR_PARAM: ParamSpec = ParamSpec::optional(
+    "valid_for_seconds",
+    "integer",
+    "How long the link works if unused, from 60 to 3600; defaults to 600",
+);
 pub(super) const UPLOAD_LINK_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "filename",
-        ty: "string",
-        required: true,
-        description: "Display filename the upload is saved under",
-    },
+    ParamSpec::required(
+        "filename",
+        "string",
+        "Display filename the upload is saved under",
+    ),
     documents::FOLDER_PARAM,
     files::CONTENT_TYPE_PARAM,
     files::EXPIRES_IN_PARAM,
     files::SAVED_BY_PARAM,
-    ParamSpec {
-        name: "max_bytes",
-        ty: "integer",
-        required: false,
-        description: "Largest upload the link takes; defaults to the largest file the stash takes",
-    },
+    ParamSpec::optional(
+        "max_bytes",
+        "integer",
+        "Largest upload the link takes; defaults to the largest file the stash takes",
+    ),
     VALID_FOR_PARAM,
 ];
 pub(super) const DOWNLOAD_LINK_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "Your own file to download",
-    },
+    ParamSpec::required("file_id", "string", "Your own file to download"),
     VALID_FOR_PARAM,
 ];
 

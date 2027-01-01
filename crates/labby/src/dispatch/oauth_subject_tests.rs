@@ -2,15 +2,11 @@ use super::oauth_upstream_subject_for_request;
 use labby_auth::auth_context::AuthContext;
 
 fn auth(scopes: &[&str]) -> AuthContext {
-    AuthContext {
-        sub: "verified-user".to_string(),
-        actor_key: None,
-        scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
-        issuer: "test".to_string(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    }
+    AuthContext::new(
+        "verified-user",
+        scopes.iter().map(|scope| (*scope).to_string()).collect(),
+        "test",
+    )
 }
 
 #[test]

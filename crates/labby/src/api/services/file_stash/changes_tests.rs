@@ -69,15 +69,7 @@ impl Stash {
     }
 
     async fn send(&self, who: &str, request: Request<Body>) -> Response {
-        let auth = AuthContext {
-            sub: who.into(),
-            issuer: "https://accounts.google.com".into(),
-            scopes: vec!["lab".into()],
-            actor_key: None,
-            email: None,
-            via_session: false,
-            csrf_token: None,
-        };
+        let auth = AuthContext::new(who, vec!["lab".into()], "https://accounts.google.com");
         mounted(self.state.clone())
             .layer(axum::Extension(person(who)))
             .layer(axum::Extension(auth))

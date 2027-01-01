@@ -277,15 +277,11 @@ mod tests {
     use crate::api::{oauth::AuthContext, state::AppState};
 
     fn auth(scopes: &[&str]) -> AuthContext {
-        AuthContext {
-            sub: "reader".to_string(),
-            actor_key: None,
-            scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        }
+        AuthContext::new(
+            "reader",
+            scopes.iter().map(|scope| (*scope).to_string()).collect(),
+            "test",
+        )
     }
 
     fn app(auth: Option<AuthContext>, identity: Option<VerifiedIdentity>) -> Router {

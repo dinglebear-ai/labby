@@ -117,13 +117,12 @@ async fn committed_cleanup_authority_loss(google: bool, initially_denied: bool) 
         })
         .await;
     let auth = crate::api::oauth::AuthContext {
-        sub: "fixture-admin".into(),
-        scopes: vec!["lab:admin".into()],
-        actor_key: None,
-        issuer: "https://fixture.invalid".into(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..crate::api::oauth::AuthContext::new(
+            "fixture-admin",
+            vec!["lab:admin".into()],
+            "https://fixture.invalid",
+        )
     };
     let identity =
         VerifiedIdentity::local_credential(labby_auth::Authenticator::StaticBearer, &auth.sub)
@@ -409,13 +408,12 @@ async fn effectful_operation_authority_loss(action: &'static str, initially_deni
     let _metadata_guard = manager
         .inject_probe_metadata_for_test(&probe_url, serde_json::from_value(metadata).unwrap());
     let auth = crate::api::oauth::AuthContext {
-        sub: "effect-admin".into(),
-        scopes: vec!["lab:admin".into()],
-        actor_key: None,
-        issuer: "https://fixture.invalid".into(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..crate::api::oauth::AuthContext::new(
+            "effect-admin",
+            vec!["lab:admin".into()],
+            "https://fixture.invalid",
+        )
     };
     let identity =
         VerifiedIdentity::local_credential(labby_auth::Authenticator::StaticBearer, &auth.sub)

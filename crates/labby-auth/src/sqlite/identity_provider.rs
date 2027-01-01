@@ -25,24 +25,22 @@ impl SqliteStore {
         let subject = subject.to_string();
         let email = crate::util::normalize_email(email);
         self.with_conn(move |conn| {
-            let count = conn
-                .execute(
-                    "INSERT INTO inbound_verified_identities
+            let count = conn.execute(
+                "INSERT INTO inbound_verified_identities
                    (identity_issuer, subject, email, provider_generation, verified_at)
                  SELECT ?1, ?2, ?3, ?4, ?5
                   WHERE EXISTS (SELECT 1 FROM inbound_identity_provider
                     WHERE singleton = 1 AND issuer = ?1 AND generation = ?4)
                  ON CONFLICT(identity_issuer, subject, provider_generation) DO UPDATE SET
                    email = excluded.email, verified_at = excluded.verified_at",
-                    params![
-                        binding.identity_issuer,
-                        subject,
-                        email,
-                        binding.provider_generation,
-                        verified_at
-                    ],
-                )
-                .map_err(sqlite_error)?;
+                params![
+                    binding.identity_issuer,
+                    subject,
+                    email,
+                    binding.provider_generation,
+                    verified_at
+                ],
+            )?;
             if count == 1 {
                 Ok(())
             } else {
@@ -80,8 +78,7 @@ impl SqliteStore {
                     binding.provider_generation,
                     verified_at
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -124,11 +121,9 @@ impl SqliteStore {
                       WHERE email = ?1 COLLATE NOCASE
                         AND provider_generation = (SELECT generation FROM inbound_identity_provider WHERE singleton = 1)
                       ORDER BY subject",
-                )
-                .map_err(sqlite_error)?;
+                )?;
             statement
-                .query_map(params![email], |row| row.get::<_, String>(0))
-                .map_err(sqlite_error)?
+                .query_map(params![email], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sqlite_error)
         })
@@ -161,9 +156,8 @@ impl SqliteStore {
     /// date is that of its last renewal, when nobody asked for the address.
     pub async fn known_inbound_identities(&self) -> Result<Vec<KnownInboundIdentity>, AuthError> {
         self.with_conn(|conn| {
-            let mut statement = conn
-                .prepare(
-                    "WITH proven AS (
+            let mut statement = conn.prepare(
+                "WITH proven AS (
                        SELECT identity_issuer AS issuer, subject, email, verified_at
                          FROM inbound_verified_identities
                         WHERE provider_generation =
@@ -180,8 +174,7 @@ impl SqliteStore {
                           WHERE proven.issuer = bound.issuer
                             AND proven.subject = credential.subject)
                      ORDER BY issuer, subject",
-                )
-                .map_err(sqlite_error)?;
+            )?;
             statement
                 .query_map([], |row| {
                     Ok(KnownInboundIdentity {
@@ -190,8 +183,7 @@ impl SqliteStore {
                         email: crate::util::normalize_email(&row.get::<_, String>(2)?),
                         verified_at: row.get(3)?,
                     })
-                })
-                .map_err(sqlite_error)?
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sqlite_error)
         })
@@ -202,14 +194,12 @@ impl SqliteStore {
     /// the next start. Returns how many sessions and grants ended.
     pub async fn end_all_sign_ins(&self) -> Result<u64, AuthError> {
         self.with_conn(|conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = conn.transaction()?;
             let mut ended = 0;
             for table in SIGN_IN_TABLES {
-                ended += transaction
-                    .execute(&format!("DELETE FROM {table}"), [])
-                    .map_err(sqlite_error)? as u64;
+                ended += transaction.execute(&format!("DELETE FROM {table}"), [])? as u64;
             }
-            transaction.commit().map_err(sqlite_error)?;
+            transaction.commit()?;
             Ok(ended)
         })
         .await
@@ -311,14 +301,13 @@ impl SqliteStore {
                         ))
                     },
                 )
-                .optional()
-                .map_err(sqlite_error)?;
+                .optional()?;
             if let Some((old_provider, old_issuer, old_fingerprint, generation)) = current.as_ref()
                 && old_provider == &provider
                 && old_issuer == &issuer
                 && old_fingerprint == &config_fingerprint
             {
-                transaction.commit().map_err(sqlite_error)?;
+                transaction.commit()?;
                 return Ok(ProviderSwitchRevocation {
                     generation: *generation,
                     ..ProviderSwitchRevocation::default()
@@ -334,9 +323,8 @@ impl SqliteStore {
                             SET provider = ?1, issuer = ?2, config_fingerprint = ?3, updated_at = ?4
                           WHERE singleton = 1 AND generation = ?5",
                         params![provider, issuer, config_fingerprint, updated_at, generation],
-                    )
-                    .map_err(sqlite_error)?;
-                transaction.commit().map_err(sqlite_error)?;
+                    )?;
+                transaction.commit()?;
                 return Ok(ProviderSwitchRevocation {
                     generation: *generation,
                     ..ProviderSwitchRevocation::default()
@@ -383,9 +371,8 @@ impl SqliteStore {
                             SET config_fingerprint = ?1, updated_at = ?2
                           WHERE singleton = 1 AND generation = ?3",
                         params![config_fingerprint, updated_at, generation],
-                    )
-                    .map_err(sqlite_error)?;
-                transaction.commit().map_err(sqlite_error)?;
+                    )?;
+                transaction.commit()?;
                 return Ok(ProviderSwitchRevocation {
                     generation: *generation,
                     ..ProviderSwitchRevocation::default()
@@ -405,8 +392,7 @@ impl SqliteStore {
                        generation = excluded.generation,
                        updated_at = excluded.updated_at",
                     params![provider, issuer, config_fingerprint, generation, updated_at],
-                )
-                .map_err(sqlite_error)?;
+                )?;
 
             let revoked_authorization_requests =
                 delete_old(&transaction, "authorization_requests", generation)?;
@@ -420,7 +406,7 @@ impl SqliteStore {
                 delete_old(&transaction, "browser_login_states", generation)?;
             let revoked_native_authorization_results =
                 delete_old(&transaction, "native_authorization_results", generation)?;
-            transaction.commit().map_err(sqlite_error)?;
+            transaction.commit()?;
             Ok(ProviderSwitchRevocation {
                 generation,
                 revoked_authorization_requests,
@@ -443,30 +429,27 @@ impl SqliteStore {
         let issuer = issuer.to_string();
         let subject = subject.to_string();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = conn.transaction()?;
             let codes = transaction
                 .execute(
                     "DELETE FROM authorization_codes WHERE identity_issuer = ?1 AND subject = ?2",
                     params![issuer, subject],
-                )
-                .map_err(sqlite_error)? as u64;
+                )? as u64;
             let tokens = transaction
                 .execute(
                     "DELETE FROM refresh_tokens WHERE identity_issuer = ?1 AND subject = ?2",
                     params![issuer, subject],
-                )
-                .map_err(sqlite_error)? as u64;
+                )? as u64;
             let sessions = transaction
                 .execute(
                     "DELETE FROM browser_sessions WHERE identity_issuer = ?1 AND subject = ?2",
                     params![issuer, subject],
-                )
-                .map_err(sqlite_error)? as u64;
+                )? as u64;
             transaction.execute(
                 "DELETE FROM inbound_verified_identities WHERE identity_issuer = ?1 AND subject = ?2",
                 params![issuer, subject],
-            ).map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+            )?;
+            transaction.commit()?;
             Ok((codes, tokens, sessions))
         })
         .await
@@ -480,16 +463,14 @@ fn legacy_google_client_matches(
     let Some(configured_client_id) = configured_client_id else {
         return Ok(false);
     };
-    let (matching, mismatch): (i64, i64) = transaction
-        .query_row(
-            "SELECT
+    let (matching, mismatch): (i64, i64) = transaction.query_row(
+        "SELECT
                COALESCE(SUM(CASE WHEN client_id = ?1 THEN 1 ELSE 0 END), 0),
                COALESCE(SUM(CASE WHEN client_id <> '' AND client_id <> ?1 THEN 1 ELSE 0 END), 0)
              FROM google_provider_credentials",
-            params![configured_client_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(sqlite_error)?;
+        params![configured_client_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     Ok(matching > 0 && mismatch == 0)
 }
 
@@ -497,13 +478,11 @@ fn provider_state_has_live_grants(
     transaction: &rusqlite::Transaction<'_>,
 ) -> Result<bool, AuthError> {
     for table in SIGN_IN_TABLES {
-        let live: bool = transaction
-            .query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sqlite_error)?;
+        let live: bool = transaction.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+            [],
+            |row| row.get(0),
+        )?;
         if live {
             return Ok(true);
         }
