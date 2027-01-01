@@ -722,7 +722,9 @@ impl FileStashStore {
             };
             // The next version of an artifact or a file makes no other file.
             let adds_file = match &kind {
-                UploadKind::New | UploadKind::Replace(_) | UploadKind::Unasked => replaces.is_none(),
+                UploadKind::New | UploadKind::Replace(_) => replaces.is_none(),
+                // It can still become another file when it is committed.
+                UploadKind::Unasked => true,
                 UploadKind::Artifact(id) => tx
                     .query_row(
                         "SELECT NOT EXISTS(SELECT 1 FROM artifacts WHERE owner_principal_id=?1 AND artifact_id=?2)",

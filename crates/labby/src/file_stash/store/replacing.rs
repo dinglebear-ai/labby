@@ -749,3 +749,31 @@ async fn a_file_that_is_shared_during_an_unasked_save_keeps_its_content() {
         assert_eq!(name, expected);
     }
 }
+
+#[tokio::test]
+async fn an_unasked_save_needs_room_for_the_file_that_it_can_become() {
+    let (_temp, store) = store().await;
+    let first = published(&store, "agents", "a.md", 3, false, Some(3600)).await;
+    store.commit(first.unwrap()).await.unwrap();
+    for (kind, fits) in [
+        (UploadKind::Unasked, false),
+        (UploadKind::Replace(Reader::Agent), true),
+    ] {
+        let full = UploadLimits {
+            max_live_files: Some(1),
+            ..roomy()
+        };
+        let reserved = store
+            .reserve_upload_within(
+                "owner".into(),
+                "a.md".into(),
+                key("agents", "a.md"),
+                4,
+                i64::MAX,
+                full,
+                kind,
+            )
+            .await;
+        assert_eq!(reserved.is_ok(), fits, "{reserved:?}");
+    }
+}

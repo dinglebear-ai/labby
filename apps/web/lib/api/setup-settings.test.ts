@@ -27,7 +27,7 @@ function isSettingsState(v: unknown): v is SettingsState {
 }
 
 test('settings schema carries risk source and write policy metadata', () => {
-  const field = MOCK_SETTINGS_SCHEMA.fields.find((item) => item.key === 'services.built_in_upstream_apis_enabled')
+  const field = MOCK_SETTINGS_SCHEMA.fields.find((item) => item.key === 'gateway.auto_reconnect')
   assert.equal(field?.write_policy, 'editable')
   assert.equal(field?.apply_mode, 'immediate')
   assert.equal(field?.backend, 'config_toml')

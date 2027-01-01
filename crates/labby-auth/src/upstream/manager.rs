@@ -426,6 +426,7 @@ impl UpstreamOauthManager {
                 e
             })?;
         self.pin_google_provider_issuer(&mut manager)?;
+        self.trust_configured_endpoint_origins(&mut manager)?;
 
         drop(self.install_credential_store(&mut manager, subject, scopes_owned.clone())?);
         let state_store = SqliteStateStore::new(self.sqlite.clone(), &self.upstream.name, subject);
@@ -611,7 +612,22 @@ impl UpstreamOauthManager {
             .exchange_code_for_token_with_issuer(code, csrf_token, issuer)
             .await
             .map_err(|e| {
-                let mapped = map_auth_error(e);
+                let mapped = match e {
+                    // The saved sign-in is from before an update, or the server
+                    // changed its addresses meanwhile. rmcp's text is for the
+                    // developer of a client, so it goes to the log.
+                    rmcp::transport::AuthError::AuthorizationFailed(reason) => {
+                        tracing::warn!(
+                            upstream = %self.upstream.name,
+                            reason = %reason,
+                            "upstream oauth: saved sign-in cannot be finished"
+                        );
+                        OauthError::StateInvalid(
+                            "this sign-in can no longer be finished; start it again".to_string(),
+                        )
+                    }
+                    e => map_auth_error(e),
+                };
                 tracing::warn!(
                     upstream = %self.upstream.name,
                     subject_id = %crate::util::fingerprint(subject),
@@ -1292,6 +1308,7 @@ impl UpstreamOauthManager {
         } else {
             self.pin_google_provider_issuer(&mut manager)?;
         }
+        self.trust_configured_endpoint_origins(&mut manager)?;
 
         let google_store =
             self.install_credential_store(&mut manager, subject, scopes_owned.clone())?;
@@ -1329,6 +1346,23 @@ impl UpstreamOauthManager {
         manager
             .set_expected_issuer(GOOGLE_PROVIDER_ISSUER)
             .map_err(map_auth_error)
+    }
+
+    /// Accept a callback without `iss` from a server whose sign-in page is on
+    /// an origin the administrator listed in `additional_endpoint_origins`.
+    ///
+    /// rmcp refuses one by default when that page is on another origin than
+    /// the issuer. Labby refuses such a server before the sign-in starts
+    /// ([`Self::verify_issuer_binding`]) unless its origin is listed, so the
+    /// listing is the decision to trust it. A server that says it sends `iss`
+    /// must still send it, and a wrong `iss` is always refused.
+    fn trust_configured_endpoint_origins(
+        &self,
+        manager: &mut AuthorizationManager,
+    ) -> Result<(), OauthError> {
+        let listed = !self.oauth_config()?.additional_endpoint_origins.is_empty();
+        manager.set_allow_missing_response_issuer(listed);
+        Ok(())
     }
 
     fn effective_scopes(&self) -> Result<Vec<String>, OauthError> {

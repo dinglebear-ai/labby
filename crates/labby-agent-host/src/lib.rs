@@ -27,6 +27,7 @@ pub mod usage;
 mod client_tools;
 mod error;
 mod side_chat;
+mod summary;
 #[cfg(test)]
 mod test_log;
 mod types;

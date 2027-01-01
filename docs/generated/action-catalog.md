@@ -195,7 +195,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `settings.restart.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SettingsRestartState` | mcp, api |
 | `setup` | `settings.schema` | false | false | false |  | `transport` | `-` | `-` |  | `SettingsSchema` | mcp, api, web |
 | `setup` | `settings.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `section: string` | `SettingsState` | mcp, api, web |
-| `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api, web |
+| `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api |
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
