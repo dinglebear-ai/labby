@@ -12,7 +12,7 @@
 //! denylist, CGNAT/ULA ranges, and IPv4-mapped handling are all enforced by
 //! the shared helpers.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -29,6 +29,11 @@ const MAX_CONCURRENT_DNS_VALIDATIONS: usize = 8;
 /// Call this only from blocking contexts. Async dispatch paths should call
 /// [`validate_external_https_url`] instead.
 pub fn validate_external_https_url_blocking(url: &str) -> Result<(), ToolError> {
+    resolve_blocking(url).map(|_| ())
+}
+
+/// The public addresses that `url` was found at.
+fn resolve_blocking(url: &str) -> Result<Vec<SocketAddr>, ToolError> {
     // Static checks (scheme/userinfo/query/fragment/host + IP-literal &
     // private-TLD denylist) are owned by the shared canonical guard. This
     // wrapper's stable contract is that *every* rejection surfaces as
@@ -41,22 +46,24 @@ pub fn validate_external_https_url_blocking(url: &str) -> Result<(), ToolError> 
     let host = parsed
         .host_str()
         .ok_or_else(|| ssrf_blocked("URL must include a host".to_string()))?;
-    if host.parse::<IpAddr>().is_ok() {
-        return Ok(());
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        shared::check_ip_not_private(ip, &shared::redact_url(url)).map_err(as_ssrf_blocked)?;
+        return Ok(vec![SocketAddr::new(ip, port)]);
     }
 
     // Resolve the name and validate every address via the shared IP guard.
     let redacted = shared::redact_url(url);
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = (host, port)
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
-        .map_err(|e| ssrf_blocked(format!("failed to resolve host `{host}`: {e}")))?;
+        .map_err(|e| ssrf_blocked(format!("failed to resolve host `{host}`: {e}")))?
+        .collect();
 
-    for sock_addr in addrs {
+    for sock_addr in &addrs {
         shared::check_ip_not_private(sock_addr.ip(), &redacted).map_err(as_ssrf_blocked)?;
     }
 
-    Ok(())
+    Ok(addrs)
 }
 
 fn ssrf_blocked(message: String) -> ToolError {
@@ -82,6 +89,12 @@ fn as_ssrf_blocked(e: shared::SsrfError) -> ToolError {
 /// held by the blocking worker until DNS returns, preventing slow-host attempts
 /// from growing the blocking pool without bound.
 pub async fn validate_external_https_url(url: &str) -> Result<(), ToolError> {
+    resolve_external_https_url(url).await.map(|_| ())
+}
+
+/// Like [`validate_external_https_url`], with the addresses that were checked,
+/// for a caller that can hold its connection to them.
+pub async fn resolve_external_https_url(url: &str) -> Result<Vec<SocketAddr>, ToolError> {
     let url = url.to_string();
     let permit = tokio::time::timeout(
         DEFAULT_TIMEOUT,
@@ -98,7 +111,7 @@ pub async fn validate_external_https_url(url: &str) -> Result<(), ToolError> {
         DEFAULT_TIMEOUT,
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            validate_external_https_url_blocking(&url)
+            resolve_blocking(&url)
         }),
     )
     .await

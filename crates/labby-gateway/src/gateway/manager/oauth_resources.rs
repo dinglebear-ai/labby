@@ -54,7 +54,25 @@ impl GatewayManager {
         }
     }
 
-    pub(super) fn reconcile_upstream_oauth_managers(&self, cfg: &GatewayConfig) {
+    /// Make the sign-in managers fit `cfg`, which replaces `before`.
+    pub(super) fn reconcile_upstream_oauth_managers(
+        &self,
+        before: &GatewayConfig,
+        cfg: &GatewayConfig,
+    ) {
+        // A first sign-in is under way for an upstream that declares no `oauth`
+        // until its callback writes it. Another change to the configuration must
+        // not end it; taking `oauth` out of the configuration must.
+        let signing_in = |name: &str, manager: &UpstreamOauthManager| {
+            let was_declared = before
+                .upstream
+                .iter()
+                .any(|upstream| upstream.name == name && upstream.oauth.is_some());
+            !was_declared
+                && cfg.upstream.iter().any(|upstream| {
+                    upstream.name == name && upstream.url == manager.upstream_config().url
+                })
+        };
         let oauth_upstreams: BTreeMap<&str, &UpstreamConfig> = cfg
             .upstream
             .iter()
@@ -77,7 +95,9 @@ impl GatewayManager {
         let removed: Vec<String> = managers
             .iter()
             .filter_map(|entry| {
-                (!oauth_upstreams.contains_key(entry.key().as_str())).then(|| entry.key().clone())
+                let name = entry.key().as_str();
+                let gone = !oauth_upstreams.contains_key(name) && !signing_in(name, entry.value());
+                gone.then(|| entry.key().clone())
             })
             .collect();
         for name in removed {

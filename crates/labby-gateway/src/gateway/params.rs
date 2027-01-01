@@ -187,6 +187,9 @@ pub(crate) struct GatewayAddParams {
     /// Write-only secret stdio env values keyed by child variable name.
     #[serde(default)]
     pub secret_env_values: BTreeMap<String, String>,
+    /// Write-only secret HTTP header values keyed by header name.
+    #[serde(default)]
+    pub secret_header_values: BTreeMap<String, String>,
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]
@@ -464,6 +467,9 @@ pub(crate) struct GatewayUpdateParams {
     /// Write-only secret stdio env values keyed by child variable name.
     #[serde(default)]
     pub secret_env_values: BTreeMap<String, String>,
+    /// Write-only secret HTTP header values keyed by header name.
+    #[serde(default)]
+    pub secret_header_values: BTreeMap<String, String>,
     #[serde(default)]
     pub origin: Option<String>,
     #[serde(default)]

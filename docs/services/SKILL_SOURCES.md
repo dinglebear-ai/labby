@@ -20,7 +20,7 @@ owns the configuration keys, fetch behavior, precedence, and credential rules.
 | `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, off, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
-| `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills` or `expose_agents` is given. With `create`, a name that is taken is refused with `conflict` |
+| `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills`, `expose_agents` or `only_skills` is given. With `create`, a name that is taken is refused with `conflict` |
 | `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default. Each list replaces the one before it, so when two people change one source at the same time, the last one wins |
 | `skill_sources.keep_server` | Copy the plugin files that one [MCP server](#mcp-servers-of-plugins) runs; it starts nothing |
 | `skill_sources.set_agent_access` | Turn one skill (`name`, `skill`, `allowed`) on or off, and answer once clients can or cannot load it |
@@ -110,6 +110,16 @@ skill on before going back to one.
 When a switch cannot be applied because the operator's own skills break a limit
 (see below), the action answers `conflict` and the skill stays `served` in the
 list until they fit.
+
+## Using only some skills
+
+A source with `only_skills` uses the skills it names and nothing else of the
+repository. The others do not exist for clients, Code Mode included, and
+`skill_sources.list` leaves them out. An empty list uses none, which keeps a
+repository in Stash only to [browse](DISCOVER.md). Discover adds to the list when
+you add one more skill. Unlike `disabled_skills`, it also leaves out a skill that
+a later commit adds. A Labby version from before this key refuses a `config.toml`
+that has it.
 
 ## Plugins in other repositories
 

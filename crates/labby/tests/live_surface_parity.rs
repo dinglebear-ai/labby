@@ -48,6 +48,7 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
                 "artifacts",
                 "access",
                 "browser",
+                "discover",
                 "doctor",
                 "gateway",
                 "oauth_relay",

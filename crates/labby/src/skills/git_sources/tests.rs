@@ -47,12 +47,13 @@ fn source(url: &Path) -> GitSkillSourceConfig {
         expose_skills: None,
         expose_agents: None,
         disabled_skills: Default::default(),
+        only_skills: None,
     }
 }
 
 /// Fetch `source` and record the result, as a publication that fits does.
 async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncOutcome, String> {
-    let outcome = fetch_source(home, source).await?;
+    let outcome = fetch_source(home, source, &Reach::Any).await?;
     if let SyncOutcome::Updated(record) = &outcome {
         write_current(&Layout::new(home, &source.name), record).await?;
     }
@@ -488,7 +489,9 @@ async fn a_refused_commit_never_becomes_current() {
 
     commit_skills(remote.path(), &["alpha", "beta", "gamma"]);
     // Another source publishes between the fetch and the publication.
-    fetch_source(home.path(), &source).await.unwrap();
+    fetch_source(home.path(), &source, &Reach::Any)
+        .await
+        .unwrap();
     runtime.republish().await.unwrap();
     assert!(live(&runtime, "alpha"));
 
@@ -1048,7 +1051,10 @@ async fn a_switch_flipped_during_a_fetch_applies_to_the_new_commit() {
     let runtime = runtime(home.path(), std::slice::from_ref(&source), 5);
     runtime.sync("team").await.unwrap().unwrap();
     commit_skills(remote.path(), &["alpha", "beta"]);
-    let SyncOutcome::Updated(record) = fetch_source(home.path(), &source).await.unwrap() else {
+    let SyncOutcome::Updated(record) = fetch_source(home.path(), &source, &Reach::Any)
+        .await
+        .unwrap()
+    else {
         panic!("a new commit is fetched");
     };
     lock(&runtime.sources)[0].config.disabled_skills = ["alpha".to_string()].into();
@@ -1127,4 +1133,52 @@ async fn a_name_that_moves_to_another_source_changes_its_owner() {
     assert_eq!(owner().as_deref(), Some("other"));
     let status = |source: usize| runtime.statuses().remove(source).skills.remove(0).status;
     assert_eq!((status(0), status(1)), ("off", "served"));
+}
+
+#[tokio::test]
+async fn a_source_uses_only_the_skills_it_picks() {
+    let remote = upstream();
+    commit_skills(remote.path(), &["alpha", "beta"]);
+    let home = tempfile::tempdir().unwrap();
+    let mut source = source(remote.path());
+    sync_source(home.path(), &source).await.unwrap();
+    source.only_skills = Some(BTreeSet::from(["beta".to_string(), "gone".to_string()]));
+    let offered = offered_skills(&cached_root(home.path(), &source).unwrap());
+    assert_eq!(offered, ["beta"]);
+    source.only_skills = Some(BTreeSet::new());
+    let offered = offered_skills(&cached_root(home.path(), &source).unwrap());
+    assert_eq!(offered, Vec::<String>::new());
+    // What is left out can still be looked through.
+    let checkout = live_checkout(home.path(), &source).unwrap();
+    let all = skills_in(&checkout, None)
+        .into_iter()
+        .map(|skill| skill.name);
+    assert!(all.eq(["alpha", "beta"]));
+}
+
+#[tokio::test]
+async fn a_repository_that_a_stranger_named_is_fetched_only_from_where_it_was_checked() {
+    let found = ["1.2.3.4:443", "[2001:db8::1]:443"].map(|at| at.parse().unwrap());
+    let reach = Reach::only("https://Git.example/a/b.git", &found);
+    assert_eq!(
+        reach,
+        Reach::Only("git.example:443:1.2.3.4,[2001:db8::1]".into())
+    );
+    // Nothing but https is left, so not even a folder on this machine.
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let made = Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(repo.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let source: GitSkillSourceConfig = serde_json::from_value(serde_json::json!({
+        "name": "x",
+        "url": format!("file://{}", repo.path().display()),
+    }))
+    .unwrap();
+    let why = fetch_source(home.path(), &source, &reach)
+        .await
+        .unwrap_err();
+    assert!(why.contains("not allowed"), "{why}");
 }

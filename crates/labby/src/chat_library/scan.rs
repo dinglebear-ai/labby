@@ -164,6 +164,27 @@ pub(super) fn agents(checkout: &Path, source: &str) -> Vec<FoundAgent> {
     found
 }
 
+/// A subagent of a checkout, as [`crate::discover`] tells of it.
+pub(crate) struct CheckoutAgent {
+    pub(crate) plugin: String,
+    /// The folder of its plugin.
+    pub(crate) dir: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+}
+
+/// Every subagent in the checkout of `source`, given out or not.
+pub(crate) fn agents_in(checkout: &Path, source: &str) -> Vec<CheckoutAgent> {
+    let found = agents(checkout, source).into_iter();
+    let told = found.map(|agent| CheckoutAgent {
+        description: agent.description().to_string(),
+        plugin: agent.plugin,
+        dir: agent.plugin_dir,
+        name: agent.name,
+    });
+    told.collect()
+}
+
 struct Finder<'a> {
     checkout: &'a Path,
     found: Vec<FoundAgent>,

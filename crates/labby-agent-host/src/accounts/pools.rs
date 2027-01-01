@@ -367,7 +367,12 @@ impl Accounts {
         // The machine's own login stays the active one here when another account
         // reaches its limit.
         let stays = pool.active.as_ref();
-        let stays = stays.is_some_and(|active| machine::is(active) && active != account);
+        // So does one that Claude Code keeps, when it is another machine's limit.
+        let kept_here = |id: &AccountId| {
+            machine::is(id)
+                || (from.is_some() && labels.iter().any(|one| one.id == *id && one.claude_code))
+        };
+        let stays = stays.is_some_and(|active| kept_here(active) && active != account);
         let current = if stays {
             pool.elsewhere.as_ref()
         } else {

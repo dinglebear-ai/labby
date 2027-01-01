@@ -136,6 +136,7 @@ unicode-normalization = { workspace = true }
 unicode-casefold = { workspace = true }
 rustix = { version = "1", features = ["fs", "process", "system"] }
 toml_edit = "0.23"
+psl = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.7"

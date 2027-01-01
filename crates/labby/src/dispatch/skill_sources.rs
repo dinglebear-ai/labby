@@ -11,6 +11,8 @@ mod dispatch;
 use labby_primitives::plugin::{Category, PluginMeta};
 
 pub use catalog::ACTIONS;
+pub(crate) use config_write::Picked;
+pub(crate) use dispatch::pick;
 pub use dispatch::{dispatch, dispatch_for_agent};
 
 /// Compile-time metadata for git skill sources.

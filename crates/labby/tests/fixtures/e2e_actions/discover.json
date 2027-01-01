@@ -1,0 +1,1 @@
+{"service":"discover","api_path":"/v1/discover","cli_probe":null,"can_mutate":true,"success_action":"discover.sources","invalid_action":"schema","policy_action":"discover.add","workflow":[],"parameters":{"action":"help","id":"server:example.invalid/matrix","url":"https://example.invalid/skills.git"},"action_params":{}}

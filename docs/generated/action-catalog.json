@@ -1963,6 +1963,323 @@
     "builtin": true
   },
   {
+    "service": "discover",
+    "action": "discover.add",
+    "description": "Add an item to Stash, turned off unless `on` is true, or turn one on or off that is there already. TRUST BOUNDARY: a server that runs locally is a command on the machine Labby is on, checked against the same allowlist as `gateway.add`",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "id",
+        "ty": "string",
+        "required": true,
+        "description": "The `id` of an item from `discover.search` or `discover.home`; `#` and the `id` of a part names one part of a plugin"
+      },
+      {
+        "name": "on",
+        "ty": "boolean",
+        "required": false,
+        "description": "Whether agents can use it right away. Left out, something new starts off and what is in Labby already stays as it is"
+      },
+      {
+        "name": "run",
+        "ty": "string",
+        "required": false,
+        "description": "For a server: the `id` of the way to run it; the first one Labby can use when left out"
+      },
+      {
+        "name": "parts",
+        "ty": "string[]",
+        "required": false,
+        "description": "For a plugin: the `id` of each part to add; every part when left out"
+      },
+      {
+        "name": "secret_values",
+        "ty": "object",
+        "required": false,
+        "description": "Write-only: values by the name of each need, secret or not. Secret ones go to the credential file and are never returned"
+      }
+    ],
+    "returns": "DiscoverAdded",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "discover.add_source",
+    "description": "Keep a repository or marketplace in Stash to look through. Nothing of it reaches an agent until it is added. Take it out with `skill_sources.remove`",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "url",
+        "ty": "string",
+        "required": true,
+        "description": "The repository: `owner/name` on GitHub, or anything `skill_sources.add` takes as `url`"
+      },
+      {
+        "name": "ref",
+        "ty": "string",
+        "required": false,
+        "description": "Branch, tag or commit; omit for the default branch"
+      }
+    ],
+    "returns": "DiscoverSources",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "discover.home",
+    "description": "Suggest servers, skills and plugins without a search: what goes with the servers that are configured, then popular ones of each kind",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "DiscoverHome",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "discover.peek",
+    "description": "Look inside a repository before adding it: what it is and how many plugins, servers, skills and subagents it holds",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "url",
+        "ty": "string",
+        "required": true,
+        "description": "The repository: `owner/name` on GitHub, or anything `skill_sources.add` takes as `url`"
+      },
+      {
+        "name": "ref",
+        "ty": "string",
+        "required": false,
+        "description": "Branch, tag or commit; omit for the default branch"
+      }
+    ],
+    "returns": "DiscoverPeek",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "discover.read",
+    "description": "Read one item: each way to run a server with the values it needs and whether it has a sign-in page, the text of a skill, or the parts of a plugin. Fetches the repository of a skill or plugin to look inside; nothing of it is served or run",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "id",
+        "ty": "string",
+        "required": true,
+        "description": "The `id` of an item from `discover.search` or `discover.home`; `#` and the `id` of a part names one part of a plugin"
+      }
+    ],
+    "returns": "DiscoverItem",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "discover.search",
+    "description": "Search every place at once. The same thing found in several is one item with all of them in `found_in`. A place that fails is named in `sources`, and the others still answer",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "query",
+        "ty": "string",
+        "required": false,
+        "description": "Words to look for; may be left out with a `source` that is a marketplace or a repository, to list all of it"
+      },
+      {
+        "name": "source",
+        "ty": "string",
+        "required": false,
+        "description": "Look only here: `registry`, `skills_sh`, `claude`, `codex`, or `stash:<name>`"
+      },
+      {
+        "name": "kind",
+        "ty": "server|skill|plugin|agent",
+        "required": false,
+        "description": "Only this kind"
+      },
+      {
+        "name": "limit",
+        "ty": "integer",
+        "required": false,
+        "description": "Most items to return, 60 when left out and at most 300; `total` says how many there are"
+      }
+    ],
+    "returns": "DiscoverResults",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "discover.sources",
+    "description": "List the places Discover looks in: the MCP Registry, skills.sh, the public Claude and Codex marketplaces, and each repository in Stash, with how many plugins, servers, skills and subagents each repository holds",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "DiscoverSources",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "help",
+    "description": "Show this action catalog",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Catalog",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "discover",
+    "action": "schema",
+    "description": "Return the parameter schema for a named action",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "action",
+        "ty": "string",
+        "required": true,
+        "description": "Action name to describe"
+      }
+    ],
+    "returns": "Schema",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
     "service": "doctor",
     "action": "access.check",
     "description": "Inspect access-control store readiness and safety without modifying it",
@@ -2270,6 +2587,12 @@
         "ty": "object",
         "required": false,
         "description": "Write-only: secret stdio env values keyed by child variable name (^[A-Z][A-Z0-9_]*$; launcher, sandbox, loader, and LABBY_* names are refused). Stored in the credential file, referenced by name from the upstream's secret_env, and never returned on reads. Stdio upstreams only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Replaces a plain env entry of the same name in the spec."
+      },
+      {
+        "name": "secret_header_values",
+        "ty": "object",
+        "required": false,
+        "description": "Write-only: secret HTTP header values keyed by header name, such as X-API-Key. Stored in the credential file, referenced by name from the upstream's headers_env, and never returned on reads. Not for Authorization, which is bearer_token_value. Upstreams with an address only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Replaces a plain header of the same name in the spec."
       },
       {
         "name": "protected_route",
@@ -4729,6 +5052,12 @@
         "description": "Write-only: secret stdio env values keyed by child variable name (^[A-Z][A-Z0-9_]*$; launcher, sandbox, loader, and LABBY_* names are refused). Stored in the credential file, referenced by name from the upstream's secret_env, and never returned on reads. Stdio upstreams only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Adds or replaces the named values and keeps every other env entry; a plain env entry with the same name becomes secret."
       },
       {
+        "name": "secret_header_values",
+        "ty": "object",
+        "required": false,
+        "description": "Write-only: secret HTTP header values keyed by header name, such as X-API-Key. Stored in the credential file, referenced by name from the upstream's headers_env, and never returned on reads. Not for Authorization, which is bearer_token_value. Upstreams with an address only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Adds or replaces the named values and keeps every other header."
+      },
+      {
         "name": "protected_route",
         "ty": "object",
         "required": false,
@@ -6261,6 +6590,95 @@
   },
   {
     "service": "setup",
+    "action": "settings.restart",
+    "description": "Restart Labby for changed settings once nothing runs; unless settings.restart.confirm follows in time, the old values return",
+    "destructive": true,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "now",
+        "ty": "boolean",
+        "required": false,
+        "description": "Do not wait for what runs; it is cut off (default false)"
+      }
+    ],
+    "returns": "SettingsRestartState",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "settings.restart.confirm",
+    "description": "Keep the changed settings after a restart, or dismiss that they were put back",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "id",
+        "ty": "string",
+        "required": true,
+        "description": "The id from settings.restart.state"
+      }
+    ],
+    "returns": "SettingsRestartState",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "settings.restart.state",
+    "description": "Return which saved settings wait for a restart, and how a restart for them goes",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "SettingsRestartState",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
     "action": "settings.schema",
     "description": "Return the safe settings schema with risk and write-policy metadata",
     "destructive": false,
@@ -6484,6 +6902,12 @@
         "ty": "string[]",
         "required": false,
         "description": "Subagents to give to chats that Labby starts, in the same form; omit to keep the current choice, which is none for a new source"
+      },
+      {
+        "name": "only_skills",
+        "ty": "string[]",
+        "required": false,
+        "description": "Skill folder names to use; Labby neither lists nor serves another. An empty list keeps the repository only to look through in Discover. Omit to use every skill, or to keep the list of a source that exists"
       },
       {
         "name": "create",

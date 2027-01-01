@@ -127,6 +127,12 @@ pub const ACTIONS: &[ActionSpec] = &[
                 description: "Subagents to give to chats that Labby starts, in the same form; omit to keep the current choice, which is none for a new source",
             },
             ParamSpec {
+                name: "only_skills",
+                ty: "string[]",
+                required: false,
+                description: "Skill folder names to use; Labby neither lists nor serves another. An empty list keeps the repository only to look through in Discover. Omit to use every skill, or to keep the list of a source that exists",
+            },
+            ParamSpec {
                 name: "create",
                 ty: "boolean",
                 required: false,

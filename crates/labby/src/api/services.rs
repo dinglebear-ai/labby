@@ -73,6 +73,8 @@ pub(crate) mod owner_link;
 
 /// `GET /v1/catalog` — filtered service+action catalog for the ⌘K palette.
 pub mod catalog;
+#[cfg(feature = "gateway")]
+pub mod discover;
 pub mod doctor;
 pub mod file_stash;
 #[cfg(feature = "gateway")]

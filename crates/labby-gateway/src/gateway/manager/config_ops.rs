@@ -27,7 +27,8 @@ use labby_runtime::gateway_config::{CodeModeConfig, GatewayConfig, McpAppsConfig
 
 use super::GatewayManager;
 use super::secret_env::{
-    CredentialWrites, credentials_of_others, free_credential_name, stage_secret_env_values,
+    CredentialWrites, SecretValues, credentials_of_others, free_credential_name,
+    stage_secret_values,
 };
 
 const MAX_BATCH_ENRICHMENT_SUGGESTIONS: usize = 10;
@@ -175,7 +176,7 @@ impl GatewayManager {
         self.add_scoped_with_route(
             spec,
             bearer_token_value,
-            BTreeMap::new(),
+            SecretValues::default(),
             origin,
             owner,
             enrichment_scope,
@@ -189,7 +190,7 @@ impl GatewayManager {
         &self,
         mut spec: UpstreamConfig,
         bearer_token_value: Option<String>,
-        secret_env_values: BTreeMap<String, String>,
+        secrets: SecretValues,
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
         enrichment_scope: GatewayEnrichmentScope,
@@ -214,9 +215,9 @@ impl GatewayManager {
             // A value written here must not replace one that another server reads.
             let taken = credentials_of_others(&cfg, &spec.name);
             spec.secret_env.retain(|child, credential| {
-                !secret_env_values.contains_key(child) || !taken.contains(credential)
+                !secrets.env.contains_key(child) || !taken.contains(credential)
             });
-            let raw_credentials = stage_secret_env_values(&mut spec, secret_env_values, &taken)?;
+            let raw_credentials = stage_secret_values(&mut spec, secrets, &taken)?;
             let credential = if let Some(token_value) = bearer_token_value.as_deref().map(str::trim)
                 && !token_value.is_empty()
             {
@@ -427,7 +428,7 @@ impl GatewayManager {
             name,
             patch,
             bearer_token_value,
-            BTreeMap::new(),
+            SecretValues::default(),
             origin,
             owner,
             None,
@@ -441,7 +442,7 @@ impl GatewayManager {
         name: &str,
         patch: GatewayUpdatePatch,
         bearer_token_value: Option<String>,
-        secret_env_values: BTreeMap<String, String>,
+        secrets: SecretValues,
         origin: Option<&str>,
         owner: Option<UpstreamRuntimeOwner>,
         protected_route: Option<GatewayProtectedRouteMutation>,
@@ -529,7 +530,7 @@ impl GatewayManager {
             update_upstream(&mut cfg, name, patch)?;
             None
         };
-        let raw_credentials = if secret_env_values.is_empty() {
+        let raw_credentials = if secrets.is_empty() {
             Vec::new()
         } else {
             let index = cfg
@@ -539,7 +540,7 @@ impl GatewayManager {
                 .ok_or_else(|| ToolError::internal_message("updated gateway is missing"))?;
             let mut upstream = cfg.upstream[index].clone();
             let taken = credentials_of_others(&cfg, &updated_name);
-            let writes = stage_secret_env_values(&mut upstream, secret_env_values, &taken)?;
+            let writes = stage_secret_values(&mut upstream, secrets, &taken)?;
             validate_upstream(&upstream, &cfg.gateway)?;
             cfg.upstream[index] = upstream;
             writes
