@@ -13,7 +13,7 @@
 //! its own ceiling for one wait.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -62,6 +62,11 @@ pub trait CodeModeInputBroker: Send + Sync {
     /// advertise to an upstream on calls made with this broker. Only input
     /// kinds the broker can actually deliver belong here.
     fn client_capabilities(&self) -> Option<Value>;
+
+    /// Told when the person starts (`true`) and ends (`false`) something they
+    /// agreed to outside the app. A surface whose client waits on one request
+    /// uses it to let that request go meanwhile.
+    fn finishing_outside(&self, _busy: bool) {}
 }
 
 #[derive(Debug)]
@@ -231,6 +236,35 @@ impl Drop for ClockPause {
     }
 }
 
+/// Keeps a run's budget paused, and its surface informed, while a person
+/// finishes something outside the app.
+pub struct OutsideWait {
+    broker: Arc<dyn CodeModeInputBroker>,
+    _pause: ClockPause,
+}
+
+impl Drop for OutsideWait {
+    fn drop(&mut self) {
+        self.broker.finishing_outside(false);
+    }
+}
+
+/// Recognizes a run without keeping it alive.
+#[derive(Clone, Debug)]
+pub struct RunMark(Weak<RunClock>);
+
+impl RunMark {
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    #[must_use]
+    pub fn is_of(&self, input: &RunInput) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&input.clock))
+    }
+}
+
 /// Run-scoped handle the host uses to forward an upstream's input requests.
 /// Present in [`crate::host::ExecCtx::input`] only when the surface installed
 /// a broker.
@@ -264,17 +298,26 @@ impl RunInput {
         self.broker.request_input(requests).await
     }
 
-    /// Keep the run's budget paused while a person finishes something they
-    /// agreed to outside the app, until the guard drops.
+    /// The person agreed to finish something outside the app. Until the guard
+    /// drops, the run's budget is paused and its surface knows.
+    #[must_use]
+    pub fn outside(&self) -> OutsideWait {
+        self.broker.finishing_outside(true);
+        OutsideWait {
+            broker: Arc::clone(&self.broker),
+            _pause: self.clock.pause(),
+        }
+    }
+
+    /// Keep the run's budget paused until the guard drops.
     #[must_use]
     pub fn pause(&self) -> ClockPause {
         self.clock.pause()
     }
 
-    /// Whether both handles belong to one run.
     #[must_use]
-    pub fn same_run(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.clock, &other.clock)
+    pub fn mark(&self) -> RunMark {
+        RunMark(Arc::downgrade(&self.clock))
     }
 
     /// Client capabilities the host may advertise upstream for this run.

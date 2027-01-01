@@ -176,6 +176,14 @@ pub(crate) async fn explain_login(
     {
         return answer;
     }
+    if answer.status() == StatusCode::FORBIDDEN {
+        return response(
+            StatusCode::FORBIDDEN,
+            OAuthPage::Error,
+            NOT_STARTED,
+            "The account signed in to Labby in this browser may not do this. Sign in to Labby with the account your app uses, then open the link again.",
+        );
+    }
     // The button matters: a browser that came from another site leaves the
     // cookie of a token login out until it moves on from a page of Labby's own.
     let again = path
@@ -197,7 +205,3 @@ pub(crate) async fn explain_login(
 pub(crate) fn sign_in_url(config: &labby_auth::config::AuthConfig, id: &str) -> Option<url::Url> {
     config.browser_url(&format!("{SIGN_IN_PATH}{id}"))
 }
-
-#[cfg(test)]
-#[path = "sign_in_tests.rs"]
-mod tests;

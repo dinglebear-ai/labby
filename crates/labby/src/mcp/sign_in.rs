@@ -16,7 +16,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use labby_codemode::{CodeModeErrorOrigin, CodeModeSideEffectRisk};
-use labby_gateway::gateway::sign_in::{SignInHelp, SignInLink, SignInState, link_request};
+use labby_gateway::gateway::sign_in::{
+    SignInHelp, SignInLink, SignInRights, SignInState, link_request,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ElicitationCapability, InputRequests,
     InputRequiredResult, InputResponses, JsonObject,
@@ -32,15 +34,20 @@ use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::result_format::error_result_from_envelope;
 use crate::mcp::server::LabMcpServer;
 
+const KIND: &str = "oauth_needs_reauth";
 const STATE_PREFIX: &str = "signin.";
+/// Before the state of a Labby behind this one, which has the same form. Each
+/// Labby on the way adds one, and takes it off again.
+const PASSED_PREFIX: &str = "signin.up.";
 /// The question's key. Labby's own keys start with `labby.`.
 const INPUT_KEY: &str = "labby.signin";
 /// How long one request waits before the client is asked to call again. Short
-/// enough for the timeouts of clients and proxies.
-const WAIT: Duration = Duration::from_secs(45);
+/// enough for clients and proxies, and for a Labby in front of this one, which
+/// gives a call 30 seconds.
+pub(crate) const WAIT: Duration = Duration::from_secs(25);
 /// Requests that wait for one sign-in. Clients stop after about ten rounds,
 /// and the upstream may have questions of its own.
-const MAX_WAITS: u8 = 6;
+const MAX_WAITS: u8 = 8;
 const MAX_HELD_PER_OWNER: usize = 16;
 const MAX_HELD: usize = 256;
 
@@ -51,6 +58,15 @@ pub(crate) struct SignInNeeded {
     pub(crate) subject: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Waiting,
+    /// A request waits with this state now.
+    Busy,
+    /// The call went on. A copy of the request must not run it once more.
+    Spent,
+}
+
 /// A call that waits for its sign-in.
 #[derive(Clone)]
 struct Held {
@@ -58,6 +74,7 @@ struct Held {
     binding: String,
     link: SignInLink,
     waits: u8,
+    stage: Stage,
     /// The call's own place in the upstream's questions, if it had one.
     request_state: Option<String>,
     input_responses: Option<InputResponses>,
@@ -79,12 +96,81 @@ fn hold(call: Held) -> Option<String> {
     getrandom::fill(&mut bytes).ok()?;
     let state = format!("{STATE_PREFIX}{}", hex::encode(bytes));
     let mut held = held();
-    let own = held.values().filter(|other| other.owner == call.owner);
-    if held.len() >= MAX_HELD || own.count() >= MAX_HELD_PER_OWNER {
+    let open = || held.values().filter(|other| other.stage != Stage::Spent);
+    let own = open().filter(|other| other.owner == call.owner);
+    if open().count() >= MAX_HELD || own.count() >= MAX_HELD_PER_OWNER {
         return None;
     }
     held.insert(state.clone(), call);
     Some(state)
+}
+
+/// A held call that this request alone goes on with. Dropped on the way, as when
+/// the client hangs up, it waits again.
+struct Taken {
+    state: String,
+    held: Held,
+}
+
+impl Taken {
+    fn put(&self, stage: Stage, waits: u8) {
+        if let Some(call) = held().get_mut(&self.state) {
+            call.stage = stage;
+            call.waits = waits;
+        }
+    }
+
+    fn wait_again(mut self) {
+        self.held.waits += 1;
+    }
+
+    fn spend(mut self) -> Held {
+        self.held.stage = Stage::Spent;
+        self.held.clone()
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        self.put(self.held.stage, self.held.waits);
+    }
+}
+
+/// The call held under STATE. Somebody else's state, or one for another call,
+/// is no more than unknown.
+fn take(state: &str, owner: &str, binding: Option<&str>) -> Result<Option<Taken>, ErrorData> {
+    let mut held = held();
+    let Some(call) = held
+        .get_mut(state)
+        .filter(|call| call.owner == owner && binding == Some(call.binding.as_str()))
+    else {
+        return Ok(None);
+    };
+    if call.stage != Stage::Waiting {
+        return Err(ErrorData::invalid_request(
+            "another request already carries on with this call; this one was not run",
+            None,
+        ));
+    }
+    let taken = Taken {
+        state: state.to_owned(),
+        held: call.clone(),
+    };
+    call.stage = Stage::Busy;
+    Ok(Some(taken))
+}
+
+/// RESPONSE, with the state of another Labby marked as not ours.
+fn passed_on(mut response: CallToolResponse) -> CallToolResponse {
+    if let CallToolResponse::InputRequired(asked) = &mut response
+        && let Some(state) = asked
+            .request_state
+            .as_mut()
+            .filter(|state| state.starts_with(STATE_PREFIX))
+    {
+        *state = format!("{PASSED_PREFIX}{}", &state[..]);
+    }
+    response
 }
 
 fn call_binding(service: &str, arguments: Option<&JsonObject>) -> Option<String> {
@@ -111,67 +197,85 @@ impl LabMcpServer {
         resolved: Option<PreResolvedUpstreamTool>,
         start: Instant,
         context: &RequestContext<RoleServer>,
-        attempt: impl FnOnce(CallToolRequestParams, Option<PreResolvedUpstreamTool>) -> Attempt<'a>,
+        attempt: impl Fn(CallToolRequestParams, Option<PreResolvedUpstreamTool>) -> Attempt<'a>,
     ) -> Result<CallToolResponse, ErrorData> {
         let mut signed_in = false;
         let owner = self.tool_task_owner(context);
-        if let Some(state) = request
+        let state = request
             .request_state
-            .take_if(|state| state.starts_with(STATE_PREFIX))
+            .take_if(|state| state.starts_with(STATE_PREFIX));
+        if let Some(theirs) = state
+            .as_deref()
+            .and_then(|state| state.strip_prefix(PASSED_PREFIX))
         {
+            request.request_state = Some(theirs.to_owned());
+        } else if let Some(state) = state {
             let answers = request.input_responses.take();
+            let refused = answers
+                .as_ref()
+                .and_then(|answers| answers.get(INPUT_KEY))
+                .and_then(|answer| answer.get("action"))
+                .and_then(Value::as_str)
+                .is_some_and(|answer| answer != "accept");
             let binding = call_binding(service, request.arguments.as_ref());
-            let call = held()
-                .get(&state)
-                .filter(|call| call.owner == owner && binding.as_ref() == Some(&call.binding))
-                .cloned();
-            if let Some(mut call) = call {
-                let answer = answers
-                    .as_ref()
-                    .and_then(|answers| answers.get(INPUT_KEY))
-                    .and_then(|answer| answer.get("action"))
-                    .and_then(Value::as_str);
-                let outcome = if answer.is_some_and(|answer| answer != "accept") {
-                    SignInState::Declined
-                } else {
-                    let cancelled = request_cancellation_token(context);
-                    tokio::select! {
-                        biased;
-                        () = cancelled.cancelled() => {
-                            return Err(ErrorData::internal_error(
-                                "the call was cancelled while it waited for a sign-in; it was not run",
-                                None,
-                            ));
+            match take(&state, &owner, binding.as_deref())? {
+                Some(call) => {
+                    let outcome = if refused {
+                        SignInState::Declined
+                    } else {
+                        let cancelled = request_cancellation_token(context);
+                        tokio::select! {
+                            biased;
+                            () = cancelled.cancelled() => {
+                                return Err(ErrorData::internal_error(
+                                    "the call was cancelled while it waited for a sign-in; it was not run",
+                                    None,
+                                ));
+                            }
+                            outcome = call.held.link.wait(WAIT) => outcome,
                         }
-                        outcome = call.link.wait(WAIT) => outcome,
-                    }
-                };
-                call.waits += 1;
-                match outcome {
-                    SignInState::Waiting if call.waits < MAX_WAITS => {
-                        held().insert(state.clone(), call);
-                        return Ok(InputRequiredResult::from_request_state(state).into());
-                    }
-                    SignInState::Waiting | SignInState::Declined => {
-                        held().remove(&state);
-                        let needed = self.needed_by(&call.link);
-                        return Ok(self
-                            .sign_in_error(
+                    };
+                    match outcome {
+                        SignInState::Waiting if call.held.waits + 1 < MAX_WAITS => {
+                            call.wait_again();
+                            return Ok(InputRequiredResult::from_request_state(state).into());
+                        }
+                        SignInState::Waiting | SignInState::Declined => {
+                            let link = call.spend().link;
+                            let needed = SignInNeeded {
+                                upstream: link.upstream,
+                                subject: link.subject,
+                            };
+                            let declined = outcome == SignInState::Declined;
+                            self.trace_dispatch_outcome(
+                                context,
                                 service,
                                 action,
-                                &needed,
-                                outcome == SignInState::Declined,
-                                start,
-                                context,
-                            )
-                            .await);
+                                start.elapsed().as_millis(),
+                                DispatchLogOutcome::Failure {
+                                    level: LoggingLevel::Warning,
+                                    kind: KIND.into(),
+                                },
+                            );
+                            return Ok(self
+                                .sign_in_error(service, action, &needed, declined, context)
+                                .await);
+                        }
+                        SignInState::Done => signed_in = true,
+                        SignInState::Ended => {}
                     }
-                    SignInState::Done => signed_in = true,
-                    SignInState::Ended => {}
+                    let held = call.spend();
+                    request.request_state = held.request_state;
+                    request.input_responses = held.input_responses;
                 }
-                held().remove(&state);
-                request.request_state = call.request_state;
-                request.input_responses = call.input_responses;
+                // The link is gone, but a no is still a no.
+                None if refused => {
+                    return Err(ErrorData::invalid_request(
+                        "the person declined to sign in, so the call was not run",
+                        None,
+                    ));
+                }
+                None => {}
             }
         }
 
@@ -185,10 +289,25 @@ impl LabMcpServer {
             request.request_state.clone(),
             request.input_responses.clone(),
         );
+        let again = request.clone();
+        let tried = Instant::now();
         let (response, needed) = attempt(request, resolved).await;
-        let Some(needed) = needed else {
-            return response;
+        let Some(mut needed) = needed else {
+            return response.map(passed_on);
         };
+        let renewed = self.gateway_manager.as_ref().is_some_and(|manager| {
+            manager.signed_in_since(&needed.upstream, &needed.subject, tried)
+        });
+        if renewed {
+            // Refused with the credential from before a sign-in that has just
+            // finished.
+            signed_in = true;
+            let (response, still_needed) = attempt(again, None).await;
+            let Some(still_needed) = still_needed else {
+                return response.map(passed_on);
+            };
+            needed = still_needed;
+        }
         // Once is enough: a server that refuses a fresh sign-in would send the
         // person round in circles.
         if can_ask
@@ -206,6 +325,7 @@ impl LabMcpServer {
                 binding,
                 link,
                 waits: 0,
+                stage: Stage::Waiting,
                 request_state,
                 input_responses,
             };
@@ -227,21 +347,8 @@ impl LabMcpServer {
             }
         }
         Ok(self
-            .sign_in_error(service, action, &needed, false, start, context)
+            .sign_in_error(service, action, &needed, false, context)
             .await)
-    }
-
-    fn needed_by(&self, link: &SignInLink) -> SignInNeeded {
-        let subject = self
-            .gateway_manager
-            .as_ref()
-            .and_then(|manager| manager.sign_in_target(&link.id))
-            .map(|target| target.subject)
-            .unwrap_or_default();
-        SignInNeeded {
-            upstream: link.upstream.clone(),
-            subject,
-        }
     }
 
     async fn sign_in_help(
@@ -249,12 +356,23 @@ impl LabMcpServer {
         needed: &SignInNeeded,
         context: &RequestContext<RoleServer>,
     ) -> Option<SignInHelp> {
-        let admin = auth_context_from_extensions(&context.extensions)
-            .is_none_or(|auth| auth.scopes.iter().any(|scope| scope == "lab:admin"));
+        let rights = match auth_context_from_extensions(&context.extensions) {
+            None => SignInRights::Admin,
+            Some(auth) => {
+                let has = |wanted| auth.scopes.iter().any(|scope| scope == wanted);
+                if has("lab:admin") {
+                    SignInRights::Admin
+                } else if has("lab") {
+                    SignInRights::Write
+                } else {
+                    SignInRights::Read
+                }
+            }
+        };
         let manager = self.gateway_manager.as_ref()?;
         Some(
             manager
-                .sign_in_help(&needed.upstream, &needed.subject, admin)
+                .sign_in_help(&needed.upstream, &needed.subject, rights)
                 .await,
         )
     }
@@ -266,10 +384,8 @@ impl LabMcpServer {
         action: &str,
         needed: &SignInNeeded,
         declined: bool,
-        start: Instant,
         context: &RequestContext<RoleServer>,
     ) -> CallToolResponse {
-        const KIND: &str = "oauth_needs_reauth";
         let upstream = &needed.upstream;
         let help = self
             .sign_in_help(needed, context)
@@ -292,16 +408,6 @@ impl LabMcpServer {
         details.origin = Some(CodeModeErrorOrigin::Policy);
         details.side_effects = Some(CodeModeSideEffectRisk::NoneExpected);
         details.recovery = Some(help.recovery(upstream));
-        self.trace_dispatch_outcome(
-            context,
-            service,
-            action,
-            start.elapsed().as_millis(),
-            DispatchLogOutcome::Failure {
-                level: LoggingLevel::Warning,
-                kind: KIND.into(),
-            },
-        );
         error_result_from_envelope(build_error_with_context(
             service,
             action,

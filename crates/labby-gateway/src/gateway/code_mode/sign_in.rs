@@ -6,10 +6,11 @@
 //! sign-in share one question.
 
 use futures::FutureExt as _;
-use futures::future::{BoxFuture, Shared};
+use futures::future::{BoxFuture, WeakShared};
 use labby_codemode::{
     CodeModeCallError, CodeModeErrorOrigin, CodeModeInputRequests, CodeModeRecoveryAction,
     CodeModeRecoveryAdvice, CodeModeSameArgumentsRetry, CodeModeSideEffectRisk, ExecCtx, RunInput,
+    RunMark,
 };
 use labby_runtime::error::ToolError;
 
@@ -19,7 +20,7 @@ use crate::gateway::sign_in::{
 };
 
 /// Labby's own questions in a run carry keys that start with `labby.`.
-const INPUT_KEY: &str = "labby.signin";
+pub(crate) const INPUT_KEY: &str = "labby.signin";
 
 /// What became of a run's question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +33,23 @@ pub(crate) enum RunSignIn {
 
 /// One question of one run, kept so that its other calls do not ask again.
 pub(crate) struct AskedInRun {
-    run: RunInput,
+    run: RunMark,
     link: SignInLink,
-    answer: Shared<BoxFuture<'static, RunSignIn>>,
+    /// The question while a call waits for it, and then what came of it. Held
+    /// weakly, so that a cancelled run takes its question along.
+    asking: WeakShared<BoxFuture<'static, RunSignIn>>,
+    outcome: Option<RunSignIn>,
+}
+
+impl AskedInRun {
+    /// A refusal is about the server, and holds whatever link comes next.
+    fn answers(&self, link: &SignInLink, input: &RunInput) -> bool {
+        self.run.is_of(input)
+            && (self.link.id == link.id
+                || self.outcome == Some(RunSignIn::Declined)
+                    && self.link.upstream == link.upstream
+                    && self.link.subject == link.subject)
+    }
 }
 
 /// Mark ERROR, from making a server ready, if its sign-in lapsed. The mark
@@ -113,6 +128,7 @@ async fn ask(input: RunInput, link: SignInLink, key: String) -> RunSignIn {
     if !agreed {
         return RunSignIn::Declined;
     }
+    let _outside = input.outside();
     link.wait(SIGN_IN_WAIT).await.into()
 }
 
@@ -138,25 +154,38 @@ impl GatewayManager {
         }
         let answer = {
             let mut asked = self.sign_in_links.asked_in_runs();
-            asked.retain(|asked| !asked.link.expires_in().is_zero());
-            match asked
-                .iter()
-                .find(|asked| asked.link.id == link.id && asked.run.same_run(input))
-            {
-                Some(asked) => asked.answer.clone(),
+            asked.retain(|asked| asked.run.is_live());
+            let earlier = asked.iter().position(|asked| asked.answers(link, input));
+            if let Some(outcome) = earlier.and_then(|at| asked[at].outcome) {
+                return outcome;
+            }
+            match earlier.and_then(|at| asked[at].asking.upgrade()) {
+                Some(answer) => answer,
                 None => {
+                    if let Some(at) = earlier {
+                        asked.swap_remove(at);
+                    }
                     let key = format!("{INPUT_KEY}{}", ctx.seq);
                     let answer = ask(input.clone(), link.clone(), key).boxed().shared();
-                    asked.push(AskedInRun {
-                        run: input.clone(),
-                        link: link.clone(),
-                        answer: answer.clone(),
-                    });
+                    if let Some(asking) = answer.downgrade() {
+                        asked.push(AskedInRun {
+                            run: input.mark(),
+                            link: link.clone(),
+                            asking,
+                            outcome: None,
+                        });
+                    }
                     answer
                 }
             }
         };
-        answer.await
+        let outcome = answer.await;
+        for asked in self.sign_in_links.asked_in_runs().iter_mut() {
+            if asked.link.id == link.id && asked.run.is_of(input) {
+                asked.outcome = Some(outcome);
+            }
+        }
+        outcome
     }
 }
 

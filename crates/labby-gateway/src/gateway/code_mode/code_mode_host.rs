@@ -45,6 +45,7 @@ use super::search;
 use super::sign_in;
 use super::tool_error::{completed_tool_error, upstream_tool_safety};
 use super::validate_code_mode_params_against_schema;
+use crate::gateway::sign_in::SignInRights;
 
 #[cfg(not(test))]
 const CODE_MODE_SKILL_CATALOG_TIMEOUT: Duration = Duration::from_secs(3);
@@ -702,6 +703,7 @@ impl CodeModeHost for GatewayManager {
         scope: &ToolScope,
         ctx: labby_codemode::ExecCtx,
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
+        let started = std::time::Instant::now();
         let mut upstream = None;
         let error = match self
             .call_tool_once(
@@ -721,10 +723,17 @@ impl CodeModeHost for GatewayManager {
         let (Some(upstream), Some(subject)) = (upstream, oauth_subject(caller)) else {
             return Err(error);
         };
-        let help = self
-            .sign_in_help(&upstream, subject, caller.is_admin())
-            .await;
-        let outcome = self.sign_in_during_run(&help, &ctx).await;
+        let rights = match caller {
+            _ if caller.is_admin() => SignInRights::Admin,
+            _ if caller.can_execute() => SignInRights::Write,
+            _ => SignInRights::Read,
+        };
+        let help = self.sign_in_help(&upstream, subject, rights).await;
+        let outcome = if self.signed_in_since(&upstream, subject, started) {
+            sign_in::RunSignIn::Done
+        } else {
+            self.sign_in_during_run(&help, &ctx).await
+        };
         tracing::info!(
             surface = "dispatch",
             service = "code_mode",
@@ -743,9 +752,7 @@ impl CodeModeHost for GatewayManager {
             // Once is enough: a server that refuses a fresh sign-in would
             // send the person round in circles.
             Err(error) if sign_in::wants_sign_in(&error) => {
-                let help = self
-                    .sign_in_help(&upstream, subject, caller.is_admin())
-                    .await;
+                let help = self.sign_in_help(&upstream, subject, rights).await;
                 Err(sign_in::explained(
                     error,
                     &help,

@@ -1,4 +1,6 @@
 //! Tests for inline Code Mode input delivery.
+use std::sync::atomic::Ordering;
+
 use super::*;
 use rmcp::model::ContentBlock;
 use serde_json::json;
@@ -19,6 +21,7 @@ fn input(asks: mpsc::Receiver<InputAsk>, owner: &str, binding: &str) -> InlineIn
         owner: owner.into(),
         binding: binding.into(),
         wait: Duration::from_secs(60),
+        outside: Arc::default(),
     }
 }
 
@@ -249,4 +252,62 @@ fn rand_key() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A sign-in in the browser takes longer than one request should.
+#[tokio::test(start_paused = true)]
+async fn a_long_sign_in_does_not_hold_one_request() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let mut input = input(asks, "owner-out", "binding-out");
+    let outside = Arc::clone(&input.outside);
+    let run: RunFuture = Box::pin(async move {
+        ask(&asks_tx, "k1").await.unwrap();
+        outside.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(SIGN_IN_ROUND * 3 / 2).await;
+        outside.fetch_sub(1, Ordering::SeqCst);
+        // Another question comes up while the client is between two requests
+        // or waits: it is asked once.
+        let second = ask(&asks_tx, "k2").await.unwrap();
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            second["k2"]["action"].as_str().unwrap().to_string(),
+        )]))
+    });
+    input.wait = Duration::from_secs(600);
+    let request_cancel = CancellationToken::new();
+    let first = run_with_inline_input(&request_cancel, CancellationToken::new(), run, input)
+        .await
+        .unwrap();
+    let CallToolResponse::InputRequired(mut asked) = first else {
+        panic!("expected input_required");
+    };
+    let answer = |key: &str| {
+        CodeModeInputResponses::from_iter([(key.to_owned(), json!({"action": "accept"}))])
+    };
+    let mut rounds = Vec::new();
+    let mut answers = answer("k1");
+    let text = loop {
+        let state = asked.request_state.as_deref().unwrap();
+        let response = resume(&request_cancel, state, answers, "owner-out", "binding-out")
+            .await
+            .unwrap();
+        match response {
+            CallToolResponse::InputRequired(next) => asked = next,
+            CallToolResponse::Complete(result) => break serde_json::to_string(&result).unwrap(),
+            other => panic!("unexpected {other:?}"),
+        }
+        let questions = asked
+            .input_requests
+            .as_ref()
+            .is_some_and(|it| !it.is_empty());
+        rounds.push(questions);
+        answers = if questions {
+            answer("k2")
+        } else {
+            CodeModeInputResponses::new()
+        };
+        // The client takes its time, and the run goes on meanwhile.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    };
+    assert_eq!(rounds, [false, true]);
+    assert!(text.contains("accept"), "{text}");
 }

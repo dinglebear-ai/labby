@@ -545,6 +545,15 @@ is still running.
   empty list on the client's behalf. A legacy stateless HTTP session can
   serve none of them.
 
+### Sign-in questions
+
+A tool call to a server whose sign-in lapsed returns `input_required` with one URL
+elicitation under the key `labby.signin`, if the client declared `elicitation.url`.
+Its `requestState` is bound to the caller and the exact call. `accept` means that the
+person agreed to open the link; the retry then waits for the sign-in itself, and may
+answer with a `requestState` alone, which the client sends back without asking
+anything. See [Sign-in Links](../services/UPSTREAM.md#sign-in-links).
+
 ## Upstream Extensions
 
 Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and

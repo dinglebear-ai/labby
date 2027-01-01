@@ -419,7 +419,7 @@ Common error kinds:
 | `response_too_large` | The gateway capped an oversized upstream response; narrow the query or paginate. Distinct from `result_too_large`/`artifact_too_large`, which cap Code Mode's own result/artifact output. |
 | `timeout` | Split work into smaller executions. |
 | `network_error` / `server_error` / `decode_error` / `upstream_error` | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. An error that starts with `Error: out of memory` means the script or its result did not fit in the 80 MiB JavaScript heap: do less work per run. It is usually a `server_error`; when another error ended the run, the message names both and the error keeps its own kind. `catch` and `finally` blocks around it do not run. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
-| `oauth_needs_reauth` | Check `labby server auth status <upstream> --json`. |
+| `oauth_needs_reauth` | The call did not run. Give the person the link in `diagnostics.sign_in_url` whole, or follow the message if there is none. Make the same call again once they have signed in. |
 | `snippet_not_found` | Check the snippet name with `codemode.search()`. |
 
 ## Runtime And Limits

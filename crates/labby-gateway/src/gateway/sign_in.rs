@@ -9,6 +9,7 @@
 //! Links live in memory only and end soon. A restart forgets them, and the next
 //! call that needs one makes another.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,7 @@ pub const SIGN_IN_PATH: &str = "/auth/upstream/sign-in/";
 
 const LIFETIME: Duration = Duration::from_mins(15);
 /// How long a call that someone agreed to sign in for waits for them.
-pub const SIGN_IN_WAIT: Duration = Duration::from_mins(5);
+pub const SIGN_IN_WAIT: Duration = Duration::from_mins(4);
 /// One link is held per server and credential.
 const MAX_HELD: usize = 256;
 
@@ -52,6 +53,8 @@ pub struct SignInLink {
     pub id: String,
     pub url: String,
     pub upstream: String,
+    /// Whose credential it renews.
+    pub subject: String,
     ends: Instant,
     state: watch::Receiver<SignInState>,
 }
@@ -102,6 +105,8 @@ pub(super) struct SignInLinks {
     page: Option<url::Url>,
     held: Mutex<Vec<Held>>,
     asked_in_runs: Mutex<Vec<AskedInRun>>,
+    /// When each server and credential was last signed in to.
+    finished: Mutex<HashMap<(String, String), Instant>>,
 }
 
 impl SignInLinks {
@@ -109,6 +114,12 @@ impl SignInLinks {
         self.asked_in_runs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn finished(&self) -> MutexGuard<'_, HashMap<(String, String), Instant>> {
+        let mut finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        finished.retain(|_, at| at.elapsed() < LIFETIME);
+        finished
     }
 
     fn live(&self) -> MutexGuard<'_, Vec<Held>> {
@@ -151,6 +162,7 @@ impl SignInLinks {
             id: link.id.clone(),
             url: url.into(),
             upstream: link.upstream.clone(),
+            subject: link.subject.clone(),
             ends: link.ends,
             state: link.state.subscribe(),
         })
@@ -211,6 +223,8 @@ pub enum SignInHelp {
     /// This process serves no pages: the caller starts the sign-in with the
     /// `gateway` tool's ACTION, which answers with the address to open.
     Action { action: &'static str },
+    /// As `Action`, but this caller may only read.
+    ReadOnly,
     /// Only an administrator of this Labby can sign in, and not from here.
     Administrator,
     /// A Team's credential is bound by its administrators, not signed in to.
@@ -251,6 +265,9 @@ impl SignInHelp {
             Self::Action { action } => format!(
                 "Call the `gateway` tool with action `{action}` and params `{{\"upstream\": \"{upstream}\"}}`, and give the person the `authorization_url` it returns. When they say they have signed in, make the same call again with the same arguments."
             ),
+            Self::ReadOnly => format!(
+                "This connection may only read, so it cannot start the sign-in. Ask the person to sign in to `{upstream}` on Labby's Gateway page with the same account, or to call the `gateway` action `gateway.oauth.authorize` from a connection of that account with the `lab` scope. Then make the same call again with the same arguments."
+            ),
             Self::Administrator => format!(
                 "Only an administrator of this Labby can do that. Ask the person to have one sign in to `{upstream}` on Labby's Gateway page, then make the same call again with the same arguments."
             ),
@@ -263,6 +280,14 @@ impl SignInHelp {
         };
         format!("`{upstream}` needs a new sign-in, so the call was not run. {what}")
     }
+}
+
+/// What a caller may do about a sign-in with the `gateway` tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInRights {
+    Read,
+    Write,
+    Admin,
 }
 
 impl GatewayManager {
@@ -278,9 +303,13 @@ impl GatewayManager {
     }
 
     /// How a caller whose calls use SUBJECT's credential gets UPSTREAM's
-    /// sign-in renewed. ADMIN tells whether that caller may use the admin-only
-    /// gateway actions.
-    pub async fn sign_in_help(&self, upstream: &str, subject: &str, admin: bool) -> SignInHelp {
+    /// sign-in renewed.
+    pub async fn sign_in_help(
+        &self,
+        upstream: &str,
+        subject: &str,
+        rights: SignInRights,
+    ) -> SignInHelp {
         let Some(oauth) = self
             .oauth_upstream_config(upstream)
             .await
@@ -305,10 +334,11 @@ impl GatewayManager {
                 link,
                 administrator: shared,
             },
+            None if !shared && rights == SignInRights::Read => SignInHelp::ReadOnly,
             None if !shared => SignInHelp::Action {
                 action: "gateway.oauth.authorize",
             },
-            None if admin => SignInHelp::Action {
+            None if rights == SignInRights::Admin => SignInHelp::Action {
                 action: "gateway.oauth.start",
             },
             None => SignInHelp::Administrator,
@@ -328,12 +358,29 @@ impl GatewayManager {
         drop(config);
         // One Google sign-in serves every server that uses it.
         let together = google.iter().any(|name| name == upstream);
+        let now = Instant::now();
+        let others = google.iter().filter(|_| together).map(String::as_str);
+        self.sign_in_links.finished().extend(
+            others
+                .chain([upstream])
+                .map(|name| ((name.to_owned(), subject.to_owned()), now)),
+        );
         self.sign_in_links
             .settle(SignInState::Done, |waiting, whose| {
                 whose == subject
                     && (waiting == upstream
                         || together && google.iter().any(|name| name == waiting))
             });
+    }
+
+    /// Whether SUBJECT signed in to UPSTREAM after SINCE. A call refused with
+    /// the credential from before only has to be repeated.
+    #[must_use]
+    pub fn signed_in_since(&self, upstream: &str, subject: &str, since: Instant) -> bool {
+        self.sign_in_links
+            .finished()
+            .get(&(upstream.to_owned(), subject.to_owned()))
+            .is_some_and(|at| *at > since)
     }
 
     /// Tell those who wait that SUBJECT refused UPSTREAM's sign-in.

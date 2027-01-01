@@ -23,12 +23,16 @@ use crate::api::state::AppState;
 use crate::dispatch::gateway::config_store::test_gateway_manager;
 use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
 
+#[path = "sign_in_tests.rs"]
+mod sign_in_links;
+
 const GATEWAY: &str = "lab.example.com";
 const WEB: &str = "web.example.com";
 
 /// One personal sign-in to `personal`, started by ana.
 struct SignIn {
     app: Router,
+    state: AppState,
     csrf: String,
     oauth: labby_auth::upstream::manager::UpstreamOauthManager,
     store: labby_auth::sqlite::SqliteStore,
@@ -81,7 +85,12 @@ impl SignIn {
                 GatewayRuntimeHandle::default(),
             )
             .with_oauth_resources(store.clone(), key, callback)
-            .with_upstream_oauth_managers(managers),
+            .with_upstream_oauth_managers(managers)
+            .with_sign_in_page(
+                format!("https://{WEB}/auth/upstream/sign-in/")
+                    .parse()
+                    .unwrap(),
+            ),
         );
         manager.replace_config_for_tests(vec![config]).await;
         let started = crate::dispatch::gateway::dispatch_with_manager_scoped(
@@ -134,7 +143,10 @@ impl SignIn {
             .with_oauth_state(auth_state)
             .with_gateway_manager(manager);
         Self {
-            app: browser_routes(state.clone()).router.with_state(state),
+            app: browser_routes(state.clone())
+                .router
+                .with_state(state.clone()),
+            state,
             csrf,
             oauth,
             store,

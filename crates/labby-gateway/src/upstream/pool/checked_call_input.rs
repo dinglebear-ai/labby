@@ -31,6 +31,7 @@ use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
 };
 use crate::gateway::code_mode::files::CodeModeFiles;
+use crate::gateway::code_mode::sign_in::INPUT_KEY as SIGN_IN_INPUT_KEY;
 
 /// Rounds one Code Mode call may drive. Matches rmcp's client default.
 pub(crate) const MAX_CODE_MODE_INPUT_ROUNDS: usize = rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
@@ -253,6 +254,9 @@ pub(super) async fn call_tool_with_input(
     );
     let timeout_ms = pool.request_timeout.as_millis();
     let mut state_only_rounds = 0_usize;
+    // A Labby behind this one answers in state-only rounds while the person
+    // signs in there. That is their time, not the run's.
+    let mut signing_in = None;
     // Set once Labby sent the files: from then on the tool may have run.
     let mut files_sent = false;
     for round in 0..MAX_CODE_MODE_INPUT_ROUNDS {
@@ -385,6 +389,10 @@ pub(super) async fn call_tool_with_input(
             InputResponses::new()
         } else {
             state_only_rounds = 0;
+            signing_in = requests
+                .keys()
+                .any(|key| key.starts_with(SIGN_IN_INPUT_KEY))
+                .then(|| input.pause());
             let (forwarded, keys) = namespaced_requests(key_prefix, round, &requests)
                 .map_err(InputCallError::Capability)?;
             tracing::info!(
@@ -405,6 +413,7 @@ pub(super) async fn call_tool_with_input(
         params.input_responses = (!answers.is_empty()).then_some(answers);
         params.request_state = required.request_state;
     }
+    drop(signing_in);
     Err(InputCallError::Capability(
         CapabilityCallError::InputRequiredRoundsExceeded {
             message: format!(

@@ -118,7 +118,7 @@ pub use host::{
 };
 pub use input::{
     ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,
-    CodeModeInputResponses, RunClock, RunInput,
+    CodeModeInputResponses, OutsideWait, RunClock, RunInput, RunMark,
 };
 /// Re-export so hosts can name the config type from one crate path.
 pub use labby_runtime::CodeModeConfig;

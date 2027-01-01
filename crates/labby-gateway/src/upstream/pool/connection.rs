@@ -690,6 +690,23 @@ impl UpstreamPool {
         self.subject_connect_errors.write().await.remove(&key);
     }
 
+    /// Take the connection of a rejected sign-in out of use, and let the calls
+    /// already on it end. Each gets the server's own answer: one that the
+    /// server had accepted finishes, and one it refused can be repeated after
+    /// the sign-in. Closing it at once would leave both outcomes unknown.
+    pub(super) async fn retire_subject_connection(&self, upstream_name: &str, subject: &str) {
+        let key = (upstream_name.to_string(), subject.to_string());
+        let retired = self.subject_connections.write().await.remove(&key);
+        self.subject_connect_errors.write().await.remove(&key);
+        if let Some(retired) = retired {
+            let grace = self.request_timeout;
+            tokio::spawn(async move {
+                tokio::time::sleep(grace).await;
+                drop(retired);
+            });
+        }
+    }
+
     /// Evict all subject-scoped connections.
     ///
     /// Called during pool drain so cached connections are torn down cleanly

@@ -716,13 +716,10 @@ async fn run_server(
     // Only a server with a login of its own has the page a sign-in link opens:
     // it must tell who is there.
     #[cfg(feature = "gateway")]
-    let sign_in_page = (!matches!(transport, Transport::Stdio)
-        && !integrated_trusted_host
-        && (bearer_token.is_some()
-            || matches!(auth_config.mode, AuthMode::OAuth)
-            || crate::dispatch::setup::should_bootstrap(false, false)))
-    .then(|| crate::api::upstream_oauth::sign_in::sign_in_url(&auth_config, ""))
-    .flatten();
+    let sign_in_page =
+        (!matches!(transport, Transport::Stdio) && !integrated_trusted_host && !peer_auth_enabled)
+            .then(|| crate::api::upstream_oauth::sign_in::sign_in_url(&auth_config, ""))
+            .flatten();
     #[cfg(feature = "gateway")]
     let gateway_manager = build_gateway_runtime(
         config,

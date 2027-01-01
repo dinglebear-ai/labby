@@ -17,6 +17,7 @@
 //! broker bounds each wait with `code_mode.input_wait_ms`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -60,6 +61,8 @@ pub(crate) struct ChannelInputBroker {
     asks: mpsc::Sender<InputAsk>,
     capabilities: Value,
     max_wait: Duration,
+    /// Calls whose person is finishing something outside the app.
+    outside: Arc<AtomicUsize>,
 }
 
 impl CodeModeInputBroker for ChannelInputBroker {
@@ -88,6 +91,14 @@ impl CodeModeInputBroker for ChannelInputBroker {
 
     fn client_capabilities(&self) -> Option<Value> {
         Some(self.capabilities.clone())
+    }
+
+    fn finishing_outside(&self, busy: bool) {
+        if busy {
+            self.outside.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.outside.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -146,6 +157,7 @@ pub(crate) fn broker_for(
             asks,
             capabilities,
             max_wait,
+            outside: Arc::default(),
         }),
         receiver,
     ))
@@ -268,6 +280,7 @@ impl LabMcpServer {
         let cancel = CancellationToken::new();
         let mut run_context = crate::mcp::tool_tasks::run_context(&context, &cancel);
         let input = input.map(|((broker, asks), wait)| {
+            let outside = Arc::clone(&broker.outside);
             run_context.extensions.insert(CodeModeInputHandle(broker));
             InlineInput {
                 asks,
@@ -275,6 +288,7 @@ impl LabMcpServer {
                 owner: self.tool_task_owner(&context),
                 binding: call_binding(&service, &args),
                 wait,
+                outside,
             }
         });
         let server = self.clone();
@@ -347,6 +361,7 @@ mod tests {
                 asks,
                 capabilities: json!({"elicitation": {"form": {}}}),
                 max_wait,
+                outside: Arc::default(),
             }),
             receiver,
         )

@@ -7,7 +7,9 @@
 //! background driver; other tool calls in the script continue while one waits.
 //! The client's retry of the same call carries `inputResponses` plus that
 //! state, which this module consumes exactly once: the retry delivers the
-//! answers and waits for the run's next prompt or its final result.
+//! answers and waits for the run's next prompt or its final result. While the
+//! person finishes something outside the app, such as a sign-in, that wait is
+//! cut into rounds that carry a new state and no question.
 //!
 //! Parked runs live in process memory, bound to the creating owner, route and
 //! exact call arguments, capped per owner and in total, and expire after the
@@ -16,7 +18,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use labby_codemode::{CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses};
@@ -26,6 +29,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::mcp::codemode_input::{InputAsk, parse_requests};
+use crate::mcp::sign_in::WAIT as SIGN_IN_ROUND;
 
 /// Prefix of every inline Code Mode `requestState`.
 pub(crate) const STATE_PREFIX: &str = "cmin.";
@@ -36,6 +40,11 @@ const MAX_PARKED: usize = 64;
 /// Window for gathering prompts raised by parallel calls into one round, so
 /// fan-out does not spend the client's MRTR round budget one prompt at a time.
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
+/// How often a run lets its client's request go while the person finishes
+/// something outside the app. Clients stop after about ten rounds.
+const MAX_RESTS: u8 = 7;
+/// The client calls again at once after such a round.
+const REST_TTL: Duration = Duration::from_mins(2);
 
 pub(crate) type RunFuture =
     Pin<Box<dyn Future<Output = Result<CallToolResult, ErrorData>> + Send + 'static>>;
@@ -53,6 +62,12 @@ struct ParkedRun {
     events: mpsc::Receiver<InlineEvent>,
     answers: mpsc::Sender<CodeModeInputResponses>,
     cancel: CancellationToken,
+    /// Calls of the run whose person is finishing something outside the app.
+    outside: Arc<AtomicUsize>,
+    /// Requests let go while that went on, and whether this state is from one:
+    /// it asked nothing, so there is no answer to hand on.
+    rests: u8,
+    resting: bool,
 }
 
 fn parked() -> &'static Mutex<HashMap<String, ParkedRun>> {
@@ -237,13 +252,27 @@ async fn next_response(
     mut run: ParkedRun,
     request_cancel: &CancellationToken,
 ) -> Result<CallToolResponse, ErrorData> {
-    let event = tokio::select! {
-        biased;
-        () = request_cancel.cancelled() => {
-            run.cancel.cancel();
-            return Err(ErrorData::internal_error("Code Mode request cancelled", None));
+    let event = loop {
+        tokio::select! {
+            biased;
+            () = request_cancel.cancelled() => {
+                run.cancel.cancel();
+                return Err(ErrorData::internal_error("Code Mode request cancelled", None));
+            }
+            event = run.events.recv() => break event,
+            () = tokio::time::sleep(SIGN_IN_ROUND), if run.rests < MAX_RESTS => {
+                if run.outside.load(Ordering::SeqCst) > 0
+                    && has_room(&run.owner)
+                    && let Some(state) = mint_state()
+                {
+                    run.rests += 1;
+                    run.resting = true;
+                    run.expires = Instant::now() + REST_TTL;
+                    park(state.clone(), run)?;
+                    return Ok(InputRequiredResult::from_request_state(state).into());
+                }
+            }
         }
-        event = run.events.recv() => event,
     };
     match event {
         Some(InlineEvent::Done(result)) => result.map(Into::into),
@@ -265,6 +294,7 @@ async fn next_response(
                 ));
             };
             run.expires = Instant::now() + run.ttl;
+            run.resting = false;
             park(state.clone(), run)?;
             tracing::info!(
                 surface = "mcp",
@@ -278,6 +308,14 @@ async fn next_response(
             Ok(CallToolResponse::InputRequired(result))
         }
     }
+}
+
+fn has_room(owner: &str) -> bool {
+    let map = parked().lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let live = || map.values().filter(|entry| entry.expires > now);
+    live().count() < MAX_PARKED
+        && live().filter(|entry| entry.owner == owner).count() < MAX_PARKED_PER_OWNER
 }
 
 fn park(state: String, run: ParkedRun) -> Result<(), ErrorData> {
@@ -313,6 +351,8 @@ pub(crate) struct InlineInput {
     pub(crate) owner: String,
     pub(crate) binding: String,
     pub(crate) wait: Duration,
+    /// See [`labby_codemode::CodeModeInputBroker::finishing_outside`].
+    pub(crate) outside: Arc<AtomicUsize>,
 }
 
 /// Poll `run` inline; if it asks for input, park it and return
@@ -331,6 +371,7 @@ pub(crate) async fn run_with_inline_input(
         owner,
         binding,
         wait,
+        outside,
     } = input;
     let first = match first {
         Some(first) => first,
@@ -366,6 +407,9 @@ pub(crate) async fn run_with_inline_input(
         events,
         answers,
         cancel,
+        outside,
+        rests: 0,
+        resting: false,
     };
     next_response(parked, request_cancel).await
 }
@@ -395,7 +439,9 @@ pub(crate) async fn resume(
     // The run may have finished while parked (for example its own timeout
     // fired); its final result is still waiting on the event channel, so
     // deliver it rather than an expiry error.
-    drop(run.answers.send(answers).await);
+    if !run.resting {
+        drop(run.answers.send(answers).await);
+    }
     next_response(run, request_cancel).await
 }
 

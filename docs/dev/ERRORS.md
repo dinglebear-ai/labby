@@ -235,6 +235,15 @@ Two classifiers look at raw upstream transport failures, on purpose:
   carries `recovery.action: reauthenticate` and points the agent at
   `gateway.oauth.start` for that upstream instead of a generic auth failure.
 
+An OAuth upstream called with the caller's own sign-in does not go through these
+text classifiers. The pool reports `CapabilityCallError::SignInRequired` when no
+connection could be made for want of a sign-in, or when the server refused the
+request over HTTP (`401`, or `403` for a missing scope) before any MCP handler saw
+it. That error has `side_effects: none_expected`, and the surfaces answer it with a
+[sign-in link](../services/UPSTREAM.md#sign-in-links): in the app where it can show
+one, else in the error as `sign_in_url`, `expires_in_seconds` and instructions. An
+MCP error or tool result that talks about authentication is never read this way.
+
 Keep the two auth heuristics aligned when either changes; both sites carry
 cross-referencing comments.
 

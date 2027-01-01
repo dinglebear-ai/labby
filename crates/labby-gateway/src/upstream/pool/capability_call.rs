@@ -917,7 +917,11 @@ where
                         .await;
                 }
                 if let Some(subj) = subject {
-                    pool.evict_subject_connection(upstream_name, subj).await;
+                    if sign_in {
+                        pool.retire_subject_connection(upstream_name, subj).await;
+                    } else {
+                        pool.evict_subject_connection(upstream_name, subj).await;
+                    }
                 }
             } else {
                 // A valid MCP error response confirms the connection is alive.
