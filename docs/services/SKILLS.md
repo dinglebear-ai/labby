@@ -26,7 +26,7 @@ Labby product lifecycle and operator behavior.
 
 ## Bundled Skills Over MCP
 
-Labby embeds `using-labby`, `using-codemode`, `using-snippets`, `making-pages`, and `saving-files`
+Labby embeds `using-labby`, `using-codemode`, `using-snippets`, and `making-pages`
 in the binary and serves them under `skill://labby/<name>/SKILL.md`. Every product
 build advertises the `io.modelcontextprotocol/skills` extension. The root
 route lists these skills by default over stdio `labby mcp`, the stdio bridge to

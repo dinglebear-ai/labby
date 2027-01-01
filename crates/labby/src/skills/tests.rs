@@ -55,7 +55,11 @@ fn bundled_skills_publish_a_complete_manifest() {
     assert!(skills.contains_key("using-snippets"));
     assert!(skills.contains_key("using-codemode"));
     assert!(skills.contains_key("making-pages"));
-    assert!(skills.contains_key("saving-files"));
+    assert!(
+        skills["using-codemode"]
+            .files
+            .contains_key("references/files.md")
+    );
 
     for (name, skill) in &skills {
         let resources = skill.entry.resources.as_ref().expect("manifest present");

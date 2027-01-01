@@ -475,7 +475,6 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     embedded_inputs = any_match(paths, lambda p: starts(
         p, ".config/provision/", "plugins/labby/.apm/skills/using-labby/", "plugins/labby/.apm/skills/using-codemode/",
         "plugins/labby/.apm/skills/using-snippets/", "plugins/labby/.apm/skills/making-pages/",
-        "plugins/labby/.apm/skills/saving-files/",
         "docs/contracts/schemas/",
     ) or p == "docs/contracts/skills-extension.md" or (
         p.rpartition("/")[0] == "docs/snippets" and p.endswith((".md", ".js", ".json"))

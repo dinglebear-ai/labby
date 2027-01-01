@@ -221,7 +221,8 @@ A caller that can use the Stash also gets each written artifact there, in
 `{ stash: { folder, expires_in_seconds } }` to choose the place and make it stay, or
 `{ stash: false }` for no copy. When it could not be kept, `receipt.stash.error`
 says why and the artifact itself is still written. A connection bound to a Team
-keeps a copy only when asked. Give the person `open_url`; see `saving-files`.
+keeps a copy only when asked. Give the person `open_url`; see
+[files.md](files.md).
 
 Reads return `content`, `metadata`, `offset`, `next_offset`, and `done`. Offset
 and length count UTF-8 bytes; a read returns up to 1 MiB, ending at a character

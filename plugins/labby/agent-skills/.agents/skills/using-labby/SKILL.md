@@ -6,7 +6,7 @@ description: "Use when operating an installed Labby through its CLI, MCP, HTTP A
 # Operating Labby
 
 For a new installation or first-run onboarding, use `$install-labby`. This skill is the day-to-day operator reference once Labby is installed.
-To save, send or share a file, use `$saving-files`. For live upstream discovery and execution, use `$using-codemode`. For running,
+For live upstream discovery and execution, and to save, send or share a file, use `$using-codemode`. For running,
 authoring, validating, or reviewing saved snippets, use `$using-snippets`.
 
 `labby` is the Labby binary. Treat generated help and `docs/` as source of truth when this skill and the repo disagree.

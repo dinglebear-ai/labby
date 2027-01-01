@@ -1,4 +1,0 @@
-interface:
-  display_name: "Saving Files"
-  short_description: "Save, send and share files through Labby's Stash"
-  default_prompt: "Use $saving-files to save this file to my Labby Stash and give me a link that opens it."
