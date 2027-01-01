@@ -41,6 +41,7 @@ mod git;
 pub mod host;
 pub mod input;
 mod js;
+pub mod labels;
 mod local_provider;
 mod namespace_alias;
 mod normalize;

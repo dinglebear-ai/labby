@@ -179,6 +179,9 @@ pub struct ExecCtx {
     /// The run's artifacts, for files-extension file arguments and saved
     /// downloads. `None` outside a runner-driven call.
     pub artifacts: Option<crate::file_handles::RunArtifacts>,
+    /// Where the host notes the labels of tools this run calls and of answers
+    /// it reads.
+    pub labels: crate::labels::RunLabels,
 }
 
 impl ExecCtx {
@@ -193,6 +196,7 @@ impl ExecCtx {
             step_ordinal: None,
             input: None,
             artifacts: None,
+            labels: crate::labels::RunLabels::default(),
         }
     }
 }
@@ -644,6 +648,7 @@ mod tests {
             step_ordinal: Some(2),
             input: None,
             artifacts: None,
+            labels: crate::labels::RunLabels::default(),
         };
         assert_eq!(ctx.seq, 7);
         assert_eq!(ctx.execution_id.as_deref(), Some("exec_abc"));

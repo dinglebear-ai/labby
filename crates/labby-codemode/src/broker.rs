@@ -33,6 +33,8 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
     /// Told of each artifact that the run saves with `writeArtifact`.
     pub(crate) artifact_saved: Option<ArtifactSaved>,
+    /// Labels this execution touched.
+    pub(crate) labels: crate::labels::RunLabels,
 }
 
 /// Takes the folder of the run, the artifact's path in it and its media type.
@@ -48,7 +50,15 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
             artifact_saved: None,
+            labels: crate::labels::RunLabels::default(),
         }
+    }
+
+    /// Labels this execution has touched so far, also after it failed. The
+    /// surface decides whether to show them.
+    #[must_use]
+    pub fn labels(&self) -> crate::labels::RunLabels {
+        self.labels.clone()
     }
 
     /// Call `saved` for each artifact that this execution saves.

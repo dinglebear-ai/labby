@@ -313,6 +313,7 @@ pub(crate) fn proxy_upstream_descriptor(
             meta.0.remove("openai/outputTemplate");
         }
     }
+    super::labels::label_upstream_tool(upstream, &mut tool);
     if registry.is_proxy_aggregate() {
         tool.name = format!("{upstream}::{}", tool.name).into();
     }
@@ -435,6 +436,8 @@ impl ToolProjectionMode {
 pub(crate) struct PermanentToolRegistry;
 
 fn native_tool_with_security(tool: Tool) -> Tool {
+    #[cfg(feature = "gateway")]
+    let tool = super::labels::label_own_tool(tool);
     with_labby_security(super::native_metadata::native_tool(tool))
 }
 

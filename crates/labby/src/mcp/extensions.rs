@@ -41,10 +41,13 @@ impl LabMcpServer {
     /// server cannot serve the extension.
     fn extension_capabilities(&self, extension: McpExtension) -> Vec<(&'static str, JsonObject)> {
         match extension {
+            #[cfg(feature = "gateway")]
+            McpExtension::Labels => super::labels::capabilities(),
+            #[cfg(not(feature = "gateway"))]
+            McpExtension::Labels => Vec::new(),
             McpExtension::OpenAi
             | McpExtension::Interceptors
             | McpExtension::Filesystems
-            | McpExtension::Labels
             | McpExtension::Dpop => Vec::new(),
         }
     }

@@ -43,14 +43,17 @@ use crate::mcp::result_format::{
 };
 use crate::mcp::server::LabMcpServer;
 use crate::mcp::trace_context::request_trace_context;
+use labby_gateway::labels::run_meta;
 
+/// `_meta` entries with the labels a run touched; its followers need them too.
+type LabelsMeta = serde_json::Map<String, Value>;
 type SharedCodeModeResult = Result<CodeModeExecutionResponse, Box<CodeModeExecutionError>>;
 
 /// How a leader's turn ended, as its followers see it.
 #[derive(Clone)]
 enum InflightCodeModeOutcome {
     /// The run ended by itself; its result, success or error, is everyone's.
-    Finished(Box<SharedCodeModeResult>),
+    Finished(Box<SharedCodeModeResult>, LabelsMeta),
     /// The leader's own request went away first. That says nothing about the
     /// followers' requests, so one of them runs the code next.
     Abandoned,
@@ -83,7 +86,7 @@ enum CodeModeTurn {
     /// Executes, publishing to followers when it leads.
     Execute(Option<CodeModeInflightLeader>),
     /// Takes the result of the leader with this execution id.
-    Joined(String, Box<SharedCodeModeResult>),
+    Joined(String, Box<SharedCodeModeResult>, LabelsMeta),
 }
 
 /// Decide whether this run may share one execution with identical concurrent
@@ -190,8 +193,11 @@ struct CodeModeInflightLeader {
 }
 
 impl CodeModeInflightLeader {
-    fn complete(mut self, result: &SharedCodeModeResult) {
-        self.publish(InflightCodeModeOutcome::Finished(Box::new(result.clone())));
+    fn complete(mut self, result: &SharedCodeModeResult, labels: LabelsMeta) {
+        self.publish(InflightCodeModeOutcome::Finished(
+            Box::new(result.clone()),
+            labels,
+        ));
         self.completed = true;
     }
 
@@ -906,18 +912,24 @@ impl LabMcpServer {
             let outcome = tokio::select! {
                 biased;
                 () = context.ct.cancelled() => {
-                    InflightCodeModeOutcome::Finished(Box::new(Err(Box::new(cancellation_error()))))
+                    InflightCodeModeOutcome::Finished(
+                        Box::new(Err(Box::new(cancellation_error()))),
+                        LabelsMeta::new(),
+                    )
                 }
                 outcome = await_code_mode_execution(&entry) => outcome,
             };
-            if let InflightCodeModeOutcome::Finished(result) = outcome {
-                break CodeModeTurn::Joined(entry.leader_execution_id.clone(), result);
+            if let InflightCodeModeOutcome::Finished(result, labels) = outcome {
+                break CodeModeTurn::Joined(entry.leader_execution_id.clone(), result, labels);
             }
         };
         // A joined run is persisted by the leader that executed it.
         let executes = matches!(&turn, CodeModeTurn::Execute(_));
-        let (execution_id, broker_result) = match turn {
-            CodeModeTurn::Joined(leader_execution_id, result) => (leader_execution_id, *result),
+        let run_labels = broker.labels();
+        let (execution_id, broker_result, labels) = match turn {
+            CodeModeTurn::Joined(leader_execution_id, result, labels) => {
+                (leader_execution_id, *result, labels)
+            }
             CodeModeTurn::Execute(leader) => {
                 // Keep runner state out of the enclosing MCP dispatch future.
                 // The runner's catalog lookups share the same Tokio worker.
@@ -942,12 +954,12 @@ impl LabMcpServer {
                         // SharedCodeModeResult with every waiter.
                         let result = result.map_err(Box::new);
                         if let Some(leader) = leader {
-                            leader.complete(&result);
+                            leader.complete(&result, run_meta(&run_labels));
                         }
                         result
                     }
                 };
-                (execution_id, result)
+                (execution_id, result, run_meta(&run_labels))
             }
         };
         self.notify_possible_tool_change(SOURCE_MCP_CALL_CODEMODE)
@@ -1024,6 +1036,7 @@ impl LabMcpServer {
                 });
                 let mut result = CallToolResult::error(vec![ContentBlock::text(env.to_string())]);
                 result.structured_content = Some(structured);
+                super::labels::label_run(&mut result, labels);
                 bound_upstream_content(&mut result, notice_budget);
                 notice_control.attach(&mut result, notice_budget).await;
                 return Ok(result);
@@ -1166,6 +1179,7 @@ impl LabMcpServer {
             &response,
             self.route_scope.exposes_resources(),
         );
+        super::labels::label_run(&mut result, labels);
         response_budget::echo(&mut result, response_budget);
         bound_upstream_content(&mut result, notice_budget);
         notice_control.attach(&mut result, notice_budget).await;

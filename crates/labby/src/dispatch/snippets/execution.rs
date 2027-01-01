@@ -289,6 +289,7 @@ pub(super) async fn execute_prepared_outcome(
         raw_response: outcome.raw_response,
         display_response: outcome.display_response,
         receipt_status,
+        labels: labby_gateway::labels::run_meta(&broker.labels()),
     })
 }
 

@@ -204,7 +204,9 @@ fn resolved_catalog_notification_timeout_cell() -> &'static Mutex<Option<u64>> {
 /// the result process-wide. Call once after `config.toml` and the canonical
 /// `.env` load but before dispatch — see `entrypoint.rs`.
 pub(crate) fn install_resolved_preferences(config: &LabConfig) {
-    let _ = labby_runtime::mcp_extensions::install(&config.mcp.extensions);
+    drop(labby_runtime::mcp_extensions::install(
+        &config.mcp.extensions,
+    ));
     RESOLVED_SHOW_ALL.store(
         env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
         Ordering::Release,

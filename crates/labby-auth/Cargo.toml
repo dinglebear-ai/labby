@@ -61,7 +61,7 @@ oauth2 = { version = "5.0", default-features = false, optional = true }
 package = "rmcp"
 version = "=3.16.0"
 git = "https://github.com/dinglebear-ai/rust-sdk.git"
-rev = "46cf2df8302864d42edede56a37cdd76779bc53a"
+rev = "0c5c86446086fe5dfac5fc398954522b01a60039"
 default-features = false
 features = ["client", "auth", "auth-client-credentials-jwt", "auth-enterprise-managed", "transport-streamable-http-client-reqwest"]
 optional = true

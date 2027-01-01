@@ -817,10 +817,14 @@ async fn identical_inflight_code_mode_runs_share_one_leader_result() {
         logs: vec![],
         artifacts: vec![],
     };
-    leader.complete(&Ok(response.clone()));
+    let labels = serde_json::Map::from_iter([("label".to_owned(), serde_json::json!(1))]);
+    leader.complete(&Ok(response.clone()), labels.clone());
 
     match waiter.await.unwrap() {
-        InflightCodeModeOutcome::Finished(result) => assert_eq!(result.unwrap(), response),
+        InflightCodeModeOutcome::Finished(result, shared) => {
+            assert_eq!(result.unwrap(), response);
+            assert_eq!(shared, labels, "a follower read the same data");
+        }
         InflightCodeModeOutcome::Abandoned => panic!("a completed run must reach its followers"),
     }
     match begin_code_mode_execution(key, "exec_next".to_string()) {

@@ -319,7 +319,10 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 .await
                 .map_err(|error| native_error(&error))?;
             match response {
-                rmcp::model::ReadResourceResponse::Complete(result) => Ok(result),
+                rmcp::model::ReadResourceResponse::Complete(mut result) => {
+                    super::labels::label_own_answer("stash", "", &mut result.meta);
+                    Ok(result)
+                }
                 _ => Err(ToolError::internal_message(
                     "a Stash read answered with something other than the file",
                 )),

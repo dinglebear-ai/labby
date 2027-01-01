@@ -320,6 +320,10 @@ immediately, and an upstream that wants confirmation asks through its own MRTR
 retry (the upstream's `requestState` plus `inputResponses`) is forwarded to the
 upstream unchanged. See
 [Confirmation is the upstream's job](../services/UPSTREAM.md#confirmation-is-the-upstreams-job).
+One narrow exception is off by default: with
+[tool and data labels](#tool-and-data-labels-experimental) on, Code Mode asks
+before a call that is marked as impossible to undo. Being destructive is never
+enough for that question.
 
 When the client supports elicitation, destructive service actions use the shared
 2026-07-28 MRTR confirmation flow: the dispatcher returns `input_required` and
@@ -637,6 +641,71 @@ production upstreams, or test browser OAuth, keyrings or desktop UI.
 Coco can return exit zero for a partial snapshot. Inspect `listFailures` in
 addition to the process exit code. A pre-setup Stash error must stay visible;
 this is not a complete resource catalog or evidence of successful onboarding.
+
+## Tool and data labels (experimental)
+
+Labby implements the Tool Annotations Interest Group's
+[draft](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations)
+at the revision pinned in `labby_runtime::mcp_extensions`. It is off by default:
+
+```toml
+[mcp.extensions.labels]
+enabled = true
+# Your own labels on connected servers' tools. `*` stands for anything.
+irreversible = ["mail::send_*"]   # cannot be undone: Code Mode asks first
+reversible = ["tracker::close"]   # can be undone, whatever its server says
+sensitive = ["mail::*"]           # its answers hold sensitive data
+```
+
+A saved file applies at once. Your labels count over the server's own, and
+`irreversible` wins over `reversible`. A tool behind a linked Labby matches under
+the name scripts use or the one on the link.
+
+**A label is a claim.** Labby has not checked what a connected server says, so
+every place that shows a label also shows its source: `server` (with its name),
+`labby`, or `settings`. A missing label never means safe, public or undoable.
+
+| Where | What happens while it is on |
+|---|---|
+| Labby as a server | Announces `io.modelcontextprotocol/data-labels` and `io.modelcontextprotocol/primitive-annotations` with the schemes it writes. Its own tools carry `webmcp.tool-annotations.v1` (`effectHint`), set by the furthest-reaching action. Answers of `stash`, `artifacts` and `access` are `basic.v1` `sensitive`, those of `server_logs` and `messages` also `untrusted`, and those of `discover` `untrusted` |
+| Labby as a gateway | Labels of connected servers pass through unchanged, known scheme or not. A listed tool also gets `_meta["ai.dinglebear.labby/labels"]`: whether its calls can be undone and your `sensitive` label, each with its source. A server cannot write that entry itself. Labby asks nothing on a direct call: the app sees the labels and decides |
+| Code Mode | Asks before a call marked as impossible to undo, and puts the labels of everything the run touched on the final answer, failed runs included |
+
+**Impossible to undo.** These count: `outcome: "irreversible"` under
+`io.modelcontextprotocol/action-metadata` (in the tool's `annotations`, or in its
+`_meta`), `{"undo": "impossible"}` under Labby's own scheme
+`ai.dinglebear.labby.undo.v1`, and your `irreversible` list. The draft's
+`undo-cost.v1` can only say how to undo a call, never that it cannot be undone.
+`destructiveHint`, `consequential` and `requiresReview` never raise the question.
+
+**The question** is a form (MCP elicitation) that shows the tool, who says it
+cannot be undone, and the exact arguments with secrets hidden. Only an accepted
+form with its switch turned on sends the call. A no is `confirmation_required`.
+An app that cannot show a form, `labby code run` without a selected daemon, and a
+snippet run through the `snippets` service get `input_required_unsupported`, and
+nothing is sent. Each call asks for itself. If the mark changes while the
+question is open, the call ends with `contract_changed`.
+
+**The final answer's `_meta`** holds the combined labels in
+`io.modelcontextprotocol/data-labels`, where flags only ever turn on and the
+strictest data class wins, and the full list in `ai.dinglebear.labby/labels`:
+
+```json
+{"labels": [{"about": "tool", "on": "mail::send", "scheme": "io.modelcontextprotocol/action-metadata",
+  "value": {"outcome": "irreversible"}, "source": {"from": "server", "name": "mail"}, "times": 1}]}
+```
+
+`omitted` counts labels left out of a long list; they still count in the combined
+ones. CLI and HTTP answers show the same `_meta` as a field.
+
+Where it cannot work:
+
+- The draft keeps labels out of text and `structuredContent`, so a person or
+  model sees them only when the app shows `_meta`. Many do not yet.
+- The local `state`, `git`, `openapi` and `sandbox` providers and the `unraid`
+  provider have no labels. Nor does data that one run saves and a later one reads.
+- A failed snippet run through the `snippets` service reports no labels.
+- A linked Labby with this setting asks for itself, so both may ask about one call.
 
 ## Files extension (SEP-3635)
 

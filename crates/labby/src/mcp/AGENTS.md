@@ -145,6 +145,12 @@ confirmation for upstream tools; the upstream tool's derived `destructive` flag
 is for authorization (read/execute ceiling, `destructive_permitted`, the MCP App
 destructive-callback scope check) only.
 
+The one exception is the label extension (`[mcp.extensions.labels]`, off by
+default): Code Mode asks before a call marked as **impossible to undo**, by the
+server or by the user's settings. See `labby_gateway::labels`. Never widen it to
+`destructiveHint`, `consequential`, `requiresReview` or direct calls: that is the
+gate this section rules out.
+
 When an action's `ActionSpec.destructive == true`, the 2026-07-28 protocol
 handler **must** return an MRTR `input_required` result containing form
 elicitation in `inputRequests`. The client retries the original request with

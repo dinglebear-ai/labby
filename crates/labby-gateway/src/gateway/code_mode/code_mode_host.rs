@@ -6,6 +6,7 @@
 //! `UpstreamPool`, `UpstreamTool`, `UpstreamRuntimeOwner`, OAuth subjects, and
 //! the snippet store. The crate never sees any of it.
 
+use labby_codemode::labels::LabelSource;
 use labby_codemode::snippet::store::{
     builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet_for_agent,
 };
@@ -27,6 +28,7 @@ use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::manager::linked;
 use crate::gateway::palette::CapabilityContract;
+use crate::labels::{LabelRules, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
 use crate::upstream::pool::linked::is_linked_tool;
 use crate::upstream::pool::linked_wire::mark;
@@ -660,6 +662,7 @@ impl CodeModeHost for GatewayManager {
                 input_handle,
                 files.as_ref(),
                 LinkCall::of(scope),
+                Some((&ctx.labels, &shown_id)),
             )
             .await
             .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
@@ -1481,6 +1484,7 @@ impl GatewayManager {
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
                 CallToolResponse::Complete(result) => {
+                    super::labels::note_answer(&ctx.labels, &id, &result, LabelSource::Labby);
                     if result.is_error == Some(true) {
                         return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
@@ -1802,6 +1806,7 @@ impl GatewayManager {
             None,
             None,
             LinkCall::default(),
+            None,
         )
         .await
     }
@@ -1855,6 +1860,10 @@ impl GatewayManager {
                     response_bytes,
                     ..LinkCall::of(scope)
                 },
+                Some((
+                    &ctx.labels,
+                    &format!("{link}::{}", crate::upstream::pool::linked::CODE_MODE_TOOL),
+                )),
             )
             .await?
             .outcome;
@@ -1880,6 +1889,9 @@ impl GatewayManager {
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&super::files::CodeModeFiles>,
         link: LinkCall,
+        // `Some` for a call from a script, which is where labels are asked
+        // about and collected, with the tool id the script used.
+        labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
         self.execute_upstream_tool_checked_inner(
             upstream,
@@ -1898,6 +1910,7 @@ impl GatewayManager {
             input,
             files,
             link,
+            labels,
         )
         .await
         .map_err(|error| CodeModeCallError::into_contract_tool_error(*error))
@@ -1921,6 +1934,9 @@ impl GatewayManager {
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&super::files::CodeModeFiles>,
         link: LinkCall,
+        // `Some` for a call from a script, which is where labels are asked
+        // about and collected, with the tool id the script used.
+        labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
         let id = format!("{upstream}::{tool}");
         let arguments =
@@ -1961,6 +1977,28 @@ impl GatewayManager {
             .with_origin(CodeModeErrorOrigin::Policy)
             .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
             .into());
+        }
+        // Last before the send: what the person agrees to is what goes out. It
+        // can take half an hour, so nothing about the connection is read before.
+        let labels = match labels {
+            Some((run, shown)) => LabelRules::current().map(|rules| (run, shown, rules)),
+            None => None,
+        };
+        let undo = labels
+            .as_ref()
+            .and_then(|(_, shown, rules)| undo_label(rules, upstream, shown, &previewed_tool.tool));
+        if let Some((run, shown, rules)) = &labels {
+            super::labels::before_call(
+                run,
+                rules,
+                upstream,
+                shown,
+                &previewed_tool.tool,
+                undo.as_ref(),
+                &arguments,
+                input,
+            )
+            .await?;
         }
         self.ensure_upstream_tool_runtime_ready(upstream, Some(owner), oauth_subject)
             .await
@@ -2094,6 +2132,13 @@ impl GatewayManager {
                     .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
                     .into());
                 }
+                // The server may have marked the tool since the person was, or
+                // was not, asked.
+                if let Some((_, shown, rules)) = &labels
+                    && undo_label(rules, upstream, shown, &current_tool.tool) != undo
+                {
+                    return Err(contract_changed_call_error(&id).into());
+                }
                 if caller_is_read_only && !tool_is_explicitly_read_only(current_tool) {
                     return Err(CodeModeCallError::new(
                         "forbidden",
@@ -2132,6 +2177,14 @@ impl GatewayManager {
                     }
                     (error, _) => map_checked_call_error(error, &id),
                 })?;
+        if let Some((run, shown, _)) = &labels {
+            super::labels::note_answer(
+                run,
+                shown,
+                &checked.result,
+                LabelSource::Server(upstream.to_owned()),
+            );
+        }
         let outcome = self
             .finish_dispatched_tool(
                 Arc::clone(&pool),
@@ -3557,6 +3610,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "fetch", &serde_json::json!({"id": 7}))
             .await
@@ -3597,6 +3651,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "x", &serde_json::json!(1))
             .await
@@ -3615,6 +3670,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(
             ctx,
@@ -3658,6 +3714,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, &huge, &serde_json::json!(1))
             .await
@@ -3689,6 +3746,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3709,6 +3767,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3730,6 +3789,7 @@ mod tests {
                 step_ordinal: Some(0),
                 input: None,
                 artifacts: None,
+                labels: labby_codemode::labels::RunLabels::default(),
             },
             "first",
             &serde_json::json!({"value": 1}),

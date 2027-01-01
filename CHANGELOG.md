@@ -19,6 +19,12 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **labels (experimental, off by default):** tool and data labels from the draft MCP
+  extensions. Code Mode asks before a call marked as impossible to undo, and its final
+  answer's `_meta` lists every label the run touched with who made it. Connected
+  servers' labels pass through, including annotations Labby does not know. Turn it on
+  and add your own labels under `[mcp.extensions.labels]`. See
+  [Tool and data labels](docs/surfaces/MCP.md#tool-and-data-labels-experimental).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

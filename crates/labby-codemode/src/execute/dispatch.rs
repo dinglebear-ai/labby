@@ -1,4 +1,16 @@
 use super::*;
+use crate::labels::LabelSource;
+
+/// Whose labels a resource carries: the connected server's that serves it, or
+/// Labby's for its own.
+fn resource_source(uri: &str) -> LabelSource {
+    uri.strip_prefix("lab://upstream/")
+        .or_else(|| uri.strip_prefix("ui://"))
+        .and_then(|rest| rest.split('/').next())
+        .map_or(LabelSource::Labby, |server| {
+            LabelSource::Server(server.to_owned())
+        })
+}
 
 impl<H: CodeModeHost> CodeModeBroker<'_, H> {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -202,8 +214,11 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         ),
                     });
                 }
-                host.read_resource(uri.to_string(), caller, surface, scope)
-                    .await
+                let answer = host
+                    .read_resource(uri.to_string(), caller, surface, scope)
+                    .await?;
+                self.labels.note_result(uri, &answer, &resource_source(uri));
+                Ok(answer)
             }
             "get_prompt" => {
                 let prompt = params
@@ -232,8 +247,17 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         param: "arguments".to_string(),
                     });
                 }
-                host.get_prompt(prompt.to_string(), arguments, caller, surface, scope)
-                    .await
+                let answer = host
+                    .get_prompt(prompt.to_string(), arguments, caller, surface, scope)
+                    .await?;
+                let server = prompt
+                    .strip_prefix("prompt::")
+                    .and_then(|rest| rest.split_once("::"))
+                    .or_else(|| prompt.split_once('/'))
+                    .map_or(prompt, |(server, _)| server);
+                self.labels
+                    .note_result(prompt, &answer, &LabelSource::Server(server.to_owned()));
+                Ok(answer)
             }
             "list_skills" => host.list_skills(caller, surface, scope).await,
             "get_skill" => {

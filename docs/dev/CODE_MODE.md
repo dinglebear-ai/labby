@@ -826,8 +826,9 @@ from `codemode` instead of a `CallToolResult`:
 An upstream tool called from a Code Mode script may answer with an MRTR
 `input_required` result (MCP elicitation: a confirmation or a form). Labby
 forwards that prompt to the MCP caller and returns the answer to the upstream
-retry; the script sees only the upstream's final result. Labby never adds a
-prompt of its own here: only the upstream server's own requests are forwarded.
+retry; the script sees only the upstream's final result. Labby adds a prompt of
+its own for an upstream call in one case only, off by default: the call is
+[marked as impossible to undo](#labels-and-calls-that-cannot-be-undone).
 
 - **The wait does not count against `code_mode.timeout_ms`.** The run clock
   stops while a person is being asked *and* the runner reports that it is
@@ -854,7 +855,8 @@ prompt of its own here: only the upstream server's own requests are forwarded.
   (an authenticated HTTP caller, or stdio). Otherwise an upstream prompt fails
   the call with `input_required_unsupported`; the script can catch it.
 - Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`),
-  so parallel calls cannot collide and each key is used once per task.
+  so parallel calls cannot collide and each key is used once per task. Labby's
+  own question is `labby.cm<seq>.undo`.
 - Client limits to keep in mind: Claude Code allows 10 inline rounds and 16
   prompt keys per task; Codex allows 10 rounds, has no Tasks support, needs
   `features.mcp_2026_07_28 = true`, and declines prompts under
@@ -1244,11 +1246,22 @@ inspect `side_effects` and verify the outcome before retrying smaller work.
 Wasmtime reference engine has been deleted; legacy error mappings are not a
 second execution backend.
 
+## Labels and calls that cannot be undone
+
+Off by default (`[mcp.extensions.labels]`). While it is on, a script's call to a
+tool marked as impossible to undo waits for the caller's yes, and the final
+answer's `_meta` holds every label the run touched with its source. See
+[Tool and data labels](../surfaces/MCP.md#tool-and-data-labels-experimental).
+Waiting does not count against `timeout_ms`. In `Promise.all` each such call asks
+its own question, and a refusal is an ordinary error that a script can catch, so
+earlier calls of the run stay done.
+
 ## Destructive tool calls
 
 Destructive upstream tools on the full surface are gated by host-side metadata
 (`destructive_permitted` in `labby-codemode`'s `types.rs`) before dispatch, and
-by nothing else. Full Code Mode execution is itself scope-gated — a caller needs
+by nothing else: the question above depends on an explicit "cannot be undone"
+mark, never on `destructiveHint`. Full Code Mode execution is itself scope-gated — a caller needs
 `lab` or `lab:admin` to reach `codemode` or `codemode_ui` — so there is no
 additional per-call confirmation or pause step on top of that. Concretely:
 

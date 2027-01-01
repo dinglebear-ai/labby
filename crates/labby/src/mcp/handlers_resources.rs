@@ -1581,7 +1581,15 @@ impl LabMcpServer {
             if !self.file_stash_resources_visible(&context) {
                 return Err(unknown_resource_error(&uri, false));
             }
-            return self.read_file_stash_resource(&uri, &context).await;
+            let response = self.read_file_stash_resource(&uri, &context).await;
+            #[cfg(feature = "gateway")]
+            let response = response.map(|mut response| {
+                if let ReadResourceResponse::Complete(result) = &mut response {
+                    super::labels::label_own_answer("stash", "", &mut result.meta);
+                }
+                response
+            });
+            return response;
         }
         #[cfg(feature = "gateway")]
         match project_execution_binding(&context.extensions, SystemTime::now()) {
