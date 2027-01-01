@@ -1401,15 +1401,6 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — cap on simultaneous ephemeral overflow
     runners (default `64`, which is also the maximum).
 
-### Experimental disposable workloads
-
-The optional `codemode-microsandbox` product feature adds
-`codemode.sandbox.run()` for operator-profiled guest workloads. It uses the
-local Rust SDK, inline file projection, bounded resources, and the existing
-unscoped local-provider authorization. This is separate from runner isolation.
-See the [sandbox spike](../design/CODEMODE_SANDBOX_SPIKE.md) for setup, verified
-behavior, and production gaps. It is disabled by default.
-
 ### Microsandbox runner isolation (opt in)
 
 Linux hosts with KVM may place each pooled runner process inside a Microsandbox

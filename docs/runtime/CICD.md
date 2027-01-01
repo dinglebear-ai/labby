@@ -92,12 +92,6 @@ The unconditional workflow-policy job also runs the conformance and incident
 evidence validators' negative unit tests using repository-root module discovery.
 Those tests supplement, but do not replace, the real-process evidence lane.
 
-The shared Linux Rust setup installs `libcap-ng-dev` and probes `libcap-ng`
-through pkg-config so all-feature Microsandbox SDK links have their native
-capability library before compilation.
-The host provisioning package floor includes `libcap-ng0` so the all-feature CLI
-can load the capability library.
-
 `ci.yml` starts with a `changes` job that runs `scripts/ci/changed_paths.py`.
 The classifier runs on every event, including fork pull requests, on
 credentialless hosted workers. Category routing controls compile/test jobs;

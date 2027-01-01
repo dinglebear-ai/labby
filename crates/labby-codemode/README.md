@@ -210,7 +210,7 @@ directory; configure its location and retention through the owning runtime.
 
 ## Reserved providers and authority
 
-`state`, `git`, `openapi`, and `sandbox` are reserved local namespaces, intercepted
+`state`, `git`, and `openapi` are reserved local namespaces, intercepted
 before host tool dispatch. Their methods cannot route to a same-named upstream.
 
 | Provider | Boundary and prerequisites |
@@ -218,7 +218,6 @@ before host tool dispatch. Their methods cannot route to a same-named upstream.
 | `state` | Unscoped admin/trusted local authority; virtual paths and quotas within the host's Code Mode workspace. Shares the local-provider lock with `git`. |
 | `git` | Same authority and workspace; invokes the host Git executable with constrained commands, paths, and remote policy. Refuses implicit bare repositories (`safe.bareRepository=explicit`, `core.fsmonitor=false`, discovery ceiling at the workspace root's parent, and a pre-run refusal of a cwd whose ancestors hold `HEAD`, `objects`, and `refs`). Requires Git on the host; 2.38 or newer enforces the `safe.bareRepository` fence. |
 | `openapi` | Uses `labby-openapi` registry and hardened HTTPS client outside that lock. Static/no-auth operations require unscoped admin/trusted authority. Subject-scoped OAuth operations can admit authenticated, unscoped execution callers with a verified subject; the host resolves credentials after the sandbox boundary. |
-| `sandbox` | Unscoped admin/trusted authority plus the optional `microsandbox-sdk` feature and operator-owned `LABBY_CODE_MODE_SANDBOX_PROFILE_JSON`. Runs disposable workloads through the local SDK, outside the state/Git lock. Without the feature, dispatch reports `not_available`. |
 
 Git uses `/usr/bin/git` on Unix by default. For systems such as Nix where Git
 lives elsewhere, set operator-owned `LABBY_CODE_MODE_GIT_EXE` to an absolute
@@ -227,13 +226,7 @@ service-user-owned executable that is not group/world writable. The override
 does not inherit the caller environment or extend the sanitized child `PATH`.
 
 Any namespace, tool, or read-only scope excludes these local providers, including
-the OpenAPI OAuth exception. Workload requests cannot grant mounts, networking,
-or credentials. They must match the pinned profile image; their command and
-projected text files are bounded. The profile caps CPU at 1–2, memory at
-128–1024 MiB, and workload time at 15 seconds. The SDK needs an installed local
-Microsandbox runtime and cached image; it does not auto-install them. The
-product enables this crate feature through `codemode-microsandbox` in its
-[manifest](../labby/Cargo.toml).
+the OpenAPI OAuth exception.
 
 ## Limits and platform requirements
 
@@ -269,7 +262,6 @@ The separate Linux-only runner transport is enabled with
 `LABBY_CODE_MODE_MICROSANDBOX_EXE` and a cached immutable SHA-256 image in
 `LABBY_CODE_MODE_MICROSANDBOX_IMAGE`. It attaches with `msb exec --stream`, mounts
 the validated runner read-only, disables networking, and uses 1 CPU/256 MiB.
-This transport does not require the `microsandbox-sdk` workload feature.
 
 ## Focused development checks
 

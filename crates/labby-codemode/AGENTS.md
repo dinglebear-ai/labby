@@ -22,14 +22,6 @@ and `openapi_http_client()`, and resolve caller credentials through
 `reqwest` client requires HTTPS, disables redirects, and revalidates peer IPs.
 Keep specification parsing and HTTP dispatch there.
 
-`sandbox` is the optional disposable-workload provider. Its `microsandbox-sdk`
-feature and operator-owned `LABBY_CODE_MODE_SANDBOX_PROFILE_JSON` are separate
-from the Linux Microsandbox runner transport below. Workloads use their own
-admission/cleanup lifecycle outside `WORKSPACE_LOCKS`; they cannot acquire
-caller-selected mounts, networking, or credentials. Without the feature,
-dispatch reports `not_available`. Tests using validation or fake transports do
-not establish that a real microVM works; see [crate reference](README.md).
-
 `codemode.search`/`codemode.describe` intentionally do **not** use the
 `local_provider.rs`/`WORKSPACE_LOCKS` admin-only gate. `search()`'s matching
 stays a pure in-sandbox JS closure over a catalog that is already

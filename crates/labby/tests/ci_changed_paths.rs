@@ -245,7 +245,7 @@ fn linux_build_preflight_installs_nothing_when_prerequisites_are_present() {
     );
     assert_eq!(
         fs::read_to_string(&probe_marker).expect("fake pkg-config probes"),
-        "--exists openssl\n--exists dbus-1\n--exists libcap-ng\n",
+        "--exists openssl\n--exists dbus-1\n",
         "the preflight must run each real probe through the fixture executable"
     );
 
