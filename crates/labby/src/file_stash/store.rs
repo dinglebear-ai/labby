@@ -1919,35 +1919,39 @@ mod tests {
     #[tokio::test]
     async fn pending_uploads_count_toward_the_live_file_limit_under_concurrency() {
         let (_temp, store) = store().await;
-        let left = store.clone();
-        let right = store.clone();
-        let (a, b) = tokio::join!(
-            left.reserve_upload(
-                "owner".into(),
-                "a".into(),
-                "a".into(),
-                0,
-                i64::MAX,
-                10,
-                20,
-                1
-            ),
-            right.reserve_upload(
-                "owner".into(),
-                "b".into(),
-                "b".into(),
-                0,
-                i64::MAX,
-                10,
-                20,
-                1
-            ),
-        );
+        // A writer that waits too long for its turn is refused as Busy before
+        // the limit is looked at, as on a slow disk. Ask again, as callers do.
+        let reserve = |name: &'static str| {
+            let store = store.clone();
+            async move {
+                for _ in 0..50 {
+                    let reserved = store
+                        .reserve_upload(
+                            "owner".into(),
+                            name.into(),
+                            name.into(),
+                            0,
+                            i64::MAX,
+                            10,
+                            20,
+                            1,
+                        )
+                        .await;
+                    if !matches!(reserved, Err(FileStashStoreError::Busy)) {
+                        return reserved;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(FileStashStoreError::Busy)
+            }
+        };
+        let (a, b) = tokio::join!(reserve("a"), reserve("b"));
         assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
-        assert!(matches!(
-            a.err().or_else(|| b.err()),
-            Some(FileStashStoreError::QuotaExceeded)
-        ));
+        let refused = a.err().or_else(|| b.err());
+        assert!(
+            matches!(refused, Some(FileStashStoreError::QuotaExceeded)),
+            "{refused:?}"
+        );
     }
 
     /// Limits on bytes and counts alone.

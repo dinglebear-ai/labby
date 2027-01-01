@@ -75,6 +75,10 @@ To share with a person who uses this Labby, find them with `stash.recipients`
 (`query`, at least 3 letters of the name; for administrators), then
 `stash.grants.create`. The person is asked first.
 
+Sharing and deleting need the person's yes. If their app can't show the question, the
+call fails with `confirmation_required` and an `approval_url`. Give them that link. They
+sign in and approve there, and then you make the same call again. It lasts 15 minutes.
+
 ## Hand it to another agent
 
 Give it the `uri`, such as `stash://me/files/…`. It reads text with

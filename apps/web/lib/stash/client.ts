@@ -1,6 +1,6 @@
 import { getSessionAuthority, getSessionCsrfToken } from '@/lib/auth/session-store'
 import { resolveStashOwner, stashOwnerUnsupportedMessage } from './owner'
-import type { GrantPage, NewStashPublicLink, StashFile, StashGrant, StashPage, StashPublicLink, StashSearchIn, StashSpace, StashStats, StashFolderPage, StashVersion } from './types'
+import type { GrantPage, NewStashPublicLink, StashApproval, StashFile, StashGrant, StashPage, StashPublicLink, StashSearchIn, StashSpace, StashStats, StashFolderPage, StashVersion } from './types'
 
 export class StashError extends Error {
   constructor(message: string, public readonly status: number, public readonly kind?: string) {
@@ -175,4 +175,17 @@ export async function revokeGrant(fileId: string, grantId: string): Promise<void
   await parse(await request(`/files/${encodeURIComponent(fileId)}/grants/${encodeURIComponent(grantId)}`, {
     method: 'DELETE', headers: csrfHeaders(),
   }))
+}
+
+/** An approval belongs to the person, whichever workspace is open, so no owner is sent. */
+function approvalRequest(id: string, init: RequestInit): Promise<Response> {
+  return fetch(`/v1/stash/approvals/${encodeURIComponent(id)}`, { credentials: 'include', cache: 'no-store', ...init })
+}
+
+export async function getApproval(id: string, signal?: AbortSignal): Promise<StashApproval> {
+  return parse(await approvalRequest(id, { signal }))
+}
+
+export async function answerApproval(id: string, approve: boolean): Promise<StashApproval> {
+  return parse(await approvalRequest(id, { method: 'POST', headers: csrfHeaders(true), body: JSON.stringify({ approve }) }))
 }

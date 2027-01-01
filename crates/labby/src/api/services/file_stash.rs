@@ -70,6 +70,8 @@ pub fn routes(_state: AppState) -> RouteGroup {
                 ("POST", "/files/{file_id}/grants") => post(create_grant),
                 ("GET", "/files/{file_id}/grants") => get(list_grants),
                 ("DELETE", "/files/{file_id}/grants/{grant_id}") => delete(revoke_grant),
+                ("GET", approvals::PATH) => get(approvals::show),
+                ("POST", approvals::PATH) => post(approvals::answer),
                 _ => unreachable!("descriptor and route table must stay aligned"),
             };
             group.route(descriptor, method)
@@ -126,6 +128,13 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             "stash_grant_revoke",
             "revokes a grant",
         ),
+        ("GET", approvals::PATH, "stash_approval", "none_expected"),
+        (
+            "POST",
+            approvals::PATH,
+            "stash_approval_answer",
+            "lets one waiting agent call go ahead, or refuses it",
+        ),
     ]
     .into_iter()
     .map(|(method, path, handler, effects)| {
@@ -138,6 +147,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
     .collect()
 }
 
+mod approvals;
 mod links;
 mod public_links;
 pub(crate) use public_links::finish_visitor_sign_in;
@@ -1924,7 +1934,7 @@ mod tests {
     #[test]
     fn route_inventory_is_private_authenticated_and_non_enumerating() {
         let descriptors = descriptors();
-        assert_eq!(descriptors.len(), 13);
+        assert_eq!(descriptors.len(), 15);
         assert!(descriptors.iter().all(|route| route.auth == RouteAuth::V1));
         assert!(
             descriptors
