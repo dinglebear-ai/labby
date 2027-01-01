@@ -68,6 +68,7 @@ async fn slow_answers_from_one_server_leave_other_servers_usable() {
 /// for bytes that the others hold.
 #[tokio::test(flavor = "multi_thread")]
 async fn large_answers_arriving_together_all_complete() {
+    drop(rustls::crypto::ring::default_provider().install_default());
     let answer = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
