@@ -87,6 +87,13 @@
 
 [data-settings-page] .hs-card-body > .hs-setting:first-child,
 [data-settings-page] .hs-card-desc + .hs-setting { border-top: 0; }
+[data-settings-page] .hs-setting-group {
+  padding: 18px 18px 10px;
+  border-top: 1px solid var(--aurora-border-default);
+}
+[data-settings-page] .hs-card-body > .hs-setting-group:first-child,
+[data-settings-page] .hs-card-desc + .hs-setting-group { border-top: 0; }
+[data-settings-page] .hs-setting-group-title { margin: 0 0 2px; font: 700 14px/1.3 var(--font-sans); color: var(--aurora-text-primary); }
 [data-settings-page] .hs-setting-stacked { display: block; }
 [data-settings-page] .hs-setting-body { flex: 1 1 0%; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 [data-settings-page] .hs-setting-title { display: block; font: 600 13px/1.3 var(--font-sans); color: var(--aurora-text-primary); }
