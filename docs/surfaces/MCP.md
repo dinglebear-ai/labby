@@ -566,8 +566,8 @@ enabled = true
 | `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
 | `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
 
-The registry only holds the switches. None of the five is implemented yet, so
-turning one on announces nothing and adds no method.
+So far Labby implements [`filesystems`](#filesystems-extension-experimental). Turning
+on another one announces nothing and adds no method yet.
 
 Saving `config.toml` applies a switch without a restart. A disabled extension
 changes nothing on the wire. While one is on, its server keys belong to Labby
