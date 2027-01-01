@@ -25,6 +25,8 @@ const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 const CLAUDE_CODE_HOMES: &str = "agent-host/claude-logins";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
+/// Repositories that Discover fetched only to look at.
+pub(crate) const DISCOVER: &str = "discover";
 const AGENT_LIBRARY: &str = "agent-library";
 /// Log files. The commands that export and restore write to them themselves.
 const LOGS: &str = "logs";
@@ -1322,7 +1324,7 @@ pub(crate) fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(CLAUDE_CODE_HOMES)
         || relative == Path::new(SKILL_SOURCES)
-        || relative == Path::new(crate::discover::repos::DIR)
+        || relative == Path::new(DISCOVER)
         || relative == Path::new(AGENT_LIBRARY)
         || relative == Path::new(LOGS)
         || relative == Path::new(UPDATE_COPY)

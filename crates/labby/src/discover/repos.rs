@@ -25,7 +25,7 @@ use super::{
 };
 
 /// Folder under `$LABBY_HOME` for what is fetched only to look at.
-pub(crate) const DIR: &str = "discover";
+const DIR: &str = crate::durable_state::DISCOVER;
 /// How old a public marketplace may be before it is fetched again.
 const FRESH: Duration = Duration::from_hours(1);
 /// Most repositories kept because one plugin is in them.
