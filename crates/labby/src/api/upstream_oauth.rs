@@ -1359,6 +1359,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: false,
                 requested_scopes: vec![],
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now,
                 expires_at: now + 300,
             })
@@ -1457,6 +1459,8 @@ mod tests {
                     expected_issuer: None,
                     require_issuer: false,
                     requested_scopes: vec![],
+                    token_endpoint: None,
+                    redirect_uri: None,
                     created_at: now_seconds(),
                     expires_at: now_seconds() + 300,
                 })
@@ -1753,6 +1757,8 @@ mod tests {
                     expected_issuer: None,
                     require_issuer: false,
                     requested_scopes: Vec::new(),
+                    token_endpoint: None,
+                    redirect_uri: None,
                     created_at: now,
                     expires_at: now + 300,
                 })

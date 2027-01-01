@@ -2808,6 +2808,8 @@ fn sample_upstream_state() -> UpstreamOauthStateRow {
         expected_issuer: None,
         require_issuer: false,
         requested_scopes: Vec::new(),
+        token_endpoint: None,
+        redirect_uri: None,
         created_at: now,
         expires_at: now + 300,
     }
@@ -2918,6 +2920,8 @@ async fn sqlite_store_cleanup_expired_drops_state() {
         expected_issuer: None,
         require_issuer: false,
         requested_scopes: Vec::new(),
+        token_endpoint: None,
+        redirect_uri: None,
         created_at: now - 400,
         expires_at: now - 10,
     };
