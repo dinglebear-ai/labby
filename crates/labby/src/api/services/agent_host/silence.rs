@@ -115,6 +115,20 @@ where
     (task, heard)
 }
 
+/// Whether a connection outlasts TIME on the paused clock. That clock jumps
+/// ahead of bytes still on their way through a real socket, which macOS gives
+/// over a moment after they are sent, so it goes in steps that let them arrive.
+async fn stays_open<T>(time: Duration, ended: &mut oneshot::Receiver<T>) -> bool {
+    let until = Instant::now() + time;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+        if timeout(PING_EVERY / 4, &mut *ended).await.is_ok() {
+            return false;
+        }
+    }
+    true
+}
+
 #[tokio::test]
 async fn a_client_that_went_silent_is_let_go() {
     for which in WAYS {
@@ -138,7 +152,7 @@ async fn a_quiet_client_that_answers_stays() {
         let (client, host, mut ended) = client(which).await;
         tokio::time::pause();
         let (_client, mut heard) = listen(client);
-        assert!(timeout(HOUR, &mut ended).await.is_err(), "{which}: closed");
+        assert!(stays_open(HOUR, &mut ended).await, "{which}: closed");
         host.says.send("hello".into()).await.unwrap();
         let mut pings = 0;
         loop {
@@ -176,8 +190,8 @@ async fn a_client_still_taking_a_large_message_is_waited_for() {
         tokio::time::pause();
         host.says.send("x".repeat(LARGE)).await.unwrap();
         host.says.send("after".into()).await.unwrap();
-        let slow = timeout(SILENT_FOR * 10, &mut ended).await;
-        assert!(slow.is_err(), "{which}: closed while it takes a message");
+        let slow = stays_open(SILENT_FOR * 10, &mut ended).await;
+        assert!(slow, "{which}: closed while it takes a message");
         let (_client, mut heard) = listen(client);
         let mut texts = Vec::new();
         while texts.len() < 2 {
@@ -186,7 +200,7 @@ async fn a_client_still_taking_a_large_message_is_waited_for() {
             }
         }
         assert_eq!(texts, [LARGE, "after".len()], "{which}");
-        assert!(timeout(HOUR, &mut ended).await.is_err(), "{which}: closed");
+        assert!(stays_open(HOUR, &mut ended).await, "{which}: closed");
         tokio::time::resume();
     }
 }
@@ -211,12 +225,12 @@ async fn a_busy_host_does_not_cost_a_client_its_connection() {
             client.send(Message::Text(text.into())).await.unwrap();
         }
         let (_client, _heard) = listen(client);
-        let busy = timeout(SILENT_FOR * 10, &mut ended).await;
-        assert!(busy.is_err(), "{which}: closed while the host is busy");
+        let busy = stays_open(SILENT_FOR * 10, &mut ended).await;
+        assert!(busy, "{which}: closed while the host is busy");
         for text in ["one", "two", "three"] {
             assert_eq!(host.said.recv().await.unwrap(), text, "{which}");
         }
-        assert!(timeout(HOUR, &mut ended).await.is_err(), "{which}: closed");
+        assert!(stays_open(HOUR, &mut ended).await, "{which}: closed");
         tokio::time::resume();
     }
 }
@@ -255,7 +269,7 @@ async fn a_quiet_relay_whose_sides_answer_stays() {
     tokio::time::pause();
     let (_client, _heard) = listen(client);
     let (_peer, _said) = listen(peer);
-    assert!(timeout(HOUR, &mut ended).await.is_err(), "closed");
+    assert!(stays_open(HOUR, &mut ended).await, "closed");
 }
 
 /// The other Labby cannot tell a relay that waits for its client from one
@@ -279,5 +293,5 @@ async fn a_relay_that_waits_for_a_slow_client_still_speaks_to_the_other_machine(
             break assert_eq!(text.len(), LARGE);
         }
     }
-    assert!(timeout(HOUR, &mut ended).await.is_err(), "closed");
+    assert!(stays_open(HOUR, &mut ended).await, "closed");
 }

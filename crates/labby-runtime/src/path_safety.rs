@@ -76,11 +76,30 @@ pub fn reject_path_traversal(rel_path: &str) -> Result<(), ToolError> {
 /// containment separately.
 pub const SENSITIVE_READ_PATH_DENYLIST: &[&str] = &[
     // Core FHS system directories
-    "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys",
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/sys",
+    // Where the link `/etc` leads on macOS.
+    "/private/etc",
     // Variable / runtime data — often writable, always sensitive
-    "/var", "/run",  // Privileged user homes
+    "/var",
+    "/run",  // Privileged user homes
     "/root", // Optional / mounted software and common privileged container mounts
-    "/opt", "/srv", "/app", "/data", "/config", "/mnt", "/media", "/storage",
+    "/opt",
+    "/srv",
+    "/app",
+    "/data",
+    "/config",
+    "/mnt",
+    "/media",
+    "/storage",
 ];
 
 /// Sensitive paths that stash must never write to. Kept separate from the read
@@ -175,19 +194,24 @@ pub fn resolve_store_root(path: &Path) -> Result<PathBuf, ToolError> {
     {
         resolved.push(missing);
     }
+    // macOS keeps `/etc` and `/var` in `/private`, with links at their names.
+    let named = match resolved.strip_prefix("/private") {
+        Ok(rest) if cfg!(target_os = "macos") => Path::new("/").join(rest),
+        _ => resolved.clone(),
+    };
     if let Some(system) = SYSTEM_STORE_ROOT_DENYLIST
         .iter()
-        .find(|system| resolved.starts_with(system))
+        .find(|system| named.starts_with(system))
     {
         return Err(refuse(format!(
             "it is inside the system directory `{system}`"
         )));
     }
-    if resolved.parent().is_none()
+    if named.parent().is_none()
         || SENSITIVE_WRITE_PATH_DENYLIST
             .iter()
-            .any(|shared| resolved == Path::new(shared))
-        || resolved.parent().is_some_and(|home| {
+            .any(|shared| named == Path::new(shared))
+        || named.parent().is_some_and(|home| {
             SHARED_HOME_DENYLIST
                 .iter()
                 .any(|shared| home == Path::new(shared))
