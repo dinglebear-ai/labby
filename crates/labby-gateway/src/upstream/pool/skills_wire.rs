@@ -12,7 +12,7 @@ pub(super) async fn request<T: DeserializeOwned>(
     decode(peer.send_request(request).await?)
 }
 
-fn decode<T: DeserializeOwned>(result: ServerResult) -> Result<T, ServiceError> {
+pub(super) fn decode<T: DeserializeOwned>(result: ServerResult) -> Result<T, ServiceError> {
     // Native results carry metadata. The SDK's CustomResult fallback also keeps
     // future cache hints and individually malformed entries for Labby's existing
     // validation and partial-catalog policy, without a separate transport path.

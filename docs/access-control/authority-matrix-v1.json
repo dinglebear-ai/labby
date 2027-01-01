@@ -97,6 +97,9 @@
     "gateway": {
       "ownerScopes": ["installation", "team", "project", "personal"]
     },
+    "oauth_relay": {
+      "ownerScopes": ["installation"]
+    },
     "platform_administration": {
       "ownerScopes": ["installation"]
     },
@@ -172,6 +175,13 @@
       "service": "lab_admin",
       "resourceFamily": "platform_administration",
       "readCapability": "platform.read",
+      "operateCapability": "platform.manage",
+      "manageCapability": "platform.manage"
+    },
+    {
+      "service": "oauth_relay",
+      "resourceFamily": "oauth_relay",
+      "readCapability": "platform.manage",
       "operateCapability": "platform.manage",
       "manageCapability": "platform.manage"
     },

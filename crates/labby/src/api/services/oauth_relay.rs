@@ -1,3 +1,5 @@
+pub mod actions;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -175,7 +177,9 @@ pub(crate) fn admin_descriptors() -> Vec<crate::api::route_registry::RouteDescri
 /// (`crate::dispatch::doctor::relay::check_public_relay`), which is an
 /// authenticated/operator-triggered check, not a public unauthenticated one.
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
-    match state.public_relay.as_ref() {
+    // A manager without a registry is a relay nobody has set up.
+    let relay = state.public_relay.as_ref();
+    match relay.filter(|manager| manager.is_configured()) {
         Some(manager) => {
             let machines = manager.count().await;
             (
@@ -280,7 +284,8 @@ async fn callback(
             );
         }
     };
-    let Some(manager) = state.public_relay.clone() else {
+    let relay = state.public_relay.clone();
+    let Some(manager) = relay.filter(|manager| manager.is_configured()) else {
         return public_error_response_logged(
             PublicRelayError::RegistryUnavailable(
                 "public relay registry manager is not loaded".into(),
@@ -465,6 +470,7 @@ fn public_error_status(error: &PublicRelayError) -> StatusCode {
         | PublicRelayError::UnknownMachine
         | PublicRelayError::DisabledMachine => StatusCode::NOT_FOUND,
         PublicRelayError::InvalidRegistryInput(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        PublicRelayError::DuplicateMachine => StatusCode::CONFLICT,
         PublicRelayError::InvalidTarget(_)
         | PublicRelayError::RegistryUnavailable(_)
         | PublicRelayError::ForwarderInitFailed(_)

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use sha2::Digest as _;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use crate::dispatch::error::ToolError;
@@ -41,10 +41,10 @@ pub(super) struct OfferedKey {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Ssh {
-    pub(super) program: PathBuf,
+pub(crate) struct Ssh {
+    pub(crate) program: PathBuf,
     /// Keys confirmed through Labby.
-    pub(super) known_hosts: PathBuf,
+    pub(crate) known_hosts: PathBuf,
 }
 
 pub(super) fn failed(kind: &str, message: impl Into<String>) -> ToolError {
@@ -56,7 +56,7 @@ pub(super) fn failed(kind: &str, message: impl Into<String>) -> ToolError {
 
 /// An SSH destination: a configured alias, a host name or `user@host`. It can
 /// be neither an option nor anything a shell reads.
-pub(super) fn valid_destination(value: &str) -> bool {
+pub(crate) fn valid_destination(value: &str) -> bool {
     value.len() <= 255
         && value.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
         && value.matches('@').count() <= 1
@@ -66,29 +66,27 @@ pub(super) fn valid_destination(value: &str) -> bool {
 }
 
 /// VALUE as one word for a POSIX shell.
-pub(super) fn quoted(value: &str) -> String {
+pub(crate) fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 impl Ssh {
     /// `ssh` with FIRST before the options every use has: it takes the first
     /// value it is given for an option.
-    fn command(&self, first: &[String]) -> Command {
+    pub(crate) fn command(&self, first: &[String]) -> Command {
         let mut command = Command::new(&self.program);
-        // Labby's environment holds secrets, and a configuration can send it.
-        command.env_clear();
-        for name in [
-            "HOME",
-            "PATH",
-            "USER",
-            "LOGNAME",
-            "SSH_AUTH_SOCK",
-            "SYSTEMROOT",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        // A configuration can send it.
+        only_these(
+            &mut command,
+            &[
+                "HOME",
+                "PATH",
+                "USER",
+                "LOGNAME",
+                "SSH_AUTH_SOCK",
+                "SYSTEMROOT",
+            ],
+        );
         for option in first {
             command.args(["-o", option]);
         }
@@ -134,47 +132,39 @@ impl Ssh {
         script: &str,
         args: &[&str],
         limit: Duration,
-        mut line: impl FnMut(&str),
+        line: impl FnMut(&str),
     ) -> Result<(), ToolError> {
         let mut command = self.command(&[]);
         command.args(["--", host, "sh", "-s", "--"]).args(args);
-        let mut child = spawn(&mut command)?;
-        let (mut stdin, stdout, stderr) = pipes(&mut child)?;
-        let work = async {
-            let write = async {
-                // A host that refuses the sign-in closes this early.
-                drop(stdin.write_all(script.as_bytes()).await);
-                drop(stdin);
-            };
-            let read = async {
-                let mut lines = BufReader::new(stdout.take(MAX_OUTPUT)).lines();
-                while let Ok(Some(text)) = lines.next_line().await {
-                    line(&text);
-                }
-            };
-            let ((), (), errors) = tokio::join!(write, read, last_errors(stderr));
-            (child.wait().await, errors)
+        exchange(spawn(&mut command)?, host, script.as_bytes(), limit, line).await
+    }
+
+    /// Run the one-line SCRIPT there with INPUT on its standard input.
+    pub(super) async fn send(
+        &self,
+        host: &str,
+        script: &str,
+        input: impl AsyncBufRead + Unpin,
+        compress: bool,
+        limit: Duration,
+    ) -> Result<(), ToolError> {
+        let compression = if compress { "yes" } else { "no" };
+        let mut command = self.command(&[format!("Compression={compression}")]);
+        command.args(["--", host, "sh", "-c", &quoted(script)]);
+        exchange(spawn(&mut command)?, host, input, limit, |_| {}).await
+    }
+
+    /// The settings `ssh` has for HOST, as `ssh -G` prints them. It connects
+    /// to nothing.
+    pub(super) async fn settings(&self, host: &str) -> Vec<String> {
+        let mut command = self.command(&[]);
+        command.args(["-G", "--", host]).stdin(Stdio::null());
+        let said = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
+        let Ok(Ok(said)) = said else {
+            return Vec::new();
         };
-        match tokio::time::timeout(limit, work).await {
-            Ok((Ok(status), _)) if status.success() => Ok(()),
-            // `ssh` itself exits with 255; anything else is the script's.
-            Ok((Ok(status), errors)) if status.code() != Some(255) => {
-                // As a value: what a device prints must not look like a log line.
-                tracing::warn!(host, status = ?status.code(), ?errors, "the script on a device failed");
-                Err(failed(
-                    "device_command_failed",
-                    format!("`{host}` could not finish it: {}", last_line(&errors)),
-                ))
-            }
-            Ok((_, errors)) => Err(refusal(host, &errors)),
-            Err(_) => Err(failed(
-                UNREACHABLE,
-                format!(
-                    "`{host}` did not finish within {} seconds. It can still be at work there: try again in a few minutes",
-                    limit.as_secs()
-                ),
-            )),
-        }
+        let text = String::from_utf8_lossy(&said.stdout);
+        text.lines().map(ToString::to_string).collect()
     }
 
     /// Open loopback PORT of HOST.
@@ -252,6 +242,122 @@ impl OfferedKey {
     }
 }
 
+/// Labby's environment holds secrets: COMMAND gets only NAMES of it.
+fn only_these(command: &mut Command, names: &[&str]) {
+    command.env_clear();
+    for name in names {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
+
+/// Run SCRIPT on this machine with SHELL and ARGS, as [`Ssh::run`] does there.
+pub(super) async fn run_here(
+    shell: &Path,
+    script: &str,
+    args: &[&str],
+    limit: Duration,
+    line: impl FnMut(&str),
+) -> Result<(), ToolError> {
+    let mut command = Command::new(shell);
+    only_these(
+        &mut command,
+        &[
+            "HOME",
+            "PATH",
+            "TMPDIR",
+            // It downloads, the way this machine does.
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+        ],
+    );
+    command
+        .args(["-s", "--"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = spawn(&mut command)?;
+    #[cfg(unix)]
+    let _group = Group(child.id());
+    exchange(child, "this Labby", script.as_bytes(), limit, line).await
+}
+
+/// Ends all that a shell started here, such as `npm`, and not the shell alone.
+#[cfg(unix)]
+struct Group(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        use nix::{sys::signal, unistd::Pid};
+        if let Some(leader) = self.0.and_then(|id| i32::try_from(id).ok()) {
+            let _ = signal::killpg(Pid::from_raw(leader), signal::Signal::SIGKILL);
+        }
+    }
+}
+
+/// With CHILD, an `ssh` to HOST: hand it INPUT and give LINE each line it
+/// prints. The error says why it could not run or did not succeed.
+async fn exchange(
+    mut child: Child,
+    host: &str,
+    mut input: impl AsyncBufRead + Unpin,
+    limit: Duration,
+    mut line: impl FnMut(&str),
+) -> Result<(), ToolError> {
+    let (mut stdin, stdout, stderr) = pipes(&mut child)?;
+    let work = async {
+        let write = async {
+            // A host that refuses the sign-in closes this early.
+            drop(tokio::io::copy_buf(&mut input, &mut stdin).await);
+            drop(stdin);
+        };
+        let read = async {
+            let mut lines = BufReader::new(stdout.take(MAX_OUTPUT)).lines();
+            while let Ok(Some(text)) = lines.next_line().await {
+                line(&text);
+            }
+        };
+        let ((), (), errors) = tokio::join!(write, read, last_errors(stderr));
+        (child.wait().await, errors)
+    };
+    match tokio::time::timeout(limit, work).await {
+        Ok((Ok(status), _)) if status.success() => Ok(()),
+        // `ssh` itself exits with 255; anything else is the script's.
+        Ok((Ok(status), errors)) if status.code() != Some(255) => {
+            // As a value: what a device prints must not look like a log line.
+            tracing::warn!(host, status = ?status.code(), ?errors, "the script on a device failed");
+            Err(failed(
+                "device_command_failed",
+                format!("`{host}` could not finish it: {}", last_line(&errors)),
+            ))
+        }
+        Ok((_, errors)) => Err(refusal(host, &errors)),
+        Err(_) => Err(failed(
+            UNREACHABLE,
+            format!(
+                "`{host}` did not finish within {} seconds. It can still be at work there: try again in a few minutes",
+                limit.as_secs()
+            ),
+        )),
+    }
+}
+
 fn no_ssh(error: std::io::Error) -> ToolError {
     failed(
         "device_ssh_missing",
@@ -271,7 +377,7 @@ fn pipes(child: &mut Child) -> Result<(ChildStdin, ChildStdout, ChildStderr), To
 }
 
 /// Read all of STDERR and keep its end.
-async fn last_errors(mut stderr: ChildStderr) -> String {
+pub(crate) async fn last_errors(mut stderr: ChildStderr) -> String {
     let mut kept = Vec::new();
     let mut buffer = [0_u8; 1024];
     while let Ok(read @ 1..) = stderr.read(&mut buffer).await {
@@ -295,7 +401,7 @@ pub(super) async fn tunnel_refusal(host: &str, mut ssh: Child) -> ToolError {
     refusal(host, &errors)
 }
 
-fn last_line(errors: &str) -> &str {
+pub(crate) fn last_line(errors: &str) -> &str {
     errors
         .lines()
         .map(str::trim)
@@ -304,7 +410,7 @@ fn last_line(errors: &str) -> &str {
 }
 
 /// What `ssh` said when it could not connect. OpenSSH does not translate it.
-fn refusal(host: &str, errors: &str) -> ToolError {
+pub(crate) fn refusal(host: &str, errors: &str) -> ToolError {
     if errors.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         failed(
             HOST_KEY_CHANGED,
@@ -359,7 +465,7 @@ pub(super) fn not_reached(error: &ToolError) -> bool {
 }
 
 /// Where Labby keeps the host keys confirmed through it.
-pub(super) fn known_hosts(directory: &Path) -> PathBuf {
+pub(crate) fn known_hosts(directory: &Path) -> PathBuf {
     directory.join("device_known_hosts")
 }
 

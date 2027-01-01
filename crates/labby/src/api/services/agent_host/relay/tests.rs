@@ -5,6 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use labby_agent_host::accounts::{Accounts, CLAUDE_TOKEN_ENV, SecretSealer};
+use labby_agent_host::host::Host;
+use labby_agent_host::map::AcpMapper;
+use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
+use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::usage::{Dimension, Query, Usage};
 use labby_agent_host::{
     AccountId, AccountResolver as _, AgentHostError, OwnerId, ProviderKind, SecretValue,
@@ -12,9 +16,10 @@ use labby_agent_host::{
 use serde_json::json;
 
 use super::*;
+use crate::config::AgentHostPreferences;
 use crate::dispatch::agent_host::relay::{OpenHost, OpenUsage, Setup, pipe};
 use crate::dispatch::agent_host::shared_settings::SharedSettings;
-use crate::dispatch::agent_host::{self, AgentHostDispatchContext};
+use crate::dispatch::agent_host::{self, AgentHostDispatchContext, LabbyHost};
 
 const TOKEN: &str = "sk-ant-oat-made-up";
 const CLAUDE: ProviderKind = ProviderKind::Claude;
@@ -170,6 +175,15 @@ impl Labby {
     }
 
     async fn act(&self, action: &str, params: Value) -> Result<Value, ToolError> {
+        self.act_on(None, action, params).await
+    }
+
+    async fn act_on(
+        &self,
+        host: Option<LabbyHost>,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ToolError> {
         let context = AgentHostDispatchContext {
             actor: None,
             owner: self.owner.clone(),
@@ -183,7 +197,7 @@ impl Labby {
             links: agent_host::peers::Links::new(None, "", None),
             caller: agent_host::usage::UsageCaller::default(),
             devices: Err(ToolError::internal_message("no devices here")),
-            host: None,
+            host,
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
     }
@@ -588,6 +602,63 @@ async fn machines_open_each_others_agent_hosts_through_the_main_labby() {
     .await;
     let away = laptop.open("desk").await.unwrap_err();
     assert!(away.user_message().contains("not connected"), "{away}");
+}
+
+#[tokio::test]
+async fn a_session_moves_to_a_machine_that_joined() {
+    let (_folder, main, _server, laptop, _work) = two().await;
+    main.until("connected", |status| {
+        status["machines"][0]["connected"] == true
+    })
+    .await;
+    let (events, _received) = tokio::sync::mpsc::channel(1);
+    let host = Host::with_agents(
+        AgentHostPreferences::default().limits(),
+        labby_agent_host::host::default_agents(),
+        SqliteSessionStore::memory().unwrap(),
+        Arc::new(AcpProviderRuntime::new(
+            ProviderConfig::default(),
+            events.clone(),
+        )),
+        Arc::clone(&main.accounts),
+        AcpMapper::new(events),
+    );
+    let ask = |machine: &'static str| {
+        let wanted = json!({ "session": "a", "to": machine });
+        main.act_on(Some(host.clone()), "sessions.move", wanted)
+    };
+    let nobody = ask("nobody").await.unwrap_err();
+    assert_eq!(nobody.kind(), "gateway_unavailable", "{nobody}");
+    // Its host was opened: this one only repeats what it hears, so the move
+    // waits for an answer until the machine goes away.
+    let (moved, ()) = tokio::join!(ask("laptop"), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        laptop.relay.shut_down().await;
+    });
+    let moved = moved.unwrap_err();
+    assert!(
+        moved.user_message().contains("the Labby `laptop`"),
+        "{moved}"
+    );
+}
+
+/// A linked server can have the name of a machine that joined, and nobody could
+/// tell which of the two opens.
+#[tokio::test]
+async fn a_name_that_a_link_and_a_joined_machine_share_is_refused() {
+    let (folder, main, server, laptop, _work) = two().await;
+    let desk = Labby::start(&folder, "desk");
+    desk.join_as(&main, &server, "desk", json!(true)).await;
+    let twice = main.relay.refuse_twice(&main.owner, "laptop").await;
+    assert_eq!(twice.unwrap_err().kind(), "conflict");
+    let eve = OwnerId::new("eve");
+    main.relay.refuse_twice(&eve, "laptop").await.unwrap();
+    // It opens no chats, so the name can only mean the link.
+    main.relay.refuse_twice(&main.owner, "desk").await.unwrap();
+    // As `join --main-upstream main` leaves it: both are the same Labby.
+    laptop.connected().await;
+    let same = laptop.relay.refuse_twice(&laptop.owner, "main").await;
+    same.unwrap();
 }
 
 #[tokio::test]

@@ -123,6 +123,21 @@ fn app_only_exemption_requires_its_upstream_to_be_the_sole_trusted_ui_source() {
 }
 
 #[test]
+fn a_linked_labby_is_not_one_trusted_ui_source() {
+    let mut tool = tool_with_visibility("write_connexin_input", true, Some(&["app"]));
+    tool.tool.meta.as_mut().expect("meta").0.insert(
+        labby_gateway::upstream::pool::linked_wire::LINKED_EXTENSION_KEY.to_owned(),
+        true.into(),
+    );
+    let gate = classify(tool);
+    assert!(
+        matches!(gate, Some(WidgetCallbackGate::Destructive { .. })),
+        "got {}",
+        gate_name(gate.as_ref())
+    );
+}
+
+#[test]
 fn destructive_model_visible_tool_still_hits_the_gate() {
     for visibility in [None, Some(&["model"][..]), Some(&["model", "app"][..])] {
         let gate = classify(tool_with_visibility("issue_write", true, visibility));

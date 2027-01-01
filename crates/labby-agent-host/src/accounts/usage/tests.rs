@@ -605,3 +605,28 @@ fn an_account_is_free_when_its_last_used_up_limit_starts_over() {
     assert_eq!(free(vec![soon, limit(true, false, None)]), None);
     assert_eq!(free(Vec::new()), None);
 }
+
+/// Who picks an account sees which one would only refuse them.
+#[tokio::test]
+async fn an_account_at_its_limit_says_so_where_one_is_picked() {
+    let (_dir, accounts) = fixture();
+    let jake = owner("jake");
+    let mut ids = Vec::new();
+    for label in ["one", "two"] {
+        let token = SecretValue::new("not-real");
+        ids.push(accounts.add_claude(&jake, label, token).await.unwrap().id);
+    }
+    let abouts = || async {
+        let offered = accounts.session_config_property(&jake, crate::ProviderKind::Claude);
+        offered.await.unwrap().unwrap().enum_descriptions
+    };
+    assert_eq!(abouts().await, None);
+    let resets = in_an_hour();
+    let refused = json!({"error": {"data": {"rateLimit": {
+        "status": "rejected", "rateLimitType": "seven_day", "resetsAt": resets,
+    }}}});
+    accounts.note_update(&ids[1], Instant::now(), &refused);
+    let at = jiff::Timestamp::from_second(resets).unwrap();
+    let about = format!("At its limit until {}", at.strftime("%b %-d, %H:%M UTC"));
+    assert_eq!(abouts().await, Some(vec![String::new(), about]));
+}

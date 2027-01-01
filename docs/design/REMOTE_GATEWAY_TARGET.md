@@ -44,8 +44,14 @@ probe failed, they could create a local gateway view and read another
   discovery use `LABBY_MCP_HTTP_TOKEN`. When the explicit operator target has
   no token override, it may use the OAuth session created by `labby auth login` for
   that exact destination. Explicit CLI/context targets also use their saved
-  destination-bound OAuth session and never borrow either environment token. Saved sessions never choose a target and are not
-  available to opportunistic or plugin-selected targets. Never let an invocation-scoped target
+  destination-bound OAuth session and never borrow either environment token. For CLI
+  commands, a `LABBY_MCP_HTTP_TOKEN` that only the installation's `.env` holds
+  yields to a session saved for the exact address in use, whether
+  `LABBY_SERVER_URL` names it or opportunistic discovery finds it there; among
+  discovered addresses, one with a usable session comes first. A token exported
+  by the caller still wins. Saved sessions never add a target and are not
+  available to plugin-selected targets or to stdio MCP that discovered its
+  daemon. Never let an invocation-scoped target
   inherit the ambient product token, and never send either token to a
   different origin after a redirect.
   The shared remote client must use `reqwest::redirect::Policy::none()` for

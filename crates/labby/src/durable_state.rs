@@ -22,6 +22,7 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
+const AGENT_LIBRARY: &str = "agent-library";
 /// Log files. The commands that export and restore write to them themselves.
 const LOGS: &str = "logs";
 const AUTH_DATABASE_ENV: &str = "LABBY_AUTH_SQLITE_PATH";
@@ -1309,6 +1310,7 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
 pub(crate) fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(SKILL_SOURCES)
+        || relative == Path::new(AGENT_LIBRARY)
         || relative == Path::new(LOGS)
         // Each Codex account's home has a `tmp` with links to helper programs,
         // and a `.tmp` with a checkout of the plugins Codex offers.

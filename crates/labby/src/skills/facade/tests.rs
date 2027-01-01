@@ -504,6 +504,7 @@ fn artifact_context(visibility: SkillVisibility) -> SkillRegistryContext {
     let body = "---\nname: artifact\ndescription: private\n---\n\nbody\n";
     let notes = "owner notes";
     let skill = LocalSkill {
+        unlisted: false,
         entry: SkillEntry {
             uri: manifest.to_owned(),
             frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(body).unwrap(),
@@ -522,8 +523,8 @@ fn artifact_context(visibility: SkillVisibility) -> SkillRegistryContext {
             meta: None,
         },
         files: Arc::new(BTreeMap::from([
-            (manifest.to_owned(), body.to_owned()),
-            (support.to_owned(), notes.to_owned()),
+            (manifest.to_owned(), body.as_bytes().to_vec()),
+            (support.to_owned(), notes.as_bytes().to_vec()),
         ])),
     };
     let providers = FirstPartySkillProviders::from_artifact_skills([(
@@ -854,6 +855,7 @@ async fn overlapping_artifact_resource_requires_access_to_every_owner() {
     let make_skill = |name: &str, manifest: &str| {
         let body = format!("---\nname: {name}\ndescription: nested\n---\n");
         LocalSkill {
+            unlisted: false,
             entry: SkillEntry {
                 uri: manifest.to_owned(),
                 frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),
@@ -872,8 +874,8 @@ async fn overlapping_artifact_resource_requires_access_to_every_owner() {
                 meta: None,
             },
             files: Arc::new(BTreeMap::from([
-                (manifest.to_owned(), body),
-                (shared_uri.to_owned(), shared.to_owned()),
+                (manifest.to_owned(), body.into_bytes()),
+                (shared_uri.to_owned(), shared.as_bytes().to_vec()),
             ])),
         }
     };
@@ -1300,6 +1302,49 @@ async fn first_party_only_context_records_nothing_and_never_panics() {
         std::time::Instant::now(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn an_unlisted_skill_is_found_by_code_mode_and_read_by_its_uri_only() {
+    use crate::skills::local::{SkillRoot, load_skill_roots_bounded};
+
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["listed", "hidden"] {
+        let folder = dir.path().join(name).join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let body = format!("---\nname: {name}\ndescription: about {name}\n---\nbody\n");
+        std::fs::write(folder.join("SKILL.md"), body).unwrap();
+    }
+    let root = |name: &str| SkillRoot {
+        unlisted: name == "hidden",
+        ..SkillRoot::checkout(dir.path().join(name), "team", name)
+    };
+    let loaded = load_skill_roots_bounded(&[root("listed"), root("hidden")], None).unwrap();
+    let mut context = artifact_context(SkillVisibility::Private);
+    let generation = Arc::get_mut(&mut context.first_party).unwrap();
+    generation.providers = FirstPartySkillProviders::from_local_skills(loaded.skills.into_values());
+
+    let names = |context: &SkillRegistryContext| {
+        let listing = first_party_skill_listing(context).skills.into_iter();
+        let names = listing.map(|skill| skill.frontmatter_str("name").unwrap().to_owned());
+        names
+            .filter(|name| ["listed", "hidden"].contains(&name.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&context), ["listed"]);
+    let shared = context.first_party.providers.shared_skills();
+    assert!(shared.iter().all(|skill| skill.name != "hidden"));
+    let hidden = "skill://labby/hidden/SKILL.md";
+    let read = get_visible_skill(&context, hidden).await.unwrap();
+    assert_eq!(read.unwrap().uri, hidden);
+
+    let guard = register_code_mode_skill_context(context.clone());
+    let code_mode = code_mode_skill_context(guard.token()).unwrap();
+    assert_eq!(names(&code_mode), ["hidden", "listed"]);
+    assert_ne!(
+        code_mode.catalog_visibility_key(),
+        context.catalog_visibility_key()
+    );
 }
 
 #[tokio::test]

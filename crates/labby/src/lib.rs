@@ -30,6 +30,8 @@ pub(crate) mod app_assets;
 pub(crate) mod app_catalog;
 pub(crate) mod app_manifest;
 pub mod catalog;
+#[cfg(feature = "skills")]
+pub(crate) mod chat_library;
 #[allow(unreachable_pub)]
 pub mod cli;
 #[cfg(target_os = "linux")]
@@ -64,6 +66,10 @@ pub mod observability;
 #[cfg(feature = "gateway")]
 pub(crate) mod openapi_registration;
 pub mod output;
+#[cfg(feature = "skills")]
+pub(crate) mod plugin_layout;
+#[cfg(feature = "skills")]
+mod plugin_servers;
 #[allow(unreachable_pub)]
 pub mod process;
 #[allow(unreachable_pub)]

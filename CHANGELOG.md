@@ -24,6 +24,12 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `--now` restarts at once). With `--install-self`, the new version first copies
   the state and serves only once it is ready. If it never is, the old program and
   its state come back. See [In-place updates](docs/design/IN_PLACE_UPDATES.md).
+- **cli:** one manifest of `labby cli serve` can run its tools on several machines
+  over SSH: each tool takes a `device`, and one that only reads takes `all`. Tools can
+  look a command up by name, take values that the device itself lists, and change
+  things. One that loses data asks the person each time through MCP elicitation, and is
+  refused where the client can't show the question. `docker`, `zfs`, `zpool` and
+  `systemctl` are limited to a fixed set of subcommands.
 - **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
   the owner's File Stash by itself, also with no client connected. A new version
   stays under the same item, which keeps its last 10 (`stash.versions`, download

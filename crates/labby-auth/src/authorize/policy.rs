@@ -14,7 +14,7 @@ const MAX_URI_BYTES: usize = 2048;
 const MAX_CODE_CHALLENGE_BYTES: usize = 128;
 /// Longest address a browser sign-in may return to. A longer one is replaced
 /// by the console's start page, like any other unusable address.
-pub(super) const MAX_RETURN_TO_BYTES: usize = 4096;
+pub(super) const MAX_RETURN_TO_BYTES: usize = crate::config::MAX_LOGIN_RETURN_BYTES;
 
 /// Refuses oversized parameters before a client document is fetched or a
 /// pending request is stored. The answer is not a redirect, because the

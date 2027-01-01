@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { SkillSource } from '../../../../lib/api/skill-sources-client.ts'
-import { allSkillRows, skillSourceFormError, skillSourceStatus, suggestSourceName } from './skill-sources-page.tsx'
+import { allSkillRows, copyNote, folderLabel, skillSourceFormError, skillSourceStatus, suggestSourceName } from './skill-sources-page.tsx'
 
 const source = (overrides: Partial<SkillSource>): SkillSource => ({
   name: 'team', url: 'https://github.com/acme/skills.git', interval_secs: 300, skills: [], syncing: false, ...overrides,
@@ -43,4 +43,14 @@ test('all skills flattens every source in precedence order', () => {
     source({ name: 'b', skills: [skill('one', 'shadowed')] }),
   ])
   assert.deepEqual(rows.map(({ source, skill }) => `${source.name}/${skill.name}/${skill.status}`), ['a/one/served', 'a/two/served', 'b/one/shadowed'])
+})
+
+test('a skipped copy says how it differs from the one in use', () => {
+  assert.equal(folderLabel('.'), 'repository root')
+  assert.equal(folderLabel('.claude/skills'), '.claude/skills')
+  const copy = { folder: '.claude/skills', same_skill_md: true }
+  assert.equal(copyNote(copy), 'same SKILL.md')
+  assert.equal(copyNote({ ...copy, same_skill_md: false }), 'different SKILL.md')
+  assert.equal(copyNote({ ...copy, same_skill_md: false, description: 'Another skill.' }), 'different SKILL.md: Another skill.')
+  assert.equal(copyNote({ ...copy, reason: 'frontmatter: missing' }), 'frontmatter: missing')
 })

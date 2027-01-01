@@ -169,6 +169,7 @@ const WEB_PAGES: &[&str] = &[
     "/loadouts",
     "/logs",
     "/mcp/code-mode",
+    "/plugins",
     "/requests",
     "/routes",
     "/settings",

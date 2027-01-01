@@ -59,6 +59,7 @@ mod attached;
 pub(crate) mod canvases;
 mod doing;
 mod folders;
+pub(super) mod library;
 pub(super) mod looks;
 mod models;
 mod past_use;
@@ -216,6 +217,11 @@ pub(super) struct SessionEntry {
     copying_plugins: Arc<tokio::sync::Mutex<()>>,
     /// Those that this run of the agent has.
     plugins_given: Vec<std::path::PathBuf>,
+    /// The plugins of Labby's own library that were off when this run of the
+    /// agent started, by customization id.
+    library_off: BTreeSet<String>,
+    /// The options that gave the others to it, for one that takes them so.
+    pub(super) library_options: Map<String, Value>,
     /// The token a client handed over that this run of the agent has.
     signed_in: Option<u64>,
     /// What this run of the agent knows Labby's own MCP server as while the
@@ -1615,6 +1621,8 @@ impl Core {
                 plugin_offers: HashMap::new(),
                 copying_plugins: Arc::default(),
                 plugins_given: Vec::new(),
+                library_off: BTreeSet::new(),
+                library_options: Map::new(),
                 signed_in: None,
                 own_server: None,
                 agent_folder: None,
@@ -2864,7 +2872,7 @@ impl Core {
         let mut list = self.servers(uri, &entry.extras, given);
         let plugins = entry.state.customizations.iter().flatten().map(to_value);
         if let Some(list) = list.as_array_mut() {
-            list.extend(plugins.filter(|one| one["clientId"].is_string()));
+            list.extend(plugins.filter(|one| one["type"] == "plugin"));
         }
         let listed = entry.state.customizations.as_deref().unwrap_or_default();
         if to_value(&listed) != list {
