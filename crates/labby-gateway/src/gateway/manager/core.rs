@@ -268,6 +268,7 @@ impl GatewayManager {
             code_mode_personal_oauth_provider: None,
             code_mode_native_provider: None,
             personal_oauth_return_origins: Arc::new(Vec::new()),
+            sign_in_links: Arc::default(),
             agent_executions: Arc::new(agent_executions),
             agent_execution_cancellations: Arc::new(dashmap::DashMap::new()),
             code_mode_app_state: CodeModeAppState::default(),

@@ -95,6 +95,15 @@ and Codex marketplaces, and the repositories in Stash:
    it into Labby's own app.
 4. `sign_in: true` needs a browser: continue with `gateway.oauth.start`.
 
+## A Server That Needs a New Sign-in
+
+A call that ends in `oauth_needs_reauth` did not run. In an app that can open links
+Labby asks the person itself and then carries on with the call. Otherwise the error
+says what to do: pass on `sign_in_url` whole when there is one, and make the same
+call again once the person says they have signed in. The link lasts 15 minutes and
+works only in a browser signed in to Labby with the account the message names.
+Without a link, use the `gateway` action it names.
+
 ## Limiting What Agents Can Use
 
 "Read only" or "only these tools" is an allowlist on the upstream: `expose_tools`,

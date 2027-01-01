@@ -38,6 +38,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is
   turned on. See [Discover](docs/services/DISCOVER.md). A skill source can name the only
   skills it uses with `only_skills`; an older Labby refuses a config file with that key.
+- **gateway:** when a connected server needs a new sign-in, the app shows a link and
+  Labby then carries on with the same call, also in Code Mode. Apps that cannot show
+  links get the link and the steps in the error. See
+  [Sign-in Links](docs/services/UPSTREAM.md#sign-in-links).
 - **gateway:** `secret_header_values` keeps the value of any request header, such as
   `X-API-Key`, outside the config file, like bearer tokens and environment values.
 - **stash:** apps hear when a file or an artifact changes. MCP's

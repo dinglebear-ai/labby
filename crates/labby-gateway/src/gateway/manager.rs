@@ -120,7 +120,7 @@ mod views;
 // monolith's public `manager::` paths; they currently have no callers outside
 // the manager tree, so the re-exports are allowed to be unused in non-test
 // builds (the test suite imports them through these paths).
-pub use self::code_mode_resolve::CallbackToolLookup;
+pub use self::code_mode_resolve::{CallbackLookupError, CallbackToolLookup};
 pub use self::config_ops::BatchAddOutcome;
 pub use self::config_transaction::with_config_mutation_lease;
 pub use self::core::{GatewayManagerConfig, GatewayOauthConfig};
@@ -201,6 +201,8 @@ pub struct GatewayManager {
         Option<Arc<dyn crate::gateway::code_mode::native::CodeModeNativeProvider>>,
     /// Exact https origins a personal OAuth callback may return the browser to.
     pub(super) personal_oauth_return_origins: Arc<Vec<String>>,
+    /// Links that wait for a person to sign in to an upstream again.
+    pub(super) sign_in_links: Arc<super::sign_in::SignInLinks>,
     pub(super) agent_executions: Arc<AgentExecutionStore>,
     pub(super) agent_execution_cancellations:
         Arc<dashmap::DashMap<String, tokio_util::sync::CancellationToken>>,

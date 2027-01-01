@@ -7,6 +7,7 @@
 //! `codemode` would not.
 
 use labby_codemode::ToolScope;
+use labby_gateway::gateway::sign_in::is_sign_in_kind;
 use labby_gateway::upstream::pool::linked_wire::{
     LinkedListParams, LinkedListResult, MAX_LINK_HOPS, instance_id,
 };
@@ -159,43 +160,49 @@ impl LabMcpServer {
 
     /// The tool named by a call that a linked Labby marked, or why it may not
     /// run. HOPS counts the Labbys the call already passed through. READ_ONLY
-    /// says that it comes from a run that may only read.
+    /// says that it comes from a run that may only read. An error names the
+    /// upstream whose sign-in lapsed, if that is why.
     pub(crate) async fn resolve_marked_call(
         &self,
         id: &str,
         hops: u64,
         read_only: bool,
         context: &RequestContext<RoleServer>,
-    ) -> Result<PreResolvedUpstreamTool, ToolError> {
-        check_hops(id, hops)?;
-        let reach = self
-            .linked_reach(context)
-            .await
-            .ok_or_else(|| forbidden("calling a tool behind this Labby requires a lab scope"))?;
+    ) -> Result<PreResolvedUpstreamTool, (ToolError, Option<String>)> {
+        let plain = |error| (error, None);
+        check_hops(id, hops).map_err(plain)?;
+        let reach = self.linked_reach(context).await.ok_or_else(|| {
+            plain(forbidden(
+                "calling a tool behind this Labby requires a lab scope",
+            ))
+        })?;
         let reach = if read_only { Reach::ReadOnly } else { reach };
         let Some(manager) = &self.gateway_manager else {
-            return Err(ToolError::Sdk {
+            return Err(plain(ToolError::Sdk {
                 sdk_kind: "unknown_tool".to_owned(),
                 message: format!("unknown tool `{id}`"),
-            });
+            }));
         };
         let owner = self.request_runtime_owner(context);
         let subject = self.route_oauth_subject(oauth_upstream_subject_for_request(
             auth_context_from_extensions(&context.extensions),
             self.request_subject(context),
         ));
-        let (upstream_name, tool) = manager
-            .resolve_marked_tool(
-                id,
-                &self.linked_scope(reach),
-                Some(&owner),
-                subject.as_deref(),
-            )
-            .await?;
+        let scope = self.linked_scope(reach);
+        let found = manager
+            .resolve_marked_tool(id, &scope, Some(&owner), subject.as_deref())
+            .await;
+        let (upstream_name, tool) = match found {
+            Ok(found) => found,
+            Err(error) if is_sign_in_kind(error.kind()) => {
+                return Err((error, manager.marked_tool_upstream(id, &scope).await));
+            }
+            Err(error) => return Err(plain(error)),
+        };
         if reach == Reach::ReadOnly && !upstream_tool_is_read_only(&tool.tool) {
-            return Err(forbidden(&format!(
+            return Err(plain(forbidden(&format!(
                 "`{id}` is not read-only; it requires a run that may write and one of scopes: lab, lab:admin"
-            )));
+            ))));
         }
         Ok(PreResolvedUpstreamTool {
             upstream_name,

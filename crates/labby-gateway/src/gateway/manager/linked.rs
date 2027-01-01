@@ -376,6 +376,15 @@ impl GatewayManager {
         }
     }
 
+    /// The configured upstream that a marked call to ID goes to.
+    pub async fn marked_tool_upstream(&self, id: &str, scope: &ToolScope) -> Option<String> {
+        let (namespace, _) = labby_codemode::split_namespaced_id(id)?;
+        match self.canonical_code_mode_upstream(namespace, scope).await {
+            Ok(upstream) => Some(upstream),
+            Err(_) => self.named_link(namespace).await,
+        }
+    }
+
     /// Tools behind CONFIG that a widget it served may call back, by the bare
     /// name the widget knows, each with the other tools of its server.
     pub(super) async fn linked_callback_tools(

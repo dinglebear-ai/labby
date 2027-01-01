@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use futures::TryFutureExt as _;
+use futures::{FutureExt as _, TryFutureExt as _};
 use labby_codemode::{CodeModeInputError, CodeModeInputRequests, RunInput};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
@@ -34,6 +34,8 @@ use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
 };
 use crate::gateway::code_mode::files::CodeModeFiles;
+use crate::gateway::code_mode::sign_in::INPUT_KEY as SIGN_IN_INPUT_KEY;
+use crate::gateway::sign_in::SIGN_IN_WAIT;
 
 /// Rounds one Code Mode call may drive. Matches rmcp's client default.
 pub(crate) const MAX_CODE_MODE_INPUT_ROUNDS: usize = rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
@@ -52,6 +54,8 @@ pub(crate) enum InputCallError {
     Input(CodeModeInputError),
     /// The upstream asked for input but this run has no way to deliver it.
     InputUnsupported,
+    /// The upstream refused the credential after it had answered the call once.
+    SignInLapsed(CapabilityCallError),
 }
 
 /// Request options that advertise the elicitation modes the broker can
@@ -129,6 +133,7 @@ fn retry_outcome_unknown(error: &CapabilityCallError) -> bool {
         }
         CapabilityCallError::QueueSaturated { .. }
         | CapabilityCallError::RateLimited { .. }
+        | CapabilityCallError::SignInRequired { .. }
         | CapabilityCallError::NotExposed { .. } => false,
         _ => true,
     }
@@ -261,9 +266,13 @@ pub(super) async fn call_tool_with_input(
     );
     let timeout_ms = pool.request_timeout.as_millis();
     let mut state_only_rounds = 0_usize;
+    // A Labby behind this one answers in state-only rounds while the person
+    // signs in there. That is their time, not the run's.
+    let mut signing_in: Option<(labby_codemode::OutsideWait, Instant)> = None;
     // Set once Labby sent the files: from then on the tool may have run.
     let mut files_sent = false;
     for round in 0..MAX_CODE_MODE_INPUT_ROUNDS {
+        signing_in = signing_in.filter(|(_, since)| since.elapsed() < SIGN_IN_WAIT);
         let response = timed_capability_call(
             pool,
             upstream_name,
@@ -292,6 +301,9 @@ pub(super) async fn call_tool_with_input(
             // Retries"): say so, and never resend.
             Err(error) if files_sent && retry_outcome_unknown(&error) => {
                 return Ok(files_outcome_unknown());
+            }
+            Err(error @ CapabilityCallError::SignInRequired { .. }) if round > 0 => {
+                return Err(InputCallError::SignInLapsed(error));
             }
             Err(error) => return Err(InputCallError::Capability(error)),
         };
@@ -395,12 +407,18 @@ pub(super) async fn call_tool_with_input(
         }
         let answers = if requests.is_empty() {
             // State-only round: the upstream is still working on its side.
+            if let Some((outside, _)) = &signing_in
+                && outside.over().now_or_never().is_some()
+            {
+                return Err(InputCallError::Input(CodeModeInputError::TimedOut));
+            }
             let backoff = STATE_ONLY_BACKOFF[state_only_rounds.min(STATE_ONLY_BACKOFF.len() - 1)];
             state_only_rounds += 1;
             tokio::time::sleep(backoff).await;
             InputResponses::new()
         } else {
             state_only_rounds = 0;
+            signing_in = None;
             let (forwarded, keys) = namespaced_requests(key_prefix, round, &requests)
                 .map_err(InputCallError::Capability)?;
             tracing::info!(
@@ -416,11 +434,19 @@ pub(super) async fn call_tool_with_input(
                 .request(forwarded)
                 .await
                 .map_err(InputCallError::Input)?;
+            if super::linked::declares_linked(peer)
+                && requests
+                    .keys()
+                    .any(|key| key.starts_with(SIGN_IN_INPUT_KEY))
+            {
+                signing_in = Some((input.outside(), Instant::now()));
+            }
             restore_keys(&keys, answers)
         };
         params.input_responses = (!answers.is_empty()).then_some(answers);
         params.request_state = required.request_state;
     }
+    drop(signing_in);
     Err(InputCallError::Capability(
         CapabilityCallError::InputRequiredRoundsExceeded {
             message: format!(

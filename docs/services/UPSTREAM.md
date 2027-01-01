@@ -617,7 +617,9 @@ The client refreshes expiring tokens and reacts to upstream authorization challe
   applies to MCP POST requests. An authentication rejection is expected to
   precede dispatch, but a transport error or uncertain completed response is
   not proof that a tool did not run. Do not add another automatic tool replay
-  at the gateway surface; inspect side effects before manual retry.
+  at the gateway surface; inspect side effects before manual retry. The one
+  exception is a call that was refused for want of a sign-in, which Labby
+  repeats once after the person [signed in again](#sign-in-links).
 - Successful ordinary credential refreshes are persisted only if the encrypted
   credential loaded for that exchange is still current. Clear or reauthorization
   prevents an older response from overwriting the new authority.
@@ -625,7 +627,58 @@ The client refreshes expiring tokens and reacts to upstream authorization challe
   cancelling the status request does not cancel the admitted refresh task.
 
 On `invalid_grant` (refresh token revoked or rotated twice), Labby returns
-`oauth_needs_reauth` to the caller. The user re-initiates authorization.
+`oauth_needs_reauth` to the caller. The user re-initiates authorization, most
+easily with a [sign-in link](#sign-in-links).
+
+### Sign-in Links
+
+When a tool call needs its person to sign in again, Labby gives them a link and
+then carries on with the same call. This works for direct tool calls and in Code
+Mode.
+
+- **Apps that can show links** (`elicitation.url`) get the link as a question. On
+  MCP 2026-07-28 that is an `input_required` result, on an older session with a
+  channel back to the app (such as stdio) an `elicitation/create` request. The
+  retry waits up to 25 seconds per request and a little over 3 minutes in all, then
+  the call goes upstream with the question state it had before. A sign-in that ends
+  late in a request leaves the call to the next one, with that one's whole time.
+  One state lets one request go on; a copy of it is refused. In Code Mode the run asks once per
+  server, its budget rests meanwhile for up to 4 minutes after the person accepts,
+  and a refusal, or a sign-in that did not help, holds for the whole run. A client
+  that leaves during such a wait ends its run after 5 minutes. A client without tasks gets such a wait
+  in rounds of 25 seconds too, for a little over 3 minutes per run. Code Mode can ask only clients on MCP 2026-07-28.
+- **Other apps** get an `oauth_needs_reauth` error. Its message has the link and
+  says what to do, `sign_in_url` and `expires_in_seconds` hold the same as data,
+  and `side_effects` is `none_expected`. The agent passes the link on and makes
+  the same call again. If the sign-in lapsed after the server had already answered
+  the call once, for example with a question, `side_effects` is `possible` and
+  Code Mode does not repeat the call by itself.
+
+The link opens `/auth/upstream/sign-in/<id>` on this Labby and lasts 15 minutes.
+Its id signs in nobody by itself. The browser must be signed in to Labby as the
+person whose credential it renews, or as an administrator for the shared one. Only
+then does the server's own authorization start. Links live in memory: after a
+restart the next call makes a new one.
+
+Where there is no link, the message names the other way:
+
+| Situation | What the message says |
+| --- | --- |
+| This process serves no pages (a stdio server), or has no login or `LABBY_PUBLIC_URL` | Call `gateway.oauth.authorize`, or `gateway.oauth.start` for the shared credential, and open its `authorization_url` |
+| The same, for a connection that may only read | Sign in on the Gateway page, or from a connection with the `lab` scope |
+| The shared credential, for a caller who is no administrator, without a page | Ask an administrator |
+| A Google credential of the installation, for anyone but an administrator | Ask an administrator |
+| A Team's credential | A Team administrator binds a new one with `access.gateway_credential.bind` |
+| A configured bearer token or client credential | The operator repairs it |
+
+Limits: while a sign-in is gone, a listing leaves that server's tools out. An app
+that still knows a tool's name can call it and gets the link, as does a widget's
+callback, until Labby restarts. In Code Mode a repeated call starts from the
+beginning, so a server that had asked its own question asks it again. Resources, prompts
+and extension methods answer with `oauth_needs_reauth` but give no link
+themselves. A call that needs a sign-in again right after one is not asked about
+twice. A server behind another Labby is signed in to on that Labby, whose question
+or error passes through; its `requestState` travels with `signin.up.` in front.
 
 ### `oauth_needs_reauth` Triggers
 

@@ -111,6 +111,10 @@ fn classify_prompt_fetch_failure(
         CapabilityCallError::RateLimited { message } => {
             return ("rate_limited", format!("was not fetched: {message}").into());
         }
+        CapabilityCallError::SignInRequired { .. } => (
+            "oauth_needs_reauth",
+            "was not fetched: its server needs a new sign-in. Call one of that server's tools to get the sign-in link or the steps, then try this again",
+        ),
         CapabilityCallError::Timeout { .. } => ("timeout", "fetch timed out"),
         CapabilityCallError::Cancelled { .. } => ("cancelled", "fetch was cancelled"),
         _ => ("upstream_error", "upstream fetch failed"),
