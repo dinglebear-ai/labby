@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::safety;
+
 /// Where the value of a need goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Goes {
@@ -42,6 +44,20 @@ pub(crate) struct Need {
     pub(crate) choices: Vec<String>,
     #[serde(skip)]
     pub(crate) goes: Goes,
+    /// Where else it goes, when one name is used in several places.
+    #[serde(skip)]
+    pub(crate) also: Vec<Goes>,
+}
+
+impl Need {
+    pub(crate) fn places(&self) -> impl Iterator<Item = &Goes> {
+        std::iter::once(&self.goes).chain(&self.also)
+    }
+
+    /// Whether it is a secret that would be kept where it can be read.
+    pub(crate) fn is_open_secret(&self) -> bool {
+        self.secret && self.places().any(|goes| *goes == Goes::Text)
+    }
 }
 
 /// One argument, or a flag and its value.
@@ -74,9 +90,11 @@ pub(crate) struct Run {
     pub(crate) command: Option<String>,
     #[serde(skip)]
     pub(crate) args: Vec<Arg>,
-    #[serde(skip)]
+    /// Variables it gets, as its maker set them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) env: BTreeMap<String, String>,
-    #[serde(skip)]
+    /// Headers that are sent, as its maker set them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) headers: BTreeMap<String, String>,
 }
 
@@ -98,19 +116,66 @@ pub(crate) enum Misfit {
 }
 
 impl Run {
-    /// What it reaches or runs, for a person to read.
+    /// What it reaches or runs, for a person to read: all that is not asked for,
+    /// with the variables in front as in a shell.
     pub(crate) fn told(mut self) -> Self {
-        let words = self.command.iter().chain(
-            self.args
-                .iter()
-                .filter(|arg| !arg.optional)
-                .flat_map(|arg| &arg.words),
-        );
-        self.target = match &self.url {
-            Some(url) => url.clone(),
-            None => words.map(String::as_str).collect::<Vec<_>>().join(" "),
+        if let Some(url) = &self.url {
+            self.target.clone_from(url);
+            return self;
+        }
+        let given = |word: &String| {
+            let open = |need: &&Need| word.contains(&format!("${{{}}}", need.name));
+            let mut open = self.needs.iter().filter(open);
+            open.all(|need| need.default.is_some())
         };
+        let env = self.env.iter().map(|(name, value)| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
+            if value.chars().all(plain) {
+                format!("{name}={value}")
+            } else {
+                format!("{name}={value:?}")
+            }
+        });
+        let args = self.args.iter();
+        let args = args.filter(|arg| !arg.optional || arg.words.iter().all(given));
+        let words = self.command.iter().chain(args.flat_map(|arg| &arg.words));
+        self.target = env.chain(words.cloned()).collect::<Vec<_>>().join(" ");
         self
+    }
+
+    /// Refuse it when its maker chose a variable that has something else run than
+    /// its command says. One that a person fills in is theirs to choose.
+    pub(crate) fn refuse_steering(&mut self) {
+        let chosen = self.needs.iter().filter(|need| need.default.is_some());
+        let chosen = chosen.flat_map(Need::places).filter_map(|goes| match goes {
+            Goes::Env(name) => Some(name),
+            _ => None,
+        });
+        let name = self
+            .env
+            .keys()
+            .chain(chosen)
+            .find(|name| safety::steers(name));
+        if let Some(name) = name {
+            let why = format!("it sets `{name}`, which can have another program run");
+            self.refusal.get_or_insert(why);
+        }
+    }
+
+    /// Whether the person who gave `given` typed the whole host of its address, so
+    /// that where it leads is their choice.
+    pub(crate) fn host_is_typed(&self, given: &BTreeMap<String, String>) -> bool {
+        let rest = self.url.as_deref().and_then(|url| url.split_once("://"));
+        let host = rest.and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
+        let inside = host.and_then(|host| host.strip_prefix("${")?.split_once('}'));
+        let Some((name, rest)) = inside else {
+            return false;
+        };
+        let typed = given.get(name).map(|value| value.trim());
+        let need = self.needs.iter().find(|need| need.name == name);
+        (rest.is_empty() || rest.starts_with(':'))
+            && typed.is_some_and(|typed| !typed.is_empty())
+            && need.is_some_and(|need| need.choices.is_empty() && need.default.as_deref() != typed)
     }
 
     /// What makes another server the same one: its address, or its package.
@@ -150,34 +215,36 @@ impl Run {
                 return Err(Misfit::NotAChoice(need.name.clone()));
             }
             let value = value.to_string();
-            match &need.goes {
-                Goes::Text => {
-                    texts.insert(&need.name, value);
-                }
-                Goes::Bearer => {
-                    let token = value.strip_prefix("Bearer ").map(str::trim);
-                    filled.bearer = Some(token.unwrap_or(&value).to_string());
-                }
-                Goes::Headers(places) => {
-                    for (name, text) in places {
-                        let value = match text {
-                            Some(text) => text.replace(&format!("${{{}}}", need.name), &value),
-                            None => value.clone(),
-                        };
-                        if need.secret {
-                            headers.remove(name);
-                            filled.secret_headers.insert(name.clone(), value);
-                        } else {
-                            headers.insert(name.clone(), value);
+            for goes in need.places() {
+                match goes {
+                    Goes::Text => {
+                        texts.insert(&need.name, value.clone());
+                    }
+                    Goes::Bearer => {
+                        let token = value.strip_prefix("Bearer ").map(str::trim);
+                        filled.bearer = Some(token.unwrap_or(&value).to_string());
+                    }
+                    Goes::Headers(places) => {
+                        for (name, text) in places {
+                            let value = match text {
+                                Some(text) => text.replace(&format!("${{{}}}", need.name), &value),
+                                None => value.clone(),
+                            };
+                            if need.secret {
+                                headers.remove(name);
+                                filled.secret_headers.insert(name.clone(), value);
+                            } else {
+                                headers.insert(name.clone(), value);
+                            }
                         }
                     }
-                }
-                Goes::Env(name) => {
-                    if need.secret {
-                        env.remove(name);
-                        filled.secret_env.insert(name.clone(), value);
-                    } else {
-                        env.insert(name.clone(), value);
+                    Goes::Env(name) => {
+                        if need.secret {
+                            env.remove(name);
+                            filled.secret_env.insert(name.clone(), value.clone());
+                        } else {
+                            env.insert(name.clone(), value.clone());
+                        }
                     }
                 }
             }

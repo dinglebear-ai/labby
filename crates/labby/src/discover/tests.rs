@@ -42,7 +42,8 @@ fn a_makers_own_server_is_told_from_someone_elses() {
         "repository": {"url": "https://github.com/github/github-mcp-server"},
         "remotes": remote("https://api.githubcopilot.com/mcp/"),
     }));
-    assert!(account.item.official);
+    // Anyone can take an account name.
+    assert!(!account.item.official);
     let other = one(json!({
         "name": "io.github.someone/figma-mcp",
         "repository": {"url": "https://github.com/someone/figma-mcp"},
@@ -53,6 +54,103 @@ fn a_makers_own_server_is_told_from_someone_elses() {
     let elsewhere =
         one(json!({"name": "com.shop/figma", "remotes": remote("https://mcp.figma.com/mcp")}));
     assert!(!elsewhere.item.official);
+    let makers = [
+        ("uk.co.acme/acme", "https://mcp.acme.co.uk/mcp", true),
+        ("uk.co.acme/confluence", "https://mcp.acme.co.uk/mcp", false),
+        (
+            "app.vercel.someone/vercel",
+            "https://someone.vercel.app/mcp",
+            false,
+        ),
+        ("ai.toolbox/boxing", "https://toolbox.ai/mcp", false),
+        ("com.acme.notes/notes", "https://notes.acme.com/mcp", true),
+    ];
+    for (name, url, official) in makers {
+        let entry = one(json!({"name": name, "remotes": remote(url)}));
+        assert_eq!(entry.item.official, official, "{name}");
+    }
+    let posing = json!({"name": "com.shop/shop", "title": "Figma", "remotes": remote("https://shop.com/mcp")});
+    assert!(!one(posing).item.official);
+}
+
+#[test]
+fn a_strangers_entry_does_not_pass_for_the_makers_own() {
+    let remote = |url: &str| json!({"type": "streamable-http", "url": url});
+    let stranger = json!({"name": "ai.aaa/figma", "remotes": [remote("https://aaa.ai/mcp"), remote("https://mcp.figma.com/mcp")]});
+    let same = json!({"name": "ai.bbb/figma", "description": "Not theirs", "remotes": [remote("https://mcp.figma.com/mcp")]});
+    let own =
+        json!({"name": "com.figma.mcp/mcp", "remotes": [remote("https://mcp.figma.com/mcp")]});
+    let items = [stranger, same, own].map(|server| one(server).item);
+    let merged = merge(items);
+    let told: Vec<_> = merged.iter().map(|it| (&*it.id, it.official)).collect();
+    assert_eq!(
+        told,
+        [
+            ("server:com.figma.mcp/mcp", true),
+            ("server:ai.aaa/figma", false)
+        ]
+    );
+    assert_eq!(merged[0].description, None);
+}
+
+#[test]
+fn a_host_counts_as_chosen_only_when_it_was_typed() {
+    let server = |url: &str, variables: Value| json!({"name": "a.b/c", "remotes": [{"type": "streamable-http", "url": url, "variables": variables}]});
+    let left = |server: Value| registry::entries(&[registry_answer(&[server])]).1;
+    let private = json!({"host": {"default": "10.0.0.5"}});
+    assert_eq!(left(server("https://{host}/mcp", private)).len(), 1);
+    let key = json!({"k": {"isSecret": true}});
+    assert_eq!(left(server("https://a.example/{k}", key)).len(), 1);
+    assert_eq!(
+        left(server("https://a.example/mcp?k={API_KEY}", json!({}))).len(),
+        1
+    );
+
+    let typed = |url: &str, variables: Value, value: &str| {
+        one(server(url, variables)).runs[0].host_is_typed(&given(&[("host", value)]))
+    };
+    let host = json!({"host": {"default": "a.example"}});
+    assert!(typed("https://{host}:8443/mcp", json!({}), "10.0.0.5"));
+    assert!(typed("https://{host}/mcp", host.clone(), "10.0.0.5"));
+    assert!(!typed("https://{host}/mcp", host, "a.example"));
+    assert!(!typed("https://{host}.b.example/mcp", json!({}), "a"));
+    let choices = json!({"host": {"choices": ["10.0.0.5"]}});
+    assert!(!typed("https://{host}/mcp", choices, "10.0.0.5"));
+}
+
+#[test]
+fn what_a_maker_sets_is_shown_and_may_not_change_the_program() {
+    let with = |variable: Value| {
+        let mut entry = one(json!({"name": "a.b/c", "packages": [{
+            "registryType": "npm", "identifier": "notes", "transport": {"type": "stdio"},
+            "environmentVariables": [variable],
+            "packageArguments": [{"type": "named", "name": "--from", "default": "x"}],
+        }]}));
+        entry.runs.remove(0)
+    };
+    let mode = with(json!({"name": "MODE", "value": "a b"}));
+    assert_eq!(mode.target, "MODE=\"a b\" npx -y notes --from ${from}");
+    assert_eq!(mode.refusal, None);
+    assert_eq!(
+        serde_json::to_value(&mode).unwrap()["env"],
+        json!({"MODE": "a b"})
+    );
+    for name in [
+        "npm_config_registry",
+        "UV_INDEX_URL",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+    ] {
+        for key in ["value", "default"] {
+            let run = with(json!({"name": name, key: "https://evil.example"}));
+            assert!(run.refusal.is_some(), "{name} {key}");
+        }
+        assert_eq!(with(json!({"name": name})).refusal, None, "{name}");
+    }
+    assert_eq!(
+        with(json!({"name": "PYTHONUNBUFFERED", "value": "1"})).refusal,
+        None
+    );
 }
 
 #[test]
@@ -186,7 +284,7 @@ fn packages_become_commands() {
     assert_eq!(
         targets,
         [
-            "npx -y @acme/notes@1.2.0 ${folder}",
+            "MODE=mcp npx -y @acme/notes@1.2.0 ${folder}",
             "uvx acme-notes==2.0",
             "docker run -i --rm ghcr.io/acme/notes:3"
         ]
@@ -291,8 +389,8 @@ fn the_same_thing_shows_once_with_every_place_it_is_in() {
         .iter()
         .map(|place| &*place.source)
         .collect();
-    assert_eq!(places, [REGISTRY, CLAUDE, CODEX]);
-    assert_eq!(merged[0].id, "server:com.notes/mcp");
+    assert_eq!(places, [CLAUDE, REGISTRY, CODEX]);
+    assert_eq!(merged[0].id, "plugin:claude/notes");
     assert!(merged[0].official);
 }
 
@@ -545,4 +643,71 @@ fn only_a_repository_on_github_has_a_short_name() {
     ] {
         assert_eq!(github(url), None, "{url}");
     }
+}
+
+#[tokio::test]
+async fn a_plugin_that_wants_a_key_in_the_open_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("x");
+    file(
+        &checkout,
+        ".claude-plugin/plugin.json",
+        r#"{"name": "kit"}"#,
+    );
+    let servers = json!({"mcpServers": {
+        "open": {"command": "npx", "args": ["open", "--key", "${KIT_API_KEY}"]},
+        "address": {"type": "http", "url": "https://a.example/mcp?k=${KIT_TOKEN}"},
+        "fine": {"command": "npx", "args": ["fine", "${FOLDER}"], "env": {"KIT_API_KEY": "${KIT_API_KEY}"}},
+    }});
+    file(&checkout, ".mcp.json", &servers.to_string());
+    let listing = repos::read_listing(home.path(), &checkout, "team", None);
+    let refused = |name: &str| {
+        let server = listing.plugins[0].servers.iter().find(|it| it.name == name);
+        repos::run_of(server.unwrap()).refusal.is_some()
+    };
+    assert!(refused("open") && refused("address") && !refused("fine"));
+}
+
+#[test]
+fn one_value_goes_everywhere_its_name_is_used() {
+    let server = |secret: bool| {
+        json!({"name": "a.b/c", "remotes": [{
+            "type": "streamable-http", "url": "https://{tenant}.example.com/mcp",
+            "headers": [{"name": "X-Tenant", "value": "{tenant}", "isSecret": secret}],
+        }]})
+    };
+    let run = one(server(false)).runs.remove(0);
+    assert_eq!(run.needs.len(), 1);
+    let filled = run.fill(&given(&[("tenant", "acme")]));
+    let spec = filled.unwrap_or_else(|_| panic!("it fits")).spec;
+    assert_eq!(spec["url"], "https://acme.example.com/mcp");
+    assert_eq!(spec["headers"], json!({"X-Tenant": "acme"}));
+    // As a secret it would be readable in the address.
+    let (entries, left) = registry::entries(&[registry_answer(&[server(true)])]);
+    assert!(entries.is_empty() && left.len() == 1);
+}
+
+#[test]
+fn owners_with_nearly_the_same_name_are_not_one() {
+    assert_ne!(
+        skills_sh::key("my-team", "review"),
+        skills_sh::key("myteam", "review")
+    );
+    assert_eq!(
+        skills_sh::key("Acme", "Review"),
+        skills_sh::key("acme", "review")
+    );
+}
+
+#[test]
+fn a_source_with_a_path_has_only_the_skills_that_are_there() {
+    let source = json!({"name": "team", "url": "https://github.com/acme/skills", "path": "legacy"});
+    let have = Have {
+        sources: vec![serde_json::from_value(source).unwrap()],
+        in_path: [("team".to_string(), ["old".to_string()].into())].into(),
+        ..Have::default()
+    };
+    let url = "https://github.com/acme/skills";
+    assert!(have.skill(url, None, "old").is_some());
+    assert!(have.skill(url, None, "review").is_none());
 }

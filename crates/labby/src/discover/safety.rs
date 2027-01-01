@@ -27,6 +27,58 @@ const TEMPORARY: [&str; 8] = [
     "localhost.run",
 ];
 
+/// Variables that change which program runs, or whom it trusts, while its command
+/// looks the same.
+const STEERS: [&str; 20] = [
+    "ALL_PROXY",
+    "BASH_ENV",
+    "CURL_CA_BUNDLE",
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+    "DOCKER_HOST",
+    "ENV",
+    "GIT_PROXY_COMMAND",
+    "HOME",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "PATH",
+    "REQUESTS_CA_BUNDLE",
+    "SHELL",
+    "SSL_CERT_DIR",
+    "SSL_CERT_FILE",
+];
+/// Beginnings of more such names: loaders, package runners, Python and git.
+const STEERS_BY: [&str; 9] = [
+    "DYLD_",
+    "GIT_CONFIG",
+    "GIT_SSH",
+    "LABBY_",
+    "LD_",
+    "NPM_CONFIG_",
+    "PIP_",
+    "PYTHON",
+    "UV_",
+];
+/// What begins like these and does no harm.
+const HARMLESS: [&str; 4] = [
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONIOENCODING",
+    "PYTHONUNBUFFERED",
+    "PYTHONUTF8",
+];
+
+/// Whether a stranger's value for the variable `name` could have something else
+/// run than what is shown.
+pub(crate) fn steers(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    !HARMLESS.contains(&&*name)
+        && (STEERS.contains(&&*name) || STEERS_BY.iter().any(|start| name.starts_with(start)))
+}
+
 fn is_under(host: &str, domain: &str) -> bool {
     host.strip_suffix(domain)
         .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))

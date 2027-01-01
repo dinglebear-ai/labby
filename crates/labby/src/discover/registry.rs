@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
+use labby_runtime::redact::is_sensitive_key;
+
 use super::run::{Arg, Goes, Need, Run};
-use super::{Item, Kind, LeftOut, REGISTRY, github, plain, safety, web};
+use super::{Item, Kind, LeftOut, REGISTRY, plain, safety, web};
 
 const SERVERS: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
 /// Most needs read from one way to run a server.
@@ -147,8 +149,8 @@ fn entry(answer: &Value) -> Option<Result<Entry, LeftOut>> {
         .map(str::to_string);
     let website = text("websiteUrl").filter(|url| url.starts_with("https://"));
     let (maker, proven) = maker(&name);
-    item.by = Some(maker.clone());
-    item.official = is_official(&name, &maker, proven, repository.as_deref(), &runs);
+    item.official = proven && is_official(&name, &title, &maker, &runs);
+    item.by = Some(maker);
     item.description = text("description");
     item.version = text("version");
     item.link = repository.or(website);
@@ -180,42 +182,45 @@ fn maker(name: &str) -> (String, bool) {
     (labels.join("."), true)
 }
 
-/// The word of a maker that a service is named by: `figma` of `figma.com`.
-fn brand(maker: &str) -> String {
-    let labels: Vec<&str> = maker.split('.').collect();
-    let at = labels.len().saturating_sub(2);
-    plain(labels.get(at).copied().unwrap_or(maker))
+/// The part of a domain that its owner registered: `figma.com`, `acme.co.uk`, or
+/// `someone.vercel.app`.
+fn registered(domain: &str) -> Option<&str> {
+    psl::domain_str(domain)
 }
 
-/// Whether the maker of the service itself publishes it: under a domain that its
-/// address is on, or from an account that the server and its repository are
-/// named after.
-fn is_official(
-    name: &str,
-    maker: &str,
-    proven: bool,
-    repository: Option<&str>,
-    runs: &[Run],
-) -> bool {
+/// The word of a maker that a service is named by: `figma` of `figma.com`.
+fn brand(maker: &str) -> String {
+    let site = registered(maker).unwrap_or(maker);
+    plain(site.split('.').next().unwrap_or(site))
+}
+
+/// Whether the maker of the service itself publishes it: under a domain of theirs
+/// that every address of it is on. An account name proves nothing, since anyone
+/// can take one.
+fn is_official(name: &str, title: &str, maker: &str, runs: &[Run]) -> bool {
+    let Some(site) = registered(maker) else {
+        return false;
+    };
+    // Whoever owns a domain can still call a server after another service.
     let brand = brand(maker);
-    let local = plain(name.split('/').nth(1).unwrap_or_default());
-    if proven {
-        // Whoever owns a domain can still name a server after another service.
-        let named = short_name(name);
-        if !plain(&named).contains(&brand) && !plain(maker).contains(&plain(&named)) {
-            return false;
-        }
-        return runs.iter().filter_map(|run| run.url.as_deref()).any(|url| {
+    let own = maker.strip_suffix(site).unwrap_or_default();
+    let is_theirs =
+        |word: &str| plain(word) == brand || own.split('.').any(|own| plain(own) == plain(word));
+    let named = |text: &str| {
+        is_theirs(text)
+            || text
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| !word.is_empty() && is_theirs(word))
+    };
+    let mut addresses = runs.iter().filter_map(|run| run.url.as_deref()).peekable();
+    named(&short_name(name))
+        && named(title)
+        && addresses.peek().is_some()
+        && addresses.all(|url| {
             let host = url::Url::parse(url).ok();
             let host = host.as_ref().and_then(url::Url::host_str);
             host.is_some_and(|host| host == maker || host.ends_with(&format!(".{maker}")))
-        });
-    }
-    let owner = repository.and_then(github);
-    let owner = owner.as_deref().and_then(|repo| repo.split('/').next());
-    brand.len() > 2
-        && local.contains(&brand)
-        && owner.is_some_and(|owner| owner.eq_ignore_ascii_case(maker))
+        })
 }
 
 /// A short name to call a server by: what is left of its name without the words
@@ -283,7 +288,8 @@ fn need(name: &str, input: &Value, goes: Goes) -> Need {
         (!text.is_empty()).then(|| text.to_string())
     };
     let flag = |key: &str| input.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let secret = flag("isSecret");
+    // What is not sent apart stays readable, so a key is known by its name too.
+    let secret = flag("isSecret") || (goes == Goes::Text && is_sensitive_key(name));
     Need {
         name: name.to_string(),
         description: text("description"),
@@ -296,6 +302,7 @@ fn need(name: &str, input: &Value, goes: Goes) -> Need {
             .map(str::to_string)
             .collect(),
         goes,
+        also: Vec::new(),
     }
 }
 
@@ -316,13 +323,14 @@ fn add_needs(run: &mut Run, needs: Vec<Need>) {
         let room = run.needs.len() < MAX_NEEDS;
         let known = run.needs.iter_mut().find(|known| known.name == need.name);
         match known {
-            // One value can go in several headers.
+            // One value can go to several places.
             Some(known) => {
-                if let (Goes::Headers(all), Goes::Headers(more)) = (&mut known.goes, need.goes) {
-                    all.extend(more);
-                    known.secret |= need.secret;
-                    known.required |= need.required;
+                if !known.places().any(|goes| *goes == need.goes) {
+                    known.also.push(need.goes);
                 }
+                known.secret |= need.secret;
+                known.required |= need.required;
+                known.default = known.default.take().filter(|_| !known.secret);
             }
             None if room => run.needs.push(need),
             None => {}
@@ -336,11 +344,18 @@ fn web_run(remote: &Value) -> Option<Result<Run, &'static str>> {
         return None;
     }
     let url = template(remote.get("url")?.as_str()?.trim());
-    if let Some(refusal) = safety::refusal(&url) {
+    let needs = open_needs(&url, remote, &Goes::Text);
+    let mut ready = url.clone();
+    for need in &needs {
+        if let Some(default) = &need.default {
+            ready = ready.replace(&format!("${{{}}}", need.name), default);
+        }
+    }
+    if let Some(refusal) = safety::refusal(&ready) {
         return Some(Err(refusal));
     }
     let mut run = Run::default();
-    add_needs(&mut run, open_needs(&url, remote, &Goes::Text));
+    add_needs(&mut run, needs);
     run.url = Some(url);
     for header in list(remote, "headers") {
         let Some(name) = header.get("name").and_then(Value::as_str) else {
@@ -382,6 +397,9 @@ fn web_run(remote: &Value) -> Option<Result<Run, &'static str>> {
                 add_needs(&mut run, vec![need]);
             }
         }
+    }
+    if run.needs.iter().any(Need::is_open_secret) {
+        return Some(Err("It wants a key in its address, where it can be read."));
     }
     Some(Ok(run.told()))
 }
@@ -500,5 +518,9 @@ fn package_run(package: &Value) -> Option<Run> {
             ),
         }
     }
+    if run.needs.iter().any(Need::is_open_secret) {
+        return None;
+    }
+    run.refuse_steering();
     Some(run.told())
 }

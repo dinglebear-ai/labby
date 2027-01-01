@@ -242,9 +242,17 @@ async fn edit(
 pub(crate) async fn pick(
     source: GitSkillSourceConfig,
     picked: config_write::Picked,
-) -> Result<(), ToolError> {
-    let name = source.name.clone();
-    edit(move |path| config_write::pick(path, &source, &picked)).await?;
+) -> Result<String, ToolError> {
+    let (named, name) = std::sync::mpsc::channel();
+    edit(move |path| {
+        let (prefs, name) = config_write::pick(path, &source, &picked)?;
+        drop(named.send(name));
+        Ok(prefs)
+    })
+    .await?;
+    let name = name
+        .try_recv()
+        .map_err(|_| ToolError::internal_message("the source has no name"))?;
     // The first fetch of a new source; one that is there has its files.
     let status = git_sources::sync_now(Some(&name))
         .await
@@ -261,7 +269,8 @@ pub(crate) async fn pick(
         .map_err(|reason| ToolError::Sdk {
             sdk_kind: "conflict".to_string(),
             message: format!("it is in Stash, but Labby does not serve it yet: {reason}"),
-        })
+        })?;
+    Ok(name)
 }
 
 async fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, ToolError> {

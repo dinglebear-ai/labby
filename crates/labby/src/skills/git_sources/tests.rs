@@ -53,7 +53,7 @@ fn source(url: &Path) -> GitSkillSourceConfig {
 
 /// Fetch `source` and record the result, as a publication that fits does.
 async fn sync_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncOutcome, String> {
-    let outcome = fetch_source(home, source).await?;
+    let outcome = fetch_source(home, source, &Reach::Any).await?;
     if let SyncOutcome::Updated(record) = &outcome {
         write_current(&Layout::new(home, &source.name), record).await?;
     }
@@ -489,7 +489,9 @@ async fn a_refused_commit_never_becomes_current() {
 
     commit_skills(remote.path(), &["alpha", "beta", "gamma"]);
     // Another source publishes between the fetch and the publication.
-    fetch_source(home.path(), &source).await.unwrap();
+    fetch_source(home.path(), &source, &Reach::Any)
+        .await
+        .unwrap();
     runtime.republish().await.unwrap();
     assert!(live(&runtime, "alpha"));
 
@@ -1049,7 +1051,10 @@ async fn a_switch_flipped_during_a_fetch_applies_to_the_new_commit() {
     let runtime = runtime(home.path(), std::slice::from_ref(&source), 5);
     runtime.sync("team").await.unwrap().unwrap();
     commit_skills(remote.path(), &["alpha", "beta"]);
-    let SyncOutcome::Updated(record) = fetch_source(home.path(), &source).await.unwrap() else {
+    let SyncOutcome::Updated(record) = fetch_source(home.path(), &source, &Reach::Any)
+        .await
+        .unwrap()
+    else {
         panic!("a new commit is fetched");
     };
     lock(&runtime.sources)[0].config.disabled_skills = ["alpha".to_string()].into();
@@ -1149,4 +1154,31 @@ async fn a_source_uses_only_the_skills_it_picks() {
         .into_iter()
         .map(|skill| skill.name);
     assert!(all.eq(["alpha", "beta"]));
+}
+
+#[tokio::test]
+async fn a_repository_that_a_stranger_named_is_fetched_only_from_where_it_was_checked() {
+    let found = ["1.2.3.4:443", "[2001:db8::1]:443"].map(|at| at.parse().unwrap());
+    let reach = Reach::only("https://Git.example/a/b.git", &found);
+    assert_eq!(
+        reach,
+        Reach::Only("git.example:443:1.2.3.4,[2001:db8::1]".into())
+    );
+    // Nothing but https is left, so not even a folder on this machine.
+    let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let made = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(repo.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let source: GitSkillSourceConfig = serde_json::from_value(serde_json::json!({
+        "name": "x",
+        "url": format!("file://{}", repo.path().display()),
+    }))
+    .unwrap();
+    let why = fetch_source(home.path(), &source, &reach)
+        .await
+        .unwrap_err();
+    assert!(why.contains("not allowed"), "{why}");
 }

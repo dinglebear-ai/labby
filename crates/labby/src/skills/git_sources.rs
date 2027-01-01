@@ -300,6 +300,47 @@ pub(crate) fn redact(text: &str) -> String {
     out
 }
 
+/// Where a fetch may go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Wherever git is sent: a person named the repository.
+    Any,
+    /// Only a host at the addresses it was checked at, written as curl takes it.
+    Only(String),
+}
+
+impl Reach {
+    /// Only what `url` was found at, when a stranger named it.
+    pub(crate) fn only(url: &str, found: &[std::net::SocketAddr]) -> Self {
+        let url = url::Url::parse(url).ok();
+        let host = url.as_ref().and_then(url::Url::host_str);
+        let port = found.first().map_or(443, std::net::SocketAddr::port);
+        let ips = found.iter().map(|at| match at.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        });
+        let ips = ips.collect::<Vec<_>>().join(",");
+        Self::Only(format!("{}:{port}:{ips}", host.unwrap_or_default()))
+    }
+
+    /// The git options that hold a fetch to it: no other protocol, no
+    /// redirection, and no second look at the name.
+    fn limits(&self) -> Vec<String> {
+        let Self::Only(at) = self else {
+            return Vec::new();
+        };
+        [
+            "protocol.allow=never".to_string(),
+            "protocol.https.allow=always".to_string(),
+            "http.followRedirects=false".to_string(),
+            format!("http.curloptResolve={at}"),
+        ]
+        .into_iter()
+        .flat_map(|option| ["-c".to_string(), option])
+        .collect()
+    }
+}
+
 /// Run git with prompts, hooks, and the `ext` helper disabled.
 async fn git(args: &[&std::ffi::OsStr]) -> Result<String, String> {
     git_with_index(args, None).await
@@ -362,7 +403,11 @@ fn os(value: &impl AsRef<std::ffi::OsStr>) -> &std::ffi::OsStr {
 
 /// Fetch one source's newest commit into a checkout. The caller publishes it
 /// and then records it as `current`.
-async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncOutcome, String> {
+async fn fetch_source(
+    home: &Path,
+    source: &GitSkillSourceConfig,
+    reach: &Reach,
+) -> Result<SyncOutcome, String> {
     let layout = Layout::new(home, &source.name);
     let repo = layout.repo();
     tokio::fs::create_dir_all(layout.checkouts())
@@ -387,8 +432,10 @@ async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<Sync
     };
     let url = source.url.trim();
     let wanted = source.git_ref.as_deref().unwrap_or("HEAD");
-    git(&[
-        &git_dir,
+    let limits = reach.limits();
+    let mut fetch: Vec<&std::ffi::OsStr> = limits.iter().map(os).collect();
+    fetch.extend([
+        &*git_dir,
         os(&"fetch"),
         os(&"--quiet"),
         os(&"--no-tags"),
@@ -398,8 +445,8 @@ async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<Sync
         os(&"--"),
         os(&url),
         os(&wanted),
-    ])
-    .await?;
+    ]);
+    git(&fetch).await?;
     // `^{commit}` is git revision syntax, not a format argument.
     let peel = concat!("FETCH_HEAD^", "{commit}");
     let commit = git(&[
@@ -1372,7 +1419,7 @@ impl Runtime {
             state.syncing = true;
             state.last_attempt_at = Some(now());
         });
-        let mut result = fetch_source(&self.home, &source).await;
+        let mut result = fetch_source(&self.home, &source, &Reach::Any).await;
         if !matches!(result, Ok(SyncOutcome::Updated(_))) && self.held_back(name) {
             // Room can appear without a file event, such as when an Artifact is
             // deactivated. The commit in use needs no git host, so a failed
@@ -1542,8 +1589,9 @@ pub(crate) fn live_files(source: &GitSkillSourceConfig) -> Option<PathBuf> {
 pub(crate) async fn fetch_apart(
     home: &Path,
     source: &GitSkillSourceConfig,
+    reach: &Reach,
 ) -> Result<PathBuf, String> {
-    if let SyncOutcome::Updated(record) = fetch_source(home, source).await? {
+    if let SyncOutcome::Updated(record) = fetch_source(home, source, reach).await? {
         write_current(&Layout::new(home, &source.name), &record).await?;
     }
     fetched_apart(home, source).ok_or_else(|| "the repository has no such folder".to_string())

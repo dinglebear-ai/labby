@@ -795,9 +795,12 @@ async fn add_source(params: RepoParams) -> Result<Sources, ToolError> {
 /// [`dispatch`] for MCP callers, which are agents: a skill in Stash that is
 /// turned off does not exist for them, so they can neither read it here nor turn
 /// it back on.
-pub async fn dispatch_for_agent(action: &str, params: Value) -> Result<Value, ToolError> {
+pub async fn dispatch_for_agent(action: &str, mut params: Value) -> Result<Value, ToolError> {
     if matches!(action, "discover.read" | "discover.add") {
-        let id = require_str(&params, "id")?;
+        // The action takes the id as it is checked here.
+        let id = require_str(&params, "id")?.trim().to_string();
+        params["id"] = id.as_str().into();
+        let id = id.as_str();
         let have = Have::now().await;
         let found = find(id, &have).await?;
         let parts: Vec<Part> = match &found {
@@ -812,6 +815,9 @@ pub async fn dispatch_for_agent(action: &str, params: Value) -> Result<Value, To
             } => {
                 let mut parts = repo.parts(plugin, &have);
                 parts.retain(|known| part.as_ref().is_none_or(|part| known.id == *part));
+                if part.is_some() && parts.is_empty() {
+                    return Err(not_found());
+                }
                 parts
             }
         };

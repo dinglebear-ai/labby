@@ -5,14 +5,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::chat_library::agents_in;
 use crate::config::skill_sources::GitSkillSourceConfig;
 use crate::discover::repos::{Plugin, Repo};
 use crate::discover::run::{Filled, Misfit, Run};
 use crate::discover::{Added, Have, Kind, Need, Part, registry};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::skill_sources::{Picked, pick};
+use crate::plugin_layout::confined;
 use crate::plugin_servers::{self, upstream_name};
-use crate::skills::git_sources::repository;
+use crate::skills::git_sources::{live_files, repository};
 
 use super::dispatch::{Found, find, is_public, not_found, sdk};
 
@@ -20,8 +22,9 @@ use super::dispatch::{Found, find, is_public, not_found, sdk};
 #[serde(deny_unknown_fields)]
 pub(super) struct AddParams {
     id: String,
+    /// Left out, something new starts off and the rest stays as it is.
     #[serde(default)]
-    on: bool,
+    on: Option<bool>,
     #[serde(default)]
     run: Option<String>,
     #[serde(default)]
@@ -130,7 +133,7 @@ pub(super) async fn keep(url: &str, git_ref: Option<&str>) -> Result<(), ToolErr
         return Ok(());
     }
     let source = new_source(&repository_name(url, &have), url, git_ref, "");
-    pick(source, Picked::default()).await
+    pick(source, Picked::default()).await.map(|_| ())
 }
 
 pub(super) async fn add(params: AddParams) -> Result<Outcome, ToolError> {
@@ -154,7 +157,7 @@ pub(super) async fn add(params: AddParams) -> Result<Outcome, ToolError> {
             spec.insert("display_name".into(), json!(short_title(&entry.item.title)));
             let added = match entry.item.added {
                 Some(added) => switch_server(added, params.on, values).await?,
-                None => add_server(run, spec, params.on, values, &have).await?,
+                None => add_server(run, spec, params.on.unwrap_or(false), values, &have).await?,
             };
             Ok(Outcome {
                 added: vec![Done {
@@ -169,22 +172,32 @@ pub(super) async fn add(params: AddParams) -> Result<Outcome, ToolError> {
             only_known(values, std::iter::empty())?;
             // It is one skill of a repository, whatever plugins are in there.
             let known = have.listed_skill(&repo.config.url, &name);
-            let source = source_for(&repo, "", None, known.as_ref(), &have);
+            let on = match (params.on, &known) {
+                (None, Some(known)) => {
+                    return Ok(Outcome {
+                        added: vec![Done {
+                            part: String::new(),
+                            kind: Kind::Skill,
+                            added: known.clone(),
+                        }],
+                        failed: Vec::new(),
+                    });
+                }
+                (on, _) => on.unwrap_or(false),
+            };
+            let skills = BTreeSet::from([name]);
+            let source = source_for(&repo, "", None, known.as_ref(), &skills, &have);
             let picked = Picked {
-                skills: BTreeSet::from([name]),
-                on: params.on,
+                skills,
+                on,
                 ..Picked::default()
             };
-            let name = source.name.clone();
-            pick(source, picked).await?;
+            let name = pick(source, picked).await?;
             Ok(Outcome {
                 added: vec![Done {
                     part: String::new(),
                     kind: Kind::Skill,
-                    added: Added {
-                        on: params.on,
-                        name,
-                    },
+                    added: Added { on, name },
                 }],
                 failed: Vec::new(),
             })
@@ -251,7 +264,7 @@ async fn add_parts(
     repo: &Repo,
     plugin: &Plugin,
     parts: Vec<Part>,
-    on: bool,
+    on: Option<bool>,
     values: &Values,
     have: &Have,
 ) -> Result<Outcome, ToolError> {
@@ -262,39 +275,43 @@ async fn add_parts(
     let (servers, files): (Vec<Part>, Vec<Part>) = parts
         .into_iter()
         .partition(|part| part.kind == Kind::Server);
+    let known = files.iter().find_map(|part| part.added.clone());
+    let mut new = Vec::new();
+    for part in files {
+        match &part.added {
+            Some(added) if on.is_none() => outcome.added.push(Done {
+                added: added.clone(),
+                part: part.id,
+                kind: part.kind,
+            }),
+            _ => new.push(part),
+        }
+    }
+    let files = new;
     if !files.is_empty() {
+        let of = |kind| files.iter().filter(move |part| part.kind == kind);
+        let named = |kind| of(kind).map(|part| part.name.clone()).collect();
+        let skills: BTreeSet<String> = named(Kind::Skill);
         let in_stash = have.sources.iter().any(|source| source.name == repo.name);
         let source = if in_stash {
             repo.config.clone()
         } else {
-            let known = files.iter().find_map(|part| part.added.as_ref());
             let shown = repo.shows_alone(plugin, &files).await;
             let (dir, name) = if shown {
                 (&*plugin.dir, Some(&*plugin.name))
             } else {
                 ("", None)
             };
-            source_for(repo, dir, name, known, have)
+            source_for(repo, dir, name, known.as_ref(), &skills, have)
         };
-        let rooted = source.root.is_some();
-        let of = |kind| files.iter().filter(move |part| part.kind == kind);
-        let name = source.name.clone();
+        let on = on.unwrap_or(false);
         let picked = Picked {
-            skills: of(Kind::Skill).map(|part| part.name.clone()).collect(),
-            agents: of(Kind::Agent)
-                .map(|part| {
-                    // The source is this plugin, by whichever name it goes there.
-                    if rooted {
-                        part.name.clone()
-                    } else {
-                        format!("{}:{}", plugin.name, part.name)
-                    }
-                })
-                .collect(),
+            skills,
+            agents: as_exposed(repo, plugin, &source, named(Kind::Agent)).await,
             on,
         };
         match pick(source, picked).await {
-            Ok(()) => outcome.added.extend(files.into_iter().map(|part| Done {
+            Ok(name) => outcome.added.extend(files.into_iter().map(|part| Done {
                 part: part.id,
                 kind: part.kind,
                 added: Added {
@@ -330,6 +347,53 @@ async fn add_parts(
     Ok(outcome)
 }
 
+/// How `source` exposes the subagents `names` of `plugin`: with the name the
+/// plugin goes by there, which a folder of its own can change, or alone when
+/// the source holds no other plugin's.
+async fn as_exposed(
+    repo: &Repo,
+    plugin: &Plugin,
+    source: &GitSkillSourceConfig,
+    names: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let whole = |names: BTreeSet<String>| -> BTreeSet<String> {
+        let names = names.into_iter();
+        names
+            .map(|name| format!("{}:{name}", plugin.name))
+            .collect()
+    };
+    let Some(root) = source.root.as_deref().filter(|_| !names.is_empty()) else {
+        return whole(names);
+    };
+    let root = root.trim_matches('/').to_string();
+    let start = repo.config.root.as_deref().unwrap_or_default();
+    let dir = crate::plugin_layout::join(start, &plugin.dir);
+    let dir = dir.trim_matches('/').to_string();
+    let (checkout, start) = (repo.checkout.clone(), start.trim_matches('/').to_string());
+    let source = source.clone();
+    let wanted = names.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let within = |one: &str, other: &str| {
+            let rest = one.strip_prefix(other)?;
+            (other.is_empty() || rest.is_empty() || rest.starts_with('/'))
+                .then(|| rest.trim_matches('/').to_string())
+        };
+        // A new source has no files yet; they are in the repository at hand.
+        let files = live_files(&source).or_else(|| confined(&checkout, &within(&root, &start)?))?;
+        let dir = within(&dir, &root)?;
+        let all = agents_in(&files, &source.name);
+        let own = all.iter().find(|agent| agent.dir == dir)?.plugin.clone();
+        let alone = all.iter().all(|agent| agent.plugin == own);
+        let named =
+            wanted
+                .into_iter()
+                .map(|name| if alone { name } else { format!("{own}:{name}") });
+        Some(named.collect())
+    });
+    let read: Option<BTreeSet<String>> = read.await.ok().flatten();
+    read.unwrap_or_else(|| whole(names))
+}
+
 /// The source to take the folder `dir` of a repository from: one that has it, or
 /// a new one.
 fn source_for(
@@ -337,10 +401,14 @@ fn source_for(
     dir: &str,
     plugin: Option<&str>,
     known: Option<&Added>,
+    skills: &BTreeSet<String>,
     have: &Have,
 ) -> GitSkillSourceConfig {
+    // One that looks only in a folder of its own may never see them.
+    let finds =
+        |source: &&GitSkillSourceConfig| skills.iter().all(|skill| have.finds(source, skill));
     let added = |source: &&GitSkillSourceConfig| known.is_some_and(|it| it.name == source.name);
-    if let Some(source) = have.sources.iter().find(added) {
+    if let Some(source) = have.sources.iter().filter(finds).find(added) {
         return source.clone();
     }
     let url = &repo.config.url;
@@ -348,7 +416,11 @@ fn source_for(
     let root = crate::plugin_layout::join(root, dir);
     let root = root.trim_matches('/');
     let same_ref = |source: &&GitSkillSourceConfig| source.git_ref == repo.config.git_ref;
-    if let Some(known) = have.sources_of(url, Some(root)).find(same_ref) {
+    if let Some(known) = have
+        .sources_of(url, Some(root))
+        .filter(finds)
+        .find(same_ref)
+    {
         return known.clone();
     }
     let name = match plugin {
@@ -362,7 +434,7 @@ async fn add_plugin_server(
     repo: &Repo,
     plugin: &Plugin,
     part: &Part,
-    on: bool,
+    on: Option<bool>,
     values: &Values,
     have: &Have,
 ) -> Result<Added, ToolError> {
@@ -395,7 +467,7 @@ async fn add_plugin_server(
     for key in ["name", "imported_from"] {
         spec.insert(key.into(), server.spec[key].clone());
     }
-    add_server(run, spec, on, &values, have).await
+    add_server(run, spec, on.unwrap_or(false), &values, have).await
 }
 
 fn fill(run: &Run, values: &Values) -> Result<Filled, ToolError> {
@@ -429,10 +501,11 @@ async fn add_server(
     have: &Have,
 ) -> Result<Added, ToolError> {
     let filled = fill(run, values)?;
-    // An address a person completed is theirs to choose, such as one at home.
-    // One that came whole from a public list has to lead to a public place.
-    let fixed = run.url.as_deref().filter(|url| !url.contains("${"));
-    if let Some(url) = fixed
+    // A host that a person typed is theirs to choose, such as one at home. Any
+    // other has to lead to a public place, whatever else was filled in.
+    let url = filled.spec.get("url").and_then(Value::as_str);
+    if let Some(url) = url
+        && !run.host_is_typed(values)
         && !is_public(url).await
     {
         return Err(sdk(
@@ -461,7 +534,13 @@ async fn add_server(
 }
 
 /// Turn a server on or off that is in Labby already.
-async fn switch_server(added: Added, on: bool, values: &Values) -> Result<Added, ToolError> {
+/// Without `on` it stays as it is.
+async fn switch_server(
+    added: Added,
+    on: Option<bool>,
+    values: &Values,
+) -> Result<Added, ToolError> {
+    let on = on.unwrap_or(added.on);
     if !values.is_empty() {
         return Err(ToolError::Conflict {
             message: format!(
@@ -477,3 +556,7 @@ async fn switch_server(added: Added, on: bool, values: &Values) -> Result<Added,
     }
     Ok(Added { on, ..added })
 }
+
+#[cfg(test)]
+#[path = "add_tests.rs"]
+mod tests;

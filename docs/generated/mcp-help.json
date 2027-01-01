@@ -4615,7 +4615,7 @@
               "name": "on",
               "ty": "boolean",
               "required": false,
-              "description": "Whether agents can use it right away; false when left out"
+              "description": "Whether agents can use it right away. Left out, something new starts off and what is in Labby already stays as it is"
             },
             {
               "name": "run",

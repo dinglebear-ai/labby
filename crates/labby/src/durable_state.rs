@@ -1318,6 +1318,7 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
 pub(crate) fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(SKILL_SOURCES)
+        || relative == Path::new(crate::discover::repos::DIR)
         || relative == Path::new(AGENT_LIBRARY)
         || relative == Path::new(LOGS)
         || relative == Path::new(UPDATE_COPY)

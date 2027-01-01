@@ -16,7 +16,7 @@ use crate::plugin_layout::{
     self, LocalPlugin, RemotePlugin, all_plugins, confined, remote_plugins,
 };
 use crate::plugin_servers::{self, Goes as PluginGoes, PluginServer};
-use crate::skills::git_sources::{self, CheckoutSkill};
+use crate::skills::git_sources::{self, CheckoutSkill, Reach};
 
 use super::run::{Arg, Goes, Need, Run};
 use super::{
@@ -25,7 +25,7 @@ use super::{
 };
 
 /// Folder under `$LABBY_HOME` for what is fetched only to look at.
-const DIR: &str = "discover";
+pub(crate) const DIR: &str = "discover";
 /// How old a public marketplace may be before it is fetched again.
 const FRESH: Duration = Duration::from_hours(1);
 /// Most repositories kept because one plugin is in them.
@@ -139,7 +139,7 @@ fn tries<T>(name: &str, with: impl FnOnce(&mut Tries) -> T) -> T {
 
 /// Fetch `config` unless that was done a moment ago. Runs on when the caller
 /// stops waiting, so the next one finds it done.
-async fn fetch(config: GitSkillSourceConfig) -> Result<PathBuf, String> {
+async fn fetch(config: GitSkillSourceConfig, reach: Reach) -> Result<PathBuf, String> {
     if web::offline() {
         return Err(web::TURNED_OFF.to_string());
     }
@@ -161,7 +161,7 @@ async fn fetch(config: GitSkillSourceConfig) -> Result<PathBuf, String> {
             (Some((_, Err(why))), _) => return Err(why),
             _ => {}
         }
-        let fetched = git_sources::fetch_apart(&home(), &config).await;
+        let fetched = git_sources::fetch_apart(&home(), &config, &reach).await;
         let outcome = fetched.as_ref().map(|_| ()).map_err(Clone::clone);
         tries(&config.name, |tries| {
             tries.last = Some((Instant::now(), outcome))
@@ -199,11 +199,11 @@ pub(crate) async fn market(market: &Market) -> Result<Repo, State> {
                 .is_none_or(|(at, _)| at.elapsed() >= FRESH)
         });
         if due {
-            drop(tokio::spawn(fetch(config.clone())));
+            drop(tokio::spawn(fetch(config.clone(), Reach::Any)));
         }
         return Ok(repo(checkout));
     }
-    match tokio::time::timeout(PATIENCE, fetch(config.clone())).await {
+    match tokio::time::timeout(PATIENCE, fetch(config.clone(), Reach::Any)).await {
         Ok(Ok(checkout)) => Ok(repo(checkout)),
         Ok(Err(why)) => Err(State::Failed(why)),
         Err(_) => Err(State::Loading),
@@ -264,8 +264,15 @@ pub(crate) async fn look(
     git_ref: Option<&str>,
     root: &str,
 ) -> Result<Repo, String> {
-    let config = kept(url, git_ref, root);
-    let checkout = fetch(config.clone()).await?;
+    look_within(source, kept(url, git_ref, root), Reach::Any).await
+}
+
+async fn look_within(
+    source: &str,
+    config: GitSkillSourceConfig,
+    reach: Reach,
+) -> Result<Repo, String> {
+    let checkout = fetch(config.clone(), reach).await?;
     drop(tokio::task::spawn_blocking(|| drop_old(&home())));
     Ok(Repo {
         source: source.to_string(),
@@ -281,10 +288,17 @@ pub(crate) async fn look_remote(source: &str, plugin: &RemotePlugin) -> Result<R
     if let Some(refusal) = safety::refusal(&plugin.url) {
         return Err(refusal.to_string());
     }
-    labby_gateway::security::ssrf::validate_external_https_url(&plugin.url)
+    let found = labby_gateway::security::ssrf::resolve_external_https_url(&plugin.url)
         .await
         .map_err(|_| "its address is not a public one".to_string())?;
-    look(source, &plugin.url, plugin.git_ref.as_deref(), &plugin.root).await
+    let config = kept(&plugin.url, plugin.git_ref.as_deref(), &plugin.root);
+    // GitHub sends a renamed repository on, and only to itself.
+    let reach = if github(&plugin.url).is_some() {
+        Reach::Any
+    } else {
+        Reach::only(&plugin.url, &found)
+    };
+    look_within(source, config, reach).await
 }
 
 /// What [`look_remote`] fetched before, without fetching.
@@ -647,13 +661,24 @@ pub(crate) fn run_of(server: &PluginServer) -> Run {
             example: None,
             choices: Vec::new(),
             goes,
+            also: Vec::new(),
         }
     });
-    let run = Run {
+    // A secret in an argument or an address would be kept where it can be read.
+    let open = server.asks.iter().find(|ask| {
+        ask.goes_to == PluginGoes::Text && labby_runtime::redact::is_sensitive_key(&ask.name)
+    });
+    let open = open.map(|ask| {
+        format!(
+            "it wants the secret `{}` in its command or address, where it can be read",
+            ask.name
+        )
+    });
+    let mut run = Run {
         id: format!("server/{}", server.name),
         local: server.spec["command"].is_string(),
         needs: needs.collect(),
-        refusal: server.refusal.clone(),
+        refusal: server.refusal.clone().or(open),
         url: text("url"),
         command: text("command"),
         args: args.collect(),
@@ -661,6 +686,7 @@ pub(crate) fn run_of(server: &PluginServer) -> Run {
         headers: pairs("headers"),
         ..Run::default()
     };
+    run.refuse_steering();
     run.told()
 }
 

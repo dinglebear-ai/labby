@@ -10,6 +10,7 @@ use std::path::Path;
 use crate::chat_library::picks;
 use crate::config::host_write::{HostConfigLock, HostWriteError};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
+use crate::skills::git_sources::repository;
 
 /// The key that lists the skills of one source that are turned off. An update
 /// through [`upsert`] leaves it as it is.
@@ -218,22 +219,47 @@ fn by_pattern(exposed: &[String], wanted: &BTreeSet<String>) -> Option<(String, 
     })
 }
 
+/// Whether two sources take their files from the same place.
+fn is_same_place(one: &GitSkillSourceConfig, other: &GitSkillSourceConfig) -> bool {
+    let place = |source: &GitSkillSourceConfig| {
+        let root = source.root.as_deref().unwrap_or_default();
+        (
+            repository(&source.url),
+            source.git_ref.clone(),
+            root.trim_matches('/').to_string(),
+        )
+    };
+    place(one) == place(other)
+}
+
 /// Use more of the source `source.name`, adding it as it is given when there is
-/// none of that name. An entry that is there keeps everything else it says.
+/// none of that name, and answer with its name. An entry that is there keeps
+/// everything else it says. The name was chosen before the file was locked, so
+/// when it went to another place meanwhile, the next free one is taken.
 pub(super) fn pick(
     config_path: &Path,
     source: &GitSkillSourceConfig,
     picked: &Picked,
-) -> Result<SkillsPreferences, EditError> {
+) -> Result<(SkillsPreferences, String), EditError> {
     let lock = HostConfigLock::acquire(config_path)?;
     let mut document = lock.read()?;
-    // What the entry says now, read as at startup.
-    let known = crate::config::parse_snapshot(&document.to_string())
+    // What the entries say now, read as at startup.
+    let all = crate::config::parse_snapshot(&document.to_string())
         .map_err(|error| EditError::Invalid(error.to_string()))?
         .skills
-        .sources
-        .into_iter()
-        .find(|known| known.name == source.name);
+        .sources;
+    let mut source = source.clone();
+    let wanted = source.name.clone();
+    let mut number = 2;
+    let taken = |source: &GitSkillSourceConfig| {
+        let mut named = all.iter().filter(|known| known.name == source.name);
+        named.any(|known| !is_same_place(known, source))
+    };
+    while taken(&source) {
+        source.name = format!("{wanted}-{number}");
+        number += 1;
+    }
+    let known = all.into_iter().find(|known| known.name == source.name);
     let entries = sources_array(&mut document)?;
     let index = match position(entries, &source.name) {
         Some(index) => index,
@@ -246,9 +272,10 @@ pub(super) fn pick(
         .get_mut(index)
         .ok_or_else(|| EditError::Invalid("skills.sources entry vanished".into()))?;
     if known.is_none() {
-        fill(entry, source);
+        fill(entry, &source);
     }
-    let mut next = known.unwrap_or_else(|| source.clone());
+    let name = source.name.clone();
+    let mut next = known.unwrap_or(source);
     // A source without the list uses every skill already.
     if let Some(only) = &mut next.only_skills {
         only.extend(picked.skills.iter().cloned());
@@ -276,7 +303,7 @@ pub(super) fn pick(
     if !picked.agents.is_empty() {
         set_exposed(entry, "expose_agents", Some(&agents));
     }
-    commit(&lock, &document)
+    Ok((commit(&lock, &document)?, name))
 }
 
 /// Turn the skill folder `skill` of the source `name` on or off.

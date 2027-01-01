@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Item, Kind, SKILLS_SH, github, plain, web};
+use super::{Item, Kind, SKILLS_SH, github, web};
 
 const SEARCH: &str = "https://skills.sh/api/search";
 
@@ -48,7 +48,11 @@ fn item(entry: &Value) -> Option<Item> {
 /// A skill of one name from one owner is the same skill, in whichever of their
 /// repositories it is.
 pub(crate) fn key(owner: &str, name: &str) -> String {
-    format!("skill:{}:{}", plain(owner), name.to_ascii_lowercase())
+    format!(
+        "skill:{}:{}",
+        owner.to_ascii_lowercase(),
+        name.to_ascii_lowercase()
+    )
 }
 
 /// Whether `name` can be one folder.

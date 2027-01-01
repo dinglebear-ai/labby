@@ -7,16 +7,26 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use super::{Item, Kind, Place, plain};
+use super::{Item, Kind, Place, REGISTRY, STASH, plain};
 
-/// Merge the same things. The first of them gives the id and the texts, so the
-/// source that tells most of a thing comes first.
+/// Merge the same things. What is in Stash gives the id and the texts, or else
+/// the maker's own, or else the first, so the source that tells most of a thing
+/// comes first.
 pub(crate) fn merge(items: impl IntoIterator<Item = Item>) -> Vec<Item> {
+    let mut items: Vec<Item> = items.into_iter().collect();
+    items.sort_by_key(|item| {
+        let own = item.found_in.iter().any(|it| it.source.starts_with(STASH));
+        (!own, !item.official)
+    });
     let mut merged: Vec<Item> = Vec::new();
     let mut by_key: HashMap<(Kind, String), usize> = HashMap::new();
     for item in items {
         let key = |key: &String| (item.kind, key.clone());
-        let known = item.keys.iter().find_map(|k| by_key.get(&key(k)).copied());
+        let mut same = item
+            .keys
+            .iter()
+            .filter_map(|k| by_key.get(&key(k)).copied());
+        let known = same.find(|at| is_same(&merged[*at], &item));
         let at = known.unwrap_or(merged.len());
         for k in &item.keys {
             by_key.entry(key(k)).or_insert(at);
@@ -29,6 +39,21 @@ pub(crate) fn merge(items: impl IntoIterator<Item = Item>) -> Vec<Item> {
     merged
 }
 
+/// Whether two things with a key in common are one. Anyone can list someone
+/// else's address in the registry beside their own, so an entry of it has to be
+/// the same in every way it runs.
+fn is_same(known: &Item, item: &Item) -> bool {
+    let listed = |item: &Item| item.found_in.iter().any(|it| it.source == REGISTRY);
+    let within = |one: &Item, other: &Item| one.keys.iter().all(|key| other.keys.contains(key));
+    if !listed(item) {
+        return true;
+    }
+    if listed(known) {
+        return within(item, known) && within(known, item);
+    }
+    item.official || within(item, known)
+}
+
 fn join(into: &mut Item, item: Item) {
     for place in item.found_in {
         let known = |known: &Place| known.source == place.source;
@@ -36,16 +61,16 @@ fn join(into: &mut Item, item: Item) {
             into.found_in.push(place);
         }
     }
-    // The public marketplaces are curated, so what they have is the real one.
-    into.official |= item.official;
     into.installs = into.installs.max(item.installs);
+    // Nobody else speaks for what is marked as the maker's own.
+    let texts = !into.official || item.official;
     for (own, other) in [
         (&mut into.by, item.by),
         (&mut into.description, item.description),
         (&mut into.version, item.version),
         (&mut into.link, item.link),
     ] {
-        if own.is_none() {
+        if own.is_none() && texts {
             *own = other;
         }
     }

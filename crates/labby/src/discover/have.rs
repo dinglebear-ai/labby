@@ -1,5 +1,7 @@
 //! What is in Labby already, to say so on what Discover shows.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::Added;
@@ -14,6 +16,8 @@ use crate::skills::git_sources::{self, repository};
 pub(crate) struct Have {
     pub(crate) upstreams: Vec<UpstreamConfig>,
     pub(crate) sources: Vec<GitSkillSourceConfig>,
+    /// The skills that each source with a `path` finds there, by its name.
+    pub(crate) in_path: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn key_of(upstream: &UpstreamConfig) -> Option<String> {
@@ -33,10 +37,37 @@ impl Have {
             Some(manager) => manager.current_config().await.upstream,
             None => Vec::new(),
         };
+        let sources = git_sources::configured();
+        let limited = sources.iter().filter(|it| it.path.is_some());
+        let limited: Vec<_> = limited.cloned().collect();
+        let in_path = if limited.is_empty() {
+            BTreeMap::new()
+        } else {
+            let read = tokio::task::spawn_blocking(move || {
+                let found = limited.into_iter().filter_map(|source| {
+                    let files = git_sources::live_files(&source)?;
+                    let skills = git_sources::skills_in(&files, source.path.as_deref());
+                    let names = skills.into_iter().map(|skill| skill.name).collect();
+                    Some((source.name, names))
+                });
+                found.collect()
+            });
+            read.await.unwrap_or_default()
+        };
         Self {
             upstreams,
-            sources: git_sources::configured(),
+            sources,
+            in_path,
         }
+    }
+
+    /// Whether `source` looks where its skill `name` is.
+    pub(crate) fn finds(&self, source: &GitSkillSourceConfig, name: &str) -> bool {
+        source.path.is_none()
+            || self
+                .in_path
+                .get(&source.name)
+                .is_some_and(|names| names.contains(name))
     }
 
     /// The upstream that reaches or runs one of `keys`, or that was made from a
@@ -93,6 +124,7 @@ impl Have {
         let have = Self {
             upstreams: Vec::new(),
             sources,
+            in_path: self.in_path.clone(),
         };
         have.skill(url, None, name)
     }
@@ -100,7 +132,7 @@ impl Have {
     pub(crate) fn skill(&self, url: &str, dir: Option<&str>, name: &str) -> Option<Added> {
         let uses = |source: &&GitSkillSourceConfig| {
             let only = source.only_skills.as_ref();
-            only.is_none_or(|only| only.contains(name))
+            only.is_none_or(|only| only.contains(name)) && self.finds(source, name)
         };
         let source = self.sources_of(url, dir).find(uses)?;
         Some(Added {
