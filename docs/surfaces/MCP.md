@@ -540,12 +540,41 @@ is still running.
   empty list on the client's behalf. A legacy stateless HTTP session can
   serve none of them.
 
+## Optional Extensions
+
+Extensions that Labby implements itself and that a person can turn on or off are
+listed once, in `crates/labby-runtime/src/mcp_extensions.rs`. Each entry has its
+setting, the commit of the specification it follows and the capability keys it
+uses. `crates/labby/src/mcp/extensions.rs` announces the enabled ones and serves
+their methods.
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+| Setting | Specification | Default |
+| --- | --- | --- |
+| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions) | off |
+| `interceptors` | [experimental-ext-interceptors](https://github.com/modelcontextprotocol/experimental-ext-interceptors) | off |
+| `filesystems` | [experimental-ext-filesystems](https://github.com/modelcontextprotocol/experimental-ext-filesystems) | off |
+| `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
+| `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
+
+The registry only holds the switches. None of the five is implemented yet, so
+turning one on announces nothing and adds no method.
+
+Saving `config.toml` applies a switch without a restart. A disabled extension
+changes nothing on the wire. While one is on, its server keys belong to Labby
+like those of Tasks or Skills: a connected server's declaration of them is not
+passed on, and its methods are not routed there generically.
+
 ## Upstream Extensions
 
 Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
 `experimental` keys through to and from upstreams without code for each
-extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events) are not
-passed through: Labby answers them and its advertisement for them wins.
+extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events, and every
+enabled [optional extension](#optional-extensions)) are not passed through: Labby answers them and its advertisement for them wins.
 
 - **Advertisement.** `server/discover` and legacy `initialize` add the union of
   the extension and `experimental` keys declared by the connected upstreams the
