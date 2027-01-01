@@ -534,6 +534,77 @@ pub(crate) fn first_party_skill_listing(context: &SkillRegistryContext) -> Skill
     listing
 }
 
+/// The Skills that the directory URI can belong to: Labby's own, or those of
+/// the one connected server that the URI names. No other server is asked.
+pub(crate) async fn directory_skill_listing(
+    context: &SkillRegistryContext,
+    uri: &str,
+) -> Result<SkillsListResult, ToolError> {
+    #[cfg_attr(not(feature = "gateway"), allow(unused_mut))]
+    let mut listing = first_party_skill_listing(context);
+    #[cfg(feature = "gateway")]
+    {
+        let prefix = format!("{uri}/");
+        let own = listing
+            .skills
+            .iter()
+            .flat_map(|skill| skill.resources.iter().flatten())
+            .any(|file| file.uri == uri || file.uri.starts_with(&prefix));
+        if !own {
+            listing.skills = proxied_directory_skills(context, uri).await?;
+        }
+    }
+    #[cfg(not(feature = "gateway"))]
+    let _ = uri;
+    Ok(listing)
+}
+
+#[cfg(feature = "gateway")]
+async fn proxied_directory_skills(
+    context: &SkillRegistryContext,
+    uri: &str,
+) -> Result<Vec<SkillEntry>, ToolError> {
+    let origin = parse_skill_uri(uri)
+        .map_err(|error| ToolError::InvalidParam {
+            message: error.user_message().to_string(),
+            param: "uri".to_string(),
+        })?
+        .origin()
+        .to_string();
+    if !context.scope.allows_upstream(&origin) {
+        return Ok(Vec::new());
+    }
+    let Some(manager) = context.manager.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let Some(config) = manager
+        .upstream_config(&origin)
+        .await
+        .filter(|config| config.enabled && config.proxy_skills)
+    else {
+        return Ok(Vec::new());
+    };
+    let pool = manager.current_pool().await.ok_or_else(|| ToolError::Sdk {
+        sdk_kind: "runtime_unavailable".into(),
+        message: "gateway runtime is unavailable while reading a skill directory".into(),
+    })?;
+    let provider = SepSkillProvider::new(
+        pool,
+        config.clone(),
+        context.scope.subject().map(str::to_string),
+    );
+    let skills = provider
+        .discover(&SkillDiscoverRequest::default())
+        .await
+        .map_err(provider_error_to_tool)?
+        .skills
+        .into_iter()
+        .map(SkillProviderEntry::into_validated)
+        .collect::<Vec<_>>();
+    let minted = aggregate::mint_proxied_entries(&config, &skills, None);
+    Ok(context.scope.held(minted.entries))
+}
+
 /// List caller-visible Skills while optionally bounding each proxied provider
 /// before federation. Product paths that already own a small result budget
 /// (notably query-driven Code Mode search) must pass it here rather than
@@ -780,7 +851,10 @@ fn catalog_codec_error(_: impl std::fmt::Display) -> ToolError {
 pub(crate) async fn cached_skill_listing(
     context: &SkillRegistryContext,
 ) -> Result<SkillsListResult, ToolError> {
-    let snapshot = native_catalog_snapshot(context).await?;
+    full_listing(native_catalog_snapshot(context).await?).await
+}
+
+async fn full_listing(snapshot: Arc<NativeCatalogSnapshot>) -> Result<SkillsListResult, ToolError> {
     if snapshot.packed_pages.is_empty() {
         return Ok(snapshot.listing.clone());
     }
@@ -793,6 +867,86 @@ pub(crate) async fn cached_skill_listing(
     })
     .await
     .map_err(catalog_codec_error)?
+}
+
+type LoadingCatalog = tokio::sync::watch::Receiver<Option<Arc<NativeCatalogSnapshot>>>;
+
+/// Catalogs being loaded for [`skill_listing_within`], by cache key. The key
+/// holds the caller's whole scope, so only the same caller shares a load.
+static LOADING_CATALOGS: LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, LoadingCatalog>>,
+> = LazyLock::new(Default::default);
+const MAX_LOADING_CATALOGS: usize = 32;
+
+/// Takes a load off the list when it ends, however it ends.
+struct LoadingCatalogGuard(String);
+
+impl Drop for LoadingCatalogGuard {
+    fn drop(&mut self) {
+        LOADING_CATALOGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// [`cached_skill_listing`] for a person who is waiting: `None` when a server
+/// takes longer than `wait`. The load goes on by itself and fills the cache, and
+/// asking again meanwhile joins it instead of starting another.
+pub(crate) async fn skill_listing_within(
+    context: &SkillRegistryContext,
+    wait: std::time::Duration,
+) -> Result<Option<SkillsListResult>, ToolError> {
+    let load = async {
+        let Some(identity) = native_catalog_identity(context).await else {
+            return cached_skill_listing(context).await.map(Some);
+        };
+        if let Some(snapshot) = cached_catalog(&identity.key) {
+            return full_listing(snapshot).await.map(Some);
+        }
+        let Some(mut loading) = join_or_load(context, identity.key) else {
+            return Ok(None);
+        };
+        // An error here means that the load failed and was logged.
+        let Ok(snapshot) = loading
+            .wait_for(Option::is_some)
+            .await
+            .map(|found| found.clone())
+        else {
+            return Ok(None);
+        };
+        match snapshot {
+            Some(snapshot) => full_listing(snapshot).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    tokio::time::timeout(wait, load).await.unwrap_or(Ok(None))
+}
+
+fn join_or_load(context: &SkillRegistryContext, key: String) -> Option<LoadingCatalog> {
+    let mut loads = LOADING_CATALOGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(loading) = loads.get(&key) {
+        return Some(loading.clone());
+    }
+    if loads.len() >= MAX_LOADING_CATALOGS {
+        return None;
+    }
+    let (done, loading) = tokio::sync::watch::channel(None);
+    loads.insert(key.clone(), loading.clone());
+    let guard = LoadingCatalogGuard(key);
+    let context = context.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        match native_catalog_snapshot(&context).await {
+            Ok(snapshot) => {
+                done.send_replace(Some(snapshot));
+            }
+            Err(error) => tracing::warn!(kind = error.kind(), "Skill catalog load failed"),
+        }
+    });
+    Some(loading)
 }
 
 struct NativeCatalogCacheEntry {
@@ -888,30 +1042,35 @@ async fn native_catalog_identity(context: &SkillRegistryContext) -> Option<Nativ
     })
 }
 
+/// The catalog kept under `key`, if it is still fresh.
+fn cached_catalog(key: &str) -> Option<Arc<NativeCatalogSnapshot>> {
+    let mut cache = NATIVE_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|entry| {
+        entry.snapshot.created.elapsed().as_millis() < u128::from(FIRST_PARTY_SKILLS_LIST_TTL_MS)
+    });
+    let index = cache.iter().position(|entry| entry.key == key)?;
+    let entry = cache.remove(index)?;
+    let snapshot = Arc::clone(&entry.snapshot);
+    cache.push_back(entry);
+    Some(snapshot)
+}
+
 async fn native_catalog_snapshot(
     context: &SkillRegistryContext,
 ) -> Result<Arc<NativeCatalogSnapshot>, ToolError> {
     let started = std::time::Instant::now();
     let identity = native_catalog_identity(context).await;
-    if let Some(identity) = &identity {
-        let mut cache = NATIVE_CATALOG_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.retain(|entry| {
-            entry.snapshot.created.elapsed().as_millis()
-                < u128::from(FIRST_PARTY_SKILLS_LIST_TTL_MS)
-        });
-        if let Some(index) = cache.iter().position(|entry| entry.key == identity.key) {
-            let entry = cache.remove(index).expect("located cache entry");
-            let snapshot = Arc::clone(&entry.snapshot);
-            cache.push_back(entry);
-            tracing::debug!(
-                cache_hit = true,
-                elapsed_ms = started.elapsed().as_millis(),
-                "native Skill catalog page snapshot"
-            );
-            return Ok(snapshot);
-        }
+    if let Some(identity) = &identity
+        && let Some(snapshot) = cached_catalog(&identity.key)
+    {
+        tracing::debug!(
+            cache_hit = true,
+            elapsed_ms = started.elapsed().as_millis(),
+            "native Skill catalog page snapshot"
+        );
+        return Ok(snapshot);
     }
     let mut listing = list_visible_skills(context).await;
     if let Some(identity) = &identity {
@@ -1170,6 +1329,17 @@ async fn record_skill_use(
     _outcome: &str,
     _started: std::time::Instant,
 ) {
+}
+
+/// The skill at `uri`, without counting it as a use: for the prompt menu, which
+/// only shows that the skill is there.
+pub(crate) async fn visible_skill_entry(
+    context: &SkillRegistryContext,
+    uri: &str,
+) -> Result<Option<SkillEntry>, ToolError> {
+    Ok(resolve_visible_skill_unrecorded(context, uri)
+        .await?
+        .filter(|entry| entry.uri == uri))
 }
 
 async fn resolve_visible_skill_unrecorded(

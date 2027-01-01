@@ -60,6 +60,7 @@ async fn atomic_gateway_save_mcp_rejects_selected_team_before_effects() {
         transport_label: "http",
         route_scope: crate::mcp::route_scope::McpRouteScope::Root,
         relay_session_id: 0,
+        noted_caller: Default::default(),
         code_mode_widget_callbacks_enabled_for_test: false,
     };
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);

@@ -21,6 +21,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 
 use super::capability_call::{bounded_service_error_text, service_error_is_rate_limit};
+use super::catalog_freshness::PageFreshness;
 use super::helpers::classify_upstream_error;
 use super::helpers::max_response_bytes;
 use super::linked::linked_instance;
@@ -327,8 +328,19 @@ pub(super) async fn list_tools(
     deadline: Duration,
     item_limit: usize,
 ) -> Result<Vec<Tool>, CatalogPaginationError> {
+    list_tools_noting(peer, deadline, item_limit, &PageFreshness::default()).await
+}
+
+/// [`list_tools`], noting in FRESHNESS how long the pages stay fresh.
+pub(super) async fn list_tools_noting(
+    peer: &Peer<RoleClient>,
+    deadline: Duration,
+    item_limit: usize,
+    freshness: &PageFreshness,
+) -> Result<Vec<Tool>, CatalogPaginationError> {
     let result = collect_bounded(deadline, item_limit, |params| async move {
         let result = list_tools_page_declaring_files(peer, params).await?;
+        freshness.note(result.ttl_ms);
         Ok((result.tools, result.next_cursor))
     })
     .await;
@@ -460,10 +472,22 @@ pub(super) async fn list_prompts(
     item_limit: usize,
     via: &[String],
 ) -> Result<Vec<Prompt>, CatalogPaginationError> {
+    list_prompts_noting(peer, deadline, item_limit, via, &PageFreshness::default()).await
+}
+
+/// [`list_prompts`], noting in FRESHNESS how long the pages stay fresh.
+pub(super) async fn list_prompts_noting(
+    peer: &Peer<RoleClient>,
+    deadline: Duration,
+    item_limit: usize,
+    via: &[String],
+    freshness: &PageFreshness,
+) -> Result<Vec<Prompt>, CatalogPaginationError> {
     let linked = linked_instance(peer);
     let linked = linked.as_deref();
     collect_bounded(deadline, item_limit, |params| async move {
         let mut result = peer.list_prompts(asked_for(linked, params, via)).await?;
+        freshness.note(result.ttl_ms);
         note_link(linked, &mut result.prompts, |row| &mut row.meta);
         Ok((result.prompts, result.next_cursor))
     })
@@ -476,10 +500,22 @@ pub(super) async fn list_resources(
     item_limit: usize,
     via: &[String],
 ) -> Result<Vec<Resource>, CatalogPaginationError> {
+    list_resources_noting(peer, deadline, item_limit, via, &PageFreshness::default()).await
+}
+
+/// [`list_resources`], noting in FRESHNESS how long the pages stay fresh.
+pub(super) async fn list_resources_noting(
+    peer: &Peer<RoleClient>,
+    deadline: Duration,
+    item_limit: usize,
+    via: &[String],
+    freshness: &PageFreshness,
+) -> Result<Vec<Resource>, CatalogPaginationError> {
     let linked = linked_instance(peer);
     let linked = linked.as_deref();
     collect_bounded(deadline, item_limit, |params| async move {
         let mut result = peer.list_resources(asked_for(linked, params, via)).await?;
+        freshness.note(result.ttl_ms);
         note_link(linked, &mut result.resources, |row| &mut row.meta);
         Ok((result.resources, result.next_cursor))
     })
@@ -491,8 +527,12 @@ pub(super) async fn list_resource_templates(
     deadline: Duration,
     item_limit: usize,
 ) -> Result<Vec<ResourceTemplate>, CatalogPaginationError> {
+    let linked = linked_instance(peer);
+    let linked = linked.as_deref();
     collect_bounded(deadline, item_limit, |params| async move {
-        let result = peer.list_resource_templates(params).await?;
+        let result = peer
+            .list_resource_templates(asked_for(linked, params, &[]))
+            .await?;
         Ok((result.resource_templates, result.next_cursor))
     })
     .await
@@ -504,6 +544,7 @@ pub(super) async fn list_resource_templates_with_budget(
     item_limit: usize,
     via: &[String],
     budget: &SharedCatalogBudget,
+    freshness: &PageFreshness,
 ) -> Result<Vec<ResourceTemplate>, CatalogPaginationError> {
     let linked = linked_instance(peer);
     let linked = linked.as_deref();
@@ -511,6 +552,7 @@ pub(super) async fn list_resource_templates_with_budget(
         let mut result = peer
             .list_resource_templates(asked_for(linked, params, via))
             .await?;
+        freshness.note(result.ttl_ms);
         note_link(linked, &mut result.resource_templates, |row| &mut row.meta);
         Ok((result.resource_templates, result.next_cursor))
     })

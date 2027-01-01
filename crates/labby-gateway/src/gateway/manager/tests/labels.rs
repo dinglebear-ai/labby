@@ -164,6 +164,7 @@ async fn call(tool: &str, answer: Option<Value>) -> Run {
     let labels = RunLabels::default();
     let clock = RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60));
     let ctx = ExecCtx {
+        a2ui_client: None,
         seq: 7,
         input: answer.map(|_| RunInput::new(person.clone(), clock)),
         labels: labels.clone(),
@@ -332,6 +333,7 @@ async fn the_settings_also_cover_the_local_providers() {
         });
         let clock = RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60));
         let ctx = ExecCtx {
+            a2ui_client: None,
             input: answer.map(|_| RunInput::new(person.clone(), clock)),
             labels: labels.clone(),
             ..ExecCtx::none()
@@ -437,6 +439,7 @@ async fn call_far(lists: Option<Value>, expose: Option<&[&str]>, tool: &str) -> 
     let labels = RunLabels::default();
     let clock = RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60));
     let ctx = ExecCtx {
+        a2ui_client: None,
         input: Some(RunInput::new(person.clone(), clock)),
         labels: labels.clone(),
         ..ExecCtx::none()

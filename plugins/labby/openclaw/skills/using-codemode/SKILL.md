@@ -26,6 +26,8 @@ When an upstream is itself a Labby, search also finds what is behind it under it
 
 Call a confirmed target through `callTool("<upstream>::<tool>", params)` or its confirmed generated helper. Keep return values bounded and decision relevant. Use `codemode.batch()` for independent calls when partial success is useful; run dependent calls in order.
 
+A server can offer more than tools. `codemode.listResources(upstream)` and `codemode.listResourceTemplates(upstream)` list what it can show, `codemode.complete()` asks it which values fit, and `codemode.listEvents()` with `codemode.pollEvents()` waits for something to happen instead of a loop of tool calls. See [the helpers](references/code-mode.md#resources-snippets-and-steps).
+
 ## Files: use the Stash
 
 The Stash is where the person's files live in Labby: they see it on its own page, and every agent of theirs can search and read it. Reach for it without being asked when:

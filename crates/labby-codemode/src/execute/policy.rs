@@ -169,10 +169,6 @@ pub(super) fn remove_soft_warning_if_it_breaks_budget(
     }
 }
 
-pub(super) fn ui_resource_uri(ui_meta: &Value) -> Option<&str> {
-    ui_meta.get("resourceUri").and_then(Value::as_str)
-}
-
 /// Resolve a `callTool` id against this execution's scope.
 ///
 /// A namespace that is only a case/separator alias of exactly one scoped

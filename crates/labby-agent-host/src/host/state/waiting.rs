@@ -194,11 +194,13 @@ impl Core {
 
     /// The message of the turn `turn_id` goes to the session's agent now.
     pub(in crate::host) fn message_sent(&mut self, uri: &str, turn_id: &str) {
-        if let Some(entry) = self.sessions.get_mut(uri)
-            // A client can have started the next one by now.
-            && let started = &mut entry.extras.waiting.started
-            && started.take_if(|turn| turn.id == turn_id).is_some()
-        {
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        entry.told.went(turn_id);
+        // A client can have started the next one by now.
+        let started = &mut entry.extras.waiting.started;
+        if started.take_if(|turn| turn.id == turn_id).is_some() {
             self.enqueue(uri, Job::PersistExtras(None));
         }
     }

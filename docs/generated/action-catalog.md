@@ -6,6 +6,12 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 
 | Service | Action | Built-in | Destructive | Admin | Required scopes | Authorization | Capability | Resource family | Params | Returns | Surfaces |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `a2ui` | `a2ui.catalog` | false | false | false |  | `transport` | `-` | `-` | `catalog*: string`<br>`components: string[]`<br>`functions: string[]`<br>`whole: boolean` | `A2uiCatalog` | mcp, api |
+| `a2ui` | `a2ui.catalogs` | false | false | false |  | `transport` | `-` | `-` |  | `A2uiCatalogs` | mcp, api |
+| `a2ui` | `a2ui.check` | false | false | false |  | `transport` | `-` | `-` | `messages*: json` | `A2uiReport` | mcp, api |
+| `a2ui` | `a2ui.show` | false | false | false |  | `transport` | `-` | `-` | `messages*: json`<br>`text*: string` | `A2uiShown` | mcp, api |
+| `a2ui` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `a2ui` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `access` | `access.gateway_credential.bind` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`upstream_name*: string`<br>`binding_id*: string` | `object` | mcp, api |
 | `access` | `access.gateway_credential.list` | false | false | false |  | `resource_capability` | `scope.read` | `platform` | `team_id*: string` | `object` | mcp, api |
 | `access` | `access.gateway_credential.revoke` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`upstream_name*: string` | `object` | mcp, api |
@@ -157,6 +163,16 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
+| `memory` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `memory` | `memory.edit` | false | false | false |  | `resource_capability` | `scope.manage` | `memory` | `id*: string`<br>`text*: string`<br>`previous_text*: string` | `MemoryEdited` | mcp, api, web |
+| `memory` | `memory.forget` | false | true | false |  | `resource_capability` | `scope.delete` | `memory` | `id*: string`<br>`previous_text*: string` | `MemoryForgotten` | mcp, api, web |
+| `memory` | `memory.import` | false | false | false |  | `resource_capability` | `scope.create` | `memory` | `facts*: object[]` | `MemoryImported` | mcp, api |
+| `memory` | `memory.list` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `before: string` | `MemoryPage` | mcp, api, web |
+| `memory` | `memory.recall` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `message*: string`<br>`about: string`<br>`max_facts: integer`<br>`max_chars: integer` | `MemoryRecalled` | mcp, api |
+| `memory` | `memory.save` | false | false | false |  | `resource_capability` | `scope.create` | `memory` | `text*: string` | `MemorySaved` | mcp, api, web |
+| `memory` | `memory.search` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `query*: string`<br>`limit: integer` | `MemoryFacts` | mcp, api, web |
+| `memory` | `memory.settings` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `on: boolean` | `MemorySettings` | mcp, api, web |
+| `memory` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `oauth_relay` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `oauth_relay` | `oauth_relay.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target*: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
 | `oauth_relay` | `oauth_relay.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`source: string` | `OauthRelayCheck` | cli, mcp, api, web |
@@ -228,7 +244,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `stash` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `stash` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `stash` | `stash.compare` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `file_id*: string`<br>`other_file_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashComparison` | mcp, api |
-| `stash` | `stash.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `stash` | `file_id: string`<br>`file_ids: string[]`<br>`folder: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Deleted` | mcp, api, web |
+| `stash` | `stash.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `stash` | `file_id: string`<br>`file_ids: string[]`<br>`folder: string`<br>`if_revision: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Deleted` | mcp, api, web |
 | `stash` | `stash.download_link` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `file_id*: string`<br>`valid_for_seconds: integer` | `StashLink` | mcp, api |
 | `stash` | `stash.folders` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FolderPage` | mcp, api, web |
 | `stash` | `stash.grants.create` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`grantee_principal_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashGrant` | mcp, api, web |

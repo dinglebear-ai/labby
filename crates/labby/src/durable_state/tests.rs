@@ -1586,3 +1586,9 @@ fn what_discover_fetched_is_no_durable_state() {
     assert!(is_recreated(Path::new("discover")));
     assert!(!is_recreated(Path::new("artifacts")));
 }
+
+#[test]
+fn the_memory_model_is_fetched_again_and_the_facts_are_kept() {
+    assert!(is_recreated(Path::new("memory/model")));
+    assert!(!is_recreated(Path::new("memory")));
+}

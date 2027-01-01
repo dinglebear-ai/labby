@@ -34,7 +34,8 @@ pub(crate) use authority::{
 pub(crate) use stream::EventSink;
 pub(crate) use types::{
     DELIVERY_MODES, EventError, EventKind, EventsListParams, EventsPollParams, EventsStreamParams,
-    EventsSubscribeParams, EventsUnsubscribeParams, check_proxied_callback,
+    EventsSubscribeParams, EventsUnsubscribeParams, FORBIDDEN, INVALID_PARAMS, NOT_FOUND,
+    RESOURCE_EXHAUSTED, UNSUPPORTED, check_proxied_callback,
 };
 pub(super) use worker::enqueue;
 

@@ -264,3 +264,55 @@ async fn a_subscription_takes_a_bounded_number_of_files() {
     assert_eq!(acknowledged.matches("stash://me/files/").count(), 256);
     assert_eq!(opened.matches(UPDATED).count(), 256);
 }
+
+/// With the filesystems extension a file can be listened to by its path, before
+/// it is there too, and a folder for what is in it and below it.
+#[tokio::test]
+async fn paths_and_folders_are_listened_to_with_the_filesystems_extension() {
+    use labby_runtime::mcp_extensions::{ExtensionSwitch, McpExtensionsPreferences, install};
+    let labby = labby().await;
+    let switch = |on: bool| {
+        drop(install(&McpExtensionsPreferences {
+            filesystems: ExtensionSwitch { enabled: Some(on) },
+            ..Default::default()
+        }));
+    };
+    let [file, folder, other] = [
+        "stash://me/tree/work%20now/plan.md",
+        "stash://me/tree/work%20now",
+        "stash://me/tree/work",
+    ];
+    // A file is found by its name in any case, so it is followed that way too.
+    let loud = "stash://me/tree/work%20now/PLAN.md";
+    let wanted = json!({"resourceSubscriptions": [file, loud, folder, other, "stash://me/shared", "stash://me"]});
+    switch(false);
+    let opened = heard(&mut labby.listen(wanted.clone()).await, SOON).await;
+    let acknowledged = opened.lines().next().unwrap();
+    assert!(!acknowledged.contains("stash://me"), "{opened}");
+
+    switch(true);
+    let mut stream = labby.listen(wanted).await;
+    let opened = heard(&mut stream, SOON).await;
+    let acknowledged = opened.lines().next().unwrap();
+    assert_eq!(acknowledged.matches("stash://me").count(), 5, "{opened}");
+    let told = async |stream: &mut Chunks| -> Vec<&str> {
+        let told = heard(stream, SOON).await;
+        assert!(!told.contains("shared"), "{told}");
+        assert_eq!(told.contains(file), told.contains(loud), "{told}");
+        [file, folder, other]
+            .into_iter()
+            .filter(|uri| told.contains(&format!("\"{uri}\"")))
+            .collect()
+    };
+    let id = labby.save("plan.md", "one").await;
+    assert_eq!(told(&mut stream).await, [""; 0]);
+    let to = |folder: &str| labby.stash("stash.move", json!({"file_id": id, "folder": folder}));
+    to("work now").await;
+    assert_eq!(told(&mut stream).await, [file, folder]);
+    to("work now/deep").await;
+    assert_eq!(told(&mut stream).await, [file, folder]);
+    to("work").await;
+    assert_eq!(told(&mut stream).await, [folder, other]);
+    labby.stash("stash.delete", json!({"file_id": id})).await;
+    assert_eq!(told(&mut stream).await, [other]);
+}

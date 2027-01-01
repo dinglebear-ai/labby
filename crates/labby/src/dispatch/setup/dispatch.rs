@@ -1709,6 +1709,28 @@ mod tests {
         assert!(persisted.contains("[plugin_owned]"));
         assert!(persisted.contains("port = 8766"));
 
+        // A list shows what is saved, so adding to it does not replace it.
+        for (previous, value) in [
+            (json!([]), json!(["skill:one"])),
+            (json!(["skill:one"]), json!(["skill:one", "snippet:two"])),
+        ] {
+            let updated = dispatch(
+                "settings.config.update",
+                json!({
+                    "section": "features",
+                    "confirm": true,
+                    "entries": [{
+                        "key": "gateway.prompt_menu",
+                        "value": value,
+                        "previous": previous
+                    }]
+                }),
+            )
+            .await
+            .expect("prompt menu update");
+            assert_eq!(updated["state"]["values"]["gateway.prompt_menu"], value);
+        }
+
         let err = dispatch(
             "settings.config.update",
             json!({

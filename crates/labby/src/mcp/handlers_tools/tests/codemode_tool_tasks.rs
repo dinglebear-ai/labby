@@ -309,3 +309,124 @@ async fn tool_task_upstream_call_after_stateless_relay_teardown() {
     );
     running.cancel().await.unwrap();
 }
+
+/// A server with its own process state over the run store at `path`.
+async fn server_over(path: &std::path::Path) -> crate::mcp::server::LabMcpServer {
+    let store = labby_gateway::codemode_runs::RunStore::open(path.to_owned())
+        .await
+        .unwrap();
+    let manager = code_mode_manager_with_test_runner(true, Vec::new(), None).await;
+    test_server(
+        completion_test_registry(),
+        Some(Arc::new(
+            manager.as_ref().clone().with_code_mode_runs(store),
+        )),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    )
+}
+
+fn serve(
+    server: crate::mcp::server::LabMcpServer,
+) -> (
+    rmcp::service::RunningService<RoleServer, crate::mcp::server::LabMcpServer>,
+    tokio::io::DuplexStream,
+) {
+    let (transport, client) = tokio::io::duplex(256 * 1024);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    (running, client)
+}
+
+#[tokio::test]
+async fn a_task_from_before_a_restart_shows_its_result_or_what_is_uncertain() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("runs.db");
+    // A runtime of its own stands for the first process: shutting it down cuts
+    // off the second run.
+    let first_path = path.clone();
+    let ids = tokio::task::spawn_blocking(move || {
+        let process = tokio::runtime::Runtime::new().unwrap();
+        let ids = process.block_on(Box::pin(async {
+            let (first, _client) = serve(server_over(&first_path).await);
+            let peer = first.peer().clone();
+            let mut ids = Vec::new();
+            for _ in 0..2 {
+                let response = first
+                    .service()
+                    .call_tool(call(SLOW), tasks_context(peer.clone(), true))
+                    .await
+                    .unwrap();
+                let CallToolResponse::Task(created) = response else {
+                    panic!("slow run must become a task, got {response:?}")
+                };
+                if ids.is_empty() {
+                    settle(|| async {
+                        first
+                            .service()
+                            .get_task(
+                                GetTaskParams::new(&created.task.task_id),
+                                tasks_context(peer.clone(), true),
+                            )
+                            .await
+                            .unwrap()
+                    })
+                    .await;
+                }
+                ids.push(created.task.task_id);
+            }
+            ids
+        }));
+        process.shutdown_timeout(Duration::from_secs(5));
+        ids
+    })
+    .await
+    .unwrap();
+
+    let (second, _client) = serve(server_over(&path).await);
+    let peer = second.peer().clone();
+    let get = async |id: &str, context| {
+        second
+            .service()
+            .get_task(GetTaskParams::new(id), context)
+            .await
+    };
+    let done = settle(|| async {
+        get(&ids[0], tasks_context(peer.clone(), true))
+            .await
+            .unwrap()
+    })
+    .await;
+    let text = serde_json::to_string(&done).unwrap();
+    assert!(
+        text.contains("42") && !text.contains("run_interrupted"),
+        "{text}"
+    );
+
+    let cut = settle(|| async {
+        get(&ids[1], tasks_context(peer.clone(), true))
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(cut.task.status(), TaskStatus::Completed);
+    let text = serde_json::to_string(&cut).unwrap();
+    assert!(
+        text.contains("run_interrupted") && text.contains("\"isError\":true"),
+        "{text}"
+    );
+
+    // Nobody else can read it.
+    let mut stranger = tasks_context(peer.clone(), true);
+    stranger.extensions = scoped_context(peer.clone(), &["lab:read"]).extensions;
+    let stranger_auth = stranger
+        .extensions
+        .get_mut::<axum::http::request::Parts>()
+        .unwrap()
+        .extensions
+        .get_mut::<labby_auth::auth_context::AuthContext>()
+        .unwrap();
+    stranger_auth.sub = "someone-else".to_owned();
+    assert!(get(&ids[1], stranger).await.is_err());
+    second.cancel().await.unwrap();
+}

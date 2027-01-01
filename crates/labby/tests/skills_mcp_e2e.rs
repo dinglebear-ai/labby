@@ -28,15 +28,14 @@ fn pagination(cursor: Option<String>) -> Option<PaginatedRequestParams> {
     Some(params)
 }
 
-async fn verify_http_skills(endpoint: &str, expected_uri: &str, directory_read: bool) {
+async fn verify_http_skills(endpoint: &str, expected_uri: &str) {
     for lifecycle in [
         ClientLifecycleMode::Initialize,
         ClientLifecycleMode::Discover {
             preferred_versions: vec![ProtocolVersion::V_2026_07_28],
         },
     ] {
-        verify_http_skills_with_lifecycle(endpoint, expected_uri, lifecycle, false, directory_read)
-            .await;
+        verify_http_skills_with_lifecycle(endpoint, expected_uri, lifecycle, false).await;
     }
 }
 
@@ -45,7 +44,6 @@ async fn verify_http_skills_with_lifecycle(
     expected_uri: &str,
     lifecycle: ClientLifecycleMode,
     oauth: bool,
-    directory_read: bool,
 ) {
     drop(rustls::crypto::ring::default_provider().install_default());
     let mut config = StreamableHttpClientTransportConfig::with_uri(endpoint.to_owned());
@@ -64,7 +62,7 @@ async fn verify_http_skills_with_lifecycle(
             ().serve_with_lifecycle(worker, lifecycle).await
         }
         .expect("MCP connection");
-        verify_skill_roundtrip(&client, expected_uri, directory_read).await;
+        verify_skill_roundtrip(&client, expected_uri).await;
         client.cancel().await.expect("client shutdown");
     })
     .await;
@@ -82,7 +80,6 @@ async fn skills_oauth_wrapped_http_client_preserves_native_results() {
         &format!("{}/mcp", server.connection().base_url),
         "skill://labby/using-labby/SKILL.md",
         ClientLifecycleMode::Initialize,
-        true,
         true,
     )
     .await;
@@ -105,7 +102,6 @@ fn assert_invalid_cursor(error: &rmcp::service::ServiceError) {
 async fn verify_skill_roundtrip(
     client: &rmcp::service::Peer<rmcp::RoleClient>,
     expected_uri: &str,
-    directory_read: bool,
 ) {
     let server = client.peer_info().expect("Skills discover response");
     let instructions = server.instructions.as_deref().unwrap_or_default();
@@ -127,47 +123,30 @@ async fn verify_skill_roundtrip(
         .expect("native skills/get");
     assert_eq!(get.skill.uri, skill.uri);
 
-    assert_eq!(
+    assert!(
         server.capabilities.supports_directory_read(),
-        directory_read,
-        "directory support must follow the fixture's configured namespaces"
+        "Labby lists the directories of its own Skills and of those passed on"
     );
     let directory_uri = expected_uri.rsplit_once('/').expect("manifest parent").0;
-    if directory_read {
-        let directory = client
-            .read_resource_directory(rmcp::model::ReadResourceDirectoryRequestParams::new(
-                directory_uri,
-            ))
-            .await
-            .expect("native directory read through the wire");
-        assert!(
-            directory
-                .resources
-                .iter()
-                .any(|resource| resource.uri == expected_uri)
-        );
-        let mut params = rmcp::model::ReadResourceDirectoryRequestParams::new(directory_uri);
-        params.cursor = Some("not-a-valid-directory-cursor".into());
-        let invalid_cursor = client
-            .read_resource_directory(params)
-            .await
-            .expect_err("unissued directory cursor must be rejected");
-        assert_invalid_cursor(&invalid_cursor);
-    } else {
-        let denial = client
-            .send_request(rmcp::model::ClientRequest::ReadResourceDirectoryRequest(
-                rmcp::model::ReadResourceDirectoryRequest::new(
-                    rmcp::model::ReadResourceDirectoryRequestParams::new(directory_uri),
-                ),
-            ))
-            .await
-            .expect_err("a disabled directory RPC must be denied even if called directly");
-        assert!(
-            matches!(denial, rmcp::service::ServiceError::McpError(ref error)
-                if error.code == rmcp::model::ErrorCode::METHOD_NOT_FOUND),
-            "{denial:?}"
-        );
-    }
+    let directory = client
+        .read_resource_directory(rmcp::model::ReadResourceDirectoryRequestParams::new(
+            directory_uri,
+        ))
+        .await
+        .expect("native directory read through the wire");
+    assert!(
+        directory
+            .resources
+            .iter()
+            .any(|resource| resource.uri == expected_uri)
+    );
+    let mut params = rmcp::model::ReadResourceDirectoryRequestParams::new(directory_uri);
+    params.cursor = Some("not-a-valid-directory-cursor".into());
+    let invalid_cursor = client
+        .read_resource_directory(params)
+        .await
+        .expect_err("unissued directory cursor must be rejected");
+    assert_invalid_cursor(&invalid_cursor);
     let read = client
         .read_resource(ReadResourceRequestParams::new(skill.uri.clone()))
         .await
@@ -256,7 +235,7 @@ async fn skills_stdio_server_list_get_and_read() {
                 ().serve_with_lifecycle(transport, lifecycle)
                     .await
                     .expect("stdio initialize");
-            verify_skill_roundtrip(&client, "skill://labby/using-labby/SKILL.md", true).await;
+            verify_skill_roundtrip(&client, "skill://labby/using-labby/SKILL.md").await;
             client.cancel().await.expect("stdio shutdown");
         })
         .await
@@ -274,7 +253,6 @@ async fn skills_http_server_list_get_and_read_through_production_client() {
     verify_http_skills(
         &format!("{}/mcp", server.connection().base_url),
         "skill://labby/using-labby/SKILL.md",
-        true,
     )
     .await;
     let cleanup = server.finish().await;
@@ -312,7 +290,7 @@ async fn skills_stdio_bridge_list_get_and_directory_read() {
                     .expect("canonical daemon bridge");
             // The daemon owns the same installation lock, so standalone fallback
             // cannot make this round trip pass.
-            verify_skill_roundtrip(&client, "skill://labby/using-labby/SKILL.md", true).await;
+            verify_skill_roundtrip(&client, "skill://labby/using-labby/SKILL.md").await;
             client.cancel().await.expect("bridge shutdown");
         })
         .await
@@ -562,7 +540,6 @@ proxy_skills = true
     verify_http_skills(
         &format!("{}/mcp", gateway.connection().base_url),
         "skill://skills-leaf/skill/labby/using-labby/SKILL.md",
-        false,
     )
     .await;
     let gateway_cleanup = gateway.finish().await;
@@ -602,7 +579,6 @@ async fn skills_gateway_federates_a_stdio_labby_server() {
     verify_http_skills(
         &format!("{}/mcp", gateway.connection().base_url),
         "skill://skills-stdio/skill/labby/using-labby/SKILL.md",
-        false,
     )
     .await;
     let cleanup = gateway.finish().await;
@@ -616,13 +592,10 @@ async fn skills_gateway_trust_policy_blocks_listing_get_and_resource_reads() {
         .start()
         .await
         .expect("leaf starts");
-    for (policy, directory_read) in [
-        ("proxy_skills = false", true),
-        ("proxy_skills = true\nexpose_skills = []", false),
-        (
-            "proxy_skills = true\nexpose_skills = [\"not-using-labby\"]",
-            false,
-        ),
+    for policy in [
+        "proxy_skills = false",
+        "proxy_skills = true\nexpose_skills = []",
+        "proxy_skills = true\nexpose_skills = [\"not-using-labby\"]",
     ] {
         let config = format!(
             "[[upstream]]\nname = \"skills-leaf\"\nurl = \"{}/mcp\"\nbearer_token_env = \"SKILLS_E2E_LEAF_TOKEN\"\n{policy}\n",
@@ -656,12 +629,7 @@ async fn skills_gateway_trust_policy_blocks_listing_get_and_resource_reads() {
             );
             // Prove the server remains functional; absence must not be caused
             // by a broken transport or a wholly empty Skills catalog.
-            verify_skill_roundtrip(
-                &client,
-                "skill://labby/using-labby/SKILL.md",
-                directory_read,
-            )
-            .await;
+            verify_skill_roundtrip(&client, "skill://labby/using-labby/SKILL.md").await;
             let uri = "skill://skills-leaf/skill/labby/using-labby/SKILL.md";
             let get = client
                 .get_skill(GetSkillRequestParams::new(uri))
@@ -678,6 +646,16 @@ async fn skills_gateway_trust_policy_blocks_listing_get_and_resource_reads() {
             assert!(
                 matches!(read, rmcp::service::ServiceError::McpError(_)),
                 "expected protocol rejection under {policy}: {read:?}"
+            );
+            let directory = client
+                .read_resource_directory(rmcp::model::ReadResourceDirectoryRequestParams::new(
+                    uri.rsplit_once('/').expect("manifest parent").0,
+                ))
+                .await
+                .expect_err("the directory of a hidden skill cannot be listed");
+            assert!(
+                matches!(directory, rmcp::service::ServiceError::McpError(_)),
+                "expected protocol rejection under {policy}: {directory:?}"
             );
             client.cancel().await.expect("policy client shutdown");
         })

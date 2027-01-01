@@ -311,6 +311,7 @@ impl UpstreamPool {
         apply(entry);
         entry.extensions = declared_extensions(&upstream, &connection);
         connection.attach_pooled_events(&upstream, self.notification_tx.clone());
+        self.record_connected_tools(&upstream, None, &connection);
         let previous = connections.insert(upstream.clone(), connection);
         self.announce_connection_events(&upstream, previous.as_ref(), connections.get(&upstream));
         catalog.bind_incarnation(&upstream, incarnation);
@@ -374,6 +375,7 @@ impl UpstreamPool {
         let mut catalog = self.catalog_write().await;
         entry.extensions = declared_extensions(&upstream, &connection);
         connection.attach_pooled_events(&upstream, self.notification_tx.clone());
+        self.record_connected_tools(&upstream, None, &connection);
         let previous = connections.insert(upstream.clone(), connection);
         self.announce_connection_events(&upstream, previous.as_ref(), connections.get(&upstream));
         catalog.insert(upstream.clone(), entry);

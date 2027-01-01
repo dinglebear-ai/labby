@@ -49,6 +49,14 @@ it see anything. A value set here wins over what the interceptor declares;
 | Labby's own tools (`tools/call`) | yes | yes, and the `codemode` run itself |
 | Prompts (`prompts/get`) | yes | yes |
 | Resources (`resources/read`) | yes | yes |
+| Changes of resources (`resources/write`, `resources/delete`) | yes | yes |
+
+MCP's interceptors have no event for a change of a resource, so they see it as a
+`tools/call` with the method as its name and its parameters as `arguments`. In Code
+Mode, deleting a Stash file is a call of `stash`. A search for words in resources
+counts as a read of each file it shows an excerpt of: for the Stash the interceptor
+sees the excerpt, for a connected server the whole file. A file that it refuses is
+not in the result. A skill in a prompt counts as a read of its file, too.
 
 Not covered:
 
@@ -123,7 +131,9 @@ When an answer is held back, the tool has already run. The error says so
 While something covers a tool's answers, Labby asks the server not to answer with
 a background task, whose result would get past the interceptor. If it does so
 anyway, the answer is held back. A `codemode` run that Labby itself turns into a
-task is still covered.
+task is still covered. After a restart nothing can check the kept answers of
+single calls, so while interceptors are on, the report of a run that was cut off says
+how its calls ended and leaves their answers out.
 
 ## What is kept
 

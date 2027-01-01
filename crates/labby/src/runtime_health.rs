@@ -36,6 +36,7 @@ pub(crate) const USAGE_TELEMETRY_UNAVAILABLE: &str = "usage_telemetry_unavailabl
 pub(crate) const TASK_ROUTES_UNAVAILABLE: &str = "task_routes_unavailable";
 /// Code Mode journaling was enabled but its durable store failed to open.
 pub(crate) const CODEMODE_JOURNAL_UNAVAILABLE: &str = "codemode_journal_unavailable";
+pub(crate) const CODEMODE_RUNS_UNAVAILABLE: &str = "codemode_runs_unavailable";
 /// Configured gateway auto-import failed during startup discovery.
 pub(crate) const GATEWAY_IMPORT_DEGRADED: &str = "gateway_import_degraded";
 /// One or more configured OpenAPI providers were omitted or partially loaded.

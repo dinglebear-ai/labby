@@ -22,17 +22,21 @@ const WAITING: usize = 256;
 const NOTE_CHANGES: &str = r"
 PRAGMA temp_store=MEMORY;
 CREATE TEMP TABLE stash_changes(file_id TEXT NOT NULL,reader TEXT NOT NULL,relisted INTEGER NOT NULL,agents INTEGER NOT NULL) STRICT;
+CREATE TEMP TABLE stash_places(file_id TEXT NOT NULL,owner TEXT NOT NULL,folder TEXT NOT NULL,name TEXT NOT NULL) STRICT;
 CREATE TEMP TRIGGER stash_change_added AFTER INSERT ON main.files WHEN NEW.ready=1 BEGIN
   INSERT INTO stash_changes VALUES(NEW.file_id,NEW.owner_principal_id,1,NEW.agent_access);
+  INSERT INTO stash_places VALUES(NEW.file_id,NEW.owner_principal_id,NEW.folder,NEW.display_name);
 END;
 CREATE TEMP TRIGGER stash_change_edited AFTER UPDATE OF blob_key,display_name,folder,content_type,agent_access ON main.files
 WHEN NEW.ready=1 AND (NEW.blob_key,NEW.display_name,NEW.folder,NEW.content_type,NEW.agent_access)<>(OLD.blob_key,OLD.display_name,OLD.folder,OLD.content_type,OLD.agent_access) BEGIN
   INSERT INTO stash_changes SELECT NEW.file_id,reader,(NEW.display_name,NEW.folder,NEW.content_type,NEW.agent_access)<>(OLD.display_name,OLD.folder,OLD.content_type,OLD.agent_access),MAX(NEW.agent_access,OLD.agent_access)
   FROM (SELECT NEW.owner_principal_id AS reader UNION ALL SELECT grantee_principal_id FROM grants WHERE file_id=NEW.file_id AND state='active');
+  INSERT INTO stash_places VALUES(NEW.file_id,NEW.owner_principal_id,OLD.folder,OLD.display_name),(NEW.file_id,NEW.owner_principal_id,NEW.folder,NEW.display_name);
 END;
 CREATE TEMP TRIGGER stash_change_removed BEFORE DELETE ON main.files WHEN OLD.ready=1 BEGIN
   INSERT INTO stash_changes SELECT OLD.file_id,reader,1,OLD.agent_access
   FROM (SELECT OLD.owner_principal_id AS reader UNION ALL SELECT grantee_principal_id FROM grants WHERE file_id=OLD.file_id AND state='active');
+  INSERT INTO stash_places VALUES(OLD.file_id,OLD.owner_principal_id,OLD.folder,OLD.display_name);
 END;
 CREATE TEMP TRIGGER stash_change_shared AFTER INSERT ON main.grants WHEN NEW.state='active' BEGIN
   INSERT INTO stash_changes SELECT file_id,NEW.grantee_principal_id,1,agent_access FROM files WHERE file_id=NEW.file_id;
@@ -43,6 +47,7 @@ END;
 CREATE TEMP TRIGGER stash_change_titled AFTER UPDATE OF title ON main.artifacts WHEN NEW.title<>OLD.title BEGIN
   INSERT INTO stash_changes SELECT file_id,reader,1,agent_access
   FROM (SELECT file_id,agent_access,owner_principal_id AS reader FROM files WHERE file_id=NEW.file_id UNION ALL SELECT f.file_id,f.agent_access,g.grantee_principal_id FROM files f JOIN grants g ON g.file_id=f.file_id AND g.state='active' WHERE f.file_id=NEW.file_id);
+  INSERT INTO stash_places SELECT file_id,owner_principal_id,folder,display_name FROM files WHERE file_id=NEW.file_id;
 END;
 ";
 
@@ -57,11 +62,31 @@ pub(crate) struct StashChange {
     agents: bool,
     /// The principals that can read the file, or could until this change.
     readers: Vec<String>,
+    /// Whose file it is, unless only who else may read it changed.
+    owner: Option<String>,
+    /// Where it is in its owner's folders, and where it was until this change:
+    /// the folder, which is empty at the top, and the name.
+    places: Vec<(String, String)>,
 }
 
 impl StashChange {
     pub(crate) fn uri(&self) -> String {
         super::store::file_uri(&self.file_id)
+    }
+
+    /// Where the file is or was in the folders of `principal`, if it is theirs.
+    pub(crate) fn places_of(&self, principal: &str) -> &[(String, String)] {
+        if self.owner.as_deref() == Some(principal) {
+            &self.places
+        } else {
+            &[]
+        }
+    }
+
+    /// Whether the file is someone else's that `principal` reads.
+    pub(crate) fn shared_with(&self, principal: &str) -> bool {
+        self.owner.as_deref() != Some(principal)
+            && self.readers.iter().any(|known| known == principal)
     }
 
     /// Whether `principal` can read the file as `reader`, or could until this
@@ -148,6 +173,19 @@ fn take(connection: &Connection) -> rusqlite::Result<Vec<StashChange>> {
         change.agents |= agents;
         if !change.readers.contains(&reader) {
             change.readers.push(reader);
+        }
+    }
+    let mut noted = connection
+        .prepare_cached("DELETE FROM stash_places RETURNING file_id,owner,folder,name")?;
+    let mut rows = noted.query([])?;
+    while let Some(row) = rows.next()? {
+        let file_id: String = row.get(0)?;
+        let place = (row.get(2)?, row.get(3)?);
+        if let Some(change) = changes.iter_mut().find(|change| change.file_id == file_id) {
+            change.owner = Some(row.get(1)?);
+            if !change.places.contains(&place) {
+                change.places.push(place);
+            }
         }
     }
     Ok(changes)

@@ -151,3 +151,14 @@ async fn an_upstream_with_prompts_off_is_not_asked_for_them() {
     assert_eq!(prompts(&pool, &[]).await, [""; 0]);
     assert_eq!(far.asked(), []);
 }
+
+#[tokio::test]
+async fn a_link_named_by_a_script_is_told_not_to_ask_back() {
+    let (pool, far) = linked_pool().await;
+    let listed = pool
+        .upstream_resource_templates(&named_test_upstream_config("far"), None)
+        .await
+        .expect("lists");
+    assert_eq!(listed[0].uri_template, "lab://upstream/far/far://{id}");
+    assert_eq!(far.asked(), [("templates", vec![instance_id().to_owned()])]);
+}

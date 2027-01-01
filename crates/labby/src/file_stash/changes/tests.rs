@@ -33,6 +33,7 @@ fn change(file_id: &str, relisted: bool, agents: bool, readers: &[&str]) -> Stas
         relisted,
         agents,
         readers: readers.iter().map(|&reader| reader.into()).collect(),
+        ..StashChange::default()
     }
 }
 
@@ -99,8 +100,16 @@ impl Stash {
         assert_eq!(done.is_ok(), allowed);
     }
 
-    /// Everything told so far.
+    /// Everything told so far, without where the files are.
     fn told(&mut self) -> Vec<StashChange> {
+        let mut told = self.told_with_places();
+        for change in &mut told {
+            (change.owner, change.places) = Default::default();
+        }
+        told
+    }
+
+    fn told_with_places(&mut self) -> Vec<StashChange> {
         let mut told = Vec::new();
         while let Ok(change) = self.changes.try_recv() {
             told.push((*change.expect("one change")).clone());
@@ -170,6 +179,50 @@ async fn every_way_to_change_a_file_is_told_once() {
 }
 
 #[tokio::test]
+async fn a_change_says_where_the_file_was_and_is() {
+    let mut stash = stash().await;
+    let id = stash.save("a.txt", None).await;
+    let place = |folder: &str, name: &str| (folder.to_owned(), name.to_owned());
+    let places = async |stash: &mut Stash, who: &str| {
+        let [change] = &stash.told_with_places()[..] else {
+            panic!("expected one change");
+        };
+        (change.places_of(who).to_vec(), change.shared_with(who))
+    };
+    assert_eq!(
+        places(&mut stash, "owner").await,
+        (vec![place("", "a.txt")], false)
+    );
+    let to = MetadataMutation::Move {
+        folder: "work/now".into(),
+    };
+    stash.mutate(&id, to, true).await;
+    let both = vec![place("", "a.txt"), place("work/now", "a.txt")];
+    assert_eq!(places(&mut stash, "owner").await, (both, false));
+    let grant = stash
+        .store
+        .create_grant("owner".into(), id.clone(), "reader".into())
+        .await;
+    grant.unwrap();
+    assert_eq!(places(&mut stash, "reader").await, (vec![], true));
+    // Whom a file is shared with learns nothing of its owner's folders.
+    let back = MetadataMutation::Move {
+        folder: String::new(),
+    };
+    stash.mutate(&id, back, true).await;
+    assert_eq!(places(&mut stash, "reader").await, (vec![], true));
+    stash
+        .store
+        .delete_file("owner".into(), id.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        places(&mut stash, "owner").await,
+        (vec![place("", "a.txt")], false)
+    );
+}
+
+#[tokio::test]
 async fn a_change_that_is_not_made_is_not_told() {
     let mut stash = stash().await;
     let id = stash.save("a.txt", None).await;
@@ -185,12 +238,9 @@ async fn a_change_that_is_not_made_is_not_told() {
         .await;
     let refused = stash
         .store
-        .delete_files_checked(
-            "owner".into(),
-            vec![id],
-            Reader::Person,
-            || Err::<(), _>(()),
-        )
+        .delete_files_checked("owner".into(), vec![(id, None)], Reader::Person, || {
+            Err::<(), _>(())
+        })
         .await
         .unwrap();
     assert!(refused.is_err());

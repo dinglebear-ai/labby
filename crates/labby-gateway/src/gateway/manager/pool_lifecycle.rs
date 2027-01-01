@@ -569,7 +569,7 @@ impl GatewayManager {
             let diff = GatewayCatalogDiff {
                 tools_changed: lab_owned_surface_changed,
                 resources_changed: lab_owned_surface_changed,
-                ..GatewayCatalogDiff::default()
+                prompts_changed: exposure_changes.prompts_changed,
             };
             self.notify_catalog_changes(&diff, SOURCE_GATEWAY_RELOAD_SELECTIVE);
             tracing::info!(
@@ -1042,8 +1042,11 @@ async fn probe_reload_upstreams(
 fn pool_settings_fingerprint(cfg: &GatewayConfig) -> String {
     use sha2::{Digest, Sha256};
 
+    // The prompt menu is Labby's own; no connection depends on it.
+    let mut gateway = cfg.gateway.clone();
+    gateway.prompt_menu.clear();
     let mut hasher = Sha256::new();
-    hasher.update(serde_json::to_vec(&cfg.gateway).unwrap_or_default());
+    hasher.update(serde_json::to_vec(&gateway).unwrap_or_default());
     hasher.update([0u8]);
     hasher.update(serde_json::to_vec(&cfg.code_mode).unwrap_or_default());
     hasher.update([0u8]);
@@ -1086,7 +1089,11 @@ fn upstream_fingerprint_map(cfg: &GatewayConfig) -> BTreeMap<String, String> {
 /// although a raw protected route lists them. `tools_changed` is a hint; each
 /// peer's own contract decides whether it is told.
 fn exposure_changes(current: &GatewayConfig, next: &GatewayConfig) -> GatewayCatalogDiff {
-    let mut changes = GatewayCatalogDiff::default();
+    let mut changes = GatewayCatalogDiff {
+        // The entries that Labby adds to the prompt menu itself.
+        prompts_changed: current.gateway.prompt_menu != next.gateway.prompt_menu,
+        ..GatewayCatalogDiff::default()
+    };
     for new in next.upstream.iter().filter(|upstream| upstream.enabled) {
         let Some(old) = current
             .upstream

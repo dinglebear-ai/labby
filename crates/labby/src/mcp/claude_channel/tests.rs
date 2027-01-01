@@ -48,6 +48,7 @@ async fn fixture(
         transport_label: "stdio",
         route_scope: super::super::route_scope::McpRouteScope::Root,
         relay_session_id: super::super::server::next_relay_session_id(),
+        noted_caller: Default::default(),
         code_mode_widget_callbacks_enabled_for_test: false,
     };
     let (server_pipe, client_pipe) = tokio::io::duplex(65_536);

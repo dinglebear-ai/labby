@@ -277,6 +277,7 @@ async fn actual_http_adapter_rejects_hostile_callback_transports_with_safe_corre
         transport_label: "http",
         route_scope: crate::mcp::route_scope::McpRouteScope::Root,
         relay_session_id: 0,
+        noted_caller: Default::default(),
         code_mode_widget_callbacks_enabled_for_test: false,
     };
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
@@ -518,6 +519,7 @@ async fn authenticated_http_call_tool_reaches_process_library_for_read_and_mutat
         transport_label: "http",
         route_scope: crate::mcp::route_scope::McpRouteScope::Root,
         relay_session_id: 0,
+        noted_caller: Default::default(),
         code_mode_widget_callbacks_enabled_for_test: false,
     };
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);

@@ -48,9 +48,15 @@ pub(crate) struct PrimitiveClient {
 }
 
 impl ClientHandler for PrimitiveClient {
+    // Labby hands on a server's questions only to a client that says it can
+    // answer them, and a fixture asks for roots.
+    #[allow(deprecated)]
     fn get_info(&self) -> ClientConfig {
         ClientConfig::new(
-            ClientCapabilities::builder().enable_tasks().build(),
+            ClientCapabilities::builder()
+                .enable_tasks()
+                .enable_roots()
+                .build(),
             Implementation::new("labby-q1-primitives", "1"),
         )
         .with_protocol_version(ProtocolVersion::V_2026_07_28)

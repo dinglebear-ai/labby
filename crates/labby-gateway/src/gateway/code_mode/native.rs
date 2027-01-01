@@ -17,10 +17,11 @@ use std::sync::Arc;
 
 use labby_codemode::file_handles::RunArtifacts;
 use labby_codemode::labels::RunLabels;
-use labby_codemode::{ArtifactToKeep, CodeModeSurface, StashChoice, ToolScope};
+use labby_codemode::{ArtifactToKeep, CodeModeSurface, EventPoll, StashChoice, ToolScope};
 use labby_runtime::error::ToolError;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ReadResourceResult, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    ReadResourceResult, ResourceTemplate, Tool,
 };
 use serde_json::Value;
 
@@ -140,6 +141,40 @@ pub trait CodeModeNativeProvider: Send + Sync {
         })))
     }
 
+    /// Find the Stash file that `params` asks to delete. Answers the arguments
+    /// of the `stash` call that deletes it, for the host to make, and the
+    /// script's result once that call has worked.
+    fn stash_delete<'a>(
+        &'a self,
+        token: &'a str,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<(Value, Value), ToolError>> + Send + 'a>> {
+        let _ = token;
+        drop(params);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "operations on resources are not available here".to_owned(),
+        })))
+    }
+
+    /// Look up, list, search, write or delete a resource of Labby's own or of
+    /// a connected server, with the registered request's own authority.
+    /// `operation` is the name of the Code Mode call. A host without these
+    /// operations keeps this answer.
+    fn resource_operation<'a>(
+        &'a self,
+        token: &'a str,
+        operation: &'a str,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>> {
+        let _ = (token, operation);
+        drop(params);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "operations on resources are not available here".to_owned(),
+        })))
+    }
+
     /// Open a File Stash file the registered request may read, for handing
     /// to an upstream tool. It passes the same checks as reading
     /// `stash://me/files/<id>` with [`Self::read_resource`]. A host without a
@@ -177,6 +212,59 @@ pub trait CodeModeNativeProvider: Send + Sync {
                 message: "Labby's File Stash is not available here".to_owned(),
             })
         }))
+    }
+
+    /// The resource templates of Labby's own services that the registered
+    /// request may read a resource of. A host that serves none keeps this answer.
+    fn resource_templates<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ResourceTemplate>, ToolError>> + Send + 'a>> {
+        let _ = token;
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    /// Suggest values for one of [`Self::resource_templates`], with the
+    /// registered request's own authority.
+    fn complete<'a>(
+        &'a self,
+        token: &'a str,
+        request: CompleteRequestParams,
+    ) -> Pin<Box<dyn Future<Output = Result<CompleteResult, ToolError>> + Send + 'a>> {
+        drop((token, request));
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "Labby's own services suggest no values here".to_owned(),
+        })))
+    }
+
+    /// The MCP Events the registered request could list directly: those of the
+    /// connected UPSTREAM, whose failure is an error, or everything there is.
+    fn list_events<'a>(
+        &'a self,
+        token: &'a str,
+        upstream: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, ToolError>> + Send + 'a>> {
+        let _ = (token, upstream);
+        Box::pin(std::future::ready(Err(no_events())))
+    }
+
+    /// Read one event's occurrences as the registered request could, waiting
+    /// until `poll.wait_until` for a first one.
+    fn poll_events<'a>(
+        &'a self,
+        token: &'a str,
+        poll: EventPoll,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>> {
+        drop((token, poll));
+        Box::pin(std::future::ready(Err(no_events())))
+    }
+}
+
+fn no_events() -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "not_found".to_owned(),
+        message: "MCP Events are not available here".to_owned(),
     }
 }
 

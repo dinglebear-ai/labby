@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::CodeModeCallError;
 use crate::error::ToolError;
+use crate::mcp_helpers::{CompletionQuery, EventPoll};
 use crate::pool::RunnerPool;
 use crate::types::{CatalogDescriptor, CodeModeCaller, CodeModeSurface, ToolScope, UiLink};
 use labby_runtime::CodeModeConfig;
@@ -176,6 +177,8 @@ pub struct ExecCtx {
     /// the run's budget while waiting. `None` when the surface installed no
     /// broker: the host then reports the input request as unsupported.
     pub input: Option<crate::input::RunInput>,
+    /// The client's A2UI settings, for the server that this call reaches.
+    pub a2ui_client: Option<Value>,
     /// Where the host passes on the server's own progress for this call.
     pub progress: Option<crate::progress::CallProgress>,
     /// The run's artifacts, for files-extension file arguments and saved
@@ -197,6 +200,7 @@ impl ExecCtx {
             trace_context: None,
             step_ordinal: None,
             input: None,
+            a2ui_client: None,
             progress: None,
             artifacts: None,
             labels: crate::labels::RunLabels::default(),
@@ -226,6 +230,12 @@ pub enum StepDecision {
     },
     /// Reject the call with this complete error.
     Refuse(Box<CodeModeCallError>),
+}
+
+/// Whether a [`CodeModeHost::resource_operation`] changes the resource.
+#[must_use]
+pub fn changes_resource(operation: &str) -> bool {
+    matches!(operation, "write_resource" | "delete_resource")
 }
 
 /// Injects the tool source into the Code Mode kernel.
@@ -333,6 +343,96 @@ pub trait CodeModeHost: Send + Sync {
         async { None }
     }
 
+    /// Look up, list, search, write or delete a resource. `operation` is one of
+    /// `stat_resource`, `list_directory`, `search_resources`, `write_resource`
+    /// and `delete_resource`; `params` holds the `uri` and what the operation
+    /// needs. Hosts that serve none reject the call by default.
+    fn resource_operation(
+        &self,
+        _operation: &str,
+        _params: Value,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+        _ctx: ExecCtx,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "operations on resources are not available".to_string(),
+            })
+        }
+    }
+
+    /// List one upstream's resource templates as `{ resourceTemplates }`, with
+    /// each `uriTemplate` in the form that [`Self::read_resource`] takes once
+    /// it is filled in. Same restrictions as [`Self::list_resources`].
+    fn list_resource_templates(
+        &self,
+        _upstream: String,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode resource templates are not available".to_string(),
+            })
+        }
+    }
+
+    /// Ask for suggested values for one template variable or prompt argument.
+    /// The returned value is the serialized MCP `CompleteResult`.
+    fn complete(
+        &self,
+        _query: CompletionQuery,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode completion is not available".to_string(),
+            })
+        }
+    }
+
+    /// List the events the caller may read as `{ events }`: one upstream's, or
+    /// all of them.
+    fn list_events(
+        &self,
+        _upstream: Option<String>,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode events are not available".to_string(),
+            })
+        }
+    }
+
+    /// Read one event's occurrences, waiting for the first if asked to. The
+    /// returned value has the fields of an MCP `events/poll` result.
+    fn poll_events(
+        &self,
+        _poll: EventPoll,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode events are not available".to_string(),
+            })
+        }
+    }
+
     /// Resolve one caller-visible MCP Prompt through the host's existing
     /// exposure and OAuth routing policy. `prompt` accepts the stable catalog
     /// id (`prompt::<upstream>::<name>`) or the gateway's
@@ -352,6 +452,28 @@ pub trait CodeModeHost: Send + Sync {
             Err(ToolError::Sdk {
                 sdk_kind: "not_found".to_string(),
                 message: "Code Mode Prompt retrieval is not available".to_string(),
+            })
+        }
+    }
+
+    /// Send METHOD, which belongs to an MCP extension the host does not
+    /// implement itself, to UPSTREAM with the caller's own sign-in. The host
+    /// must require execution authority, apply the scope, and refuse every
+    /// method of the core protocol and of extensions it implements.
+    fn extension_request(
+        &self,
+        _upstream: String,
+        _method: String,
+        _params: Value,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+        _ctx: ExecCtx,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode extension requests are not available".to_string(),
             })
         }
     }
@@ -691,6 +813,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(2),
             input: None,
+            a2ui_client: None,
             progress: None,
             artifacts: None,
             labels: crate::labels::RunLabels::default(),

@@ -113,7 +113,7 @@ pub(super) async fn handle_tool_call_event<'a, H: CodeModeHost>(
     // Full-result calls cannot enter reserved/local providers or snippet routing.
     // Admit/count first, then reject before any host-visible operation.
     if full_result
-        && (is_internal
+        && (is_reserved_tool_id(&id)
             || crate::local_provider::try_parse_local_provider_call(&id)
                 .ok()
                 .flatten()
@@ -279,7 +279,19 @@ fn internal_call_over_ceiling_response(
 }
 
 /// Keep admission and completion aligned with the namespace used by dispatch.
+///
+/// A reserved call that only looks something up has its own ceiling and no trace
+/// row. One that changes a resource, or that a connected server gets and can act
+/// on, is admitted, traced and counted like a tool call.
 pub(super) fn is_internal_tool_id(id: &str) -> bool {
+    is_reserved_tool_id(id)
+        && crate::types::split_namespaced_id(id).is_none_or(|(_, tool)| {
+            tool != "extension_request" && !crate::host::changes_resource(tool)
+        })
+}
+
+/// Whether ID is in the namespace that scripts can't give a tool of their own.
+fn is_reserved_tool_id(id: &str) -> bool {
     // Use dispatch's canonical, allocation-free namespace splitter. Parsing is
     // bounded by the byte guard; oversized IDs keep their bounded rejection path.
     if id.len() <= crate::protocol::MAX_TOOL_ID_BYTES {
@@ -291,39 +303,5 @@ pub(super) fn is_internal_tool_id(id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn over_ceiling_fallback_is_limited_to_discovery_contracts() {
-        for (id, expected) in [
-            ("__lab_internal::semantic_rank", json!({"ranked": []})),
-            ("__lab_internal::describe_types", json!({"dts": null})),
-        ] {
-            assert_eq!(
-                internal_call_over_ceiling_response(7, id.into(), false),
-                CodeModeRunnerInput::ToolResult {
-                    seq: 7,
-                    result: expected
-                }
-            );
-        }
-        for id in [
-            "__lab_internal::read_resource",
-            "__lab_internal::read_artifact",
-            "__lab_internal::get_prompt",
-            "__lab_internal::get_skill",
-            "__lab_internal::unknown",
-        ] {
-            let (seq, error) = match internal_call_over_ceiling_response(7, id.into(), false) {
-                CodeModeRunnerInput::ToolError { seq, error } => Some((seq, error)),
-                _ => None,
-            }
-            .expect("retrieval must reject");
-            assert_eq!(seq, 7);
-            assert_eq!(error.kind(), "internal_call_budget_exceeded");
-            assert_eq!(error.origin, crate::CodeModeErrorOrigin::Budget);
-            assert_eq!(error.tool.as_deref(), Some(id));
-        }
-    }
-}
+#[path = "protocol_boundary_tests.rs"]
+mod tests;

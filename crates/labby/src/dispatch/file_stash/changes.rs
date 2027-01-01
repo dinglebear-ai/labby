@@ -8,10 +8,11 @@ use labby_auth::{VerifiedIdentity, auth_context::VerifiedOAuthGrant};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
 
-use super::{FileStashService, authorize_owner};
+use super::resource_ops::split_path;
+use super::{FileStashService, ResourceTarget, authorize_owner, search_key};
 use crate::access::{AccessRuntime, AuthorityCeiling};
 use crate::dispatch::error::ToolError;
-use crate::file_stash::{FileStashStatus, PrincipalId, Reader, StashTold};
+use crate::file_stash::{FileStashStatus, PrincipalId, Reader, StashChange, StashTold};
 
 /// One save can change several files, and an app that is told reads its whole
 /// list again, so changes this close together are told as one.
@@ -93,6 +94,8 @@ pub(crate) struct StashListener {
     rights_due: Instant,
     /// When to tell that the list changed, if it did.
     list_due: Option<Instant>,
+    /// What the last [`StashNews::Updated`] was about.
+    last: Option<Arc<StashChange>>,
 }
 
 impl FileStashService {
@@ -106,6 +109,7 @@ impl FileStashService {
             known: None,
             rights_due: Instant::now() + RIGHTS_LAST,
             list_due: None,
+            last: None,
         }
     }
 
@@ -153,6 +157,37 @@ impl StashListener {
         None
     }
 
+    /// Whether the last file this told of is, or was, at `target`, or in it or
+    /// below it.
+    pub(crate) fn told_of(&self, target: &ResourceTarget) -> bool {
+        let (Some(change), Some(principal)) = (&self.last, &self.known) else {
+            return false;
+        };
+        let principal = principal.as_str();
+        let places = change.places_of(principal);
+        match target {
+            ResourceTarget::File(file_id) => *file_id == change.file_id,
+            ResourceTarget::Shared => change.shared_with(principal),
+            // The top lists two folders that are always there.
+            ResourceTarget::Root => false,
+            ResourceTarget::Tree(path) if path.is_empty() => !places.is_empty(),
+            ResourceTarget::Tree(path) => places.iter().any(|(folder, name)| {
+                // A file answers to its name in any case, a folder only to its own.
+                let (wanted_folder, wanted_name) = split_path(path);
+                if folder == wanted_folder && search_key(name) == search_key(wanted_name) {
+                    return true;
+                }
+                let at = if folder.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{folder}/{name}")
+                };
+                at.strip_prefix(path.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }),
+        }
+    }
+
     /// The next news, or `None` once the caller may hear nothing more.
     pub(crate) async fn next(&mut self) -> Option<StashNews> {
         loop {
@@ -183,7 +218,9 @@ impl StashListener {
                         self.list_due
                             .get_or_insert_with(|| Instant::now() + LIST_PAUSE);
                     }
-                    return Some(StashNews::Updated(change.uri()));
+                    let uri = change.uri();
+                    self.last = Some(change);
+                    return Some(StashNews::Updated(uri));
                 }
                 Ok(None) | Err(RecvError::Lagged(_)) => {
                     self.list_due = None;

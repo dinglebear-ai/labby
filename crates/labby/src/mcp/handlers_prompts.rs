@@ -268,8 +268,11 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(crate::mcp::cache_hints::UpstreamListing::Prompts, &context)
+                .await;
             let mut result = ListPromptsResult::with_all_items(prompts)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -286,7 +289,26 @@ impl LabMcpServer {
         let project_shadow = project_discovery_shadow(&context.extensions, SystemTime::now());
         #[cfg(feature = "gateway")]
         let mut regular_prompt_provenance = Vec::new();
-        let builtin_prompts = crate::mcp::prompts::list_all().prompts;
+        // Labby's own entries can wait for a server too, so neither side waits
+        // for the other.
+        #[cfg(feature = "gateway")]
+        let (builtin_prompts, upstream) =
+            tokio::join!(Box::pin(self.labby_prompts(&context)), async {
+                let pool = self.current_upstream_pool().await?;
+                let catalog_deadline = tokio::time::Instant::now() + pool.request_timeout();
+                // The Labbys that wait for this answer.
+                let via = marked_via(Some(&context.meta));
+                let ready_by = if via.is_empty() {
+                    catalog_deadline
+                } else {
+                    catalog_deadline.min(tokio::time::Instant::now() + RELAYED_WAIT)
+                };
+                self.ensure_prompt_upstreams_ready_until(&pool, ready_by)
+                    .await;
+                Some((pool, catalog_deadline, via))
+            });
+        #[cfg(not(feature = "gateway"))]
+        let builtin_prompts = Box::pin(self.labby_prompts(&context)).await;
         let builtin_names: Vec<String> = builtin_prompts
             .iter()
             .map(|prompt| prompt.name.to_string())
@@ -296,18 +318,8 @@ impl LabMcpServer {
         }
 
         #[cfg(feature = "gateway")]
-        if let Some(pool) = self.current_upstream_pool().await {
-            let catalog_deadline = tokio::time::Instant::now() + pool.request_timeout();
+        if let Some((pool, catalog_deadline, via)) = upstream {
             let allowed = self.route_scope.allowed_upstreams();
-            // The Labbys that wait for this answer.
-            let via = marked_via(Some(&context.meta));
-            let ready_by = if via.is_empty() {
-                catalog_deadline
-            } else {
-                catalog_deadline.min(tokio::time::Instant::now() + RELAYED_WAIT)
-            };
-            self.ensure_prompt_upstreams_ready_until(&pool, ready_by)
-                .await;
             if !via.is_empty() {
                 let (_, links) = pool.split_links(allowed, &via).await;
                 pool.ensure_prompt_snapshots_allowed(Some(&links)).await;
@@ -447,8 +459,11 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(crate::mcp::cache_hints::UpstreamListing::Prompts, &context)
+            .await;
         let mut result = ListPromptsResult::with_all_items(prompts)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)
@@ -602,37 +617,13 @@ impl LabMcpServer {
             ));
         }
         let raw_args = request.arguments.clone().unwrap_or_default();
-        if let Err(error) = crate::mcp::prompts::validate_arguments(&request.name, &raw_args) {
-            let elapsed_ms = start.elapsed().as_millis();
-            tracing::warn!(
-                surface = "mcp", service = "labby", action = "get_prompt",
-                subject, prompt = %request.name, elapsed_ms, kind = error.kind(),
-                "built-in prompt arguments rejected"
-            );
-            self.trace_dispatch_outcome(
-                &context,
-                "lab",
-                "get_prompt",
-                elapsed_ms,
-                DispatchLogOutcome::Failure {
-                    level: LoggingLevel::Warning,
-                    kind: error.kind().to_owned().into(),
-                },
-            );
-            return Err(ErrorData::invalid_params(
-                error.user_message().to_owned(),
-                Some(error.to_agent_value_with_context(&prompt_error_context(
-                    &request.name,
-                    None,
-                    None,
-                ))),
-            ));
-        }
-        let args = raw_args
+        let args: crate::mcp::prompts::Arguments = raw_args
             .into_iter()
             .map(|(key, value)| {
                 let string = match value {
                     Value::String(text) => text,
+                    // An app can send null for a field that was left empty.
+                    Value::Null => String::new(),
                     other => other.to_string(),
                 };
                 (key, string)
@@ -679,24 +670,46 @@ impl LabMcpServer {
             ));
         }
 
-        if let Some(prompt) = crate::mcp::prompts::get(&self.registry, &request.name, &args) {
-            let elapsed_ms = start.elapsed().as_millis();
-            tracing::info!(
-                surface = "mcp",
-                service = "labby",
-                action = "get_prompt",
-                subject,
-                elapsed_ms,
-                "prompt resolved"
-            );
-            self.trace_dispatch_outcome(
-                &context,
-                "lab",
-                "get_prompt",
-                elapsed_ms,
-                DispatchLogOutcome::Success,
-            );
-            return Ok(prompt.into());
+        match Box::pin(self.labby_prompt(&request.name, &args, &context)).await {
+            Ok(None) => {}
+            Ok(Some(prompt)) => {
+                let elapsed_ms = start.elapsed().as_millis();
+                tracing::info!(
+                    surface = "mcp",
+                    service = "labby",
+                    action = "get_prompt",
+                    subject,
+                    elapsed_ms,
+                    "prompt resolved"
+                );
+                self.trace_dispatch_outcome(
+                    &context,
+                    "lab",
+                    "get_prompt",
+                    elapsed_ms,
+                    DispatchLogOutcome::Success,
+                );
+                return Ok(prompt.into());
+            }
+            Err(error) => {
+                let elapsed_ms = start.elapsed().as_millis();
+                tracing::warn!(
+                    surface = "mcp", service = "labby", action = "get_prompt",
+                    subject, prompt = %request.name, elapsed_ms, kind = error.kind(),
+                    "Labby prompt not resolved"
+                );
+                self.trace_dispatch_outcome(
+                    &context,
+                    "lab",
+                    "get_prompt",
+                    elapsed_ms,
+                    DispatchLogOutcome::Failure {
+                        level: LoggingLevel::Warning,
+                        kind: error.kind().to_owned().into(),
+                    },
+                );
+                return Err(labby_prompt_error(&request.name, &error));
+            }
         }
 
         #[cfg(feature = "gateway")]
@@ -1042,12 +1055,29 @@ impl LabMcpServer {
     }
 }
 
+/// A wrong argument is the person's to correct; anything else is a failure of
+/// Labby or of a server behind it.
+fn labby_prompt_error(prompt: &str, error: &crate::dispatch::error::ToolError) -> ErrorData {
+    use crate::dispatch::error::ToolError;
+    let mut context = prompt_error_context(prompt, None, None);
+    context.side_effects = Some(AgentSideEffectRisk::NoneExpected);
+    let data = error.to_agent_value_with_context(&context);
+    let message = error.user_message().to_owned();
+    match error {
+        ToolError::MissingParam { .. }
+        | ToolError::InvalidParam { .. }
+        | ToolError::Forbidden { .. } => ErrorData::invalid_params(message, Some(data)),
+        _ if error.kind() == "not_found" => ErrorData::invalid_params(message, Some(data)),
+        _ => ErrorData::internal_error(message, Some(data)),
+    }
+}
+
 fn builtin_prompt_service_arg<'a>(
     prompt_name: &str,
     args: &'a std::collections::HashMap<String, String>,
 ) -> Option<&'a str> {
     match prompt_name {
-        "run-action" | "service-discover" => args.get("service").map(String::as_str),
+        "run-action" => args.get("service").map(String::as_str),
         _ => None,
     }
 }
@@ -1145,6 +1175,7 @@ mod tests {
             transport_label: "test",
             route_scope,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -1184,30 +1215,18 @@ mod tests {
         let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
             server, transport, None,
         );
-        for prompt in crate::mcp::prompts::list_all().prompts {
-            for argument in prompt.arguments.unwrap_or_default() {
-                if argument.required != Some(true) {
-                    continue;
-                }
-                let mut arguments =
-                    serde_json::json!({"service": "gateway", "action": "status.get"})
-                        .as_object()
-                        .unwrap()
-                        .clone();
-                arguments.remove(argument.name.as_str());
-                let mut request = GetPromptRequestParams::new(prompt.name.clone());
-                request.arguments = Some(arguments);
-                let error = running
-                    .service()
-                    .get_prompt_impl(request, request_context(running.peer().clone()))
-                    .await
-                    .expect_err("advertised required prompt argument must be enforced");
-                assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
-                let data = error.data.expect("structured validation error");
-                assert_eq!(data["kind"], "missing_param");
-                assert_eq!(data["param"], argument.name.as_str());
-            }
-        }
+        let error = running
+            .service()
+            .get_prompt_impl(
+                GetPromptRequestParams::new("run-action"),
+                request_context(running.peer().clone()),
+            )
+            .await
+            .expect_err("the advertised required argument must be enforced");
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = error.data.expect("structured validation error");
+        assert_eq!(data["kind"], "missing_param");
+        assert_eq!(data["param"], "service");
     }
 
     #[tokio::test]
@@ -1224,7 +1243,7 @@ mod tests {
             serde_json::json!(""),
             serde_json::json!(" \t "),
         ] {
-            let mut request = GetPromptRequestParams::new("service-discover");
+            let mut request = GetPromptRequestParams::new("run-action");
             request.arguments = Some(std::iter::once(("service".to_string(), value)).collect());
             let error = running
                 .service()
@@ -1445,7 +1464,7 @@ mod tests {
         let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
             server, transport, None,
         );
-        let mut request = GetPromptRequestParams::new("service-discover");
+        let mut request = GetPromptRequestParams::new("run-action");
         request.arguments = Some(
             std::iter::once(("service".to_string(), Value::String("deploy".to_string()))).collect(),
         );
@@ -1517,7 +1536,7 @@ mod tests {
         let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
             server, transport, None,
         );
-        let mut request = GetPromptRequestParams::new("service-discover");
+        let mut request = GetPromptRequestParams::new("run-action");
         request.arguments = Some(
             std::iter::once(("service".to_string(), Value::String("gateway".to_string())))
                 .collect(),
