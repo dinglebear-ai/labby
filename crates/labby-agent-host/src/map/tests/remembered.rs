@@ -190,3 +190,37 @@ async fn a_message_stopped_while_memory_looks_is_not_sent() {
     assert_eq!(sent[0], "hi");
     assert!(sent[1].contains("- Lane 2 is slow"), "{sent:?}");
 }
+
+/// The turn that a message waited for can begin while memory looks, and then
+/// takes the message along.
+#[tokio::test]
+async fn a_message_that_went_while_memory_looks_does_not_go_again() {
+    let (mut f, memory) = remembering(&[]).await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let held = Arc::new(tokio::sync::Notify::new());
+    *memory.held.lock().unwrap() = Some(Arc::clone(&held));
+    f.dispatch(pending("steering", "p1", "one")).await;
+    f.eventually(|_| memory.asked.lock().unwrap().len() == 2)
+        .await;
+    *memory.held.lock().unwrap() = None;
+    let dispatcher = f.host.dispatcher();
+    let context = MapContext {
+        provider: &f.adapter,
+        dispatcher: &dispatcher,
+        session: &f.session,
+    };
+    f.mapper.send_waiting_steer(&context, &f.chat).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.dispatch(pending("steering", "p2", "two")).await;
+    held.notify_one();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let sent = f.adapter.calls("_session/steering");
+    let texts: Vec<_> = sent
+        .iter()
+        .map(|sent| sent["prompt"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["one", "two"]);
+}

@@ -307,6 +307,8 @@ struct Live {
     /// What the person had Labby remember that fits the steering message with
     /// that id and text. Looked up before it is sent, as sending must not wait.
     steer_facts: Option<(String, Value, Vec<String>)>,
+    /// The steering message whose facts are looked up, until it is sent.
+    looks_for: Option<String>,
     /// Session config values the agent last confirmed.
     config: Map<String, Value>,
     /// The settings change the agent is working on. They go one at a time, so
@@ -1410,6 +1412,7 @@ impl AcpMapper {
             {
                 return true;
             }
+            live.looks_for.take_if(|looks_for| looks_for == id);
             live.steering.insert(id.to_owned(), claim.clone()) == Some(claim)
         });
         if sent {
@@ -1473,10 +1476,18 @@ impl AcpMapper {
         if before == Some((true, false)) {
             return false;
         }
+        self.with(context.session, |live| live.looks_for = Some(id.to_owned()));
         if let Some(facts) = context.dispatcher.recalled(context.session, message).await {
             self.with(context.session, |live| {
                 live.steer_facts = Some((id.to_owned(), message.clone(), facts));
             });
+        }
+        // It went out in the meantime, as the turn that it waited for began.
+        if self
+            .with(context.session, |live| live.looks_for.take())
+            .is_none()
+        {
+            return false;
         }
         before != Some((true, true))
             || waiting().is_some_and(|(this, as_it_was)| !this || as_it_was)
