@@ -6,7 +6,7 @@ use tracing::{info, warn};
 use super::{add_column_if_missing, hash_token, sqlite_error, write_transaction};
 use crate::error::AuthError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 22;
+pub(crate) const SCHEMA_VERSION: i64 = 23;
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<(), AuthError> {
     run_migrations_inner(conn, None)
@@ -472,6 +472,21 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         }
         transaction
             .execute_batch("PRAGMA user_version = 22;")
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 23 {
+        // v23: a pending upstream sign-in keeps the token endpoint and the
+        // redirect URI it started with. rmcp finishes it only there, so one
+        // started before this migration has to be started again.
+        let transaction =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sqlite_error)?;
+        for column in ["token_endpoint", "redirect_uri"] {
+            add_column_if_missing(&transaction, "upstream_oauth_state", column, "TEXT")?;
+        }
+        transaction
+            .execute_batch("PRAGMA user_version = 23;")
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
     }

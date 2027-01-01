@@ -38,7 +38,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 LABBY_RMCP_REPOSITORY="${LABBY_RMCP_REPOSITORY:-https://github.com/dinglebear-ai/rust-sdk.git}"
-LABBY_RMCP_REVISION="${LABBY_RMCP_REVISION:-0c5c86446086fe5dfac5fc398954522b01a60039}"
+LABBY_RMCP_REVISION="${LABBY_RMCP_REVISION:-0f8da88f5df36ae3c32d2f8d42f4b45569bae11b}"
 # Override only to use a local mirror containing an unpublished candidate during development.
 LABBY_RMCP_FIXTURE_REPOSITORY="${LABBY_RMCP_FIXTURE_REPOSITORY:-$LABBY_RMCP_REPOSITORY}"
 RMCP_FIXTURE_VERSION="${RMCP_FIXTURE_VERSION:-3.7.0}"
@@ -463,7 +463,7 @@ done
 
 # The stock SDK client does not implement all optional authorization extensions.
 # Qualify the actual production fork's public APIs separately, against its own
-# strict baseline (the scenarios stock rmcp 3.16 also fails).
+# strict baseline (the scenarios stock rmcp 3.17 also fails).
 git init --quiet "${work_dir}/production-sdk"
 git -C "${work_dir}/production-sdk" fetch --quiet --depth 1 \
   "$LABBY_RMCP_FIXTURE_REPOSITORY" "$LABBY_RMCP_REVISION"

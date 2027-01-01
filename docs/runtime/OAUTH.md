@@ -2044,11 +2044,12 @@ SELECT 'browser_sessions', identity_issuer, provider_generation, COUNT(*)
 FROM browser_sessions GROUP BY identity_issuer, provider_generation;
 ```
 
-The expected final `user_version` is `18`: provider metadata and identity
+The expected final `user_version` is `23`: provider metadata and identity
 backfill are installed by v15, v16 adds expiry-leading cleanup indexes, v17
 adds two desktop sign-in tables that nothing uses since the desktop app was
 removed, and v18 constrains allowed-user roles to
 `member` or `admin`. Existing unknown roles make the v18 migration fail closed.
+v19 to v23 need no check of their own.
 `integrity_check` must return `ok`,
 `foreign_key_check` must return no rows, and the singleton provider query must
 return exactly one row matching the selected provider. Compare each grouped

@@ -19,6 +19,7 @@ pub mod http_client;
 pub mod pool;
 #[allow(dead_code)]
 pub mod process_guard;
+mod sse_fields;
 pub use crate::security::spawn_guard;
 pub mod tool_error;
 #[allow(dead_code)]

@@ -24,25 +24,26 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same fork revision: stock rmcp `3.16.0` plus three
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.17.1` plus four
 patches. The 3.9.0 fork history stays reachable from `main` and on
 `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock
 conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md)
 for both revisions.
 
-The fork carries only what stock 3.16.0 still lacks and Labby can't do from
+The fork carries only what stock 3.17.1 still lacks and Labby can't do from
 outside the SDK:
 
 | Patch | Why Labby needs it | Upstream |
 | --- | --- | --- |
 | `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. | Drafted, not yet opened |
 | Extension fields on the `subscriptions/listen` filter | `SubscriptionFilter` carries flattened extension keys, and `SubscriptionSink::send_extension` delivers an extension notification for an accepted key. Labby's SEP-3415 `eventsListChanged` listen filter depends on it. | Not yet proposed |
+| Extra keys on `ToolAnnotations` | Stock rmcp drops annotation keys it does not know, such as `io.modelcontextprotocol/action-metadata`. Labby reads and passes on [tool and data labels](./MCP.md) that servers put there. | Not yet proposed |
 
 The fork also carries a patch for repeated `WWW-Authenticate` fields in rmcp's
-`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once both
+`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once the
 patches above land upstream.
 
-These used to be fork patches and now live in Labby on stock 3.16.0:
+These used to be fork patches and now live in Labby on stock rmcp:
 
 | Former patch | Where it lives now |
 | --- | --- |
@@ -61,6 +62,28 @@ an old row keeps serving until it expires, then the grant re-exchanges by
 itself and records the issuer. `SqliteCredentialStore::clear` fences that discard
 like any other credential removal. Google provider upstreams pin
 `https://accounts.google.com` with `set_expected_issuer`.
+
+rmcp 3.17 finishes an interactive sign-in only if the saved authorization state
+names the token endpoint the sign-in started with. `upstream_oauth_state` keeps
+it, with the redirect URI, since auth schema v23. A round-trip test compares
+every field of `StoredAuthorizationState`, so a field that a later rmcp adds
+fails there instead of in a live sign-in. A sign-in that is open during the
+upgrade has to be started again.
+
+rmcp 3.17 also refuses a callback without `iss` (RFC 9207) when the
+authorization endpoint is on another origin than the issuer. Labby already
+refuses such a server unless the operator lists the origin in
+`oauth.additional_endpoint_origins`, so a server with such a list may still
+answer without `iss`. An `iss` that is present must always match.
+
+Two more codes differ since 3.17. A connected server that asks for sampling with
+`tools` or `toolChoice` while `sampling.tools` is not declared gets `-32602` from
+rmcp, not `method_not_found`. A `-32002` from `tools/call` reaches 2026-07-28
+clients as `-32602`.
+
+rmcp 3.17 also accepts unknown fields and a repeated `event`, `id` or `retry` in
+an SSE event. Labby's HTTP client parses the stream itself, so
+`labby-gateway/src/upstream/sse_fields.rs` does the same for it.
 
 Upstream now covers what the 3.9.0 fork used to patch: the `events` capability
 lives in `ServerCapabilities::extra`. DPoP was dropped
