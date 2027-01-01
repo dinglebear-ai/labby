@@ -64,6 +64,7 @@ export function SettingsRow({
   control,
   layout = 'inline',
   htmlFor,
+  id,
   children,
 }: {
   label?: ReactNode
@@ -72,6 +73,7 @@ export function SettingsRow({
   control?: ReactNode
   layout?: 'inline' | 'stacked'
   htmlFor?: string
+  id?: string
   children?: ReactNode
 }) {
   const labelBlock = (
@@ -90,7 +92,7 @@ export function SettingsRow({
 
   if (layout === 'stacked') {
     return (
-      <div className="hs-setting hs-setting-stacked">
+      <div id={id} className="hs-setting hs-setting-stacked">
         {labelBlock}
         {control ? <div className="hs-setting-control-stacked">{control}</div> : null}
         {children}
@@ -99,10 +101,20 @@ export function SettingsRow({
   }
 
   return (
-    <div className="hs-setting">
+    <div id={id} className="hs-setting">
       {labelBlock}
       {control ? <div className="hs-setting-control">{control}</div> : null}
       {children}
+    </div>
+  )
+}
+
+/** The name of the settings below it, and one line about them. */
+export function SettingsGroupHead({ name, description }: { name: string; description?: string | null }) {
+  return (
+    <div className="hs-setting-group">
+      <h3 className="hs-setting-group-title">{name}</h3>
+      {description ? <p className="hs-setting-desc" style={{ margin: 0 }}>{description}</p> : null}
     </div>
   )
 }

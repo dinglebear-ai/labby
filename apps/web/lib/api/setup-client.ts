@@ -280,8 +280,36 @@ export interface SettingsFieldSpec {
   env_override: string | null
   min: number | null
   max: number | null
+  /** The only values an enum takes; suggestions for any other control. */
   options: SettingsOption[]
   example: string | null
+  /** The SettingsGroupSpec it is shown in. */
+  group?: string | null
+  /** Few people need it. */
+  advanced?: boolean
+  /** What holds when nothing is set, where that is one value. */
+  default?: unknown
+  unit?: string | null
+  step?: number | null
+  presets?: SettingsPreset[]
+  /** One case in words, or a value to copy. */
+  for_example?: string | null
+  /** What a change does to the people and apps that use this Labby. */
+  effect?: string | null
+  /** The key of the setting to look at next. */
+  related?: string | null
+  /** Older config.toml keys for the same thing. One that is still set can win. */
+  old_keys?: string[]
+}
+
+export interface SettingsPreset {
+  value: number
+  label: string
+}
+
+export interface SettingsGroupSpec {
+  name: string
+  description: string
 }
 
 export interface SettingsSectionSpec {
@@ -294,6 +322,8 @@ export interface SettingsSectionSpec {
 export interface SettingsSchemaResponse {
   schema_version: number
   sections: SettingsSectionSpec[]
+  /** In the order to show them. */
+  groups?: SettingsGroupSpec[]
   fields: SettingsFieldSpec[]
 }
 
