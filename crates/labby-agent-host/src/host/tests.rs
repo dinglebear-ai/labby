@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use super::{Connection, Dispatcher, Host, Limits, MapContext, Mapper};
 use crate::mcp_token::McpTokens;
+use crate::summary::notices;
 use crate::{
     AccountId, AccountLaunch, AccountResolver, Looked, McpEndpoint, OwnerId, ProviderEvent,
     ProviderKind, ProviderRuntime, Result, SecretValue, SessionExtras, SessionId, SessionRecord,
@@ -1233,6 +1234,30 @@ async fn reading_a_chat_keeps_its_settings_and_its_place_in_the_list() {
     let changed_at = |list: &Value| list["result"]["items"][0]["modifiedAt"].clone();
     assert!(changed_at(&before).is_string());
     assert_eq!(changed_at(&after), changed_at(&before));
+}
+
+/// Another message of the agent does not keep the last failure in the notices.
+#[tokio::test]
+async fn reading_a_chat_again_takes_back_that_it_could_not_be_read() {
+    let (host, provider, mut alice, chat) = restarted_with_a_chat("s1").await;
+    let unread = |m: &Value| {
+        let meta = m["params"]["action"]["_meta"].as_object();
+        meta.is_some_and(notices::unread)
+    };
+    provider.fail_next_resume("acp-s1");
+    alice.call("subscribe", json!({"channel": chat})).await;
+    alice.wait(unread).await;
+    let words = json!({"method": "made/up", "params": {"message": "Words"}});
+    let dispatcher = host.dispatcher();
+    dispatcher.pass_through("ahp-session:/s1", words).unwrap();
+    let _gate = provider.hold_starts();
+    alice.call("subscribe", json!({"channel": chat})).await;
+    let told = alice
+        .wait(|m| m.to_string().contains("Words") && !unread(m))
+        .await;
+    let meta = &told["params"]["action"]["_meta"];
+    assert_eq!(meta["acp"]["method"], "made/up");
+    assert_eq!(meta["labby"]["notices"][0]["text"], "made/up: Words");
 }
 
 /// A name a client gives meanwhile is a change to the chat, and keeps its time.

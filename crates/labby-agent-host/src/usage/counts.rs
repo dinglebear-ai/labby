@@ -37,7 +37,7 @@ pub struct Counts {
 }
 
 /// `a + b`, where one that is not known does not hide the other.
-pub(super) fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+pub(crate) fn sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.saturating_add(b)),
         (one, other) => one.or(other),
