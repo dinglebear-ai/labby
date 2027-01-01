@@ -29,6 +29,7 @@ use crate::registry::InProcessService;
 use super::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
 
 pub mod a2ui;
+mod a2ui_catalogs;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
 #[allow(clippy::panic)]
@@ -64,6 +65,7 @@ mod connection;
 mod discover;
 mod ensure;
 pub mod entries;
+pub mod extension_listen;
 pub mod extension_subjects;
 pub mod extensions;
 #[cfg(test)]
@@ -565,7 +567,7 @@ pub struct UpstreamPool {
     /// What each person's own connection declared. See `extension_subjects.rs`.
     subject_extensions: Arc<extension_subjects::SubjectExtensions>,
     /// Relay connections that listening clients hold.
-    listener_relays: Arc<extension_subjects::ListenerRelays>,
+    listener_relays: Arc<extension_listen::ListenerRelays>,
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,

@@ -136,7 +136,7 @@ impl LegacyPeerTarget {
 /// The accepted field of SINK's stream that asks for METHOD.
 #[cfg(feature = "gateway")]
 fn accepted_extension_field(sink: &SubscriptionSink, method: &str) -> Option<String> {
-    use labby_gateway::upstream::pool::extension_subjects::{
+    use labby_gateway::upstream::pool::extension_listen::{
         listen_field_for, passthrough_listen_fields,
     };
     let fields = passthrough_listen_fields(&sink.accepted().extensions);
