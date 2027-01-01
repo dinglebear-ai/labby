@@ -84,11 +84,16 @@ fn question(call: &str, command: &str) -> Value {
     ]})
 }
 
-/// As the agent does: it reports the call, then asks.
+/// As the agent does: it streams the call, its input last, then asks.
 async fn asks(f: &Fixture, id: i64, params: Value) {
     let mut call = params["toolCall"].clone();
     call["sessionUpdate"] = json!("tool_call");
+    call["rawInput"] = json!({});
     let on = &params["sessionId"];
+    f.notify("session/update", json!({"sessionId": on, "update": call}))
+        .await;
+    call["sessionUpdate"] = json!("tool_call_update");
+    call["rawInput"] = params["toolCall"]["rawInput"].clone();
     f.notify("session/update", json!({"sessionId": on, "update": call}))
         .await;
     asks_only(f, id, params).await;
@@ -281,8 +286,15 @@ async fn a_question_about_a_call_the_agent_did_not_report_goes_to_the_person() {
     let mut call = question("d", "git status")["toolCall"].clone();
     call["sessionUpdate"] = json!("tool_call");
     call["_meta"] = json!({"claudeCode": {"toolName": "Bash", "parentToolUseId": "p"}});
+    f.update(call.clone()).await;
     f.update(call).await;
     asks_only(&f, 2, question("d", "git status")).await;
+    waits(&f);
+    // A workflow's, which names no subagent, is reported only to be asked about.
+    let mut call = question("e", "git status")["toolCall"].clone();
+    call["sessionUpdate"] = json!("tool_call");
+    f.update(call).await;
+    asks_only(&f, 3, question("e", "git status")).await;
     waits(&f);
 }
 
@@ -452,6 +464,7 @@ async fn a_question_that_names_its_subagent_goes_to_the_person() {
     let mut asked = question("c", "git status");
     let mut call = asked["toolCall"].clone();
     call["sessionUpdate"] = json!("tool_call");
+    f.update(call.clone()).await;
     f.update(call).await;
     asked["toolCall"]["_meta"] =
         json!({"claudeCode": {"toolName": "Bash", "parentToolUseId": "p"}});

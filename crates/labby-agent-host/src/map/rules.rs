@@ -84,6 +84,10 @@ impl AcpMapper {
         child: Option<&str>,
         params: &Value,
     ) -> Option<Ruled> {
+        if approvals.rests() {
+            return None;
+        }
+        let hung = approvals.clone();
         let asker = dispatcher.asker(session)?;
         let facts = self.facts(dispatcher, session, child, params)?;
         let (owner, provider, folder) = (asker.owner, asker.provider, asker.folder);
@@ -113,7 +117,8 @@ impl AcpMapper {
         });
         let Ok(judged) = tokio::time::timeout(JUDGE_LIMIT, judged).await else {
             tracing::warn!(surface = "agent_host", %session,
-                "the approval rules took too long to look at, so the person is asked");
+                "the approval rules took too long to look at, so people are asked for a minute");
+            hung.rest();
             return None;
         };
         // The person can have changed the mode meanwhile.
@@ -145,9 +150,9 @@ impl AcpMapper {
                 folder = live.children.folder(child).map(PathBuf::from);
             }
             let lane = live.lane(child)?;
-            // The agent reports each call of its own before it asks. One that
-            // comes without can be a subagent's that is not announced, whose
-            // mode nobody knows.
+            // The agent streams a call of its own before it asks. A subagent's
+            // that is not announced, or a workflow's, is only reported for the
+            // question. Nobody knows the mode of those.
             let own = child.is_some() || (parent.is_null() && lane.mapper().is_own(call_id));
             let fresh = !lane.parked.contains_key(call_id) && lane.mapper().is_unasked(call_id);
             own.then_some((modes, folder, fresh))

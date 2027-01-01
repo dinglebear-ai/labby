@@ -185,6 +185,7 @@ fn a_trusted_folder_that_became_a_link_elsewhere_covers_nothing() {
     std::fs::rename(&app, disk.at("home/me/code/app2")).unwrap();
     symlink(disk.at("away"), &app).unwrap();
     assert!(!disk.covers("home/me/code/app/a.txt"));
+    assert!(!disk.covers("home/me/code/APP/a.txt"));
     assert!(!disk.machine.covers(&app, &disk.at("away/a.txt")));
 }
 
@@ -225,7 +226,15 @@ fn a_word_of_a_command_is_judged_where_it_leads() {
 
 #[test]
 fn a_pattern_stays_in_its_folder() {
-    for pattern in ["src/**/*.rs", "*.{ts,tsx}", "a b", "**"] {
+    for pattern in [
+        "src/**/*.rs",
+        "*.{ts,tsx}",
+        "a b",
+        "**",
+        "*",
+        "src/*",
+        "*.json",
+    ] {
         assert!(is_tame(pattern), "{pattern}");
     }
     for pattern in [
@@ -247,6 +256,11 @@ fn a_pattern_stays_in_its_folder() {
         "*git/config",
         "[!a]git/config",
         "src/?claude/*",
+        "**/.g*",
+        ".g?t/config",
+        "*it/config",
+        "?gi?/config",
+        ".{g}it/x",
     ] {
         assert!(!is_tame(pattern), "{pattern}");
     }

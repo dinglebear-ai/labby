@@ -1603,10 +1603,12 @@ What no rule answers goes to the person, as before:
   client runs;
 - a question of a subagent whose mode Claude has not told. Claude shows some,
   such as those of a workflow, in the chat itself: a question counts as the
-  chat's own only when Claude reported its call there first and named no subagent;
-- a command that can do more than its name says: one with `&&`, a pipe, a
-  redirect, quotes, a variable or a pattern in it, one that runs another command
-  (`sudo`, `env`, `xargs`, `bash -c`) or runs one later, one with an option
+  chat's own only when Claude streamed its call there before it asked, and named
+  no subagent. With `acp_v2 = false` a call without input can't be told apart, so
+  it is always asked about;
+- a command that can do more than it seems to: one with `&&`, a pipe, a
+  redirect, quotes, a variable or a pattern in it, one of a program known to run
+  others (`sudo`, `env`, `xargs`, `bash -c`) or runs one later, one with an option
   that makes it do so, and one that deletes or throws work away (`rm`,
   `git push --force`);
 - a command that names settings or keys, or a folder that holds them;

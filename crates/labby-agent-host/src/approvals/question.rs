@@ -50,28 +50,24 @@ const READS: &[&str] = &[
 /// Parts of the name of an MCP tool that runs what it is given: a rule for the
 /// tool would allow everything it can run.
 const RUNS: &[&str] = &[
-    "run",
-    "sh",
-    "ssh",
-    "code",
-    "sql",
-    "cmd",
-    "js",
-    "repl",
-    "edit",
-    "multiedit",
-    "write",
-    "patch",
-    "stdin",
-    "batch",
-    "invoke",
-    "call",
-    "launch",
-    "spawn",
-    "start",
+    "run", "sh", "ssh", "code", "sql", "cmd", "js", "repl", "patch", "stdin", "batch", "invoke",
+    "call", "launch", "spawn", "start", "process", "key", "keys", "input", "diff", "push",
+    "kubectl", "query", "use", "app", "drop", "generic",
 ];
 /// The same, wherever they are in it.
 const RUNS_ANYWHERE: &[&str] = &["exec", "eval", "codemode", "runcode"];
+/// Parts that say it changes something, also after a word such as `find`.
+const ALTERS: &[&str] = &[
+    "edit",
+    "edits",
+    "multiedit",
+    "write",
+    "replace",
+    "delete",
+    "remove",
+    "purge",
+    "destroy",
+];
 const RUNS_UNLESS_READ: &[&str] = &[
     "bash",
     "shell",
@@ -178,6 +174,7 @@ fn runs_or_writes(name: &str) -> bool {
         .is_some_and(|first| READS.contains(&first.as_str()));
     parts.is_empty()
         || holds(RUNS_ANYWHERE)
+        || has(ALTERS)
         || (!reads && (has(RUNS) || holds(RUNS_UNLESS_READ)))
         || (holds(FILES) && holds(CHANGES))
 }

@@ -183,7 +183,7 @@ export function ApprovalsSettingsPage(): React.ReactElement {
             </SettingsCard>
           ) : null}
           <SettingsCard title="Trusted folders">
-            <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Claude reads and changes files in these folders without asking, except settings and keys such as .git and .claude. They count on this machine only.</p>
+            <p className="hs-card-desc" style={{ paddingBottom: 14 }}>Claude reads and changes files in these folders without asking, except settings and keys such as .git, .claude and .env. A search of the whole folder can still show lines of them. These folders count on this machine only.</p>
             {approvals.folders.map((folder) => (
               <SettingsRow
                 key={folder.path}

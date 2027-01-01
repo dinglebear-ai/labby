@@ -34,7 +34,9 @@ fn any_other_command_is_named_by_all_its_words() {
         "mix deps.get",
         "mix ecto.drop",
         "prettier --check src/a.ts",
-        "xvfb-run npm test",
+        "pytest @args.txt",
+        "git branch -v x",
+        "gh pr view --json title --jq env",
         "git push origin x",
         "git push --dry-run",
         "git reset HEAD a",
@@ -144,6 +146,8 @@ fn a_command_with_characters_that_only_look_plain_has_no_name() {
 fn a_wrapper_has_no_name() {
     nameless(&[
         "sudo ls",
+        "xvfb-run npm test",
+        "vite-node a.ts",
         "doas ls",
         "env ls",
         "env FOO=1 ls",
@@ -321,5 +325,8 @@ fn a_git_command_that_throws_work_away_has_no_name() {
         "git worktree remove x",
         "git worktree prune",
         "git reflog expire --all",
+        "git merge -s x y",
+        "git merge --strategy x y",
+        "git pull -X x",
     ]);
 }

@@ -151,6 +151,9 @@ struct Call {
     exit: Option<String>,
     /// Claude's adapter reports it.
     claudes: bool,
+    /// The agent reported it in an update. An ACP v1 agent that reports a call
+    /// only to ask about it sends a `tool_call`; one of v2 does not do that.
+    streamed: bool,
     /// A subagent made it, which has no chat of its own.
     of_subagent: bool,
 }
@@ -1090,11 +1093,11 @@ impl ChatMapper {
         self.turn.as_ref()?.calls.get(call)?.mcp_tool.as_deref()
     }
 
-    /// Whether the agent reported the call as one of this conversation itself.
+    /// Whether the agent streamed the call as one of this conversation itself.
     pub(super) fn is_own(&self, tool_call_id: &str) -> bool {
         let turn = self.turn.as_ref();
         turn.and_then(|turn| turn.calls.get(tool_call_id))
-            .is_some_and(|call| !call.of_subagent)
+            .is_some_and(|call| !call.of_subagent && call.streamed)
     }
 
     /// Whether the turn has no such call yet, or one that nobody was asked about
@@ -1771,6 +1774,7 @@ impl ChatMapper {
             let code = field(exit, "exit_code").as_i64();
             exit_note(text(exit, "signal"), code)
         });
+        call.streamed |= text(update, "sessionUpdate") == Some("tool_call_update");
         call.claudes |= meta.get("claudeCode").is_some();
         call.of_subagent |= !field(field(meta, "claudeCode"), "parentToolUseId").is_null();
         let exited = exit.as_ref().is_some_and(|exit| call.exit != *exit);

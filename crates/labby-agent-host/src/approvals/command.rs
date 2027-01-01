@@ -95,6 +95,25 @@ const RUN_OTHERS: &[&str] = &[
     "chamber",
     "doppler",
     "hyperfine",
+    "xvfb-run",
+    "numactl",
+    "torsocks",
+    "torify",
+    "proxychains",
+    "proxychains4",
+    "dbus-run-session",
+    "dbus-launch",
+    "catchsegv",
+    "rlwrap",
+    "vite-node",
+    "qjs",
+    "esno",
+    "jiti",
+    "babel-node",
+    "ts-node-dev",
+    "concurrently",
+    "npm-run-all",
+    "cross-env",
     "faketime",
     // Shells and languages.
     "bash",
@@ -640,15 +659,15 @@ const GENERAL: &[General] = &[
     },
     General {
         name: "gh pr view",
-        short: "cqR",
-        long: &["comments", "jq", "json", "repo"],
+        short: "cR",
+        long: &["comments", "json", "repo"],
         words: true,
     },
     General {
         name: "gh pr list",
-        short: "ABHLqRs",
+        short: "ABHLRs",
         long: &[
-            "author", "base", "head", "jq", "json", "label", "limit", "repo", "search", "state",
+            "author", "base", "head", "json", "label", "limit", "repo", "search", "state",
         ],
         words: true,
     },
@@ -660,8 +679,8 @@ const GENERAL: &[General] = &[
     },
     General {
         name: "gh pr checks",
-        short: "qR",
-        long: &["jq", "json", "repo", "required"],
+        short: "R",
+        long: &["json", "repo", "required"],
         words: true,
     },
     General {
@@ -672,25 +691,24 @@ const GENERAL: &[General] = &[
     },
     General {
         name: "gh issue view",
-        short: "cqR",
-        long: &["comments", "jq", "json", "repo"],
+        short: "cR",
+        long: &["comments", "json", "repo"],
         words: true,
     },
     General {
         name: "gh issue list",
-        short: "aALlqRsS",
+        short: "aALlRsS",
         long: &[
-            "assignee", "author", "jq", "json", "label", "limit", "repo", "search", "state",
+            "assignee", "author", "json", "label", "limit", "repo", "search", "state",
         ],
         words: true,
     },
     General {
         name: "gh run view",
-        short: "jqRv",
+        short: "jRv",
         long: &[
             "exit-status",
             "job",
-            "jq",
             "json",
             "log",
             "log-failed",
@@ -701,28 +719,28 @@ const GENERAL: &[General] = &[
     },
     General {
         name: "gh run list",
-        short: "bcLqRsw",
+        short: "bcLRsw",
         long: &[
-            "branch", "commit", "jq", "json", "limit", "repo", "status", "workflow",
+            "branch", "commit", "json", "limit", "repo", "status", "workflow",
         ],
         words: true,
     },
     General {
         name: "gh release list",
         short: "LR",
-        long: &["jq", "json", "limit", "repo"],
+        long: &["json", "limit", "repo"],
         words: false,
     },
     General {
         name: "gh release view",
         short: "R",
-        long: &["jq", "json", "repo"],
+        long: &["json", "repo"],
         words: true,
     },
     General {
         name: "gh repo view",
         short: "b",
-        long: &["branch", "jq", "json"],
+        long: &["branch", "json"],
         words: true,
     },
     General {
@@ -1320,6 +1338,8 @@ fn is_forced(action: &str, words: &[&str]) -> bool {
             first,
             None | Some("push" | "save" | "list" | "show" | "apply")
         ),
+        // A strategy is a program of that name.
+        "merge" | "pull" => long(&["--str"]) || short(&['s', 'X']),
         "worktree" => {
             !matches!(first, Some("list" | "add")) || long(&["--f"]) || short(&['f', 'B'])
         }
@@ -1339,7 +1359,11 @@ fn general(words: &[&str]) -> Option<&'static str> {
     let covered = rest.iter().enumerate().all(|(at, word)| {
         let Some(option) = word.strip_prefix('-') else {
             let after_option = at > 0 && rest[at - 1].starts_with('-');
-            return known.words || (after_option && is_value(word));
+            // None of its options has a value: the word would be a new branch.
+            let value = after_option && known.name != "git branch" && is_value(word);
+            // `pytest @file` takes options from the file.
+            return (known.words && (known.name.starts_with("git ") || !word.starts_with('@')))
+                || value;
         };
         if option.is_empty() || option == "-" {
             return !option.is_empty();
@@ -1429,6 +1453,7 @@ pub(super) fn paths(command: &str) -> impl Iterator<Item = &str> {
         .flat_map(|word| {
             [
                 Some(word),
+                word.strip_prefix('@'),
                 word.strip_prefix('-').and_then(|word| word.get(1..)),
             ]
         })

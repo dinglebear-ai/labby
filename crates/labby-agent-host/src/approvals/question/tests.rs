@@ -354,6 +354,19 @@ fn an_mcp_tool_that_runs_commands_has_no_rule() {
         "mcp__x__move_file",
         "mcp__x__read_and_write_file",
         "mcp__x__get_eval",
+        "mcp__x__interact_with_process",
+        "mcp__x__send_keys",
+        "mcp__x__process_input",
+        "mcp__x__kubectl_generic",
+        "mcp__x__use_tool",
+        "mcp__x__query",
+        "mcp__x__apply_edits",
+        "mcp__x__apply_diff",
+        "mcp__x__str_replace",
+        "mcp__x__find_and_replace",
+        "mcp__x__push_files",
+        "mcp__x__delete_repository",
+        "mcp__x__mcp_app",
     ] {
         assert!(!is_mcp_rule(tool), "{tool}");
     }

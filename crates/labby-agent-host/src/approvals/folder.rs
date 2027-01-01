@@ -228,7 +228,7 @@ impl Machine {
         };
         // By the path it was trusted under, which was no link then. Where it is
         // one now, nothing really is below it.
-        let Ok(below) = lower(&at).strip_prefix(lower(&folder)).map(Path::to_owned) else {
+        let Ok(below) = at.strip_prefix(folder).map(Path::to_owned) else {
             return false;
         };
         !below.components().any(|part| is_settings(&name(part)))
@@ -288,6 +288,58 @@ impl Machine {
     }
 }
 
+/// The patterns that the `{a,b}` in one stand for, with each `[..]` as `?`.
+/// None when they are too many or not closed.
+fn spelled(pattern: &str) -> Option<Vec<String>> {
+    let mut done = Vec::new();
+    let mut open = vec![pattern.to_owned()];
+    while let Some(one) = open.pop() {
+        if done.len() + open.len() > 64 {
+            return None;
+        }
+        // The innermost braces first.
+        let Some(end) = one.find('}') else {
+            if one.contains('{') {
+                return None;
+            }
+            done.push(without_sets(&one)?);
+            continue;
+        };
+        let start = one[..end].rfind('{')?;
+        for word in one[start + 1..end].split(',') {
+            open.push(format!("{}{word}{}", &one[..start], &one[end + 1..]));
+        }
+    }
+    Some(done)
+}
+
+fn without_sets(pattern: &str) -> Option<String> {
+    let mut plain = String::new();
+    let mut rest = pattern;
+    while let Some((before, set)) = rest.split_once('[') {
+        plain.push_str(before);
+        plain.push('?');
+        rest = set.split_once(']')?.1;
+    }
+    Some(plain + rest)
+}
+
+/// Whether a pattern of `*`, `?` and letters fits all of `name`.
+fn fits(pattern: &[u8], name: &[u8]) -> bool {
+    match (pattern.split_first(), name.split_first()) {
+        (None, None) => true,
+        (Some((b'*', rest)), _) => {
+            fits(rest, name)
+                || name
+                    .split_first()
+                    .is_some_and(|(_, name)| fits(pattern, name))
+        }
+        (Some((b'?', rest)), Some((_, name))) => fits(rest, name),
+        (Some((one, rest)), Some((other, name))) => one == other && fits(rest, name),
+        _ => false,
+    }
+}
+
 /// Whether a pattern of file names stays in the folder it is used in, and away
 /// from settings.
 pub(super) fn is_tame(pattern: &str) -> bool {
@@ -303,25 +355,16 @@ pub(super) fn is_tame(pattern: &str) -> bool {
         .iter()
         .any(|odd| lower.contains(odd) && lower.split('/').any(|part| part.starts_with(odd)))
         || lower.contains("[.");
-    // `?git` and `[!a]git` can be `.git`.
-    let could_be = lower.split('/').any(|part| {
-        let mut depth = 0;
-        let bare: String = part
-            .chars()
-            .filter(|c| {
-                match c {
-                    '[' => depth += 1,
-                    ']' => {
-                        depth -= 1;
-                        return false;
-                    }
-                    _ => {}
-                }
-                depth == 0 && !matches!(c, '*' | '?')
-            })
-            .collect();
-        part.starts_with(['*', '?', '['])
-            && is_settings(&format!(".{}", bare.trim_start_matches('.')))
+    // `?git`, `.g*` and `[!a]git` can be `.git`. `*` alone is anything.
+    let could_be = spelled(&lower).is_none_or(|all| {
+        let mut parts = all.iter().flat_map(|one| one.split('/'));
+        parts.any(|part| {
+            part.contains(['*', '?'])
+                && !part.chars().all(|c| c == '*')
+                && SETTINGS_FOLDERS
+                    .iter()
+                    .any(|one| fits(part.as_bytes(), one.as_bytes()))
+        })
     });
     !(climbs || absolute || named || hidden || could_be)
 }

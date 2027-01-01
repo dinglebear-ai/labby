@@ -29,7 +29,8 @@ mod store;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,6 +43,8 @@ use store::{Kept, Store};
 
 /// Most rules, and most folders, one owner can have.
 pub const MAX_RULES: usize = 500;
+/// How long questions go to the person after the disk hung.
+const REST: Duration = Duration::from_secs(60);
 /// Longest name of a tool or an action.
 const MAX_NAME: usize = 200;
 /// The agent whose questions rules answer.
@@ -183,6 +186,8 @@ impl By {
 #[derive(Debug, Clone)]
 pub struct Approvals {
     store: Arc<Store>,
+    /// Nobody waits for the rules until then, since the disk hung.
+    rests_until: Arc<Mutex<Option<Instant>>>,
     machine: Machine,
 }
 
@@ -270,6 +275,7 @@ impl Approvals {
     fn on(path: PathBuf, home: Option<PathBuf>, private: PathBuf) -> Self {
         Self {
             store: Arc::new(Store::new(path)),
+            rests_until: Arc::default(),
             machine: Machine {
                 home,
                 private: Some(private),
@@ -556,6 +562,22 @@ impl Approvals {
             })
         })
         .await
+    }
+
+    /// The disk did not answer in time: let no other question wait for it soon.
+    pub(crate) fn rest(&self) {
+        let until = Instant::now() + REST;
+        *self
+            .rests_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(until);
+    }
+
+    pub(crate) fn rests(&self) -> bool {
+        let until = self.rests_until.lock();
+        until
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|until| Instant::now() < until)
     }
 
     /// The answer to `question` that `owner` gave for good. Reads the disk.
