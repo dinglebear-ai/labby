@@ -8,6 +8,8 @@ use labby_runtime::error::ToolError;
 use serde_json::{Value, json};
 
 use crate::gateway::manager::GatewayManager;
+use crate::gateway::manager::linked::resource_prefix;
+use crate::upstream::pool::linked_wire::pass_on;
 
 use super::code_mode_host::{oauth_subject, runtime_owner};
 use super::native::CodeModeNativeProvider;
@@ -181,6 +183,15 @@ pub(super) async fn list_resources(
             {"uri":"lab://capabilities","name":"Capability overview","mimeType":"application/json"}
         ]}));
     }
+    // A linked Labby lists the resources behind it with their own Labby URIs.
+    let linked = match manager.upstream_config(upstream).await {
+        Some(_) => None,
+        None => manager.linked_namespace(upstream, caller, scope).await?,
+    };
+    let behind = linked
+        .as_ref()
+        .map(|(link, address)| format!("lab://upstream/{link}/{}", resource_prefix(address)));
+    let upstream = linked.as_ref().map_or(upstream, |(link, _)| link.as_str());
     // Check scope before inspecting configuration or establishing a connection.
     if !scope.allows_resources()
         || manager
@@ -248,5 +259,17 @@ pub(super) async fn list_resources(
             .map(|listed| listed.resource)
             .collect()
     };
+    let resources = resources
+        .into_iter()
+        .filter(|resource: &rmcp::model::Resource| {
+            behind
+                .as_ref()
+                .is_none_or(|prefix| resource.uri.starts_with(prefix.as_str()))
+        })
+        .map(|mut resource| {
+            pass_on(&mut resource.meta, &[]);
+            resource
+        })
+        .collect::<Vec<_>>();
     Ok(json!({ "resources": resources }))
 }

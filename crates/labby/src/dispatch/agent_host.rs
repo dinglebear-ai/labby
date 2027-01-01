@@ -90,7 +90,7 @@ const DEVICE_SSH: ParamSpec = ParamSpec {
     name: "ssh",
     ty: "string",
     required: true,
-    description: "Host from gateway.ssh_hosts.list, a host name or user@host. This Labby signs in with its own SSH key",
+    description: "Host from agent_host.devices.hosts, a host name or user@host. This Labby signs in with its own SSH key",
 };
 
 const DEVICE_NAME: ParamSpec = ParamSpec {
@@ -192,7 +192,13 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "account_id",
                 ty: "string",
                 required: false,
-                description: "Account on the Labby that gets the session. Without it, your default there",
+                description: "Account on the Labby that gets the session. Without it, the one the session runs on now; where that Labby does not have it, nothing moves and the error lists the ones it has",
+            },
+            ParamSpec {
+                name: "accounts",
+                ty: "object",
+                required: false,
+                description: "By agent, the account there for its chats whose own account that Labby does not have or cannot use, such as {\"codex\": \"…\"}. Every other chat keeps its account",
             },
         ],
         returns: "MovedSession",
@@ -721,11 +727,11 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.devices.check",
-        description: "Say whether this Labby can sign in to a machine over SSH, or the fingerprint of its host key to confirm first",
+        description: "Say whether this Labby can sign in to a machine over SSH and has it already, or the fingerprint of its host key to confirm first",
         destructive: false,
         requires_admin: true,
         params: &[DEVICE_SSH],
-        returns: "{ host_key, signed_in, os?, arch?, user? }",
+        returns: "{ host_key, signed_in, os?, arch?, user?, already? }",
         output_schema: None,
     },
     ActionSpec {
@@ -744,6 +750,15 @@ pub const ACTIONS: &[ActionSpec] = &[
             },
         ],
         returns: "Device",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.devices.hosts",
+        description: "List the hosts in this Labby's SSH configuration that can still become a device: not this machine, a linked Labby or a device of yours",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "{ hosts: string[] }",
         output_schema: None,
     },
     ActionSpec {
@@ -1148,7 +1163,15 @@ pub async fn dispatch(
             }
             let labby = |name: &str| devices.labbys(owner).remove(name);
             let before = params["name"].as_str().and_then(labby);
-            let mut answer = devices.dispatch(owner, device, &params, taken).await?;
+            let linked = match device {
+                "agent_host.devices.check" | "agent_host.devices.hosts" => {
+                    linked_labbys(context).await
+                }
+                _ => Vec::new(),
+            };
+            let mut answer = devices
+                .dispatch(owner, device, &params, &linked, taken)
+                .await?;
             let Some(relay) = &context.relay else {
                 return Ok(answer);
             };
@@ -1194,6 +1217,42 @@ pub async fn dispatch(
         }
         unknown => Err(unknown_action(unknown)),
     }
+}
+
+/// The Labbys linked with this one that are the caller's: those that joined it
+/// or that it joined, and those the caller is signed in to. What cannot be read
+/// is left out, for this only spares a person a device they have.
+async fn linked_labbys(context: &AgentHostDispatchContext) -> Vec<devices::hosts::Linked> {
+    use devices::hosts::Linked;
+    let (accounts, owner) = (&context.accounts, &context.owner);
+    let mut linked = Vec::new();
+    for machine in accounts.machines(owner).await.unwrap_or_default() {
+        linked.push(Linked {
+            name: machine.name,
+            installation: Some(machine.installation),
+            url: None,
+        });
+    }
+    for joined in accounts.joined().await.unwrap_or_default() {
+        if joined.owner == *owner {
+            linked.push(Linked {
+                name: joined.labby_name,
+                installation: Some(joined.labby),
+                url: Some(joined.url),
+            });
+        }
+    }
+    if let Ok(links) = &context.links {
+        for name in links.signed_in_to().await.unwrap_or_default() {
+            let url = links.url(&name).await;
+            linked.push(Linked {
+                name,
+                installation: None,
+                url,
+            });
+        }
+    }
+    linked
 }
 
 /// `agent_host.devices.share`: let a device borrow, or stop that.
@@ -1468,6 +1527,11 @@ pub async fn installation_host(
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());
         }
+        #[cfg(feature = "skills")]
+        host.set_library(Arc::new(crate::chat_library::ChatLibrary {
+            claude: preferences.claude_skills,
+            codex: preferences.codex_skills,
+        }));
         if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
             host.set_session_workspaces(paths.root().join("agent-host").join("workspaces"));
             moves::remember_in(&paths.root().join("agent-host"));

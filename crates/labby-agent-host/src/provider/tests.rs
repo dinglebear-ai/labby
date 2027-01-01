@@ -275,11 +275,63 @@ fn codex_options_select_the_process_and_keep_the_operators_config() {
         serde_json::from_str::<Value>(value).unwrap(),
         json!({"model": "own", "features": {"apps": false}})
     );
+    // Labby's subagents join the operator's own, which keep their names.
+    let own = json!({"agents": {"max_depth": 2, "reader": {"description": "own"}}});
+    let mut spec = LaunchSpec::new("codex-acp");
+    spec.env.insert("CODEX_CONFIG".to_owned(), own.to_string());
+    let config = ProviderConfig {
+        codex: spec,
+        ..ProviderConfig::default()
+    };
+    let runtime = AcpProviderRuntime::new(config, mpsc::channel(1).0);
+    let given = json!({"agents": {
+        "reader": {"description": "Labby's"}, "writer": {"description": "Labby's"}}});
+    let picked = runtime.session_process(ProviderKind::Codex, &account, &options(given));
+    let picked = picked.unwrap().0;
+    assert_eq!(
+        serde_json::from_str::<Value>(&picked.env[0].1).unwrap(),
+        json!({"agents": {"max_depth": 2, "reader": {"description": "own"},
+            "writer": {"description": "Labby's"}}})
+    );
     // They go to the process only.
     let mut request = with_extras(crate::SessionExtras::default());
     request.extras.agent_options = options(json!({"features": {"apps": false}}));
     let (params, _) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
     assert!(params.get("_meta").is_none());
+}
+
+#[test]
+fn codex_does_not_warn_of_unfinished_features() {
+    let started = |own: Option<&str>, picked: Option<&str>| {
+        let config = |text: &str| ("CODEX_CONFIG".to_owned(), text.to_owned());
+        let mut spec = LaunchSpec::new("codex-acp");
+        spec.env.extend(own.map(config));
+        let mut env = vec![("CODEX_HOME".to_owned(), "/home".to_owned())];
+        env.extend(picked.map(config));
+        hide_codex_feature_warning(&spec, &mut env);
+        assert_eq!(env[0].0, "CODEX_HOME");
+        env.get(1)
+            .map(|(_, text)| serde_json::from_str::<Value>(text).unwrap())
+    };
+    let quiet = json!({"suppress_unstable_features_warning": true});
+    assert_eq!(started(None, None), Some(quiet));
+    // The rest of the configuration stays, and what a session picked wins.
+    let own = r#"{"model": "own"}"#;
+    assert_eq!(
+        started(Some(own), None),
+        Some(json!({"model": "own", "suppress_unstable_features_warning": true}))
+    );
+    assert_eq!(
+        started(Some(own), Some(r#"{"model": "picked"}"#)),
+        Some(json!({"model": "picked", "suppress_unstable_features_warning": true}))
+    );
+    // So does an operator's wish to see the warning.
+    let shown = r#"{"suppress_unstable_features_warning": false}"#;
+    assert_eq!(
+        started(Some(shown), None),
+        Some(serde_json::from_str(shown).unwrap())
+    );
+    assert_eq!(started(Some("not JSON"), None), None);
 }
 
 #[test]
@@ -1016,7 +1068,10 @@ async fn a_codex_session_is_archived_in_the_process_its_options_select() {
     assert_ne!(pid_of(rt, "plain"), pid_of(rt, "own"));
     assert_eq!(pid_of(rt, "own"), pid_of(rt, "same"));
     let info = rt.agent_info(&SessionId::new("own")).unwrap();
-    assert_eq!(info["_meta"]["codexConfig"], own);
+    assert_eq!(
+        info["_meta"]["codexConfig"],
+        json!({"features": {"apps": false}, "suppress_unstable_features_warning": true})
+    );
 
     // Stopped, while its process goes on with the other session: Codex may
     // still hold it there.

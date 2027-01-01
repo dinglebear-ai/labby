@@ -478,6 +478,11 @@ fn mcp_extensions(directory_read: bool) -> ExtensionCapabilities {
     let mut extensions = ExtensionCapabilities::new();
     #[cfg(feature = "gateway")]
     extensions.extend(mcp_apps_ui_extension());
+    #[cfg(feature = "gateway")]
+    extensions.insert(
+        labby_gateway::upstream::pool::linked_wire::LINKED_EXTENSION_KEY.to_string(),
+        super::linked_labby::extension_settings(),
+    );
     // The MCP files extension is not listed here: Labby only passes targets
     // through, so it advertises it per route from the upstreams that do (see
     // `merge_upstream_extensions` and `files_extension::advertised_settings`).
@@ -960,6 +965,11 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             if super::agent_events::is_method(&request.method) {
                 return caller_view.handle_event_request(request, &context).await;
+            }
+
+            #[cfg(feature = "gateway")]
+            if request.method == labby_gateway::upstream::pool::linked_wire::LINKED_LIST_METHOD {
+                return caller_view.handle_linked_list(&request, &context).await;
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {

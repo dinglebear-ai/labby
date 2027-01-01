@@ -19,7 +19,7 @@ mod oauth_subject_tests;
 #[cfg(test)]
 mod reconstruction_tests;
 mod resources;
-mod search;
+pub(crate) mod search;
 pub mod skills;
 mod tool_error;
 

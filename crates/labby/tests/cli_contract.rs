@@ -737,6 +737,7 @@ fn leaf_plan(path: &str) -> Option<LeafPlan> {
         | "auth owner link"
         | "auth relay local"
         | "auth relay registry list"
+        | "auth relay registry check"
         | "auth relay registry import"
         | "auth relay registry register"
         | "auth relay registry remove"

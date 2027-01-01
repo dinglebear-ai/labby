@@ -52,13 +52,17 @@ impl UpstreamPool {
         params: CallToolRequestParams,
         check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
-        self.checked_call_tool_with_input(config, oauth_subject, params, check, None, None)
+        self.checked_call_tool_with_input(config, oauth_subject, params, check, None, None, None)
             .await
     }
 
     /// [`Self::checked_call_tool`] that forwards upstream `input_required`
     /// rounds through `input` (with its unique per-call key prefix) instead of
     /// failing them. Without `input` the behavior is unchanged.
+    ///
+    /// `linked` is the descriptor of a tool behind a linked Labby. The link
+    /// does not list it among its own tools; it resolves the name itself, under
+    /// its own rules, when the call arrives.
     pub(crate) async fn checked_call_tool_with_input<T>(
         &self,
         config: &UpstreamConfig,
@@ -67,6 +71,7 @@ impl UpstreamPool {
         check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&crate::gateway::code_mode::files::CodeModeFiles>,
+        linked: Option<&UpstreamTool>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
         let _pool_generation = self.invocation_barrier.read().await;
         let tool_name = params.name.to_string();
@@ -100,8 +105,8 @@ impl UpstreamPool {
                 .get(&(config.name.clone(), subject.to_owned()))
                 .filter(|entry| Arc::ptr_eq(&entry.tools, &tools))
                 .ok_or(CheckedToolCallError::Unavailable)?;
-            let tool = entry
-                .routed_tool(&config.name, &tool_name, None)
+            let tool = linked
+                .or_else(|| entry.routed_tool(&config.name, &tool_name, None))
                 .ok_or(CheckedToolCallError::MissingTool)?;
             (peer, tool.clone())
         } else {
@@ -118,7 +123,9 @@ impl UpstreamPool {
                         )
                     })?;
                 let catalog = self.catalog.read().await;
-                let cached = if connection.incarnation.is_some()
+                let cached = if let Some(linked) = linked {
+                    Some(linked.clone())
+                } else if connection.incarnation.is_some()
                     && connection.incarnation == catalog.incarnation(&config.name)
                 {
                     let entry = catalog

@@ -104,8 +104,9 @@ Inspect current registry state before mutating it:
 labby auth relay registry list --json
 ```
 
-The CLI also supports add/update, enable/disable, remove, and whole-registry
-import operations. Whole-registry import replaces the active registry and is a
+The CLI also supports check, add/update, enable/disable, remove, and
+whole-registry import operations; the page **Settings › OAuth relay** covers all
+of them but the import. Whole-registry import replaces the active registry and is a
 destructive operator action; do not use the legacy container as a routine source
 of truth after cutover.
 

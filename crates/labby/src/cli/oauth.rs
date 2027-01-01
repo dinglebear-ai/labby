@@ -9,6 +9,7 @@ use dialoguer::Confirm;
 use serde_json::json;
 
 use crate::config::LabConfig;
+use crate::dispatch::oauth_relay;
 use crate::oauth::local_relay::{LocalRelayConfig, run_local_relay};
 use crate::oauth::public_relay::{
     MachineId, MutationReport, PublicRelayEntry, PublicRelayRegistryManager,
@@ -57,8 +58,19 @@ pub struct RelayRegistryArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum RelayRegistryCommand {
-    /// List registered public callback relay machines.
+    /// List public callback relay machines and the ones set in config.toml.
     List,
+    /// Check whether a callback relay machine's target answers.
+    ///
+    /// Only opens a connection; no callback is sent. A target listens while a
+    /// sign-in is waiting there, so one that does not is often fine.
+    Check {
+        #[arg(long)]
+        machine: String,
+        /// Check a machine from `[oauth.machines]` in config.toml.
+        #[arg(long, default_value_t = false)]
+        config: bool,
+    },
     /// Import a standalone callback-relay registry JSON file.
     ///
     /// Destructive: replaces the entire sidecar registry. Requires `-y` /
@@ -133,8 +145,14 @@ async fn run_relay_local(args: RelayLocalArgs, config: &LabConfig) -> Result<Exi
 async fn run_relay_registry(args: RelayRegistryArgs, format: OutputFormat) -> Result<ExitCode> {
     match args.command {
         RelayRegistryCommand::List => {
-            let manager = load_registry_manager().await?;
-            crate::output::print(&json!({ "machines": manager.list().await }), format)?;
+            let list = oauth_relay::dispatch("oauth_relay.list", json!({})).await?;
+            crate::output::print(&list, format)?;
+        }
+        RelayRegistryCommand::Check { machine, config } => {
+            let source = if config { "config" } else { "registry" };
+            let params = json!({ "machine_id": machine, "source": source });
+            let check = oauth_relay::dispatch("oauth_relay.check", params).await?;
+            crate::output::print(&check, format)?;
         }
         RelayRegistryCommand::Import { file, yes } => {
             let raw = tokio::fs::read_to_string(&file)
@@ -295,6 +313,9 @@ fn confirm_destructive_relay_action(action: &str, detail: &str, yes: bool) -> Re
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod check_tests;
 
 #[cfg(test)]
 #[allow(clippy::panic)]

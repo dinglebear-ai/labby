@@ -35,6 +35,7 @@ mod enrichment;
 mod imports;
 mod inspection;
 mod lifecycle;
+mod linked;
 mod oauth;
 mod publication;
 mod recovery;

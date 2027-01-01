@@ -49,6 +49,7 @@ pub const LABBY_OWNED_EXTENSIONS: &[&str] = &[
     "io.modelcontextprotocol/ui",
     "io.modelcontextprotocol/skills",
     "io.modelcontextprotocol/events",
+    super::linked_wire::LINKED_EXTENSION_KEY,
 ];
 
 /// Method namespaces of the core protocol. An extension can never claim one,

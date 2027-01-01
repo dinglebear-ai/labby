@@ -103,6 +103,18 @@ interface KeptPanel extends KeptPicks {
   refused?: Map<string, { message: MarkedMessage; attachments: PhoenixAttachment[]; reason: string }>
 }
 
+/** The chat that the address of the page names, once: the address goes on without it. */
+function linkedChat() {
+  const url = new URL(window.location.href)
+  const chat = url.searchParams.get('chat') ?? ''
+  const machine = url.searchParams.get('machine') ?? ''
+  if (!chat.startsWith('ahp-session:/')) return
+  url.searchParams.delete('chat')
+  url.searchParams.delete('machine')
+  window.history.replaceState(window.history.state, '', url)
+  return { chat, machine }
+}
+
 /** Phoenix, on this machine or on a linked one. */
 export function PhoenixAvailability() {
   // Re-renders on every session change, so the identity below stays current.
@@ -126,11 +138,21 @@ export function PhoenixAvailability() {
     window.addEventListener(OPEN_PHOENIX_EVENT, toggle)
     return () => window.removeEventListener(OPEN_PHOENIX_EVENT, toggle)
   }, [])
+  // A link to a chat waits until the person is known, since what is kept is theirs.
+  const [linked, setLinked] = useState('')
+  useEffect(() => {
+    const link = identity.startsWith('authenticated:') ? linkedChat() : undefined
+    if (!link) return
+    kept.panels.set(link.machine, { sessionId: link.chat })
+    setChosen({ identity, machine: link.machine })
+    setLinked(link.chat)
+    setOpen(true)
+  }, [identity, kept])
   // A relay to another machine is not kept for a panel that has left it.
   useEffect(() => machine ? () => closePhoenixAgentHost(identity, machine) : undefined, [identity, machine])
 
-  // A panel of its own for each machine, so that no state of one is left in another.
-  return <PhoenixPanel key={machine} open={open} setOpen={setOpen} machine={machine} kept={keptOf(machine)} onMachine={(name, chat) => {
+  // A panel of its own for each machine and for a chat from a link, so that no state of one is left in another.
+  return <PhoenixPanel key={`${machine} ${linked}`} open={open} setOpen={setOpen} machine={machine} kept={keptOf(machine)} onMachine={(name, chat) => {
     if (chat) {
       const before = keptOf(name)
       // The chat brings its agent, and what was being written there goes to no other chat.
@@ -371,6 +393,9 @@ function PhoenixPanel({ open, setOpen, machine, kept, onMachine }: { open: boole
       if (!isCurrent()) return
       setThreadHistory(result.sessions ?? [])
       setThreadsRead({})
+      // A chat from a link came without its title.
+      const shown = result.sessions?.find((thread) => thread.session_id === sessionIdRef.current)?.title
+      if (shown) setTitle((current) => current === 'Phoenix' ? shown : current)
     }, (reason: unknown) => {
       if (isCurrent()) setThreadsRead({ error: `Phoenix could not read your threads: ${reason instanceof Error ? reason.message : String(reason)}` })
     })

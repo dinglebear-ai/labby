@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Deserialize;
@@ -190,7 +190,18 @@ pub(super) fn scoped_call_id(
     }
     // Candidate namespaces: the explicit namespace scope, else namespaces
     // named by `upstream::tool` entries in the tools allowlist.
-    let allowed_namespaces = scope.allowed_namespaces().cloned();
+    let allowed_namespaces = scope.allowed_namespaces().map(|allowed| {
+        allowed
+            .iter()
+            .chain(
+                scope
+                    .linked_namespaces()
+                    .keys()
+                    .filter(|namespace| scope.allows_namespace(namespace)),
+            )
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    });
     let candidates = allowed_namespaces.clone().unwrap_or_else(|| {
         scope
             .allowed_tools()
@@ -291,6 +302,19 @@ pub struct ToolScope {
     // serialized nor part of the fingerprint and does not make a run "scoped".
     #[serde(skip)]
     admin_namespaces_omitted: bool,
+    // Which of the host's namespaces may stand for others behind them (a linked
+    // server that is itself a gateway). None means any. Kept apart from
+    // `namespaces` because a caller may ask for one that only exists behind a
+    // link its route allows. Request-bound like the fields above.
+    #[serde(skip)]
+    link_namespaces: Option<BTreeSet<String>>,
+    // Namespaces behind a link, by the name this run uses, with the link's own
+    // namespace: a scope that names the link includes what is behind it.
+    #[serde(skip)]
+    linked_namespaces: BTreeMap<String, String>,
+    // Links to other gateways that the run's own request came through.
+    #[serde(skip)]
+    link_hops: u64,
 }
 
 impl fmt::Debug for ToolScope {
@@ -332,12 +356,17 @@ impl ToolScope {
                 .collect()
         }
         let namespaces = clean_set(namespaces);
+        let scoped = scoped_default.is_some();
+        let namespaces = if namespaces.is_empty() {
+            scoped_default
+        } else {
+            Some(namespaces)
+        };
         Self {
-            namespaces: if namespaces.is_empty() {
-                scoped_default
-            } else {
-                Some(namespaces)
-            },
+            link_namespaces: namespaces.clone().filter(|_| scoped),
+            linked_namespaces: BTreeMap::new(),
+            link_hops: 0,
+            namespaces,
             tools: clean_set(tools),
             access: CodeModeToolAccess::Full,
             resources_disabled: false,
@@ -362,6 +391,62 @@ impl ToolScope {
     #[must_use]
     pub fn omits_admin_namespaces(&self) -> bool {
         self.admin_namespaces_omitted
+    }
+
+    /// Set which host namespaces may stand for others behind them; `None` for any.
+    ///
+    /// [`Self::scoped_namespaces`] allows only the namespaces it is given, so a
+    /// host that narrows such a scope to one the caller asked for sets the
+    /// route's own list here.
+    #[must_use]
+    pub fn with_link_namespaces(mut self, links: Option<BTreeSet<String>>) -> Self {
+        self.link_namespaces = links;
+        self
+    }
+
+    /// The host namespaces that may stand for others behind them, if limited.
+    #[must_use]
+    pub fn link_namespaces(&self) -> Option<&BTreeSet<String>> {
+        self.link_namespaces.as_ref()
+    }
+
+    /// Tell a namespace-scoped run what is behind the links it names: this
+    /// run's name for each namespace, and the link it is behind.
+    #[must_use]
+    pub fn with_linked_namespaces(mut self, linked: BTreeMap<String, String>) -> Self {
+        self.linked_namespaces = linked;
+        self
+    }
+
+    /// What [`Self::with_linked_namespaces`] was given.
+    #[must_use]
+    pub fn linked_namespaces(&self) -> &BTreeMap<String, String> {
+        &self.linked_namespaces
+    }
+
+    /// Tell the run how many links to other gateways its request came through,
+    /// so that what it sends on is counted from there.
+    pub fn set_link_hops(&mut self, hops: u64) {
+        self.link_hops = hops;
+    }
+
+    /// What [`Self::set_link_hops`] was given.
+    #[must_use]
+    pub fn link_hops(&self) -> u64 {
+        self.link_hops
+    }
+
+    /// Whether the namespace filter lets `namespace` through, by its own name
+    /// or by the link it is behind.
+    #[must_use]
+    pub fn allows_namespace(&self, namespace: &str) -> bool {
+        self.namespaces.as_ref().is_none_or(|namespaces| {
+            namespaces.contains(namespace)
+                || self
+                    .linked_namespaces
+                    .get(namespace)
+                    .is_some_and(|link| namespaces.contains(link))
+        })
     }
 
     /// Bind a request-local Skills context, or prohibit Skills for this request.
@@ -448,10 +533,7 @@ impl ToolScope {
     /// Return whether a namespace/tool pair is included by the configured filters.
     #[must_use]
     pub fn allows(&self, namespace: &str, tool: &str) -> bool {
-        (self
-            .namespaces
-            .as_ref()
-            .is_none_or(|namespaces| namespaces.contains(namespace)))
+        self.allows_namespace(namespace)
             && (self.tools.is_empty()
                 || self.tools.contains(tool)
                 || self.tools.contains(&namespaced_tool_id(namespace, tool)))
