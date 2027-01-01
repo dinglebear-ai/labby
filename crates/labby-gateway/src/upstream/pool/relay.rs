@@ -63,11 +63,11 @@ use futures::future::BoxFuture;
 use rmcp::model::LoggingMessageNotificationParam;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResponse, CancelledNotificationParam,
-    ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, GetPromptRequest,
-    GetPromptRequestParams, GetPromptResponse, Implementation, ProgressNotificationParam,
-    ProgressToken, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResponse, RequestId,
-    RequestMetaObject, ResourceUpdatedNotificationParam, ServerNotification, ServerResult,
-    TaskStatusNotification, TaskStatusNotificationParams,
+    ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
+    CustomResult, GetPromptRequest, GetPromptRequestParams, GetPromptResponse, Implementation,
+    ProgressNotificationParam, ProgressToken, ReadResourceRequest, ReadResourceRequestParams,
+    ReadResourceResponse, RequestId, RequestMetaObject, ResourceUpdatedNotificationParam,
+    ServerNotification, ServerResult, TaskStatusNotification, TaskStatusNotificationParams,
 };
 #[allow(deprecated)]
 use rmcp::model::{
@@ -106,6 +106,7 @@ use super::logging::{
     log_upstream_request_finish, log_upstream_request_start,
 };
 use super::notifications::UpstreamNotificationEvent;
+use super::openai_forms;
 use super::relay_cache::{
     RelayCacheKey, RelayCachedConnection, capability_fingerprint, evict_relay_lru_over_cap,
 };
@@ -812,6 +813,28 @@ impl ClientHandler for RelayClientHandler {
             context,
         )
         .await
+    }
+
+    /// Answer an OpenAI extended form from a server on an older connection.
+    /// Labby knows no other request a server may send here.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleClient>,
+    ) -> Result<CustomResult, McpError> {
+        if request.method == openai_forms::LEGACY_METHOD
+            && let Some(form) = openai_forms::from_older_server(&request)
+        {
+            let answer: ElicitResult = self.answer_upstream_input(form, context).await?;
+            return serde_json::to_value(answer)
+                .map(CustomResult::new)
+                .map_err(|error| McpError::internal_error(error.to_string(), None));
+        }
+        Err(McpError::new(
+            rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+            request.method,
+            None,
+        ))
     }
 
     #[allow(deprecated)]
@@ -5076,7 +5099,7 @@ mod tests {
                         "example/do" => pool
                             .custom_request_relayed(
                                 config,
-                                rmcp::model::CustomRequest::new("example/do", None),
+                                CustomRequest::new("example/do", None),
                                 downstream,
                                 id,
                                 cancel,
@@ -5298,7 +5321,7 @@ mod tests {
         let extension = pool
             .custom_request_relayed(
                 &config,
-                rmcp::model::CustomRequest::new("com.example/lookup", None),
+                CustomRequest::new("com.example/lookup", None),
                 gw_server.peer().clone(),
                 RequestId::Number(1),
                 CancellationToken::new(),
@@ -6604,9 +6627,9 @@ mod tests {
 
         async fn on_custom_request(
             &self,
-            request: rmcp::model::CustomRequest,
+            request: CustomRequest,
             context: RequestContext<RoleServer>,
-        ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        ) -> Result<CustomResult, ErrorData> {
             use rmcp::model::GetMeta as _;
             assert_eq!(request.method, "events/stream");
             let tagged = |method: &str, params: serde_json::Value, id: RequestId| {
@@ -6642,7 +6665,7 @@ mod tests {
                 "io.modelcontextprotocol/subscriptionId".to_string(),
                 own.into_json_value(),
             );
-            Ok(rmcp::model::CustomResult(serde_json::json!({
+            Ok(CustomResult(serde_json::json!({
                 "resultType": "complete",
                 "_meta": meta,
             })))

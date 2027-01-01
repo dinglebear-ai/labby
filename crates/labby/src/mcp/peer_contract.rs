@@ -421,6 +421,9 @@ impl PeerContract {
         hash.update([
             u8::from(self.code_mode_app_state.is_enabled()),
             u8::from(crate::config::process_code_mode_enabled()),
+            u8::from(labby_runtime::mcp_extensions::enabled(
+                labby_runtime::mcp_extensions::McpExtension::OpenAi,
+            )),
         ]);
         #[cfg(feature = "gateway")]
         if let Some(manager) = &self.gateway_manager {
@@ -490,6 +493,15 @@ impl PeerContract {
         {
             false
         }
+    }
+
+    /// Whether this peer is offered the tools of OpenAI's extensions. Calls
+    /// check the same facts in `LabMcpServer::openai_visible`.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn openai_tools_visible(&self) -> bool {
+        super::openai::served_on(&self.registry, &self.route_scope)
+            && self.audience.code_mode_read_allowed
+            && matches!(self.audience.project_listing, ProjectPeerListing::Legacy)
     }
 
     /// Which Code Mode regime applies to this peer.
@@ -881,6 +893,14 @@ impl PeerContract {
             let tool = self.registry.permanent_tools().settings_tool();
             advertised_names.insert(SETTINGS_TOOL_NAME.to_string());
             descriptors.push(tool);
+        }
+
+        #[cfg(feature = "gateway")]
+        if self.openai_tools_visible() {
+            for tool in self.registry.permanent_tools().openai_tools() {
+                advertised_names.insert(tool.name.to_string());
+                descriptors.push(tool);
+            }
         }
 
         #[cfg(feature = "gateway")]

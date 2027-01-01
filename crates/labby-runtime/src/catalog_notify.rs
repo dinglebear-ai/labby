@@ -31,6 +31,10 @@ pub const SOURCE_GATEWAY_CODE_MODE_SET: &str = "gateway.code_mode.set";
 /// switches without rebuilding the upstream pool.
 pub const SOURCE_GATEWAY_MCP_APPS_SET: &str = "gateway.mcp_apps.set";
 
+/// A saved `[mcp.extensions]` switch changed which tools and resources Labby
+/// serves.
+pub const SOURCE_MCP_EXTENSIONS_SET: &str = "mcp.extensions.set";
+
 /// `gateway.enrich.hint.apply` writing a `code_mode_hint`, which is rendered
 /// into the visible `codemode` tool description.
 pub const SOURCE_GATEWAY_ENRICH_HINT: &str = "gateway.enrich.hint_apply";
@@ -78,6 +82,7 @@ pub const SOURCES: &[&str] = &[
     SOURCE_GATEWAY_RELOAD_FULL,
     SOURCE_GATEWAY_CODE_MODE_SET,
     SOURCE_GATEWAY_MCP_APPS_SET,
+    SOURCE_MCP_EXTENSIONS_SET,
     SOURCE_GATEWAY_ENRICH_HINT,
     SOURCE_GATEWAY_TOOL_DISCOVERY,
     SOURCE_MCP_CALL_CODEMODE,

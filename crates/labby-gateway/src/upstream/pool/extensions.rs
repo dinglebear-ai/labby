@@ -42,6 +42,9 @@ pub const UPSTREAM_META_KEY: &str = "ai.dinglebear.labby/upstream";
 /// does not implement it for Code Mode, so Code Mode never declares it.
 pub const FILES_EXTENSION_ID: &str = "io.modelcontextprotocol/files";
 
+/// OpenAI's @-mention search. Its settings name the tool that answers.
+pub const MENTIONS_EXTENSION_ID: &str = "openai/mentions";
+
 /// Extensions Labby implements itself. Upstream declarations of these keys are
 /// never advertised or routed generically; Labby's own handlers win.
 pub const LABBY_OWNED_EXTENSIONS: &[&str] = &[
@@ -413,7 +416,63 @@ pub fn resolve_extension_route(
     }
 }
 
+/// A connected server that offers @-mentions itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MentionSource {
+    pub upstream: String,
+    /// The tool that answers the search.
+    pub search_tool: String,
+    /// Everything the server declared for the extension.
+    pub settings: JsonObject,
+}
+
+/// What a server declares for @-mentions, when it names a search tool.
+fn mention_settings(
+    capabilities: &rmcp::model::ServerCapabilities,
+) -> Option<(String, JsonObject)> {
+    let declared = |map: Option<&BTreeMap<String, JsonObject>>| {
+        let settings = map?.get(MENTIONS_EXTENSION_ID)?;
+        let tool = settings.get("searchTool")?.as_str()?;
+        (!tool.trim().is_empty() && settings_fit(MENTIONS_EXTENSION_ID, settings))
+            .then(|| (tool.to_owned(), settings.clone()))
+    };
+    declared(capabilities.extensions.as_ref())
+        .or_else(|| declared(capabilities.experimental.as_ref()))
+}
+
 impl UpstreamPool {
+    /// The connected servers that offer @-mentions themselves. Leaves out the
+    /// connections that [`Self::upstream_extension_declarations`] does, and
+    /// linked Labbys: each asks its own servers in turn, so two that are linked
+    /// to each other would never stop. Their resources are listed here anyway.
+    pub async fn upstream_mention_sources(&self) -> Vec<MentionSource> {
+        let oauth = self.generic_oauth_subjects.read().await;
+        let mut sources = self
+            .connections
+            .read()
+            .await
+            .iter()
+            .filter(|(name, _)| {
+                !name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
+                    && !oauth.contains_key(name.as_str())
+            })
+            .filter_map(|(name, connection)| {
+                if super::linked::linked_instance(&connection.peer).is_some() {
+                    return None;
+                }
+                let info = connection.peer.peer_info()?;
+                let (search_tool, settings) = mention_settings(&info.capabilities)?;
+                Some(MentionSource {
+                    upstream: name.to_string(),
+                    search_tool,
+                    settings,
+                })
+            })
+            .collect::<Vec<_>>();
+        sources.sort_by(|left, right| left.upstream.cmp(&right.upstream));
+        sources
+    }
+
     /// Extension and experimental declarations of the shared upstream
     /// connections, sorted by upstream name.
     ///

@@ -23,6 +23,8 @@ use futures::future::BoxFuture;
 use labby_codemode::{
     CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses,
 };
+use labby_gateway::upstream::pool::openai_forms;
+use labby_runtime::mcp_extensions::{McpExtension, enabled};
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResponse, InputRequest, InputRequests, InputResponses, JsonObject};
 use tokio_util::sync::CancellationToken;
@@ -105,7 +107,15 @@ pub(crate) fn broker_for(
     if !modern {
         return None;
     }
-    let capabilities = serde_json::json!({ "elicitation": elicitation });
+    let mut capabilities = serde_json::json!({ "elicitation": elicitation });
+    // A server inside the run may use OpenAI's richer forms where the app
+    // shows them; its form reaches the app unchanged.
+    if enabled(McpExtension::OpenAi)
+        && openai_forms::supported(&context.meta.client_capabilities().unwrap_or_default())
+    {
+        capabilities["extensions"] =
+            serde_json::json!({ (openai_forms::ELICITATION_EXTENSION): { "form": {} } });
+    }
     let (asks, receiver) = mpsc::channel(MAX_QUEUED_ASKS);
     Some((
         Arc::new(ChannelInputBroker {

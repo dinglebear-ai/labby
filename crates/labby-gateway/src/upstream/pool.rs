@@ -97,6 +97,7 @@ mod pooled_cancellation_tests;
 mod probe;
 mod rate_limit;
 pub(crate) use rate_limit::connect_failure_kind;
+pub mod openai_forms;
 #[cfg(test)]
 mod probe_active_calls_tests;
 mod prompts_exposure;

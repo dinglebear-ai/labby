@@ -719,6 +719,47 @@ impl LabMcpServer {
         }
     }
 
+    /// The rows of `gateway.list` this caller may see on this route.
+    #[cfg(feature = "gateway")]
+    pub(super) async fn gateway_status_rows(
+        &self,
+        context: &RequestContext<RoleServer>,
+        refresh: bool,
+    ) -> Result<Value, ToolError> {
+        let authority = synthetic_gateway_authority(self, context, "gateway.list").await?;
+        let manager = self
+            .gateway_manager
+            .as_ref()
+            .expect("availability requires a gateway manager");
+        let enrichment_scope = crate::dispatch::gateway::GatewayEnrichmentScope {
+            route_visible_upstreams: self.route_scope.allowed_upstreams().cloned(),
+            oauth_subject: self
+                .route_oauth_subject(crate::mcp::context::oauth_upstream_subject_for_request(
+                    auth_context_from_extensions(&context.extensions),
+                    self.request_subject(context),
+                ))
+                .map(std::borrow::Cow::into_owned),
+        };
+        if refresh {
+            manager
+                .refresh_gateway_status_catalog(&enrichment_scope, None)
+                .await?;
+        }
+        let response = Box::pin(crate::dispatch::gateway::dispatch_with_manager_scoped(
+            manager,
+            "gateway.list",
+            serde_json::json!({}),
+            enrichment_scope,
+        ))
+        .await;
+        if let Some(authority) = authority {
+            authority.validate_after_external_effect().await?;
+        }
+        let mut rows = response?;
+        retain_route_visible_gateway_status_rows(&mut rows, &self.route_scope);
+        Ok(rows)
+    }
+
     async fn call_tool_response_impl_inner(
         &self,
         request: CallToolRequestParams,
@@ -1657,6 +1698,12 @@ impl LabMcpServer {
                 return Ok(result.into());
             }
 
+            if super::openai::is_tool(&service) && self.openai_visible(&context) {
+                return Ok(Box::pin(self.call_openai_tool(&upstream_request, &context))
+                    .await
+                    .into());
+            }
+
             let handles_gateway_status = service == GATEWAY_STATUS_TOOL_NAME
                 && admin_app_resources_visible(auth_context_from_extensions(&context.extensions))
                 && self.gateway_status_app_available_on_mcp().await;
@@ -1677,53 +1724,8 @@ impl LabMcpServer {
                 }
                 let result = match synthetic_action {
                     "open" | "refresh" => {
-                        async {
-                            let authority =
-                                synthetic_gateway_authority(self, &context, "gateway.list").await?;
-                            let manager = self
-                                .gateway_manager
-                                .as_ref()
-                                .expect("availability requires a gateway manager");
-                            let enrichment_scope =
-                                crate::dispatch::gateway::GatewayEnrichmentScope {
-                                    route_visible_upstreams: self
-                                        .route_scope
-                                        .allowed_upstreams()
-                                        .cloned(),
-                                    oauth_subject: self
-                                        .route_oauth_subject(
-                                            crate::mcp::context::oauth_upstream_subject_for_request(
-                                                auth_context_from_extensions(&context.extensions),
-                                                self.request_subject(&context),
-                                            ),
-                                        )
-                                        .map(std::borrow::Cow::into_owned),
-                                };
-                            if synthetic_action == "refresh" {
-                                manager
-                                    .refresh_gateway_status_catalog(&enrichment_scope, None)
-                                    .await?;
-                            }
-                            let response =
-                                Box::pin(crate::dispatch::gateway::dispatch_with_manager_scoped(
-                                    manager,
-                                    "gateway.list",
-                                    serde_json::json!({}),
-                                    enrichment_scope,
-                                ))
-                                .await;
-                            if let Some(authority) = authority {
-                                authority.validate_after_external_effect().await?;
-                            }
-                            response.map(|mut value| {
-                                retain_route_visible_gateway_status_rows(
-                                    &mut value,
-                                    &self.route_scope,
-                                );
-                                value
-                            })
-                        }
-                        .await
+                        self.gateway_status_rows(&context, synthetic_action == "refresh")
+                            .await
                     }
                     _ => Err(ToolError::UnknownAction {
                         message: format!("unknown Gateway Status action `{synthetic_action}`"),

@@ -416,6 +416,52 @@ impl LabMcpServer {
         .map_err(|error| list_error(&error))
     }
 
+    /// One page of the files this caller's agent may read, newest first, or of
+    /// those that match `query`. `None` where the caller has no Stash here.
+    #[cfg(feature = "gateway")]
+    pub(super) async fn file_stash_page(
+        &self,
+        context: &RequestContext<RoleServer>,
+        query: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Option<crate::dispatch::file_stash::FilePage>, ToolError> {
+        if !self.file_stash_resources_visible(context)
+            || verified_identity_from_extensions(&context.extensions).is_none()
+        {
+            return Ok(None);
+        }
+        crate::dispatch::file_stash::observe_result(
+            "mcp",
+            LIST_ACTION,
+            None,
+            None,
+            None,
+            false,
+            async {
+                let principal = match self
+                    .file_stash_principal(context, Some(&context.meta))
+                    .await
+                {
+                    Ok(principal) => principal,
+                    Err(error) if error.kind() == "not_found" => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let limit = limit.min(self.file_stash_runtime.page_limit());
+                let page = self
+                    .file_stash_service()
+                    .list_in_folder(&principal, query, cursor, Some(limit), None)
+                    .await?;
+                principal
+                    .validate_before_commit()
+                    .await
+                    .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
+                Ok(Some(page))
+            },
+        )
+        .await
+    }
+
     /// Open a file for an MCP read as the request's caller: resolve the
     /// Stash principal, authorize `stash.resources.read`, and open the file
     /// under the MCP read budget. Every MCP path that hands a file's bytes
@@ -801,7 +847,7 @@ async fn collect_file_stash_resources(
     Ok(files.into_iter().map(resource_for_file).collect())
 }
 
-fn resource_for_file(file: FileView) -> Resource {
+pub(super) fn resource_for_file(file: FileView) -> Resource {
     let name = if file.folder.is_empty() {
         file.display_name
     } else {

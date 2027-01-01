@@ -429,6 +429,7 @@ shared by the gateway and MCP crates:
 | `gateway.reload.full` | reconcile that rebuilt the upstream pool |
 | `gateway.code_mode.set` | Code Mode contract update that did not rebuild the upstream pool, including the legacy Code Mode inspector switch |
 | `gateway.mcp_apps.set` | Labby-owned MCP App visibility update that did not rebuild the upstream pool |
+| `mcp.extensions.set` | A saved `[mcp.extensions]` switch changed which tools and resources Labby serves |
 | `gateway.enrich.hint_apply` | `gateway.enrich.hint.apply` writing a `code_mode_hint` |
 | `gateway.tool_discovery` | upstream that answered its first contact after the raw `tools/list` that made it had returned |
 | `mcp.call.codemode` | post-run catalog delta observed by a `codemode` call |

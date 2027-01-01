@@ -560,15 +560,15 @@ enabled = true
 
 | Setting | Specification | Default |
 | --- | --- | --- |
-| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions) | off |
+| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions), see [OpenAI Extensions](#openai-extensions) | on |
 | `interceptors` | [experimental-ext-interceptors](https://github.com/modelcontextprotocol/experimental-ext-interceptors) | off |
 | `filesystems` | [experimental-ext-filesystems](https://github.com/modelcontextprotocol/experimental-ext-filesystems) | off |
 | `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
 | `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
 
-The registry only holds the switches. None of the five is implemented yet, so
-turning one on announces nothing and adds no method. Leave them off: an enabled
-one also hides a connected server's own version of the same extension.
+Labby implements `openai`. The other four are only switches so far: turning one
+on announces nothing and adds no method. Leave them off: an enabled one also
+hides a connected server's own version of the same extension.
 
 Saving `config.toml` applies a switch without a restart. With
 `LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
@@ -578,6 +578,45 @@ once, at `initialize`, so they see a change after they reconnect, and a
 changes nothing on the wire. While one is on, its server keys belong to Labby
 like those of Tasks or Skills: a connected server's declaration of them is not
 passed on, and its methods are not routed there generically.
+
+## OpenAI Extensions
+
+Labby serves parts of [OpenAI's MCP extensions](https://github.com/openai/mcp-extensions/blob/8ffe0f651cf6118f666f6c3e76904b1d98a86ae9/docs/spec.md)
+(v0.3.0) for ChatGPT. They are on by default. To turn them off:
+
+```toml
+[mcp.extensions.openai]
+enabled = false
+```
+
+| Part | What Labby does |
+| --- | --- |
+| Sidebar and tab | `labby_home` has a `global` and a `thread` entry point. Its page lists the caller's Stash files, searches them, and shows administrators which servers are connected. `/files/<file id>` is a deep link to one file. |
+| File viewer | `labby_open_file` has a `file` entry point for `.md`, `.markdown`, `.json`, `.jsonl`, `.ndjson`, `.csv`, `.tsv`, `.log`, `.toml`, `.yaml` and `.yml`. The page reads the file through ChatGPT, so its contents never reach Labby. It opens Stash files the same way, and only shows files: it does not edit them. |
+| @-mentions | Labby announces `openai/mentions` with the search tool `labby_mentions`. It finds Stash files, Labby's skills, the resources Labby already knows of connected servers, and what servers with an `openai/mentions` search of their own answer within two seconds. It contacts servers Labby has not reached yet, and offers only what Labby would then read. It leaves out servers the caller signs in to personally, and asks no linked Labby to search. |
+| Richer forms | Where the client declares `openai/elicitation`, Labby's own confirmation is a button named after the action instead of a box to tick. |
+| Icons | Each of Labby's tools has its own icon, in every client and whatever the setting. |
+
+The three tools are read-only, need a read scope, and carry
+`_meta.ui.visibility: ["app"]`, because a person starts them from the app and not
+the model. They are served on the root route, and on protected routes that
+expose Tools, Resources and the `stash` service. A Project-bound caller does not
+get them.
+
+For connected servers:
+
+- Entry points in a tool's `_meta["openai/ui"]` pass through unchanged, also
+  behind Code Mode, for servers whose [apps are trusted](#upstream-mcp-app-trust).
+- Extended forms pass through in both protocol generations. Labby turns
+  `openai/elicitation/create` into the 2026-07-28 form and back.
+- `openai/settings` and a server's own `openai/mentions` name tools that ChatGPT
+  calls directly. Labby announces them only where it lists that server's tools,
+  so not behind Code Mode. On a route without Labby's own search, the one server
+  that offers mentions keeps its announcement.
+
+Inside Code Mode, a connected server can ask with an extended form. A sidebar
+page, a file viewer and @-mentions start in the app's own interface, so a script
+cannot use them.
 
 ## Upstream Extensions
 

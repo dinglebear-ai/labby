@@ -21,6 +21,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use super::super::openai_forms;
 use super::super::relay::RelayRouteState;
 
 /// The client's answer to one forwarded request, as its result JSON.
@@ -117,6 +118,9 @@ pub(in crate::upstream::pool) fn undeclared_input_error(
     request: &InputRequest,
 ) -> Option<McpError> {
     let declared = match request {
+        InputRequest::Elicitation(elicit) if openai_forms::is_extended(elicit) => {
+            openai_forms::supported(capabilities)
+        }
         InputRequest::Elicitation(elicit) => {
             let elicitation = normalized_elicitation_opt(capabilities.elicitation.clone());
             match &elicit.params {
@@ -222,7 +226,7 @@ pub(in crate::upstream::pool) async fn forward_to_legacy_session(
 ) -> InputAnswer {
     let method = method_of(&request);
     let outbound = match request {
-        InputRequest::Elicitation(request) => ServerRequest::ElicitRequest(request),
+        InputRequest::Elicitation(request) => openai_forms::for_older_client(request),
         InputRequest::CreateMessage(request) => ServerRequest::CreateMessageRequest(request),
         InputRequest::ListRoots(request) => ServerRequest::ListRootsRequest(request),
         other => return Err(method_not_found(&other)),

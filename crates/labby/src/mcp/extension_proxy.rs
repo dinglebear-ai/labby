@@ -147,6 +147,23 @@ impl LabMcpServer {
         // its entry is Labby's own reading of every visible upstream's
         // settings rather than the generic agreed-settings union.
         aggregated.extensions.remove(FILES_EXTENSION_ID);
+        let mut mentions = pool.upstream_mention_sources().await;
+        // Announce only a search this route can call.
+        for index in (0..mentions.len()).rev() {
+            let source = &mentions[index];
+            let callable = self.route_scope.exposes_tools()
+                && self.route_scope.allows_upstream(&source.upstream)
+                && self.route_team_credential_valid(&source.upstream).await
+                && pool
+                    .healthy_tool_for_upstream(&source.upstream, &source.search_tool)
+                    .await
+                    .is_some();
+            if !callable {
+                mentions.remove(index);
+            }
+        }
+        self.settle_openai_declarations(&mut aggregated, mentions)
+            .await;
         let files = advertised_files_settings(
             declarations
                 .iter()
