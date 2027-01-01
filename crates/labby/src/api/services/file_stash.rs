@@ -654,7 +654,7 @@ fn stable(kind: &str) -> ApiError {
 /// The answer with the address that opens it beside each file, as the actions
 /// give it.
 fn with_addresses<T: serde::Serialize>(
-    stash: &crate::dispatch::file_stash::FileStashService,
+    stash: &FileStashService,
     principal: &crate::access::AccessPrincipalId,
     value: T,
 ) -> Result<Response, ApiError> {
@@ -910,7 +910,7 @@ async fn rename_impl(
         None,
         file.get("size_bytes").and_then(serde_json::Value::as_u64),
     );
-    with_addresses(&stash, &principal, file)
+    Ok(result(file))
 }
 async fn remove_impl(
     State(state): State<AppState>,
