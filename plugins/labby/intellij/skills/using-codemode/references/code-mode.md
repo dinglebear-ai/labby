@@ -284,6 +284,8 @@ persist between executions.
 - `codemode.step(name, fn)` adds bounded, redacted best-effort journal data.
   It does not provide public resume/replay, and a successful run does not prove
   the detached journal flush completed.
+  While the step runs, its name is the progress line the person sees, so wrap
+  each stage of a long run in one and name it for them (`Fetch open PRs`).
 - The `state` and `git` providers, plus static/no-auth OpenAPI operations,
   require unscoped admin/trusted-local execution. An OpenAPI operation with
   `oauth_upstream` may be used by an authenticated, unscoped, execute-capable

@@ -381,6 +381,7 @@ fn run_code_mode_runner() -> Result<RunnerLoopOutcome, CodeModeRunnerError> {
         return Err("runner expected start message".to_string().into());
     };
     reset_runner_seq();
+    take_failed_steps();
 
     // Per-execution cwd jail (Perf H1 isolation): a pooled runner is long-lived,
     // so its process cwd must not accumulate state across executions. Create a
@@ -446,6 +447,10 @@ fn run_script(
                 "__labEmitStepResult",
                 rquickjs::Function::new(cx.clone(), js_emit_step_result)?,
             )?;
+            globals.set(
+                "__labStepFailed",
+                rquickjs::Function::new(cx.clone(), js_step_failed)?,
+            )?;
             Ok(())
         })
         .map_err(|failure| failure.message)?;
@@ -496,6 +501,7 @@ fn run_script(
                 // a paused run clock credits only genuinely idle time.
                 runner_emit(CodeModeRunnerOutput::Idle {
                     replies: replies_read,
+                    failed_steps: take_failed_steps(),
                 })?;
                 let input = runner_read_reply().map_err(RunnerReadError::into_runner_error)?;
                 replies_read += 1;

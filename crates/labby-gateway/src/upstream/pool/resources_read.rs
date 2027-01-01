@@ -1982,6 +1982,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
         pool.resource_upstreams
@@ -2079,6 +2080,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -2221,6 +2223,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -2318,6 +2321,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -2450,6 +2454,7 @@ mod tests {
                     runtime: UpstreamRuntimeMetadata::default(),
                     header_refresh: Default::default(),
                     incarnation: None,
+                    progress: Default::default(),
                 },
             );
         }

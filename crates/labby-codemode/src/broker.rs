@@ -31,6 +31,8 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// Surface-installed broker that forwards upstream input requests
     /// (elicitation) to a person. `None` keeps input requests unsupported.
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
+    /// What this run is doing, for the surface to report.
+    pub(crate) progress: crate::progress::RunProgress,
     /// Told of each artifact that the run saves with `writeArtifact`.
     pub(crate) artifact_saved: Option<ArtifactSaved>,
 }
@@ -51,6 +53,7 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
+            progress: crate::progress::RunProgress::default(),
             artifact_saved: None,
         }
     }
@@ -59,6 +62,13 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
     #[must_use]
     pub fn with_artifact_saved(mut self, saved: ArtifactSaved) -> Self {
         self.artifact_saved = Some(saved);
+        self
+    }
+
+    /// Keep `progress` up to date with what this execution is doing.
+    #[must_use]
+    pub fn with_progress(mut self, progress: crate::progress::RunProgress) -> Self {
+        self.progress = progress;
         self
     }
 

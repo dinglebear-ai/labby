@@ -76,9 +76,24 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
         .input
         .clone()
         .map(|broker| crate::input::RunInput::new(broker, Arc::clone(&clock)));
+    let run_progress = broker.progress.clone();
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
+        // Shown as running until this future ends or is dropped.
+        let label = if protocol_boundary::is_internal_tool_id(&id) {
+            crate::progress::internal_call_label(&id)
+        } else {
+            Some(id.as_str())
+        };
+        let active = label.map(|label| run_progress.call_started(seq, label));
+        let progress = active
+            .as_ref()
+            .map(crate::progress::ActiveCallGuard::handle);
+        let input = match &progress {
+            Some(progress) => input.map(|input| input.with_progress(progress.clone())),
+            None => input,
+        };
         let ctx = ExecCtx {
             seq,
             execution_id,
@@ -86,6 +101,7 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             trace_context,
             step_ordinal: None,
             input,
+            progress,
             artifacts: Some(crate::file_handles::RunArtifacts::new(
                 artifact_root.clone(),
                 caller.clone(),
@@ -173,9 +189,11 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
     let trace_context = cfg.trace_context.clone();
     let openapi_registry = cfg.openapi_registry.clone();
     let openapi_http_client = cfg.openapi_http_client.clone();
+    let run_progress = broker.progress.clone();
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
+        let _active = run_progress.call_started(seq, &id);
         let dispatch = async {
             let provider_allowed = if matches!(local.provider, LocalProviderName::Openapi) {
                 crate::execute::openapi_provider_allowed(&caller, &capability_filter, &openapi_registry)
@@ -197,6 +215,7 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                 trace_context,
                 step_ordinal: None,
                 input: None,
+                progress: None,
                 artifacts: None,
             };
             // Reserved decision hook runs BEFORE dispatch. The default

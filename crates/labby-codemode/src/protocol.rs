@@ -188,6 +188,11 @@ pub(crate) enum CodeModeRunnerOutput {
     /// a script cannot compute on the clock of a person's think time.
     Idle {
         replies: u64,
+        /// `codemode.step` boundaries whose function threw since the last idle
+        /// frame. They send no `StepResult`, so this is how the host learns
+        /// that they are over.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_steps: Vec<u64>,
     },
     Error {
         // As with `CodeModeRunnerInput::ToolError`, no `#[serde(default)]`:

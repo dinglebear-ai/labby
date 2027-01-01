@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use crate::mcp::codemode_input_inline::{self, InlineInput, RunFuture, run_with_inline_input};
+use crate::mcp::codemode_progress;
 use crate::mcp::server::LabMcpServer;
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -146,7 +147,6 @@ pub(crate) fn parse_requests(
 pub(crate) async fn serve_ask_on_task(task: TaskContext, ask: InputAsk) {
     let result = async {
         let requests = parse_requests(&ask.requests)?;
-        task.set_status_message("Waiting for your answer to an upstream request");
         let answers = futures::future::join_all(requests.into_iter().map(|(key, request)| {
             let task = task.clone();
             async move { (key.clone(), task.request_input(key, request).await) }
@@ -164,7 +164,6 @@ pub(crate) async fn serve_ask_on_task(task: TaskContext, ask: InputAsk) {
                 }
             }
         }
-        task.set_status_message("Working");
         Ok(responses)
     }
     .await;
@@ -207,6 +206,7 @@ impl LabMcpServer {
                 answers,
                 &self.tool_task_owner(&context),
                 &call_binding(&service, &args),
+                &codemode_progress::of(&context),
             )
             .await;
         }
@@ -241,6 +241,7 @@ impl LabMcpServer {
                 owner: self.tool_task_owner(&context),
                 binding: call_binding(&service, &args),
                 wait,
+                progress: codemode_progress::of(&context),
             }
         });
         let server = self.clone();
