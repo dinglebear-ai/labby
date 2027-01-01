@@ -54,6 +54,8 @@ pub(crate) fn run_outcome(result: &Result<CallToolResult, ErrorData>) -> RunOutc
 pub(crate) struct Recovered {
     run: StoredRun,
     left: HashMap<u64, LeftTask>,
+    /// Interceptors cover answers now, and none of them saw this report.
+    withhold_results: bool,
 }
 
 impl Recovered {
@@ -73,7 +75,20 @@ impl Recovered {
     /// so that waiting makes the report more certain.
     fn servers_still_work(&self) -> bool {
         self.run.state == StoredRunState::Interrupted
-            && self.left.values().any(|left| *left == LeftTask::Working)
+            && self
+                .left
+                .values()
+                .any(|left| matches!(left, LeftTask::Working(_)))
+    }
+
+    /// How long the caller waits before it asks again. Each time Labby asks the
+    /// servers that still work, so the slowest of them decides.
+    fn poll_interval_ms(&self) -> u64 {
+        let servers = self.left.values().filter_map(|left| match left {
+            LeftTask::Working(poll) => u64::try_from(poll.as_millis()).ok(),
+            _ => None,
+        });
+        servers.max().unwrap_or(0).max(POLL_INTERVAL_MS)
     }
 
     /// The run as the MCP task `task_id`.
@@ -89,7 +104,7 @@ impl Recovered {
             time(self.run.created_ms),
             time(self.run.updated_ms),
         )
-        .with_poll_interval_ms(POLL_INTERVAL_MS);
+        .with_poll_interval_ms(self.poll_interval_ms());
         task.ttl_ms = self
             .run
             .expires_ms
@@ -167,19 +182,22 @@ impl Recovered {
         let advice = Advice::of(&self.run);
         // The result holds the envelope twice: as text and as structured content.
         let limit = max_bytes / 2;
-        [
+        let mut report = [
             Detail::Full,
             Detail::NoResults,
             Detail::Counts,
             Detail::Short,
         ]
         .into_iter()
+        .skip(usize::from(self.withhold_results))
         .map(|detail| advice.envelope(&self.run, &lists, detail))
         .find(|envelope| envelope.to_string().len() <= limit)
         .map_or_else(
             || error_result_from_envelope(advice.envelope(&self.run, &lists, Detail::Minimal)),
             error_result_from_envelope,
-        )
+        );
+        crate::mcp::labels::label_kept_report(&mut report.meta);
+        report
     }
 }
 
@@ -422,6 +440,7 @@ impl LabMcpServer {
         let mut recovered = Recovered {
             run,
             left: HashMap::new(),
+            withhold_results: manager.interceptors_active().await,
         };
         if recovered.run.state == StoredRunState::Interrupted {
             self.ask_about_left_tasks(&mut recovered, context).await;
@@ -451,7 +470,7 @@ impl LabMcpServer {
             .run
             .calls
             .iter()
-            .filter(|call| recovered.left.get(&call.seq) == Some(&LeftTask::Working))
+            .filter(|call| matches!(recovered.left.get(&call.seq), Some(LeftTask::Working(_))))
             .filter_map(|call| Some((call.seq, call.task.as_ref()?)));
         let told = futures::future::join_all(working.map(async |(seq, (upstream, id))| {
             if !manager
@@ -524,7 +543,7 @@ impl LabMcpServer {
                     keep_end(manager, &recovered.run.run_id, seq, end.clone()).await;
                     settle(&mut recovered.run, seq, end);
                 }
-                Some(LeftTask::Working) if recovered.was_cancelled(seq) => {}
+                Some(LeftTask::Working(_)) if recovered.was_cancelled(seq) => {}
                 Some(left) => {
                     recovered.left.insert(seq, left);
                 }

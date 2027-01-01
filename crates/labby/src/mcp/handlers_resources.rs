@@ -549,10 +549,12 @@ impl OwnedAppRegistration {
     /// Build the MCP resource metadata for one registered runtime variant.
     fn resource(self, descriptor: &AppResourceDescriptor) -> Resource {
         let uri = self.versioned_uri(descriptor.uri);
-        native_resource(Resource::new(uri.clone(), descriptor.name.to_string()))
-            .with_description(descriptor.resource_description)
-            .with_mime_type(descriptor.runtime.mime())
-            .with_meta(app_resource_meta_for_descriptor(&uri, descriptor))
+        native_resource(
+            Resource::new(uri.clone(), descriptor.name.to_string())
+                .with_description(descriptor.resource_description)
+                .with_mime_type(descriptor.runtime.mime())
+                .with_meta(app_resource_meta_for_descriptor(&uri, descriptor)),
+        )
     }
 
     /// Build the resource-list entries hosts are expected to discover.

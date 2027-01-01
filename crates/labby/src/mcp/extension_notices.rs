@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
+use rmcp::ErrorData;
 use rmcp::model::{ClientCapabilities, CustomNotification, SubscriptionFilter};
 use rmcp::service::{SubscriptionContext, SubscriptionSink};
 
@@ -55,36 +56,48 @@ impl LabMcpServer {
         let Some(manager) = &self.gateway_manager else {
             return BTreeSet::new();
         };
-        let signs_in = || {
+        let pool = manager.current_pool_sync();
+        let declared = pool.as_ref().is_some_and(|pool| {
+            pool.passes_extensions_on(|name| self.route_scope.allows_upstream(name))
+        });
+        // One that is not connected, such as right after a start, may declare
+        // any. So may one that each person signs in to.
+        let unknown = || {
             manager.upstream_config_snapshot().is_none_or(|configs| {
                 configs.iter().any(|config| {
                     config.enabled
-                        && config.oauth.is_some()
                         && self.route_scope.allows_upstream(&config.name)
+                        && (config.oauth.is_some()
+                            || pool
+                                .as_ref()
+                                .is_none_or(|pool| !pool.is_connected_now(&config.name)))
                 })
             })
         };
-        let declared = manager.current_pool_sync().is_some_and(|pool| {
-            pool.passes_extensions_on(|name| self.route_scope.allows_upstream(name))
-        });
-        if declared || signs_in() {
+        if declared || unknown() {
             fields
         } else {
             BTreeSet::new()
         }
     }
 
-    /// Pass on the extension notices that CONTEXT's client listens for. Runs
-    /// until dropped.
+    /// Pass on the extension notices that CONTEXT's client listens for. Returns
+    /// when the stream has to end because of the listener's own sign-in, see
+    /// [`Self::sign_in_ends`].
     ///
     /// Call it on the server itself, not on the caller's view of it: which
     /// servers the caller may see is read again while the client listens.
-    pub(crate) async fn relay_extension_notices(&self, context: &SubscriptionContext) {
+    pub(crate) async fn relay_extension_notices(
+        &self,
+        context: &SubscriptionContext,
+    ) -> Result<(), ErrorData> {
         let fields = passthrough_listen_fields(&context.accepted().extensions);
         let capabilities = listener_capabilities(context);
         if fields.is_empty() || passthrough_keys(&capabilities).next().is_none() {
-            std::future::pending::<()>().await;
+            return std::future::pending().await;
         }
+        let sign_in = self.sign_in_ends(context.request_context());
+        tokio::pin!(sign_in);
         let (found, mut finds) = tokio::sync::mpsc::channel(1);
         let look = self.look_for_upstreams(context, &capabilities, found);
         tokio::pin!(look);
@@ -94,6 +107,7 @@ impl LabMcpServer {
         // to connect, holds up what another one sends.
         loop {
             tokio::select! {
+                ended = &mut sign_in => return ended,
                 () = &mut look => {}
                 Some((pool, upstream)) = finds.recv() => {
                     if heard.insert(upstream.clone()) {

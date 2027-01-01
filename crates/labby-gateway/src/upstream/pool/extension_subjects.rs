@@ -418,6 +418,14 @@ impl UpstreamPool {
         })
     }
 
+    /// Whether the shared server UPSTREAM is connected. For synchronous callers:
+    /// while the connections are changing it answers no.
+    pub fn is_connected_now(&self, upstream: &str) -> bool {
+        self.connections
+            .try_read()
+            .is_ok_and(|connections| connections.contains_key(upstream))
+    }
+
     /// [`Self::lacks_listen`] for the connection LISTENER's requests use.
     async fn listener_lacks_listen(&self, listener: &ExtensionListener<'_>) -> bool {
         let Some(subject) = listener.subject else {

@@ -5,7 +5,8 @@
 //! the method belongs to is supported, never what the person's app can do. It
 //! also can't be asked questions or hear the extension's notices here.
 
-use labby_codemode::{CodeModeCaller, CodeModeSurface, ToolScope};
+use labby_codemode::labels::LabelSource;
+use labby_codemode::{CodeModeCaller, CodeModeSurface, ExecCtx, ToolScope};
 use labby_runtime::error::ToolError;
 use rmcp::model::{CustomRequest, GetMeta as _, JsonObject};
 use serde_json::Value;
@@ -13,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::code_mode_host::{code_mode_capability_error_info, oauth_subject, runtime_owner};
 use crate::gateway::manager::GatewayManager;
+use crate::labels::LabelRules;
 use crate::upstream::pool::extensions::{UPSTREAM_META_KEY, is_reserved_method};
 
 fn sdk(kind: &str, message: String) -> ToolError {
@@ -32,6 +34,7 @@ fn script_meta(params: &mut JsonObject) -> JsonObject {
     meta
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn send(
     manager: &GatewayManager,
     name: &str,
@@ -40,6 +43,7 @@ pub(super) async fn send(
     caller: &CodeModeCaller,
     surface: CodeModeSurface,
     scope: &ToolScope,
+    ctx: &ExecCtx,
 ) -> Result<Value, ToolError> {
     // As for a direct request: nothing says what such a method does, so it
     // needs the rights of a tool without a read-only label.
@@ -129,6 +133,15 @@ pub(super) async fn send(
         });
     };
     let mut meta = script_meta(&mut params);
+    // Nothing describes the method, but the settings may name its server.
+    let inner = behind
+        .as_ref()
+        .and_then(|(_, address)| address.last())
+        .map(String::as_str);
+    Box::pin(super::labels::before_method(
+        ctx, upstream, inner, method, &params,
+    ))
+    .await?;
     if let Some((_, address)) = &behind {
         let [there] = address.as_slice() else {
             return Err(sdk(
@@ -182,6 +195,13 @@ pub(super) async fn send(
                 "`{method}` asked for input, and codemode.request can't show a question; send the request from an app instead"
             ),
         ));
+    }
+    if LabelRules::current().is_some() {
+        ctx.labels.note_result(
+            &format!("{name}::{method}"),
+            &result,
+            &LabelSource::Server(upstream.to_owned()),
+        );
     }
     Ok(result)
 }

@@ -1209,13 +1209,13 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         let notices = Box::pin(self.relay_extension_notices(&context));
         #[cfg(not(feature = "gateway"))]
-        let notices = std::future::pending::<()>();
+        let notices = std::future::pending();
         let ended = tokio::select! {
             () = context.cancelled() => Ok(()),
             () = stopping.cancelled() => Ok(()),
             () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => Ok(()),
             ended = own => ended,
-            () = notices => Ok(()),
+            ended = notices => ended,
         };
 
         let mut peers = self.peers.write().await;

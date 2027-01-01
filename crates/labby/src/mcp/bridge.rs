@@ -584,15 +584,19 @@ fn bridge_session_is_persistent(extensions: &rmcp::model::Extensions) -> bool {
 
 /// What of a subscription goes on to the daemon. That decides what it takes on
 /// only after the bridge has acknowledged, so what no Labby follows is left out
-/// here. Where nothing else was asked, the daemon refuses it with its reasons.
+/// here, and so are fields of extensions whose notices the bridge does not
+/// relay. Where nothing else was asked, the daemon refuses it with its reasons.
 fn passed_on(requested: &SubscriptionFilter) -> SubscriptionFilter {
     let mut left = requested.clone();
+    left.extensions
+        .retain(|field, _| field == super::agent_events::EVENTS_LIST_CHANGED_FILTER);
     left.resource_subscriptions = left.resource_subscriptions.take().and_then(|mut uris| {
         uris.retain(|uri| !super::own_resources::is_never_followed(uri));
         (!uris.is_empty()).then_some(uris)
     });
     if left == SubscriptionFilter::default() {
-        return requested.clone();
+        left.resource_subscriptions
+            .clone_from(&requested.resource_subscriptions);
     }
     left
 }
@@ -1745,6 +1749,22 @@ mod tests {
         // The daemon gives the reasons where nothing is left.
         let nothing = asked(&["lab://catalog"]);
         assert_eq!(passed_on(&nothing), nothing);
+        // The bridge does not relay what other extensions send.
+        let mut more = asked(&[status]);
+        for field in [
+            crate::mcp::agent_events::EVENTS_LIST_CHANGED_FILTER,
+            "fooListChanged",
+        ] {
+            more.extensions.insert(field.to_owned(), json!(true));
+        }
+        let fields: Vec<_> = passed_on(&more).extensions.into_iter().collect();
+        assert_eq!(
+            fields,
+            [(
+                crate::mcp::agent_events::EVENTS_LIST_CHANGED_FILTER.to_owned(),
+                json!(true)
+            )]
+        );
     }
 
     #[tokio::test]

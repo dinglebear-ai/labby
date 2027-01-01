@@ -573,3 +573,103 @@ name = "journal"
     assert_eq!(recorded("snippets", 8).await, Vec::<Value>::new());
     finish(labby, client).await;
 }
+
+/// A write, delete or search of a resource shows and changes the same things as
+/// the tools and reads around it, so the same interceptors cover it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stash_files_and_skill_prompts_are_covered_like_tools_and_reads() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+    let settings = r#"
+[mcp.extensions.filesystems]
+enabled = true
+[mcp.extensions.interceptors]
+enabled = true
+[[mcp.extensions.interceptors.use]]
+server = "guard"
+name = "no-secrets"
+hooks = [{ events = ["*"], phase = "request" }]
+[[mcp.extensions.interceptors.use]]
+server = "guard"
+name = "blank"
+"#;
+    let (labby, client) = start(config(&path, true, settings)).await;
+    let write = |text: &str| {
+        format!(
+            "async () => {{ try {{ const made = await codemode.writeResource('stash://me/tree/a.md', {text}, {{ ifNoneMatch: '*' }}); return made.changes[0].effect; }} \
+             catch (error) {{ return String(error.message).includes('interceptor_refused') ? 'refused' : String(error.message); }} }}"
+        )
+    };
+    let answer = run(&client, &write("'SEC' + 'RET'")).await;
+    assert_eq!(answer["result"], "refused", "{answer}");
+    let answer = run(&client, &write("'a walrus'")).await;
+    assert_eq!(answer["result"], "created", "{answer}");
+
+    let direct = rmcp::model::CustomRequest::new(
+        "resources/write",
+        Some(json!({
+            "uri": "stash://me/tree/b.md", "contents": { "text": "SECRET" }, "ifNoneMatch": "*",
+        })),
+    );
+    let sent = client
+        .send_request(rmcp::model::ClientRequest::CustomRequest(direct))
+        .await;
+    assert_refused(mcp(sent));
+
+    let answer = run(
+        &client,
+        "async () => (await codemode.searchResources('stash://me/tree', { query: 'walrus' })).resources.map(file => file._meta['ai.dinglebear.labby/snippet'])",
+    )
+    .await;
+    assert_eq!(answer["result"], json!(["blanked"]), "{answer}");
+
+    let prompt = GetPromptRequestParams::new("use-skill").with_arguments(
+        json!({ "skill": "skill://labby/using-labby/SKILL.md" })
+            .as_object()
+            .expect("object")
+            .clone(),
+    );
+    let prompt = json!(mcp(client.get_prompt(prompt).await).expect("the prompt"));
+    assert!(
+        prompt.to_string().contains("<skill>\\nblanked\\n</skill>"),
+        "{prompt}"
+    );
+    finish(labby, client).await;
+}
+
+/// A rule for the `stash` tool also holds for a script that writes without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_asks_before_it_writes_where_the_stash_tool_would() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+    let settings = r#"
+[mcp.extensions.filesystems]
+enabled = true
+[mcp.extensions.labels]
+enabled = true
+irreversible = ["labby::stash"]
+"#;
+    let person = Person {
+        says_no: Arc::new(Mutex::new(1)),
+        asked: Arc::default(),
+    };
+    let asked = Arc::clone(&person.asked);
+    let (labby, client) = start_with(config(&path, true, settings), person).await;
+    let write = "async () => { try { await codemode.writeResource('stash://me/tree/a.md', 'a walrus', { ifNoneMatch: '*' }); return 'written'; } catch (error) { return 'no'; } }";
+    for said in ["no", "written"] {
+        let answer = run(&client, write).await;
+        assert_eq!(answer["result"], said, "{answer}");
+        let question = asked.lock().expect("questions").pop().expect("a question");
+        assert!(question.contains("labby::stash"), "{question}");
+    }
+    let search = call(
+        &client,
+        "codemode",
+        json!({ "code": "async () => await codemode.searchResources('stash://me/tree', { query: 'walrus' })" }),
+    )
+    .await
+    .expect("a search");
+    let labels = &search.meta.expect("labels").0["io.modelcontextprotocol/data-labels"];
+    assert_eq!(labels["schemes"]["basic.v1"]["sensitive"], true, "{labels}");
+    finish(labby, client).await;
+}

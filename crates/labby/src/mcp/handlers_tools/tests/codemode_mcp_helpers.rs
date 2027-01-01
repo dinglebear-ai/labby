@@ -406,10 +406,17 @@ async fn a_script_reads_labbys_own_events_and_only_in_its_scope() {
         store,
     )
     .await;
-    assert_eq!(answer["own"], json!(["labby.notification.created"]));
+    let own = [
+        "labby.notification.created",
+        "labby.server.down",
+        "labby.server.up",
+        "labby.sign_in.expired",
+        "labby.run.finished",
+    ];
+    assert_eq!(answer["own"], json!(own));
     assert_eq!(
         answer["all"],
-        json!(["labby.notification.created", "ci/build", "ci/alarm"]),
+        json!([own.as_slice(), &["ci/build", "ci/alarm"]].concat()),
         "a list never shows a server kept for admins, and leaves out one that fails"
     );
     assert_eq!(

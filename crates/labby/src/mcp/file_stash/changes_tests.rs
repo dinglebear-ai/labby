@@ -287,7 +287,8 @@ async fn paths_and_folders_are_listened_to_with_the_filesystems_extension() {
     let wanted = json!({"resourceSubscriptions": [file, loud, folder, other, "stash://me/shared", "stash://me"]});
     switch(false);
     let opened = heard(&mut labby.listen(wanted.clone()).await, SOON).await;
-    assert!(!opened.contains("stash://me"), "{opened}");
+    let acknowledged = opened.lines().next().unwrap();
+    assert!(!acknowledged.contains("stash://me"), "{opened}");
 
     switch(true);
     let mut stream = labby.listen(wanted).await;

@@ -71,6 +71,7 @@ impl CodeModeHost for FanOutHost {
         _: &CodeModeCaller,
         _: CodeModeSurface,
         _: &ToolScope,
+        _: ExecCtx,
     ) -> Result<Value, ToolError> {
         Ok(json!({"applied": true}))
     }

@@ -1029,6 +1029,9 @@ a call that may have happened is not missing from the report. When that record
 cannot be written, for example on a full disk, the call is not sent and fails
 with `unavailable`. Runs that end before they get a handle write nothing.
 
+While [interceptors](../services/INTERCEPTORS.md) are on, the report leaves out what
+the calls answered.
+
 Finished results are kept as the run returned them, for twice the task's TTL,
 reports of interrupted runs for 24 hours. Only the signed-in owner can read
 either, on the same route; a caller without sign-in (local stdio included) has no identity that lasts past

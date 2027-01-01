@@ -393,6 +393,30 @@ impl LabMcpServer {
         if uris.is_empty() {
             return std::future::pending().await;
         }
+        let mut pace = Pace::default();
+        let tell = async {
+            while self
+                .tell_own_changes(&uris, context, target, &mut pace)
+                .await?
+            {
+                tokio::time::sleep(COMPARE).await;
+            }
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            ended = self.sign_in_ends(context) => ended,
+            ended = tell => ended,
+        }
+    }
+
+    /// Returns when a stream that CONTEXT opened has to end: with an error once
+    /// the sign-in no longer holds, and without one when it cannot be checked,
+    /// so that the app opens another.
+    pub(crate) async fn sign_in_ends(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
         let authority = super::context::verified_identity_from_extensions(&context.extensions)
             .and_then(|identity| self.event_authority(identity, context))
             // Without its name, a grant cannot be told from another of the same
@@ -402,31 +426,21 @@ impl LabMcpServer {
                 _ => true,
             })
             .map(Reader);
-        let signed_in = auth_context_from_extensions(&context.extensions).is_some();
-        let opened = Instant::now();
-        let mut checked = opened;
-        let mut misses = 0;
-        let mut pace = Pace::default();
-        loop {
-            if !self
-                .tell_own_changes(&uris, context, target, &mut pace)
-                .await?
-            {
-                return Ok(());
+        let Some(authority) = authority else {
+            if auth_context_from_extensions(&context.extensions).is_none() {
+                return std::future::pending().await;
             }
-            tokio::time::sleep(COMPARE).await;
-            match &authority {
-                Some(authority) if checked.elapsed() >= SIGN_IN => {
-                    checked = Instant::now();
-                    if recheck_authority(authority, &mut misses).await.is_some() {
-                        return Err(refusal(
-                            "forbidden",
-                            "Your sign-in no longer holds, so this subscription ends.".to_owned(),
-                        ));
-                    }
-                }
-                None if signed_in && opened.elapsed() >= UNCHECKED => return Ok(()),
-                _ => {}
+            tokio::time::sleep(UNCHECKED).await;
+            return Ok(());
+        };
+        let mut misses = 0;
+        loop {
+            tokio::time::sleep(SIGN_IN).await;
+            if recheck_authority(&authority, &mut misses).await.is_some() {
+                return Err(refusal(
+                    "forbidden",
+                    "Your sign-in no longer holds, so this subscription ends.".to_owned(),
+                ));
             }
         }
     }

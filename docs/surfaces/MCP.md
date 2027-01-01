@@ -885,14 +885,18 @@ in a namespace of one of the client's extensions comes back on the client's
 stream, tagged with its upstream. Lost streams are opened again, and every 30
 seconds Labby looks for upstreams connected or changed since. An upstream that
 refuses the stream is asked again after 5 minutes. A stream ends when the person
-signs out of the upstream or may no longer use it. Listening for these fields
-needs an execute scope, like the extension's requests.
+signs out of the upstream or may no longer use it, and the client's whole
+subscription ends within a minute when their own access to Labby ends. Listening
+for these fields needs an execute scope, like the extension's requests.
 
-Five limits follow:
+Six limits follow:
 
 - Labby has to confirm the filter before it knows who is asking. A confirmed
   field means that it was passed on, not that an upstream will send anything. A
-  field is left out when no upstream on the route could know it.
+  field is left out when no upstream on the route could know it; one that is not
+  connected yet could.
+- The stdio bridge (`labby mcp` beside a running daemon) does not relay these
+  notices, so it confirms no such field.
 - Notices sent while a stream is down, or before it is open, are not repeated.
 - A local (stdio) upstream, and one on the pooled path, is heard on its shared
   connection, which doesn't say which extensions this client has. An upstream
@@ -973,6 +977,12 @@ A saved file applies at once. Your labels count over the server's own, and
 `irreversible` wins over `reversible`. The lists also cover Labby's own services
 (`labby::stash`) and Code Mode's `unraid`, `state`, `git` and `openapi`
 providers (`state::writeFile`).
+
+The lists also hold for what a script changes or asks there without a tool:
+`<server>::resources/write` and `<server>::resources/delete` for the
+[filesystems extension](#filesystems-extension-experimental), and
+`<server>::<method>` for `codemode.request`. `mail::*` covers all of them. A
+script's write to the Stash counts as `labby::stash`.
 
 `irreversible` and `sensitive` match a tool behind a linked Labby under the name
 scripts use, `<link>.<server>::<tool>`, and the name it has on the linked Labby,
@@ -1080,6 +1090,8 @@ Where it cannot work:
   copy in the Stash. A page that a hosted agent shows in its chat is still kept
   for the chat's owner.
 - A failed `labby code run` reports no labels.
+- The labels of a run that a restart cut off are lost. Its report is marked
+  `sensitive` and `untrusted` instead.
 - A direct call through a linked Labby is asked about here or not at all. Code
   that runs on a linked Labby also asks there, if that Labby has this on.
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use labby_gateway::gateway::code_mode::native::NativeInterception;
+use labby_gateway::gateway::manager::GatewayManager;
 use labby_gateway::interceptors::{
     InterceptTarget, InterceptedCall, InterceptorRefusal, RefusalCause,
 };
@@ -105,6 +106,25 @@ where
         call.event(),
         InterceptorPhase::Response,
         call.respond_within(result, max_bytes),
+    )
+    .await
+    .map_err(|refusal| refusal.to_error_data())
+}
+
+/// [`respond_result`] for a bare value, see [`InterceptedCall::respond_value`].
+pub(super) async fn respond_value(
+    call: Option<&InterceptedCall>,
+    value: serde_json::Value,
+    context: &RequestContext<RoleServer>,
+) -> Result<serde_json::Value, ErrorData> {
+    let Some(call) = call else {
+        return Ok(value);
+    };
+    until_cancelled(
+        context,
+        call.event(),
+        InterceptorPhase::Response,
+        call.respond_value(value),
     )
     .await
     .map_err(|refusal| refusal.to_error_data())
@@ -337,6 +357,29 @@ impl LabMcpServer {
             "resources/read",
             InterceptorPhase::Request,
             manager.intercept_resource(&request.uri, request.meta.as_ref()),
+        )
+        .await
+        .map_err(|refusal| refusal.to_error_data())?;
+        if let Some(call) = call.as_mut() {
+            call.commit();
+        }
+        Ok(call)
+    }
+
+    /// Put a write or delete of a resource, a request of its own, before its
+    /// interceptors.
+    pub(super) async fn intercept_resource_change(
+        &self,
+        manager: &GatewayManager,
+        method: &'static str,
+        params: &mut serde_json::Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Option<InterceptedCall>, ErrorData> {
+        let mut call = until_cancelled(
+            context,
+            "tools/call",
+            InterceptorPhase::Request,
+            manager.intercept_resource_change(method, params, Some(&context.meta)),
         )
         .await
         .map_err(|refusal| refusal.to_error_data())?;

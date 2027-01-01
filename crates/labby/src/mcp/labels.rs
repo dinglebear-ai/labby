@@ -95,6 +95,16 @@ pub(crate) fn label_own_answer(service: &str, action: &str, meta_of: &mut Option
     }
 }
 
+/// Label the report of a run that was cut off. The labels of what it touched
+/// went with it, so the report asks for all the care that they could have.
+#[cfg(feature = "gateway")]
+pub(crate) fn label_kept_report(meta_of: &mut Option<MetaObject>) {
+    if enabled(McpExtension::Labels) {
+        let schemes = json!({ BASIC_SCHEME: {"sensitive": true, "untrusted": true} });
+        meta(meta_of).insert(DATA_LABELS_KEY.to_owned(), json!({ "schemes": schemes }));
+    }
+}
+
 /// Bytes that a run's labels may always take, like the trace beside them, even
 /// when the answer already fills its budget. The combined labels stay even when
 /// they alone are larger.
