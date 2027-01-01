@@ -1174,6 +1174,18 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         super::agent_events::catch_up_events_list_change(&self.peers, &registered).await;
 
+        if let Some(work) = context
+            .request_context()
+            .extensions
+            .get::<http::request::Parts>()
+            .and_then(|parts| {
+                parts
+                    .extensions
+                    .get::<crate::http_connections::RequestWork>()
+            })
+        {
+            work.only_listens();
+        }
         let stopping = &self.peers.stopping;
         tokio::select! {
             () = context.cancelled() => {}

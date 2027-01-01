@@ -348,12 +348,8 @@ async fn a_waiting_message_has_its_attached_chat_after_a_restart() {
     eventually(|| last_prompt(&again)[0] == "see").await;
     assert!(last_prompt(&again)[1].contains("first words"));
     // Nothing needs it once another turn has come.
-    ended(
-        &again,
-        &one,
-        state(&again, &one)["turns"].as_array().unwrap().len(),
-    )
-    .await;
+    // Its prompt can be seen before its turn is over, so go by the turn itself.
+    eventually(|| state(&again, &one)["activeTurn"].is_null()).await;
     assert_eq!(
         again
             .dispatch(&one, turn("t4", message("on", json!([]))))

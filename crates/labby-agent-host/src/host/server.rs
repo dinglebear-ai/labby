@@ -46,6 +46,7 @@ use crate::{
     SessionExtras, SessionId, SessionRecord, SessionStore, StartSession, StoredSession,
     WaitingInput,
 };
+use labby_runtime::work::{self, Work};
 
 /// One client's socket, as the host sees it: send each text frame the client
 /// sends into `inbound`, and write each message from `outbound` to the
@@ -920,7 +921,10 @@ async fn run_connection<S, P, A, M>(
         if !answers_taken(&inner.dispatcher, conn).await {
             break;
         }
-        handle_message(&inner, &client, &text).await;
+        // An update of Labby waits until the message is dealt with, or has it
+        // wait for the connection's end: then the client knows to send it again.
+        let work = work::admit(work::Kind::Request).await;
+        handle_message(&inner, &client, &text, work).await;
         if !inner.dispatcher.lock().is_open(conn) {
             break;
         }
@@ -962,8 +966,12 @@ pub(super) fn params<T: serde::de::DeserializeOwned>(raw: &Value) -> Result<T, R
     })
 }
 
-async fn handle_message<S, P, A, M>(inner: &Arc<Inner<S, P, A, M>>, client: &Client, text: &str)
-where
+async fn handle_message<S, P, A, M>(
+    inner: &Arc<Inner<S, P, A, M>>,
+    client: &Client,
+    text: &str,
+    work: Work,
+) where
     S: SessionStore + 'static,
     P: ProviderRuntime + 'static,
     A: AccountResolver + 'static,
@@ -1008,6 +1016,9 @@ where
     }
     #[cfg(unix)]
     if super::resources::serves(&method) && inner.dispatcher.lock().is_ready(conn) {
+        // That counts it once its turn comes, which a client that does not
+        // read its answers can put off for long.
+        drop(work);
         // Only fails once the connection's file task is gone, at its end.
         drop(
             client
@@ -1024,6 +1035,7 @@ where
         // other messages do not wait behind that.
         let inner = Arc::clone(inner);
         tokio::spawn(async move {
+            let _work = work;
             let outcome = command(&inner, conn, &method, &raw).await;
             inner.dispatcher.lock().send(conn, reply(&id, outcome));
         });
@@ -1037,6 +1049,7 @@ where
         #[cfg(unix)]
         let desk = client.desk.clone();
         tokio::spawn(async move {
+            let _work = work;
             let mut outcome = command(&inner, conn, &method, &raw).await;
             if let Ok(answer) = &mut outcome {
                 let channel = raw["channel"].as_str().unwrap_or_default();

@@ -287,6 +287,28 @@ pub struct HostServiceArgs {
     pub command: HostServiceCommand,
 }
 
+/// When a running Labby may be restarted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Args)]
+pub struct WaitArgs {
+    /// Wait up to this many minutes until Labby has nothing to do, and change nothing if it still has.
+    #[arg(long, value_name = "MINUTES", default_value_t = 30)]
+    pub wait: u16,
+    /// Restart at once, and cut off what is running.
+    #[arg(long, conflicts_with = "wait")]
+    pub now: bool,
+}
+
+impl WaitArgs {
+    fn choice(self) -> crate::dispatch::setup::host_service::Wait {
+        use crate::dispatch::setup::host_service::Wait;
+        if self.now {
+            Wait::Not
+        } else {
+            Wait::UpTo(std::time::Duration::from_mins(u64::from(self.wait)))
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum HostServiceCommand {
     /// Print the system unit that Labby would install.
@@ -299,6 +321,8 @@ pub enum HostServiceCommand {
         /// Confirm installation and service start.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Read labby.service status.
     Status,
@@ -310,6 +334,8 @@ pub enum HostServiceCommand {
         /// Confirm service restart.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Restore the verified release retained by the last --install-self upgrade.
     Rollback {
@@ -878,21 +904,24 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
         HostServiceCommand::Install {
             install_self: install_self_flag,
             yes,
+            wait,
         } => {
             require_host_service_confirmation("install", yes)?;
             if install_self_flag {
                 let source = std::env::current_exe()?;
                 run_host_service_logged("host_service.install", format, || async move {
-                    crate::dispatch::setup::host_service::install_self_transaction(&source).await
+                    crate::dispatch::setup::host_service::install_self_transaction(
+                        &source,
+                        wait.choice(),
+                    )
+                    .await
                 })
                 .await?;
                 return Ok(ExitCode::SUCCESS);
             }
-            run_host_service_logged(
-                "host_service.install",
-                format,
-                crate::dispatch::setup::host_service::install,
-            )
+            run_host_service_logged("host_service.install", format, || {
+                crate::dispatch::setup::host_service::install(wait.choice())
+            })
             .await?;
         }
         HostServiceCommand::Status => {
@@ -909,21 +938,24 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
         HostServiceCommand::Restart {
             install_self: install_self_flag,
             yes,
+            wait,
         } => {
             require_host_service_confirmation("restart", yes)?;
             if install_self_flag {
                 let source = std::env::current_exe()?;
                 run_host_service_logged("host_service.restart", format, || async move {
-                    crate::dispatch::setup::host_service::install_self_transaction(&source).await
+                    crate::dispatch::setup::host_service::install_self_transaction(
+                        &source,
+                        wait.choice(),
+                    )
+                    .await
                 })
                 .await?;
                 return Ok(ExitCode::SUCCESS);
             }
-            run_host_service_logged(
-                "host_service.restart",
-                format,
-                crate::dispatch::setup::host_service::restart,
-            )
+            run_host_service_logged("host_service.restart", format, || {
+                crate::dispatch::setup::host_service::restart(wait.choice())
+            })
             .await?;
         }
         HostServiceCommand::Rollback { yes } => {
@@ -1027,6 +1059,10 @@ async fn run_draft_command(args: DraftArgs, format: OutputFormat) -> Result<()> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(clippy::panic)]
+mod wait_tests;
 
 #[cfg(test)]
 #[allow(clippy::panic)]
@@ -1220,6 +1256,11 @@ mod tests {
         assert!(discard.yes);
     }
 
+    const PATIENT: WaitArgs = WaitArgs {
+        wait: 30,
+        now: false,
+    };
+
     #[test]
     fn parses_host_service_subcommands() {
         for (command, flag, expected) in [
@@ -1230,6 +1271,7 @@ mod tests {
                 HostServiceCommand::Install {
                     install_self: false,
                     yes: true,
+                    wait: PATIENT,
                 },
             ),
             ("status", None, HostServiceCommand::Status),
@@ -1239,6 +1281,7 @@ mod tests {
                 HostServiceCommand::Restart {
                     install_self: false,
                     yes: true,
+                    wait: PATIENT,
                 },
             ),
             (
@@ -1257,6 +1300,7 @@ mod tests {
                 HostServiceCommand::Restart {
                     install_self: false,
                     yes: true,
+                    wait: PATIENT,
                 },
             ),
         ] {
@@ -1284,6 +1328,7 @@ mod tests {
                 HostServiceCommand::Install {
                     install_self: true,
                     yes: true,
+                    wait: PATIENT,
                 },
             ),
             (
@@ -1291,6 +1336,7 @@ mod tests {
                 HostServiceCommand::Restart {
                     install_self: true,
                     yes: true,
+                    wait: PATIENT,
                 },
             ),
         ] {
@@ -1319,10 +1365,12 @@ mod tests {
             HostServiceCommand::Install {
                 install_self: false,
                 yes: false,
+                wait: PATIENT,
             },
             HostServiceCommand::Restart {
                 install_self: false,
                 yes: false,
+                wait: PATIENT,
             },
             HostServiceCommand::Uninstall { yes: false },
         ] {

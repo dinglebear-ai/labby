@@ -37,6 +37,16 @@ fn settle_fixture(
     retained: Option<&[u8]>,
     restore_started: bool,
 ) -> (UnfinishedChange, Option<Vec<u8>>) {
+    settle_fixture_of(journaled, installed, retained, restore_started, false)
+}
+
+fn settle_fixture_of(
+    journaled: Option<&[u8]>,
+    installed: Option<&[u8]>,
+    retained: Option<&[u8]>,
+    restore_started: bool,
+    updating: bool,
+) -> (UnfinishedChange, Option<Vec<u8>>) {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
     let snapshot = HostServiceSnapshot {
@@ -71,6 +81,7 @@ fn settle_fixture(
         &path("previous"),
         &path("previous-garbage"),
         &path("labby"),
+        updating,
     )
     .unwrap();
     assert_eq!(
@@ -127,6 +138,14 @@ fn an_unfinished_rollback_can_be_finished() {
     let (change, retained) = settle_fixture(Some(b"newer"), Some(b"older"), Some(b"older"), false);
     assert!(matches!(change, UnfinishedChange::Kept));
     assert_eq!(retained.as_deref(), Some(b"older".as_slice()));
+}
+
+#[test]
+fn an_unfinished_update_to_the_retained_release_can_be_undone() {
+    let (change, retained) =
+        settle_fixture_of(Some(b"newer"), Some(b"older"), Some(b"older"), false, true);
+    assert!(matches!(change, UnfinishedChange::Kept));
+    assert_eq!(retained.as_deref(), Some(b"newer".as_slice()));
 }
 
 #[test]
