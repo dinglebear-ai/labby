@@ -166,14 +166,26 @@ pub(in crate::dispatch::setup) fn split(
     Ok((config, dotenv))
 }
 
+/// A write that failed.
+#[derive(Debug)]
+pub(in crate::dispatch::setup) struct Failed {
+    pub(in crate::dispatch::setup) error: ToolError,
+    /// Some of the changes may be in the file.
+    pub(in crate::dispatch::setup) wrote: bool,
+}
+
 /// `seen` is when the file had last changed before its old values were checked;
 /// a file that changed since is left alone.
 pub(in crate::dispatch::setup) fn write(
     env_path: &Path,
     changes: &[Change],
     seen: Option<SystemTime>,
-) -> Result<(), ToolError> {
-    let map = crate::dispatch::setup::dispatch::map_merge_err;
+) -> Result<(), Failed> {
+    let failed = |error: env_merge::MergeError, before: bool| Failed {
+        wrote: before || error.may_have_written(),
+        error: crate::dispatch::setup::dispatch::map_merge_err(error),
+    };
+    let mut wrote = false;
     let set: Vec<_> = changes
         .iter()
         .filter_map(|change| Some(EnvEntry::new(&change.name, change.value.clone()?)))
@@ -185,11 +197,14 @@ pub(in crate::dispatch::setup) fn write(
             force: true,
             expected_mtime: expected,
         };
-        env_merge::merge(env_path, request).map_err(map)?;
+        env_merge::merge(env_path, request).map_err(|error| failed(error, wrote))?;
+        wrote = true;
         expected = snapshot_mtime(env_path);
     }
     for change in changes.iter().filter(|change| change.value.is_none()) {
-        env_merge::remove_key_if_unchanged(env_path, &change.name, expected).map_err(map)?;
+        env_merge::remove_key_if_unchanged(env_path, &change.name, expected)
+            .map_err(|error| failed(error, wrote))?;
+        wrote = true;
         expected = snapshot_mtime(env_path);
     }
     Ok(())

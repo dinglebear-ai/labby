@@ -135,7 +135,8 @@ fn a_file_that_changed_after_the_check_is_left_alone() {
             value,
         };
         let error = write(&env, &[change], Some(seen)).unwrap_err();
-        assert_eq!(error.kind(), "merge_write_conflict", "{error}");
+        assert_eq!(error.error.kind(), "merge_write_conflict");
+        assert!(!error.wrote);
         let text = std::fs::read_to_string(&env).unwrap();
         assert_eq!(text, "LABBY_MCP_HTTP_PORT=8765\n");
     }

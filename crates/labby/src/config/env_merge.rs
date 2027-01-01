@@ -212,6 +212,17 @@ impl WriteFailReason {
 }
 
 impl MergeError {
+    /// Whether the file may have been replaced although the call failed.
+    #[must_use]
+    pub fn may_have_written(&self) -> bool {
+        matches!(
+            self,
+            Self::CommitRollbackFailed { .. }
+                | Self::CommittedNotDurable { .. }
+                | Self::CommittedMaintenanceFailed { .. }
+        )
+    }
+
     /// Stable error kind string for dispatch envelopes (see `docs/dev/ERRORS.md`).
     pub fn kind(&self) -> &'static str {
         match self {

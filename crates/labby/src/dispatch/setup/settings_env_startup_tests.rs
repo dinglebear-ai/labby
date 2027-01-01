@@ -112,6 +112,44 @@ async fn a_public_url_that_goes_to_the_environment_file_is_checked_too() {
     assert!(temp.path().join("settings-restart.json").exists());
 }
 
+/// A save that touches both files and can write only one leaves both alone.
+#[tokio::test]
+async fn a_save_that_cannot_write_the_environment_file_changes_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let (env, config) = (temp.path().join(".env"), temp.path().join("config.toml"));
+    let (in_env, in_config) = (
+        "LABBY_MCP_ALLOWED_HOSTS=b.example\n",
+        "# mine\n[mcp]\nallowed_hosts = [\"a.example\"]\n",
+    );
+    std::fs::write(&env, in_env).unwrap();
+    std::fs::write(&config, in_config).unwrap();
+    let _home = crate::dispatch::helpers::TestLabHomeGuard::set(temp.path().to_path_buf());
+    let save = || {
+        dispatch_for_caller(
+            SetupCaller::Operator,
+            "settings.config.update",
+            json!({
+                "section": "core",
+                "confirm": true,
+                "entries": [{
+                    "key": "mcp.allowed_hosts",
+                    "value": ["b.example"],
+                    "previous": ["a.example", "b.example"]
+                }]
+            }),
+        )
+    };
+    let busy = crate::config::host_write::HostConfigLock::acquire(&env).unwrap();
+    save().await.expect_err("somebody else holds .env");
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), in_env);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), in_config);
+    assert!(!temp.path().join("settings-restart.json").exists());
+    drop(busy);
+    save().await.unwrap();
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(!text.contains("a.example"), "{text}");
+}
+
 /// The same address, as a draft that is committed.
 #[tokio::test]
 async fn a_public_url_in_a_draft_is_checked_too() {

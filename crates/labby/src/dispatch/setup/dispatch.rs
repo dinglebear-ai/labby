@@ -460,7 +460,8 @@ fn write_settings(
         config_path,
         env_path: env,
     };
-    let on_disk = || [config_path, env].map(|path| std::fs::read(path).ok());
+    let on_disk =
+        || [config_path, env].map(|path| std::fs::read_to_string(path).unwrap_or_default());
     let before = on_disk();
     let remembered = before_write(&files, patches, in_env)?;
     let accept = |old: &_, new: &_| {
@@ -470,8 +471,17 @@ fn write_settings(
         crate::config::patch_config_scalars_accepted(config_path, patches, expected, &accept)
             .map_err(config_io_error)
             .and_then(|outcome| {
-                super::settings::in_dotenv::write(env, in_env, seen)?;
-                Ok(outcome)
+                let ours = std::fs::read_to_string(config_path).unwrap_or_default();
+                match super::settings::in_dotenv::write(env, in_env, seen) {
+                    Ok(()) => Ok(outcome),
+                    Err(failed) => {
+                        // A refused save leaves neither half behind.
+                        if !failed.wrote && ours != before[0] {
+                            put_config_back(config_path, &ours, &before[0]);
+                        }
+                        Err(failed.error)
+                    }
+                }
             });
     // An error can also come after a file was replaced, and then there is
     // something to take back.
@@ -479,6 +489,27 @@ fn write_settings(
         remembered.forget(env.parent().unwrap_or(std::path::Path::new(".")));
     }
     written
+}
+
+/// Write `before` over `ours`, unless somebody has changed the file since. If
+/// that fails, the change stays remembered and a restart can take it back.
+fn put_config_back(path: &std::path::Path, ours: &str, before: &str) {
+    let put_back = crate::config::host_write::HostConfigLock::acquire(path).and_then(|lock| {
+        if lock.read_raw()? == ours {
+            lock.write(before)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = put_back {
+        tracing::warn!(
+            surface = "dispatch",
+            service = "setup",
+            action = "settings.config.put_back",
+            kind = "write_failed",
+            error = %error,
+            "config.toml keeps a change whose other half was not saved"
+        );
+    }
 }
 
 fn settings_env_schema_action() -> Result<Value, ToolError> {
