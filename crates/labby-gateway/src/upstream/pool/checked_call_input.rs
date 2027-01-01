@@ -11,6 +11,7 @@
 
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
 use labby_codemode::{CodeModeInputError, CodeModeInputRequests, RunInput};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
@@ -51,6 +52,8 @@ pub(crate) enum InputCallError {
     Input(CodeModeInputError),
     /// The upstream asked for input but this run has no way to deliver it.
     InputUnsupported,
+    /// The upstream refused the credential after it had answered the call once.
+    SignInLapsed(CapabilityCallError),
 }
 
 /// Request options that advertise the elicitation modes the broker can
@@ -283,6 +286,9 @@ pub(super) async fn call_tool_with_input(
             Err(error) if files_sent && retry_outcome_unknown(&error) => {
                 return Ok(files_outcome_unknown());
             }
+            Err(error @ CapabilityCallError::SignInRequired { .. }) if round > 0 => {
+                return Err(InputCallError::SignInLapsed(error));
+            }
             Err(error) => return Err(InputCallError::Capability(error)),
         };
         let (required, input, key_prefix) = match (response, input) {
@@ -385,6 +391,11 @@ pub(super) async fn call_tool_with_input(
         }
         let answers = if requests.is_empty() {
             // State-only round: the upstream is still working on its side.
+            if let Some((outside, _)) = &signing_in
+                && outside.over().now_or_never().is_some()
+            {
+                return Err(InputCallError::Input(CodeModeInputError::TimedOut));
+            }
             let backoff = STATE_ONLY_BACKOFF[state_only_rounds.min(STATE_ONLY_BACKOFF.len() - 1)];
             state_only_rounds += 1;
             tokio::time::sleep(backoff).await;

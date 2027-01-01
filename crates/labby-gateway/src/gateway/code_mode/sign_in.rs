@@ -73,6 +73,18 @@ pub(crate) fn wants_sign_in(error: &CodeModeCallError) -> bool {
     error.origin == CodeModeErrorOrigin::UpstreamTransport && is_sign_in_kind(error.kind())
 }
 
+/// ERROR, for a sign-in that lapsed between two rounds of a call. What the call
+/// did before is not known, so nothing repeats it by itself.
+pub(crate) fn midway(error: CodeModeCallError) -> CodeModeCallError {
+    error
+        .with_origin(CodeModeErrorOrigin::UpstreamTransport)
+        .with_side_effects(CodeModeSideEffectRisk::Possible)
+}
+
+pub(crate) fn lapsed_midway(error: &CodeModeCallError) -> bool {
+    error.side_effects != CodeModeSideEffectRisk::NoneExpected
+}
+
 /// ERROR, with what the agent does about it.
 pub(crate) fn explained(
     error: CodeModeCallError,
@@ -80,13 +92,14 @@ pub(crate) fn explained(
     upstream: &str,
     outcome: RunSignIn,
 ) -> CodeModeCallError {
-    let mut message = help.instructions(upstream);
+    let midway = lapsed_midway(&error);
+    let mut message = help.instructions_when(upstream, midway);
     if outcome == RunSignIn::Declined {
         message = format!("The person declined to sign in to `{upstream}` just now. {message}");
     }
     let mut explained = CodeModeCallError::new(error.kind().to_owned(), message)
-        .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
-        .with_recovery(help.recovery(upstream));
+        .with_side_effects(error.side_effects)
+        .with_recovery(help.recovery(upstream, midway));
     if let Some(tool) = error.tool {
         explained = explained.with_tool(tool);
     }
@@ -130,8 +143,12 @@ async fn ask(input: RunInput, link: SignInLink, key: String) -> RunSignIn {
     if !agreed {
         return RunSignIn::Declined;
     }
-    let _outside = input.outside();
-    link.wait(SIGN_IN_WAIT).await.into()
+    let outside = input.outside();
+    tokio::select! {
+        biased;
+        state = link.wait(SIGN_IN_WAIT) => state.into(),
+        () = outside.over() => RunSignIn::Open,
+    }
 }
 
 impl From<SignInState> for RunSignIn {
@@ -212,9 +229,23 @@ impl GatewayManager {
 }
 
 impl SignInHelp {
-    /// Structured advice beside [`SignInHelp::instructions`].
+    /// [`SignInHelp::instructions`]. MIDWAY says that the sign-in lapsed between
+    /// two rounds of the call, which may have run in part.
     #[must_use]
-    pub fn recovery(&self, upstream: &str) -> CodeModeRecoveryAdvice {
+    pub fn instructions_when(&self, upstream: &str, midway: bool) -> String {
+        let instructions = self.instructions(upstream);
+        if !midway {
+            return instructions;
+        }
+        format!(
+            "The sign-in to `{upstream}` lapsed while the call was under way, so part of it may have run. Check what it did before making it again. {instructions}"
+        )
+    }
+
+    /// Structured advice beside [`SignInHelp::instructions`]. MIDWAY
+    /// says that the call may have run in part.
+    #[must_use]
+    pub fn recovery(&self, upstream: &str, midway: bool) -> CodeModeRecoveryAdvice {
         let repeat = !matches!(self, Self::Operator);
         CodeModeRecoveryAdvice {
             action: CodeModeRecoveryAction::Reauthenticate,
@@ -223,7 +254,11 @@ impl SignInHelp {
             } else {
                 CodeModeSameArgumentsRetry::Never
             },
-            guidance: if repeat {
+            guidance: if repeat && midway {
+                format!(
+                    "Have the person sign in to `{upstream}` as the message says. Part of the call may have run, so check what it did before making it again."
+                )
+            } else if repeat {
                 format!(
                     "Have the person sign in to `{upstream}` as the message says, then make the same call again. It was not run."
                 )

@@ -732,13 +732,21 @@ impl CodeModeHost for GatewayManager {
             _ => SignInRights::Read,
         };
         let help = self.sign_in_help(&upstream, subject, rights).await;
+        if sign_in::lapsed_midway(&error) {
+            return Err(sign_in::explained(
+                error,
+                &help,
+                &upstream,
+                sign_in::RunSignIn::Open,
+            ));
+        }
         let outcome = if self.signed_in_since(&upstream, subject, started) {
             sign_in::RunSignIn::Done
         } else {
             self.sign_in_during_run(&help, &ctx).await
         };
         tracing::info!(
-            surface = "dispatch",
+            surface = surface.tag(),
             service = "code_mode",
             action = "upstream.sign_in",
             upstream = %upstream,
@@ -2447,6 +2455,10 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
                 .with_tool(id.to_string())
                 .with_origin(CodeModeErrorOrigin::CodeMode)
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
+        }
+        CheckedToolCallError::SignInLapsed(error) => {
+            let (kind, message) = code_mode_capability_error_info(&error);
+            sign_in::midway(CodeModeCallError::new(kind, message).with_tool(id.to_string()))
         }
         CheckedToolCallError::MissingTool => contract_changed_call_error(id),
         CheckedToolCallError::Unavailable => upstream_not_connected_call_error(id),

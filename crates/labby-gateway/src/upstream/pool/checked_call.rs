@@ -29,6 +29,8 @@ pub(crate) enum CheckedToolCallError {
     Input(labby_codemode::CodeModeInputError),
     /// The upstream asked for input and this run cannot deliver it.
     InputUnsupported,
+    /// The sign-in lapsed between two rounds of the call.
+    SignInLapsed(CapabilityCallError),
     SubjectRequired,
     Connect(anyhow::Error),
     AuthorityChangedAfterDispatch,
@@ -206,6 +208,9 @@ impl UpstreamPool {
             }
             super::checked_call_input::InputCallError::InputUnsupported => {
                 CheckedToolCallError::InputUnsupported
+            }
+            super::checked_call_input::InputCallError::SignInLapsed(error) => {
+                CheckedToolCallError::SignInLapsed(error)
             }
         })?;
         self.oauth_publication_guard(oauth_epoch.as_ref())

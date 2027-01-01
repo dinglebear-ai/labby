@@ -610,11 +610,13 @@ Mode.
   server, its budget rests meanwhile for up to 4 minutes after the person accepts,
   and a refusal, or a sign-in that did not help, holds for the whole run. A client
   that leaves during such a wait ends its run after 5 minutes. A client without tasks gets such a wait
-  in rounds of 25 seconds too. Code Mode can ask only clients on MCP 2026-07-28.
+  in rounds of 25 seconds too, for a little over 3 minutes per run. Code Mode can ask only clients on MCP 2026-07-28.
 - **Other apps** get an `oauth_needs_reauth` error. Its message has the link and
   says what to do, `sign_in_url` and `expires_in_seconds` hold the same as data,
   and `side_effects` is `none_expected`. The agent passes the link on and makes
-  the same call again.
+  the same call again. If the sign-in lapsed after the server had already answered
+  the call once, for example with a question, `side_effects` is `possible` and
+  Code Mode does not repeat the call by itself.
 
 The link opens `/auth/upstream/sign-in/<id>` on this Labby and lasts 15 minutes.
 Its id signs in nobody by itself. The browser must be signed in to Labby as the

@@ -62,7 +62,15 @@ pub(crate) struct ChannelInputBroker {
     capabilities: Value,
     max_wait: Duration,
     /// Calls whose person is finishing something outside the app.
-    outside: Arc<AtomicUsize>,
+    outside: Arc<Outside>,
+}
+
+/// What the surface and the calls of a run tell each other about that.
+#[derive(Default)]
+pub(crate) struct Outside {
+    pub(crate) calls: AtomicUsize,
+    /// The client has no more rounds for it.
+    pub(crate) over: CancellationToken,
 }
 
 impl CodeModeInputBroker for ChannelInputBroker {
@@ -95,10 +103,14 @@ impl CodeModeInputBroker for ChannelInputBroker {
 
     fn finishing_outside(&self, busy: bool) {
         if busy {
-            self.outside.fetch_add(1, Ordering::SeqCst);
+            self.outside.calls.fetch_add(1, Ordering::SeqCst);
         } else {
-            self.outside.fetch_sub(1, Ordering::SeqCst);
+            self.outside.calls.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    fn outside_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.outside.over.cancelled())
     }
 }
 

@@ -79,6 +79,13 @@ struct Held {
     input_responses: Option<InputResponses>,
 }
 
+impl Held {
+    /// The upstream had answered the call once, so part of it may have run.
+    fn midway(&self) -> bool {
+        self.request_state.is_some()
+    }
+}
+
 /// A state whose call went on or ended. A copy of its request must not run the
 /// call once more.
 struct Spent {
@@ -280,15 +287,17 @@ impl LabMcpServer {
                     let rounds_left = call.waits + 1 < MAX_WAITS;
                     let late = outcome == SignInState::Done && since.elapsed() > LATE;
                     match outcome {
+                        // The next request finds a late one done at once, so
+                        // this adds one round at most.
                         SignInState::Waiting | SignInState::Done
-                            if rounds_left && (late || outcome == SignInState::Waiting) =>
+                            if late || rounds_left && outcome == SignInState::Waiting =>
                         {
                             call.wait_again();
                             return Ok(InputRequiredResult::from_request_state(state).into());
                         }
                         SignInState::Waiting | SignInState::Declined => {
                             let link = call.link.clone();
-                            call.spend();
+                            let midway = call.spend().is_some_and(|held| held.midway());
                             let needed = SignInNeeded {
                                 upstream: link.upstream,
                                 subject: link.subject,
@@ -305,7 +314,7 @@ impl LabMcpServer {
                                 },
                             );
                             return Ok(self
-                                .sign_in_error(service, action, &needed, declined, context)
+                                .sign_in_error(service, action, &needed, declined, midway, context)
                                 .await);
                         }
                         SignInState::Done => signed_in = true,
@@ -338,6 +347,7 @@ impl LabMcpServer {
             request.request_state.clone(),
             request.input_responses.clone(),
         );
+        let midway = request.request_state.is_some();
         let again = request.clone();
         let tried = Instant::now();
         let (response, needed) = attempt(request, upstream).await;
@@ -396,7 +406,7 @@ impl LabMcpServer {
             }
         }
         Ok(self
-            .sign_in_error(service, action, &needed, false, context)
+            .sign_in_error(service, action, &needed, false, midway, context)
             .await)
     }
 
@@ -433,6 +443,7 @@ impl LabMcpServer {
         action: &str,
         needed: &SignInNeeded,
         declined: bool,
+        midway: bool,
         context: &RequestContext<RoleServer>,
     ) -> CallToolResponse {
         let upstream = &needed.upstream;
@@ -440,7 +451,7 @@ impl LabMcpServer {
             .sign_in_help(needed, context)
             .await
             .unwrap_or(SignInHelp::Operator);
-        let mut message = help.instructions(upstream);
+        let mut message = help.instructions_when(upstream, midway);
         if declined {
             message = format!("The person declined to sign in to `{upstream}` just now. {message}");
         }
@@ -455,8 +466,12 @@ impl LabMcpServer {
         let mut details =
             labby_runtime::agent_error::AgentErrorContext::for_service_action(service, action);
         details.origin = Some(CodeModeErrorOrigin::Policy);
-        details.side_effects = Some(CodeModeSideEffectRisk::NoneExpected);
-        details.recovery = Some(help.recovery(upstream));
+        details.side_effects = Some(if midway {
+            CodeModeSideEffectRisk::Possible
+        } else {
+            CodeModeSideEffectRisk::NoneExpected
+        });
+        details.recovery = Some(help.recovery(upstream, midway));
         error_result_from_envelope(build_error_with_context(
             service,
             action,

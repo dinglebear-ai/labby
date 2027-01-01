@@ -248,6 +248,28 @@ async fn a_long_sign_in_takes_several_rounds_and_then_gives_up() {
     assert_eq!(fixture.tried.load(Ordering::SeqCst), 1);
 }
 
+/// Signing in at the end of the last wait still leaves the call a whole request.
+#[tokio::test]
+async fn a_sign_in_late_in_the_last_round_runs_in_the_next() {
+    let fixture = Fixture::new(1).await;
+    let mut round = asked(fixture.call(request(json!({"url": {}}))).await);
+    tokio::time::pause();
+    for _ in 1..MAX_WAITS {
+        round = asked(fixture.call(retry(&round, Some("accept"))).await);
+    }
+    let late = async {
+        tokio::time::sleep(LATE * 2).await;
+        tokio::time::resume();
+        fixture.sign_in().await;
+    };
+    let last = retry(&round, None);
+    let (response, ()) = tokio::join!(fixture.call(last), late);
+    round = asked(response);
+    assert_eq!(fixture.tried.load(Ordering::SeqCst), 1);
+    let response = fixture.call(retry(&round, None)).await;
+    assert_eq!(answer(response), (false, "upstream-state".into()));
+}
+
 #[tokio::test]
 async fn a_refusal_ends_the_call_without_running_it() {
     let fixture = Fixture::new(usize::MAX).await;
@@ -269,8 +291,16 @@ async fn a_sign_in_that_does_not_help_is_not_asked_for_again() {
 
 #[tokio::test]
 async fn an_app_without_links_gets_them_in_words() {
-    let fixture = Fixture::new(1).await;
-    let (error, text) = answer(fixture.call(request(json!({"form": {}}))).await);
+    let fixture = Fixture::new(2).await;
+    // Halfway through the upstream's own questions, part may have run.
+    let (_, text) = answer(fixture.call(request(json!({"form": {}}))).await);
+    assert!(
+        text.contains("\"possible\"") && text.contains("may have run"),
+        "{text}"
+    );
+    let mut fresh = request(json!({"form": {}}));
+    fresh.request_state = None;
+    let (error, text) = answer(fixture.call(fresh).await);
     assert!(error);
     let envelope: Value = serde_json::from_str(&text).unwrap();
     let error = &envelope["error"];

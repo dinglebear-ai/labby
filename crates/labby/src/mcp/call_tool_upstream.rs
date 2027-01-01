@@ -483,7 +483,7 @@ impl LabMcpServer {
     }
 
     /// One attempt at the call, and the sign-in it needs, if any.
-    fn boxed_upstream_attempt<'a>(
+    pub(super) fn boxed_upstream_attempt<'a>(
         &'a self,
         service: &'a str,
         action: &'a str,
@@ -940,11 +940,14 @@ impl LabMcpServer {
             }
             raw_resolved = Some(current.map(|tool| (upstream_name.clone(), tool, *route)));
         }
-        // A tool that was resolved for the caller is that upstream's or none:
+        // A tool that was resolved for the caller, or whose server they signed
+        // in to for this call, is that upstream's or none:
         // the lookups below could find its name on another upstream, which the
         // widget policy never allowed.
         if let Some(Err(err)) = &raw_resolved
-            && (widget_resolved || !matches!(err.kind(), "unknown_tool" | "not_found"))
+            && (widget_resolved
+                || files_trace.settled.is_some()
+                || !matches!(err.kind(), "unknown_tool" | "not_found"))
         {
             let elapsed_ms = start.elapsed().as_millis();
             let kind = canonical_kind(err.kind());

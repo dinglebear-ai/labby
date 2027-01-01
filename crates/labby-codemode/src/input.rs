@@ -67,6 +67,12 @@ pub trait CodeModeInputBroker: Send + Sync {
     /// agreed to outside the app. A surface whose client waits on one request
     /// uses it to let that request go meanwhile.
     fn finishing_outside(&self, _busy: bool) {}
+
+    /// Resolves once the surface can wait no longer for what the person does
+    /// outside the app.
+    fn outside_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 #[derive(Debug)]
@@ -241,6 +247,13 @@ impl Drop for ClockPause {
 pub struct OutsideWait {
     broker: Arc<dyn CodeModeInputBroker>,
     _pause: ClockPause,
+}
+
+impl OutsideWait {
+    /// See [`CodeModeInputBroker::outside_over`].
+    pub async fn over(&self) {
+        self.broker.outside_over().await;
+    }
 }
 
 impl Drop for OutsideWait {

@@ -5570,6 +5570,53 @@ async fn call_tool_uses_subject_scoped_route_for_oauth_mcp_app_sibling_callbacks
     );
 }
 
+/// A person signed in to `notes` for this call, which no longer has the tool.
+/// Another server of theirs with a tool of that name does not get the call.
+#[tokio::test]
+#[cfg(feature = "proxy-testkit")]
+async fn a_call_settled_on_one_server_never_runs_on_another() {
+    let pool = Arc::new(UpstreamPool::new());
+    let mut upstreams = Vec::new();
+    for (name, tool) in [("notes", "other_tool"), ("tasks", "add_note")] {
+        let upstream = fixture_oauth_upstream_config(name);
+        let tool = fixture_upstream_tool(&Arc::from(name), tool, None).tool;
+        pool.install_test_subject_tools_for_upstream(&upstream, "reader", vec![tool])
+            .await;
+        upstreams.push(upstream);
+    }
+    let server = test_server(
+        completion_test_registry(),
+        Some(code_mode_manager_with_pool_and_upstreams(false, upstreams, pool).await),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let context = scoped_context(running.peer().clone(), &["lab"]);
+    let call = async |settled: Option<&str>| {
+        let (response, _) = running
+            .service()
+            .boxed_upstream_attempt(
+                "add_note",
+                "",
+                CallToolRequestParams::new("add_note"),
+                crate::mcp::call_tool_upstream::UpstreamTarget::Named,
+                settled.map(ToOwned::to_owned),
+                std::time::Instant::now(),
+                "reader",
+                None,
+                &context,
+            )
+            .await;
+        format!("{:?}", response.unwrap())
+    };
+    assert!(call(None).await.contains("tasks"), "the fixture finds it");
+    let answer = call(Some("notes")).await;
+    assert!(answer.contains("unknown_tool"), "{answer}");
+    assert!(!answer.contains("tasks"), "{answer}");
+}
+
 #[tokio::test]
 async fn call_tool_rejects_priority_zero_oauth_subject_scoped_callbacks() {
     let upstream_name: Arc<str> = Arc::from("oauth_apps");

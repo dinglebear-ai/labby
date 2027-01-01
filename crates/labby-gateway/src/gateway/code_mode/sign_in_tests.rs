@@ -1,7 +1,7 @@
 //! A script's call to a server whose sign-in lapsed, over real HTTP.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ struct Upstream {
     /// Tokens it hands out, but never accepts.
     refuses_all: Arc<AtomicUsize>,
     runs: Arc<AtomicUsize>,
+    /// Asks a question first, and forgets the sign-in before the answer.
+    lapses_midway: Arc<AtomicBool>,
 }
 
 impl Upstream {
@@ -78,6 +80,16 @@ impl Respond for Upstream {
                 "name": "add_note", "description": "Add a note",
                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}
             }]}),
+            "tools/call" if self.lapses_midway.load(Ordering::SeqCst) => {
+                self.expire();
+                json!({
+                    "resultType": "input_required", "requestState": "half-way",
+                    "inputRequests": {"sure": {"method": "elicitation/create", "params": {
+                        "mode": "form", "message": "Sure?",
+                        "requestedSchema": {"type": "object", "properties": {}}
+                    }}}
+                })
+            }
             "tools/call" => {
                 self.runs.fetch_add(1, Ordering::SeqCst);
                 json!({
@@ -358,6 +370,24 @@ async fn a_sign_in_that_does_not_help_is_not_asked_for_again() {
         assert!(!error.message.contains("declined"), "{error}");
     }
     assert_eq!(app.asked.lock().unwrap().len(), 1, "the run asked again");
+}
+
+/// The call had begun, so nobody but the person can tell whether to repeat it.
+#[tokio::test]
+async fn a_sign_in_that_lapses_between_two_rounds_repeats_nothing() {
+    let fixture = Fixture::new().await;
+    // The newest token is hers.
+    sign_in(&fixture.manager, "ana").await;
+    fixture.upstream.lapses_midway.store(true, Ordering::SeqCst);
+    let (app, ctx) = app(&fixture, json!({"form": {}, "url": {}}), "decline");
+    let error = fixture.call(ctx, &ana()).await.unwrap_err();
+    assert_eq!(app.asked.lock().unwrap().len(), 1, "only its own question");
+    assert_eq!(app.asked.lock().unwrap()[0]["params"]["message"], "Sure?");
+    assert_eq!(error.kind(), "oauth_needs_reauth");
+    assert_eq!(error.side_effects, CodeModeSideEffectRisk::Possible);
+    assert!(error.message.contains("may have run"), "{error}");
+    assert!(error.message.contains(PAGE), "{error}");
+    assert!(!error.recovery.guidance.contains("was not run"), "{error}");
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ use rmcp::model::{CallToolResponse, CallToolResult, InputRequiredResult};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::mcp::codemode_input::{InputAsk, parse_requests};
+use crate::mcp::codemode_input::{InputAsk, Outside, parse_requests};
 use crate::mcp::sign_in::WAIT as SIGN_IN_ROUND;
 
 /// Prefix of every inline Code Mode `requestState`.
@@ -41,7 +41,8 @@ const MAX_PARKED: usize = 64;
 /// fan-out does not spend the client's MRTR round budget one prompt at a time.
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
 /// How often a run lets its client's request go while the person finishes
-/// something outside the app. Clients stop after about ten rounds.
+/// something outside the app. Clients stop after about ten rounds, so one round
+/// later the run goes on without it.
 const MAX_RESTS: u8 = 7;
 /// The client calls again at once after such a round. One that does not has
 /// gone, and its run stops.
@@ -64,7 +65,7 @@ struct ParkedRun {
     answers: mpsc::Sender<CodeModeInputResponses>,
     cancel: CancellationToken,
     /// Calls of the run whose person is finishing something outside the app.
-    outside: Arc<AtomicUsize>,
+    outside: Arc<Outside>,
     /// Requests let go while that went on, and whether this state is from one:
     /// it asked nothing, so there is no answer to hand on.
     rests: u8,
@@ -261,10 +262,13 @@ async fn next_response(
                 return Err(ErrorData::internal_error("Code Mode request cancelled", None));
             }
             event = run.events.recv() => break event,
-            () = tokio::time::sleep(SIGN_IN_ROUND), if run.rests < MAX_RESTS => {
-                if run.outside.load(Ordering::SeqCst) > 0
-                    && let Some(state) = mint_state()
-                {
+            () = tokio::time::sleep(SIGN_IN_ROUND), if !run.outside.over.is_cancelled() => {
+                if run.outside.calls.load(Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                if run.rests >= MAX_RESTS {
+                    run.outside.over.cancel();
+                } else if let Some(state) = mint_state() {
                     run.rests += 1;
                     run.resting = true;
                     run.expires = Instant::now() + REST_TTL;
@@ -375,7 +379,7 @@ pub(crate) struct InlineInput {
     pub(crate) binding: String,
     pub(crate) wait: Duration,
     /// See [`labby_codemode::CodeModeInputBroker::finishing_outside`].
-    pub(crate) outside: Arc<AtomicUsize>,
+    pub(crate) outside: Arc<Outside>,
 }
 
 /// Poll `run` inline; if it asks for input, park it and return
