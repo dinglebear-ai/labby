@@ -300,6 +300,14 @@ pub fn owns_server_key(key: &str) -> bool {
         .any(|extension| extension.spec().server_keys.contains(&key) && enabled(extension))
 }
 
+/// Whether some optional extension lists `key` in `server_keys`, on or off.
+#[must_use]
+pub fn is_server_key(key: &str) -> bool {
+    McpExtension::ALL
+        .into_iter()
+        .any(|extension| extension.spec().server_keys.contains(&key))
+}
+
 /// Whether a client's declaration of `key` stops at Labby. A key listed in
 /// `client_keys` too goes on to connected servers, as they need it to answer.
 #[must_use]
