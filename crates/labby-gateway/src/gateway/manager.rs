@@ -163,7 +163,9 @@ pub struct GatewayManager {
     pub(super) store: Arc<dyn GatewayConfigStore>,
     pub(super) runtime: GatewayRuntimeHandle,
     pub(super) runtime_process_status_cache: Arc<super::runtime::RuntimeProcessSnapshotCache>,
-    pub(super) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    /// Interceptor lists and counters; see [`crate::interceptors`].
+    pub(crate) interceptors: Arc<crate::interceptors::host::InterceptorRuntime>,
     /// Serializes the short publication window spanning the live pool,
     /// config snapshot, protected-route index, and Code Mode flags. Readers
     /// that combine those components take a read lease and clone a coherent

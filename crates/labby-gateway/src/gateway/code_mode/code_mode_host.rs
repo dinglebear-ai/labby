@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::interceptors::{InterceptTarget, InterceptedCall, InterceptorRefusal};
 use labby_primitives::trace::{LabbyTraceCorrelation, TraceContext};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use serde_json::{Map, Value};
@@ -162,6 +163,270 @@ fn configured_catalog_kinds(config: &CodeModeSearchConfig) -> Vec<CodeModeCatalo
 }
 
 impl GatewayManager {
+    async fn read_resource_direct(
+        &self,
+        uri: String,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        super::resources::validate_read_uri(&uri)?;
+        if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
+            return super::resources::read_local_resource(self, &uri, caller, scope).await;
+        }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
+        }
+        if !scope.allows_resources() {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".into(),
+                message: "upstream resources are disabled by the Code Mode scope".into(),
+            });
+        }
+        let allowed = self.scope_upstreams(scope).await;
+        let allowed = allowed.as_ref();
+        if let Some(upstream) = uri
+            .strip_prefix("lab://upstream/")
+            .and_then(|rest| rest.split_once('/').map(|(name, _)| name))
+            && allowed.is_none_or(|allowed| allowed.contains(upstream))
+            && let Some(config) = self.upstream_config(upstream).await
+            && config.serves_resources()
+            && config.oauth.is_none()
+        {
+            let owner = runtime_owner(caller, surface);
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
+                .await?;
+        }
+        let Some(pool) = self.current_pool().await else {
+            return Err(ToolError::Sdk {
+                sdk_kind: "provider_unavailable".to_string(),
+                message: "gateway upstream pool is unavailable".to_string(),
+            });
+        };
+
+        let result = if uri.starts_with("lab://upstream/") {
+            let upstream = uri
+                .strip_prefix("lab://upstream/")
+                .and_then(|rest| rest.split('/').next())
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "invalid_param".to_string(),
+                    message: "resource URI must include an upstream name".to_string(),
+                })?;
+            if allowed.is_some_and(|allowed| !allowed.contains(upstream)) {
+                return Err(ToolError::Sdk {
+                    sdk_kind: "forbidden".to_string(),
+                    message: format!(
+                        "resource upstream `{upstream}` is outside this Code Mode scope"
+                    ),
+                });
+            }
+
+            // OAuth upstreams require the caller's subject-scoped connection,
+            // matching the native MCP resource path. Plain upstreams use the
+            // shared pool path.
+            if let Some(config) = self.upstream_config(upstream).await
+                && config.oauth.is_some()
+            {
+                if !config.serves_resources() {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "forbidden".into(),
+                        message: format!("resource proxying is disabled for upstream `{upstream}`"),
+                    });
+                }
+                let subject = oauth_subject(caller)
+                    .filter(|subject| !subject.is_empty())
+                    .ok_or_else(|| ToolError::Sdk {
+                        sdk_kind: "forbidden".to_string(),
+                        message: format!(
+                            "resource upstream `{upstream}` requires a caller OAuth subject"
+                        ),
+                    })?;
+                Some(
+                    pool.subject_scoped_read_resource_request_typed(
+                        &config,
+                        subject,
+                        rmcp::model::ReadResourceRequestParams::new(&*uri),
+                    )
+                    .await,
+                )
+            } else {
+                pool.read_upstream_resource_request_allowed_typed(
+                    rmcp::model::ReadResourceRequestParams::new(&*uri),
+                    allowed,
+                )
+                .await
+            }
+        } else if uri.starts_with("ui://") {
+            pool.read_upstream_ui_resource_allowed_typed(&uri, allowed)
+                .await
+        } else {
+            None
+        };
+
+        let result = result.ok_or_else(|| ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: format!("resource `{uri}` was not found or is not exposed"),
+        })?;
+        let result = result.map_err(|error| {
+            let (kind, message) = code_mode_capability_error_info(&error);
+            ToolError::Sdk {
+                sdk_kind: kind.to_owned(),
+                message,
+            }
+        })?;
+        serde_json::to_value(result).map_err(|err| {
+            ToolError::internal_message(format!("failed to serialize resource: {err}"))
+        })
+    }
+
+    async fn get_prompt_direct(
+        &self,
+        prompt: String,
+        arguments: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
+            rest.split_once("::")
+        } else {
+            prompt.split_once('/')
+        }
+        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
+        .ok_or_else(|| ToolError::InvalidParam {
+            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
+                .to_string(),
+            param: "prompt".to_string(),
+        })?;
+
+        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
+        let linked = match self.upstream_config(upstream).await {
+            Some(_) => None,
+            None => self.linked_namespace(upstream, caller, scope).await?,
+        };
+        let linked = linked.map(|(link, address)| {
+            let prefix = linked::prompt_prefix(&address);
+            (link, format!("{prefix}{native_name}"))
+        });
+        let (upstream, native_name) = linked
+            .as_ref()
+            .map_or((upstream, native_name), |(link, name)| {
+                (link.as_str(), name.as_str())
+            });
+
+        if self
+            .scope_upstreams(scope)
+            .await
+            .is_some_and(|allowed| !allowed.contains(upstream))
+        {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".to_string(),
+                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
+            });
+        }
+
+        let config = self
+            .upstream_config(upstream)
+            .await
+            .ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: format!("prompt upstream `{upstream}` is not configured"),
+            })?;
+        if !config.enabled || config.priority <= 0.0 {
+            return Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: format!("prompt upstream `{upstream}` is disabled"),
+            });
+        }
+
+        if !config.proxy_prompts {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".into(),
+                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
+            });
+        }
+
+        let exposure =
+            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
+        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
+            return Err(ToolError::Sdk {
+                sdk_kind: "not_found".into(),
+                message: "prompt is unavailable".into(),
+            });
+        }
+
+        let Some(pool) = self.current_pool().await else {
+            return Err(ToolError::Sdk {
+                sdk_kind: "provider_unavailable".to_string(),
+                message: "gateway upstream pool is unavailable".to_string(),
+            });
+        };
+
+        let arguments = arguments
+            .as_object()
+            .cloned()
+            .ok_or_else(|| ToolError::InvalidParam {
+                message: "prompt arguments must be an object".to_string(),
+                param: "arguments".to_string(),
+            })?;
+        let params = rmcp::model::GetPromptRequestParams::new(format!("{upstream}/{native_name}"))
+            .with_arguments(arguments);
+
+        let result = if config.oauth.is_some() {
+            let subject = oauth_subject(caller)
+                .filter(|subject| !subject.is_empty())
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "forbidden".to_string(),
+                    message: format!(
+                        "prompt upstream `{upstream}` requires a caller OAuth subject"
+                    ),
+                })?;
+            pool.subject_scoped_get_prompt_typed(&config, subject, params)
+                .await
+                .map_err(prompt_fetch_error)?
+        } else {
+            let owner = runtime_owner(caller, surface);
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
+                .await?;
+            pool.get_prompt_typed(upstream, params)
+                .await
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "not_found".to_string(),
+                    message: format!("prompt `{prompt}` was not found"),
+                })?
+                .map_err(prompt_fetch_error)?
+        };
+
+        serde_json::to_value(result).map_err(|error| {
+            ToolError::internal_message(format!("failed to serialize prompt result: {error}"))
+        })
+    }
+
+    /// Put a call that the host serves without an MCP connection before its
+    /// interceptors. Arguments that are no object go on to be refused.
+    #[allow(clippy::result_large_err)] // The host contract's own error.
+    async fn intercept_host_call(
+        &self,
+        target: InterceptTarget<'_>,
+        id: &str,
+        tool: &str,
+        params: Value,
+    ) -> Result<(Value, Option<InterceptedCall>), CodeModeCallError> {
+        let Value::Object(arguments) = params else {
+            return Ok((params, None));
+        };
+        let mut request = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        let mut call = self
+            .intercept_tool_call(target, &mut request)
+            .await
+            .map_err(|refusal| interceptor_call_error(&refusal, id))?;
+        if let Some(call) = call.as_mut() {
+            call.commit();
+        }
+        Ok((Value::Object(request.arguments.unwrap_or_default()), call))
+    }
+
     async fn code_mode_catalog_for_caller(
         &self,
         caller: &CodeModeCaller,
@@ -482,12 +747,15 @@ impl CodeModeHost for GatewayManager {
         // identity. Personal OAuth uses the product host's request-bound
         // authority adapter, never generic in-process dispatch.
         if is_in_process_upstream(upstream) && tool == "gateway.gateway.oauth.authorize" {
-            return self
+            let intercept = self.intercept_host_call(InterceptTarget::Labby, id, tool, params);
+            let (params, intercepted) = Box::pin(intercept).await?;
+            let outcome = self
                 .call_personal_oauth_from_code_mode(
                     id, upstream, tool, params, caller, surface, scope,
                 )
                 .await
-                .map_err(|error| *error);
+                .map_err(|error| *error)?;
+            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
         }
 
         if crate::gateway::code_mode::native::is_native_namespace(upstream)
@@ -509,10 +777,14 @@ impl CodeModeHost for GatewayManager {
         }
 
         if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
-            return self
+            let intercept =
+                self.intercept_host_call(InterceptTarget::Server(upstream), id, tool, params);
+            let (params, intercepted) = Box::pin(intercept).await?;
+            let outcome = self
                 .call_core_provider(tool, params, caller, surface, scope, ctx)
                 .await
-                .map_err(|error| *error);
+                .map_err(|error| *error)?;
+            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
         }
         if let Some(link) = linked::snippet_call_link(upstream) {
             return self
@@ -719,114 +991,17 @@ impl CodeModeHost for GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
     ) -> Result<Value, ToolError> {
-        super::resources::validate_read_uri(&uri)?;
-        if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
-            return super::resources::read_local_resource(self, &uri, caller, scope).await;
-        }
-        if uri.starts_with("stash://") {
-            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
-        }
-        if !scope.allows_resources() {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: "upstream resources are disabled by the Code Mode scope".into(),
-            });
-        }
-        let allowed = self.scope_upstreams(scope).await;
-        let allowed = allowed.as_ref();
-        if let Some(upstream) = uri
-            .strip_prefix("lab://upstream/")
-            .and_then(|rest| rest.split_once('/').map(|(name, _)| name))
-            && allowed.is_none_or(|allowed| allowed.contains(upstream))
-            && let Some(config) = self.upstream_config(upstream).await
-            && config.serves_resources()
-            && config.oauth.is_none()
-        {
-            let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
-                .await?;
-        }
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
+        let refused =
+            |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "readResource");
+        let intercepted = self.intercept_resource(&uri, None).await.map_err(refused)?;
+        let Some(mut call) = intercepted else {
+            return self.read_resource_direct(uri, caller, surface, scope).await;
         };
-
-        let result = if uri.starts_with("lab://upstream/") {
-            let upstream = uri
-                .strip_prefix("lab://upstream/")
-                .and_then(|rest| rest.split('/').next())
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "invalid_param".to_string(),
-                    message: "resource URI must include an upstream name".to_string(),
-                })?;
-            if allowed.is_some_and(|allowed| !allowed.contains(upstream)) {
-                return Err(ToolError::Sdk {
-                    sdk_kind: "forbidden".to_string(),
-                    message: format!(
-                        "resource upstream `{upstream}` is outside this Code Mode scope"
-                    ),
-                });
-            }
-
-            // OAuth upstreams require the caller's subject-scoped connection,
-            // matching the native MCP resource path. Plain upstreams use the
-            // shared pool path.
-            if let Some(config) = self.upstream_config(upstream).await
-                && config.oauth.is_some()
-            {
-                if !config.serves_resources() {
-                    return Err(ToolError::Sdk {
-                        sdk_kind: "forbidden".into(),
-                        message: format!("resource proxying is disabled for upstream `{upstream}`"),
-                    });
-                }
-                let subject = oauth_subject(caller)
-                    .filter(|subject| !subject.is_empty())
-                    .ok_or_else(|| ToolError::Sdk {
-                        sdk_kind: "forbidden".to_string(),
-                        message: format!(
-                            "resource upstream `{upstream}` requires a caller OAuth subject"
-                        ),
-                    })?;
-                Some(
-                    pool.subject_scoped_read_resource_request_typed(
-                        &config,
-                        subject,
-                        rmcp::model::ReadResourceRequestParams::new(&*uri),
-                    )
-                    .await,
-                )
-            } else {
-                pool.read_upstream_resource_request_allowed_typed(
-                    rmcp::model::ReadResourceRequestParams::new(&*uri),
-                    allowed,
-                )
-                .await
-            }
-        } else if uri.starts_with("ui://") {
-            pool.read_upstream_ui_resource_allowed_typed(&uri, allowed)
-                .await
-        } else {
-            None
-        };
-
-        let result = result.ok_or_else(|| ToolError::Sdk {
-            sdk_kind: "not_found".to_string(),
-            message: format!("resource `{uri}` was not found or is not exposed"),
-        })?;
-        let result = result.map_err(|error| {
-            let (kind, message) = code_mode_capability_error_info(&error);
-            ToolError::Sdk {
-                sdk_kind: kind.to_owned(),
-                message,
-            }
-        })?;
-        serde_json::to_value(result).map_err(|err| {
-            ToolError::internal_message(format!("failed to serialize resource: {err}"))
-        })
+        call.commit();
+        let result = self
+            .read_resource_direct(uri, caller, surface, scope)
+            .await?;
+        call.respond(result).await.map_err(refused)
     }
 
     async fn get_prompt(
@@ -837,119 +1012,28 @@ impl CodeModeHost for GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
     ) -> Result<Value, ToolError> {
-        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
-            rest.split_once("::")
-        } else {
-            prompt.split_once('/')
-        }
-        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
-        .ok_or_else(|| ToolError::InvalidParam {
-            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
-                .to_string(),
-            param: "prompt".to_string(),
-        })?;
-
-        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
-        let linked = match self.upstream_config(upstream).await {
-            Some(_) => None,
-            None => self.linked_namespace(upstream, caller, scope).await?,
-        };
-        let linked = linked.map(|(link, address)| {
-            let prefix = linked::prompt_prefix(&address);
-            (link, format!("{prefix}{native_name}"))
-        });
-        let (upstream, native_name) = linked
-            .as_ref()
-            .map_or((upstream, native_name), |(link, name)| {
-                (link.as_str(), name.as_str())
-            });
-
-        if self
-            .scope_upstreams(scope)
+        let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "getPrompt");
+        // Anything but an object is refused below, whatever an interceptor says.
+        let mut object = arguments.as_object().cloned();
+        let intercepted = self
+            .intercept_prompt(&prompt, &mut object, None)
             .await
-            .is_some_and(|allowed| !allowed.contains(upstream))
-        {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
-            });
-        }
-
-        let config = self
-            .upstream_config(upstream)
-            .await
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is not configured"),
-            })?;
-        if !config.enabled || config.priority <= 0.0 {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is disabled"),
-            });
-        }
-
-        if !config.proxy_prompts {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
-            });
-        }
-
-        let exposure =
-            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
-        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".into(),
-                message: "prompt is unavailable".into(),
-            });
-        }
-
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
+            .map_err(refused)?;
+        let Some(mut call) = intercepted else {
+            return self
+                .get_prompt_direct(prompt, arguments, caller, surface, scope)
+                .await;
         };
-
-        let arguments = arguments
-            .as_object()
-            .cloned()
-            .ok_or_else(|| ToolError::InvalidParam {
-                message: "prompt arguments must be an object".to_string(),
-                param: "arguments".to_string(),
-            })?;
-        let params = rmcp::model::GetPromptRequestParams::new(format!("{upstream}/{native_name}"))
-            .with_arguments(arguments);
-
-        let result = if config.oauth.is_some() {
-            let subject = oauth_subject(caller)
-                .filter(|subject| !subject.is_empty())
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "forbidden".to_string(),
-                    message: format!(
-                        "prompt upstream `{upstream}` requires a caller OAuth subject"
-                    ),
-                })?;
-            pool.subject_scoped_get_prompt_typed(&config, subject, params)
-                .await
-                .map_err(prompt_fetch_error)?
+        let arguments = if arguments.is_object() {
+            Value::Object(object.unwrap_or_default())
         } else {
-            let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
-                .await?;
-            pool.get_prompt_typed(upstream, params)
-                .await
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "not_found".to_string(),
-                    message: format!("prompt `{prompt}` was not found"),
-                })?
-                .map_err(prompt_fetch_error)?
+            arguments
         };
-
-        serde_json::to_value(result).map_err(|error| {
-            ToolError::internal_message(format!("failed to serialize prompt result: {error}"))
-        })
+        call.commit();
+        let result = self
+            .get_prompt_direct(prompt, arguments, caller, surface, scope)
+            .await?;
+        call.respond(result).await.map_err(refused)
     }
 
     async fn list_skills(
@@ -995,7 +1079,29 @@ impl CodeModeHost for GatewayManager {
                 sdk_kind: "not_found".to_string(),
                 message: "Code Mode Skill provider is unavailable".to_string(),
             })?;
-        provider.read(&uri, caller, scope).await
+        // The same file as `resources/read` of its URI.
+        let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "readSkill");
+        let Some(mut call) = self.intercept_resource(&uri, None).await.map_err(refused)? else {
+            return provider.read(&uri, caller, scope).await;
+        };
+        call.commit();
+        let mut file = provider.read(&uri, caller, scope).await?;
+        let sent = skill_file_as_resource(&file);
+        let answer = call.respond(sent.clone()).await.map_err(refused)?;
+        if answer != sent {
+            let changed = match answer["contents"].as_array().map(Vec::as_slice) {
+                Some([one]) => one,
+                _ => {
+                    let reason = "a skill file must stay one resource".to_owned();
+                    return Err(refused(call.withheld(reason)));
+                }
+            };
+            file["text"] = changed["text"].clone();
+            file["blob"] = changed["blob"].clone();
+            // It was that of the file as its server holds it.
+            file["digest"] = Value::Null;
+        }
+        Ok(file)
     }
 
     /// Buffer one `codemode.step` boundary for the run's `execution_id`.
@@ -2167,6 +2273,12 @@ impl GatewayManager {
             ),
             None => None,
         };
+        let target = InterceptTarget::tool(upstream, linked.is_some());
+        let mut intercepted = self
+            .intercept_tool_call(target, &mut upstream_params)
+            .await
+            .map_err(|refusal| interceptor_call_error(&refusal, &id))?;
+        let arguments = upstream_params.arguments.clone().unwrap_or_default();
         let caller_is_read_only = caller_auth.as_ref().is_some_and(|auth| {
             !auth.trusted_local
                 && !auth
@@ -2213,6 +2325,9 @@ impl GatewayManager {
                 )
                 .map_err(CodeModeCallError::from)
                 .map_err(Box::new)?;
+                if let Some(call) = intercepted.as_mut() {
+                    call.commit();
+                }
                 Ok(CheckedDispatch {
                     safety: upstream_tool_safety(current_tool),
                     contract_hash: current_contract_hash,
@@ -2234,13 +2349,20 @@ impl GatewayManager {
                     }
                     (error, _) => map_checked_call_error(error, &id),
                 })?;
+        let result = match &intercepted {
+            Some(call) => call
+                .respond(checked.result)
+                .await
+                .map_err(|refusal| interceptor_call_error(&refusal, &id))?,
+            None => checked.result,
+        };
         let outcome = self
             .finish_dispatched_tool(
                 Arc::clone(&pool),
                 upstream,
                 tool,
                 checked.checked.safety,
-                Some(Ok(checked.result)),
+                Some(Ok(result)),
             )
             .await?;
         Ok(CheckedToolCallOutcome {
@@ -2416,6 +2538,68 @@ fn native_call_error(
             || completed_tool_error(id, result, safety),
             |error| error.with_tool(id.to_string()),
         )
+}
+
+fn interceptor_call_error(refusal: &InterceptorRefusal, id: &str) -> CodeModeCallError {
+    let error = CodeModeCallError::new(refusal.kind(), refusal.message())
+        .with_tool(id.to_owned())
+        .with_origin(CodeModeErrorOrigin::Policy);
+    let error = match refusal.recovery() {
+        Some(recovery) => error.with_recovery(recovery),
+        None => error,
+    };
+    error.with_side_effects(if refusal.may_have_run() {
+        CodeModeSideEffectRisk::Possible
+    } else {
+        CodeModeSideEffectRisk::NoneExpected
+    })
+}
+
+/// The answer side of [`GatewayManager::intercept_host_call`]: interceptors see
+/// the value as a tool result's structured content.
+#[allow(clippy::result_large_err)] // The host contract's own error.
+async fn intercept_host_outcome(
+    call: Option<InterceptedCall>,
+    id: &str,
+    mut outcome: ToolCallOutcome,
+) -> Result<ToolCallOutcome, CodeModeCallError> {
+    let Some(call) = call.filter(InterceptedCall::wants_response) else {
+        return Ok(outcome);
+    };
+    let refused = |refusal: InterceptorRefusal| interceptor_call_error(&refusal, id);
+    let sent = CallToolResult::structured(outcome.value);
+    let result = call.respond(sent.clone()).await.map_err(refused)?;
+    // The script gets the structured form. A redaction of the text alone would
+    // be lost on it.
+    if result.content != sent.content && result.structured_content == sent.structured_content {
+        return Err(refused(call.withheld(
+            "the change left the structured content as it was".to_owned(),
+        )));
+    }
+    outcome.value = result.structured_content.ok_or_else(|| {
+        refused(call.withheld("the changed result has no structured content".to_owned()))
+    })?;
+    outcome.full_result = None;
+    Ok(outcome)
+}
+
+/// A file from the Skill provider as the `resources/read` answer it stands for.
+fn skill_file_as_resource(file: &Value) -> Value {
+    let mut content = serde_json::json!({ "uri": file["uri"] });
+    for (from, to) in [
+        ("mime_type", "mimeType"),
+        ("text", "text"),
+        ("blob", "blob"),
+    ] {
+        if !file[from].is_null() {
+            content[to] = file[from].clone();
+        }
+    }
+    serde_json::json!({ "contents": [content] })
+}
+
+fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
+    interceptor_call_error(refusal, id).into_contract_tool_error()
 }
 
 /// A failed prompt fetch. One held after a 429 was never sent, and its own

@@ -106,6 +106,19 @@ static REQUESTS: LazyLock<dashmap::DashMap<String, Arc<NativeRequest>>> =
 #[derive(Debug, Clone, Copy)]
 struct NativeCodeModeDispatch;
 
+/// Marks such a call from a run that may not start a nested execution, for the
+/// check after an interceptor changed it.
+#[derive(Debug, Clone, Copy)]
+struct NarrowedRun;
+
+/// Whether CALL would take a narrowed run past its limits.
+pub(super) fn escapes_narrowed_run(
+    call: &CallToolRequestParams,
+    context: &RequestContext<RoleServer>,
+) -> bool {
+    context.extensions.get::<NarrowedRun>().is_some() && starts_nested_execution(call)
+}
+
 /// Whether `context` belongs to a native call dispatched from Code Mode.
 pub(crate) fn is_native_code_mode_dispatch(context: &RequestContext<RoleServer>) -> bool {
     context.extensions.get::<NativeCodeModeDispatch>().is_some()
@@ -245,6 +258,9 @@ fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
 /// Keep the JSON-RPC error's class (invalid params, a policy denial, …) instead
 /// of reporting an internal error.
 fn native_error(error: &rmcp::ErrorData) -> ToolError {
+    if let Some(refusal) = super::interceptors::native_refusal(error) {
+        return refusal;
+    }
     ToolError::Sdk {
         sdk_kind: mcp_error_data_kind(error).to_owned(),
         message: error.message.to_string(),
@@ -291,6 +307,9 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
             call.meta = caller_meta(&native.context);
             let mut context = native.context.clone();
             context.extensions.insert(NativeCodeModeDispatch);
+            if scope_restricted {
+                context.extensions.insert(NarrowedRun);
+            }
             if let Some(artifacts) = artifacts {
                 context.extensions.insert(artifacts);
             }

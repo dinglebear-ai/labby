@@ -2667,3 +2667,20 @@ fn loadout_items_are_trimmed_checked_and_cleared_by_null() {
         saved
     );
 }
+
+/// A reload parses only the gateway's own sections; this host table has to come
+/// along, or every interceptor would stop running without a word.
+#[test]
+fn a_reload_keeps_the_interceptors() {
+    let path = Path::new("config.toml");
+    let table = "[mcp]\ntransport = \"http\"\n[mcp.extensions.interceptors]\nenabled = true\n\
+                 [[mcp.extensions.interceptors.use]]\nserver = \"guard\"\nname = \"pii\"\n";
+    let config = parse_gateway_config(table, path).expect("valid");
+    assert!(config.interceptors.is_active());
+    for broken in [
+        table.replace("name = ", "nam = "),
+        format!("{table}timeout_ms = 0\n"),
+    ] {
+        parse_gateway_config(&broken, path).expect_err("refused, not ignored");
+    }
+}

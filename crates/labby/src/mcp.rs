@@ -51,6 +51,8 @@ pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;
 // These tests drive the stdio bridge, which only exists with the gateway.
+#[cfg(feature = "gateway")]
+mod interceptors;
 #[cfg(all(test, feature = "gateway"))]
 mod legacy_input_tests;
 pub mod logging;

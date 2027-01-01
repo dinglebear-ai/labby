@@ -243,6 +243,7 @@ impl GatewayManager {
             store,
             runtime,
             config: Arc::new(RwLock::new(GatewayConfig::default())),
+            interceptors: Arc::default(),
             publication_barrier: Arc::new(RwLock::new(())),
             runtime_config_generation: Arc::new(AtomicU64::new(
                 super::publication::next_runtime_config_generation(),

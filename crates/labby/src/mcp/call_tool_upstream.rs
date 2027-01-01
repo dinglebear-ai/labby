@@ -30,6 +30,7 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
+use labby_gateway::interceptors::InterceptTarget;
 use labby_gateway::trace_context::inject_outbound_tool_trace;
 use labby_gateway::upstream::pool::linked_wire::{clear_mark, mark, marked_hops, marked_read_only};
 use labby_gateway::upstream::pool::{CapabilityCallError, TaskRouteAuthorization, UpstreamPool};
@@ -84,6 +85,21 @@ fn prepare_upstream_tool_request(
 
 fn relay_capabilities_for_request(request: &CallToolRequestParams) -> ClientCapabilities {
     crate::mcp::context::forwardable_client_capabilities(request.meta.as_ref())
+}
+
+/// Withholds Tasks when interceptors have to see the answer: a task would hand
+/// it over later, past them.
+fn interceptable_capabilities(
+    request: &CallToolRequestParams,
+    intercepted: Option<&labby_gateway::interceptors::InterceptedCall>,
+) -> ClientCapabilities {
+    let mut capabilities = relay_capabilities_for_request(request);
+    if intercepted.is_some_and(labby_gateway::interceptors::InterceptedCall::wants_response)
+        && let Some(extensions) = capabilities.extensions.as_mut()
+    {
+        extensions.remove(rmcp::model::TASKS_EXTENSION_ID);
+    }
+    capabilities
 }
 
 pub(super) fn request_cancellation_token(
@@ -870,9 +886,19 @@ impl LabMcpServer {
                 span_id = %outbound_trace.span_id().to_hex(),
             );
 
+            let intercepted = self
+                .intercept_upstream_tool(
+                    InterceptTarget::tool(&upstream_name, linked),
+                    &mut upstream_params,
+                    service,
+                    start,
+                    context,
+                )
+                .await?;
+
             // The 2026-07-28 protocol declares client capabilities per request.
             // Use the current request snapshot on dedicated relay connections.
-            let capabilities = relay_capabilities_for_request(&upstream_params);
+            let capabilities = interceptable_capabilities(&upstream_params, intercepted.as_ref());
             let relay_config = match &self.gateway_manager {
                 Some(manager) => manager
                     .upstream_config(&upstream_name)
@@ -943,6 +969,15 @@ impl LabMcpServer {
                     // The pool already recorded circuit-breaker success for
                     // every completed outcome on both call paths — no proxy-
                     // level `record_success` here.
+                    let result = crate::mcp::interceptors::respond(
+                        intercepted.as_ref(),
+                        result,
+                        Some(context),
+                    )
+                    .await
+                    .map_err(|refusal| {
+                        self.interceptor_refusal(&refusal, service, start, context)
+                    })?;
                     let CallToolResponse::Complete(result) = result else {
                         let elapsed_ms = start.elapsed().as_millis();
                         tracing::info!(
@@ -1183,7 +1218,17 @@ impl LabMcpServer {
                 // MRTR input requirements are preserved for the downstream
                 // agent. The relay connect forwards `oauth_subject` so the
                 // dedicated connection authenticates as this caller.
-                let capabilities = relay_capabilities_for_request(&upstream_params);
+                let intercepted = self
+                    .intercept_upstream_tool(
+                        InterceptTarget::upstream(&upstream_name),
+                        &mut upstream_params,
+                        service,
+                        start,
+                        context,
+                    )
+                    .await?;
+                let capabilities =
+                    interceptable_capabilities(&upstream_params, intercepted.as_ref());
                 // Health accounting is owned by the callee on both paths
                 // (`call_tool_relayed` / `timed_capability_call`); this branch
                 // records nothing, as before.
@@ -1241,6 +1286,15 @@ impl LabMcpServer {
                     };
                 match call_result {
                     Ok(result) => {
+                        let result = crate::mcp::interceptors::respond(
+                            intercepted.as_ref(),
+                            result,
+                            Some(context),
+                        )
+                        .await
+                        .map_err(|refusal| {
+                            self.interceptor_refusal(&refusal, service, start, context)
+                        })?;
                         let CallToolResponse::Complete(result) = result else {
                             return Ok(result);
                         };

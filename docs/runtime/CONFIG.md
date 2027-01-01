@@ -272,6 +272,9 @@ environment is an external override and stays authoritative until restart.
   clients that sign in to Labby, and
   [for Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
   Off by default.
+- `[mcp.extensions.interceptors]` (experimental, off by default): connected
+  servers that check, change or record calls. Applies without a restart. See
+  [Interceptors](../services/INTERCEPTORS.md).
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.

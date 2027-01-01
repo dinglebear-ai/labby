@@ -24,6 +24,18 @@ pub(super) fn resolve(
     )?)
 }
 
+/// How many bytes the whole answer to one call may have. A rejected request
+/// gets only its error, within the configured default.
+pub(in crate::mcp) fn envelope_limit(config: &CodeModeConfig, meta: &RequestMetaObject) -> usize {
+    match resolve(config, meta) {
+        Ok(budget) if budget.requested => config
+            .clone()
+            .with_response_budget(budget)
+            .response_envelope_max_bytes(),
+        _ => config.response_envelope_max_bytes(),
+    }
+}
+
 /// The `invalid_param` error result for a rejected request.
 pub(super) fn error_result(
     service: &str,

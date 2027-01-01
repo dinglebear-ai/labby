@@ -7392,6 +7392,7 @@
               "gateway.remove",
               "gateway.reload",
               "gateway.status",
+              "gateway.interceptors.status",
               "gateway.discovered_tools",
               "gateway.discovered_resources",
               "gateway.discovered_prompts",
