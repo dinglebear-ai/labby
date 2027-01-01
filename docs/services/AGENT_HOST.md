@@ -2701,11 +2701,9 @@ with `flowControl`.
   The `reasonMessage` of a denied tool call is shown to people, but ACP has no
   place for it: the agent only learns that the call was denied. The host takes
   it all the same, since nothing should keep a person from saying no.
-- **The host approves nothing by itself**, with two exceptions, and never in
-  read-only or plan mode: what the person allowed for good in their
-  [approval rules](#approval-rules), and calls to Labby's own tools, in a Codex
-  session whose client asked for it when the session started
-  ([Tool calls without a client](#tool-calls-without-a-client)). All other
+- **The host never auto-approves**, with two exceptions, and never in read-only or plan mode: a call of Claude that the session's owner allowed for good in their own approval rules, and calls to Labby's own tools, in a Codex session whose client asked for it when the session started.
+  See [Approval rules](#approval-rules) and
+  [Tool calls without a client](#tool-calls-without-a-client). All other
   permission requests, and elicitations, go to clients and wait for an answer,
   but for those that [no chat can show](#requests-no-chat-can-show), which the
   host never answers with a yes. A full-access mode, in which an agent does not
