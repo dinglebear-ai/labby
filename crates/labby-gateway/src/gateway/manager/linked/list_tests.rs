@@ -57,7 +57,7 @@ fn callers_with_the_same_list_share_its_pages() {
 
 #[test]
 fn a_tool_of_an_untrusted_server_names_no_ui_to_a_linked_labby() {
-    let mut tool: rmcp::model::Tool = serde_json::from_value(serde_json::json!({
+    let mut tool: Tool = serde_json::from_value(json!({
         "name": "draw", "inputSchema": { "type": "object" },
         "_meta": {
             "org.a2ui/ui": { "resourceUri": "a2ui://cards/layout", "visibility": ["app"] },
@@ -65,9 +65,9 @@ fn a_tool_of_an_untrusted_server_names_no_ui_to_a_linked_labby() {
         },
     }))
     .unwrap();
-    super::without_widgets(&mut tool);
+    without_widgets(&mut tool);
     assert_eq!(
-        serde_json::json!(tool.meta),
-        serde_json::json!({ "org.a2ui/ui": { "visibility": ["app"] } })
+        json!(tool.meta),
+        json!({ "org.a2ui/ui": { "visibility": ["app"] } })
     );
 }
