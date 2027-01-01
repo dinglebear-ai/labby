@@ -3,7 +3,7 @@
 use super::*;
 
 /// Store a file whose name is `folder/name`, as an upload would.
-async fn stored(
+pub(super) async fn stored(
     store: &FileStashStore,
     owner: &str,
     folder: &str,

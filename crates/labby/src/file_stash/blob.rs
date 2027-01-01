@@ -385,6 +385,18 @@ impl BlobStore {
         expected_size: u64,
         mcp: bool,
     ) -> Result<OpenedBlob> {
+        self.open_blob_as(principal.as_str(), blob_key, expected_size, mcp)
+            .await
+    }
+
+    /// `reader` is whose share of the concurrent downloads this one takes.
+    pub(crate) async fn open_blob_as(
+        &self,
+        reader: &str,
+        blob_key: &str,
+        expected_size: u64,
+        mcp: bool,
+    ) -> Result<OpenedBlob> {
         validate_blob_key(blob_key)?;
         if mcp && expected_size > self.limits.max_mcp_read_bytes {
             return Err(FileStashStoreError::QuotaExceeded);
@@ -427,14 +439,14 @@ impl BlobStore {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             permits.retain(|_, permit| permit.strong_count() > 0);
-            match permits.get(principal.as_str()).and_then(Weak::upgrade) {
+            match permits.get(reader).and_then(Weak::upgrade) {
                 Some(permit) => permit,
                 None => {
                     // Preserve capacity for other callers even when one
                     // authenticated principal deliberately slow-reads.
                     let permit =
                         Arc::new(Semaphore::new(self.limits.max_concurrent_downloads.min(4)));
-                    permits.insert(principal.as_str().to_owned(), Arc::downgrade(&permit));
+                    permits.insert(reader.to_owned(), Arc::downgrade(&permit));
                     permit
                 }
             }

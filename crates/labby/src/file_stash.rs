@@ -4,6 +4,7 @@ mod blob;
 mod runtime;
 mod schema;
 mod store;
+mod visits;
 #[cfg(feature = "gateway")]
 mod watches;
 #[allow(unused_imports)]
@@ -19,8 +20,9 @@ pub(crate) use schema::SCHEMA_VERSION;
 #[allow(unused_imports)]
 pub(crate) use store::{
     FileStashStore, FileStashStoreError, LinkTarget, ListFilter, MetadataMutation, MetadataReceipt,
-    Reader, StashCursor, StashFile, StashGrant, StashLink, StashUsage, UploadMetadata,
-    UploadReservation, is_temp_folder,
+    NewPublicLink, PublicLink, Reader, StashCursor, StashFile, StashGrant, StashLink, StashUsage,
+    UploadMetadata, UploadReservation, Visit, is_temp_folder, unix_now,
 };
+pub(crate) use visits::{LinkVisits, PendingVisit};
 #[cfg(feature = "gateway")]
 pub(crate) use watches::{WatchRefused, covers};
