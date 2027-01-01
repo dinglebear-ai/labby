@@ -319,6 +319,7 @@ fn call_tool_once_with_header_recovery_cancel_aware<'a>(
                 upstream_name,
                 params,
                 options,
+                None,
             )
         };
         match once(params.clone()).await {
@@ -899,6 +900,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1015,6 +1017,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1103,6 +1106,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1200,6 +1204,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1299,6 +1304,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1411,6 +1417,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1499,6 +1506,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1581,6 +1589,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 

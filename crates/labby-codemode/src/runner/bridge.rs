@@ -129,7 +129,10 @@ globalThis.__labSettlePendingOperation = (message) => {{
         globalThis.__labEmitStepResult(beginSeq, encoded);
         globalThis.__labPendingToolCalls.set(beginSeq, {{ kind: "step_result", value: value, resolve, reject }});
       }});
-    }}).then(pending.resolve, pending.reject);
+    }}).then(pending.resolve, (error) => {{
+      globalThis.__labStepFailed(beginSeq);
+      pending.reject(error);
+    }});
     return;
   }}
   if (input.type === "step_recorded") {{
@@ -386,6 +389,28 @@ pub(super) fn js_emit_step_begin<'js>(
     runner_emit(CodeModeRunnerOutput::StepBegin { seq, name })
         .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
+}
+
+/// Failed steps kept for one idle frame. A run may start only
+/// 256 steps, so this only bounds a script that calls the native directly.
+const MAX_FAILED_STEPS: usize = 256;
+
+thread_local! {
+    static FAILED_STEPS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Remember that a step's function threw, for the next idle frame.
+pub(super) fn js_step_failed(seq: f64) {
+    FAILED_STEPS.with_borrow_mut(|failed| {
+        if failed.len() < MAX_FAILED_STEPS {
+            failed.push(seq as u64);
+        }
+    });
+}
+
+/// Take the steps that failed since the last call.
+pub(super) fn take_failed_steps() -> Vec<u64> {
+    FAILED_STEPS.take()
 }
 
 pub(super) fn js_emit_step_result<'js>(

@@ -22,6 +22,7 @@ use rmcp::model::{
 use rmcp::service::{Peer, PeerRequestOptions};
 use rmcp::{RoleClient, ServiceError};
 
+use super::pooled_progress::ProgressRoute;
 use super::relay_cancellation::CANCELLATION_DELIVERY_TIMEOUT;
 
 /// Reason string sent upstream when the in-flight call is abandoned.
@@ -122,7 +123,14 @@ async fn guarded_call_tool(
     upstream: &str,
     params: CallToolRequestParams,
 ) -> Result<ServerResult, ServiceError> {
-    guarded_call_tool_with_options(peer, upstream, params, PeerRequestOptions::no_options()).await
+    guarded_call_tool_with_options(
+        peer,
+        upstream,
+        params,
+        PeerRequestOptions::no_options(),
+        None,
+    )
+    .await
 }
 
 async fn guarded_call_tool_with_options(
@@ -130,6 +138,7 @@ async fn guarded_call_tool_with_options(
     upstream: &str,
     params: CallToolRequestParams,
     options: PeerRequestOptions,
+    progress: Option<&ProgressRoute>,
 ) -> Result<ServerResult, ServiceError> {
     let handle = peer
         .send_request_with_option(
@@ -137,6 +146,7 @@ async fn guarded_call_tool_with_options(
             options,
         )
         .await?;
+    let _progress = progress.map(|route| route.listen(handle.progress_token.clone()));
 
     let mut guard = CancelUpstreamOnDrop::armed(handle.peer.clone(), upstream, handle.id.clone());
     let result = handle.await_response().await;
@@ -184,8 +194,11 @@ pub(super) async fn call_tool_once_with_options_cancel_aware(
     upstream: &str,
     params: CallToolRequestParams,
     options: PeerRequestOptions,
+    progress: Option<&ProgressRoute>,
 ) -> Result<CallToolResponse, ServiceError> {
-    call_tool_response(guarded_call_tool_with_options(peer, upstream, params, options).await?)
+    call_tool_response(
+        guarded_call_tool_with_options(peer, upstream, params, options, progress).await?,
+    )
 }
 
 /// Map one `tools/call` answer onto [`CallToolResponse`].

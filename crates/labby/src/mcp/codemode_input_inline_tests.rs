@@ -19,6 +19,7 @@ fn input(asks: mpsc::Receiver<InputAsk>, owner: &str, binding: &str) -> InlineIn
         owner: owner.into(),
         binding: binding.into(),
         wait: Duration::from_secs(60),
+        progress: Default::default(),
     }
 }
 
@@ -66,10 +67,19 @@ async fn parks_resumes_and_finishes() {
         answers.clone(),
         "owner-b",
         "binding-a",
+        &Default::default(),
     )
     .await;
     assert!(refused.is_err());
-    let replay = resume(&request_cancel, &state, answers, "owner-a", "binding-a").await;
+    let replay = resume(
+        &request_cancel,
+        &state,
+        answers,
+        "owner-a",
+        "binding-a",
+        &Default::default(),
+    )
+    .await;
     assert!(replay.is_err(), "a consumed state cannot be replayed");
 }
 
@@ -101,6 +111,7 @@ async fn resume_delivers_answers_to_the_run() {
         answers,
         "owner-c",
         "binding-c",
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -197,6 +208,7 @@ async fn a_run_that_finishes_while_parked_returns_its_result_on_retry() {
         answers,
         "owner-e",
         "binding-e",
+        &Default::default(),
     )
     .await
     .unwrap() else {
@@ -249,4 +261,60 @@ fn rand_key() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The retry that answers a parked run's question hears about that run, not
+/// about the empty one its own request started with.
+#[tokio::test]
+async fn the_answering_retry_reports_the_parked_run() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let run_progress = RunProgress::default();
+    let parked_progress = run_progress.clone();
+    use std::sync::Arc;
+    let merging = Arc::new(tokio::sync::Notify::new());
+    let looked = Arc::new(tokio::sync::Notify::new());
+    let (run_merging, run_looked) = (Arc::clone(&merging), Arc::clone(&looked));
+    let run: RunFuture = Box::pin(async move {
+        ask(&asks_tx, "k1").await.unwrap();
+        let _call = labby_codemode::CallProgress::for_test(&run_progress, "github::merge");
+        run_merging.notify_one();
+        run_looked.notified().await;
+        Ok(CallToolResult::success(vec![]))
+    });
+    let request_cancel = CancellationToken::new();
+    let first = run_with_inline_input(
+        &request_cancel,
+        CancellationToken::new(),
+        run,
+        InlineInput {
+            progress: parked_progress,
+            ..input(asks, "owner-p", "binding-p")
+        },
+    )
+    .await
+    .unwrap();
+    let CallToolResponse::InputRequired(required) = first else {
+        panic!("expected input_required");
+    };
+    let retry = RunProgress::default();
+    let answers = CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
+    let state = required.request_state.unwrap();
+    let (done, shown) = tokio::join!(
+        resume(
+            &request_cancel,
+            &state,
+            answers,
+            "owner-p",
+            "binding-p",
+            &retry
+        ),
+        async {
+            merging.notified().await;
+            let shown = retry.status();
+            looked.notify_one();
+            shown
+        }
+    );
+    assert!(matches!(done, Ok(CallToolResponse::Complete(_))));
+    assert_eq!(shown, "github::merge");
 }

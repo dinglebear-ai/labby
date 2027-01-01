@@ -231,6 +231,23 @@ impl Drop for ClockPause {
     }
 }
 
+/// Reserved for the keys of a question that Labby asks on its own account, such
+/// as before a call that cannot be undone, so that the run's status says who is
+/// asking.
+/// The keys of a question that comes from a call start with that call.
+pub const LABBY_INPUT_KEY_PREFIX: &str = "labby.";
+
+fn asker(requests: &CodeModeInputRequests) -> crate::progress::Asker {
+    if requests
+        .keys()
+        .all(|key| key.starts_with(LABBY_INPUT_KEY_PREFIX))
+    {
+        crate::progress::Asker::Labby
+    } else {
+        crate::progress::Asker::Server
+    }
+}
+
 /// Run-scoped handle the host uses to forward an upstream's input requests.
 /// Present in [`crate::host::ExecCtx::input`] only when the surface installed
 /// a broker.
@@ -238,6 +255,7 @@ impl Drop for ClockPause {
 pub struct RunInput {
     broker: Arc<dyn CodeModeInputBroker>,
     clock: Arc<RunClock>,
+    progress: Option<crate::progress::CallProgress>,
 }
 
 impl fmt::Debug for RunInput {
@@ -251,7 +269,18 @@ impl RunInput {
     /// waits. Hosts and their tests build one when a surface installs a broker.
     #[must_use]
     pub fn new(broker: Arc<dyn CodeModeInputBroker>, clock: Arc<RunClock>) -> Self {
-        Self { broker, clock }
+        Self {
+            broker,
+            clock,
+            progress: None,
+        }
+    }
+
+    /// Show in the run's progress that this call waits for a person.
+    #[must_use]
+    pub(crate) fn with_progress(mut self, progress: crate::progress::CallProgress) -> Self {
+        self.progress = Some(progress);
+        self
     }
 
     /// Forward `requests` and wait for the answers with the run's budget
@@ -261,6 +290,10 @@ impl RunInput {
         requests: CodeModeInputRequests,
     ) -> Result<CodeModeInputResponses, CodeModeInputError> {
         let _pause = self.clock.pause();
+        let _waiting = self
+            .progress
+            .as_ref()
+            .map(|progress| progress.waiting(asker(&requests)));
         self.broker.request_input(requests).await
     }
 

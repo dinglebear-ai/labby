@@ -53,8 +53,17 @@ impl UpstreamPool {
         params: CallToolRequestParams,
         check: impl FnOnce(&UpstreamTool) -> Result<T, Box<CodeModeCallError>>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
-        self.checked_call_tool_with_input(config, oauth_subject, params, check, None, None, None)
-            .await
+        self.checked_call_tool_with_input(
+            config,
+            oauth_subject,
+            params,
+            check,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// [`Self::checked_call_tool`] that forwards upstream `input_required`
@@ -73,6 +82,7 @@ impl UpstreamPool {
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&crate::gateway::code_mode::files::CodeModeFiles>,
         linked: Option<&UpstreamTool>,
+        progress: Option<&labby_codemode::CallProgress>,
     ) -> Result<CheckedToolCall<T>, CheckedToolCallError> {
         let _pool_generation = self.invocation_barrier.read().await;
         let tool_name = params.name.to_string();
@@ -89,7 +99,7 @@ impl UpstreamPool {
             None
         };
         let subject = oauth_subject.filter(|_| config.oauth.is_some());
-        let (peer, exact_tool) = if config.oauth.is_some() {
+        let (peer, exact_tool, connection_progress) = if config.oauth.is_some() {
             let subject = subject.ok_or(CheckedToolCallError::SubjectRequired)?;
             let (peer, tools) = self
                 .acquire_or_connect_subject_guarded(config, subject)
@@ -109,9 +119,9 @@ impl UpstreamPool {
             let tool = linked
                 .or_else(|| entry.routed_tool(&config.name, &tool_name, None))
                 .ok_or(CheckedToolCallError::MissingTool)?;
-            (peer, tool.clone())
+            (peer, tool.clone(), entry._connection.progress.clone())
         } else {
-            let (peer, cached) = {
+            let (peer, cached, progress) = {
                 let _binding = self.connection_catalog_binding.read().await;
                 let connections = self.connections.read().await;
                 let connection = connections
@@ -146,7 +156,7 @@ impl UpstreamPool {
                 } else {
                     None
                 };
-                (connection.peer.clone(), cached)
+                (connection.peer.clone(), cached, connection.progress.clone())
             };
             let tool = if let Some(tool) = cached {
                 tool
@@ -175,7 +185,7 @@ impl UpstreamPool {
                     .ok_or(CheckedToolCallError::MissingTool)?;
                 cached_upstream_tool(tool, &Arc::from(config.name.as_str())).1
             };
-            (peer, tool)
+            (peer, tool, progress)
         };
         let checked = check(&exact_tool).map_err(CheckedToolCallError::Check)?;
 
@@ -187,6 +197,10 @@ impl UpstreamPool {
             oauth_subject: subject,
             oauth_cache: self.oauth_client_cache.as_ref(),
         });
+        let route = progress.map(|call| super::pooled_progress::ProgressRoute {
+            connection: connection_progress,
+            call: call.clone(),
+        });
         let result = super::checked_call_input::call_tool_with_input(
             self,
             &config.name,
@@ -197,6 +211,7 @@ impl UpstreamPool {
             event,
             input,
             files_call.as_ref(),
+            route.as_ref(),
         )
         .await
         .map_err(|error| match error {

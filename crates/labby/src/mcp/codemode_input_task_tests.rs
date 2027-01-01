@@ -60,6 +60,7 @@ async fn asking_run_is_promoted_and_answered_through_tasks_update() {
         owner: String::new(),
         binding: String::new(),
         wait: Duration::from_secs(60),
+        progress: Default::default(),
     };
     // The promotion window is long: the ask alone must promote the run.
     let response = running

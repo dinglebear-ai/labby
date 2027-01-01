@@ -5475,6 +5475,7 @@ mod tests {
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         };
         (
             RelayCachedConnection {
@@ -6348,6 +6349,7 @@ mod tests {
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),
@@ -6489,6 +6491,7 @@ mod tests {
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),
