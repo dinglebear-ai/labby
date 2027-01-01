@@ -19,6 +19,7 @@ on:
       - Rust coverage
       - Native Linux ARM64 package smoke
       - CodeQL
+      - MCP upstream drift
     types: [completed]
     branches: [main]
 

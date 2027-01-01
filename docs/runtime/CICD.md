@@ -1,12 +1,12 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2026-12-28"
+updated: "2027-01-01"
 ---
 
 # CI/CD
 
-Last updated: 2026-12-27
+Last updated: 2027-01-01
 
 This document is the authoritative contract for CI, release, and artifact delivery in Labby. All pipeline implementations must conform to this spec.
 
@@ -310,14 +310,14 @@ A failure in an extended suite after merge blocks Release Please exactly as
 before, because the main-push CI run is still the one it waits for. The
 `merge-path-failures.yml` workflow makes those failures visible: when a push
 or scheduled run of `CI`, `Live E2E`, `Rust coverage`, the ARM64 package
-smoke, or `CodeQL` fails on main, it opens one issue per workflow (marked
+smoke, `CodeQL`, or `MCP upstream drift` fails on main, it opens one issue per workflow (marked
 `<!-- merge-path-failure:<workflow id> -->`), comments on it for each further
 failure, and closes it when a later main-branch run passes. It runs from the
 default branch with `actions: read` and `issues: write`, and never checks out
 code.
 
 Every workflow that keeps such an alert issue (this one, the release publish
-reminder, its release incident, and `MCP upstream drift`) reuses, comments on,
+reminder, and its release incident) reuses, comments on,
 or closes only an open issue that `github-actions[bot]` opened. An issue anyone
 else opened with the same title or marker is left alone, and the workflow opens
 its own.
@@ -369,7 +369,7 @@ jobs when their changed-path category is enabled:
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | three parallel native macOS runners cover self-update, installer contracts and gateway recovery. All three must pass |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | three lanes, `auth` (Labby auth core and MCP authorization), `openai-auth` (OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
-| MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
+| MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or extends one pull request |
 | Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
 
 Every distributable or deployable Labby binary must include the `skills`
@@ -477,16 +477,38 @@ protocol compliance; the strict full-compliance command still fails while
 requirements remain unreviewed or uncovered. See
 [Testing: MCP specification oracles](../dev/TESTING.md#mcp-specification-oracles).
 
-The advisory `MCP upstream drift` workflow watches both the MCP specification
-repository and the latest rmcp release. Its pinned inputs live in
-`tools/verification/conformance/upstream-baseline.json`; `scripts/ci/mcp_upstream_drift.py`
-translates upstream file/release changes into the Labby modules and validation
-commands that must be reviewed. For a renamed upstream file the report lists the
-old and the new path, and both count for that mapping. On the Skills extension's
-branch only the baseline's `watched_paths` count as drift, and a rename from or
-to one of them does. The workflow updates a stable issue rather than creating
-notification spam. Never advance the baseline merely to silence the issue: land
-the required code/tests and the baseline update together.
+The advisory `MCP upstream drift` workflow checks every Monday whether a
+specification Labby follows has changed since Labby was last checked against it:
+the dated MCP specification, later releases and candidates, rmcp, each extension, and the
+proposals that are still open pull requests. The official conformance package and
+the scenarios kept beside an extension are followed too. Only the specification text, a
+release or a proposal's status counts; other commits in those repositories do
+not. `scripts/ci/mcp_upstream_drift.py` reads the pins from three places:
+
+- an extension with a setting of its own: `spec` and `revision` of its
+  `ExtensionSpec` in `crates/labby-runtime/src/mcp_extensions.rs`. A new
+  extension there is followed without further work;
+- rmcp: its version in `Cargo.toml`;
+- everything else: `tools/verification/conformance/upstream-baseline.json`.
+
+When something changed, the workflow opens one pull request that moves the pins
+and lists what changed. It contains no code changes: push those to the same
+branch. Merging it says that the changes were dealt with. While it is open,
+later changes are added to it as commits and announced in a comment, and nothing
+is force-pushed. Auto-merge is turned off first if it was on. Closing it unmerged brings the same changes back with the next
+check. The pull request is opened with `RELEASE_PLEASE_TOKEN` so that CI runs on
+it, and announced by `github-actions[bot]` so that the token's owner is notified.
+
+For rmcp and the conformance package, `reviewed_release` in the baseline records
+the newest release that was looked at. The version in use stays in `Cargo.toml`
+and `mcp-conformance.sh`.
+
+A pin that cannot be compared is listed as unknown, does not hide changes in the
+others, and fails the run, which `merge-path-failures.yml` reports. Run the
+workflow by hand with `dry_run` to see the report and the new pins only.
+
+Move a pin in the PR that adopts the change, or that records why Labby needs
+nothing. Never move one merely to silence the check.
 
 ## CI Platform
 
