@@ -692,11 +692,29 @@ impl NoticeStore {
         &self,
         recipient: NoticeRecipient,
         alternate: Option<NoticeRecipient>,
-        accept: impl FnMut(&NoticeBatch) -> Option<T> + Send + 'static,
+        mut accept: impl FnMut(&NoticeBatch) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, NoticeError> {
         let key = recipient.key()?;
         let alternate = alternate.as_ref().map(NoticeRecipient::key).transpose()?;
-        self.run(move |db| deliver_at(db, &key, alternate.as_deref(), now_ms(), false, accept))
+        self.run(move |db| {
+            let mut shown = Vec::new();
+            let result = deliver_at(db, &key, alternate.as_deref(), now_ms(), false, |batch| {
+                let accepted = accept(batch)?;
+                shown.extend(batch.notifications.iter().map(|notice| notice.id.clone()));
+                Some(accepted)
+            })?;
+            // The offer stands. At worst an alert is shown again.
+            if let Err(error) = end_alert_offers(db, &shown) {
+                tracing::debug!(kind = error.kind(), "shown alerts could not be settled");
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    /// The channel sent NOTICE. If it is an alert, do not offer it again.
+    pub(crate) async fn channel_sent(&self, notice: String) -> Result<(), NoticeError> {
+        self.run_event_settled(move |db| end_alert_offers(db, &[notice]))
             .await
     }
 
@@ -1197,6 +1215,19 @@ pub(super) fn stop_notice_delivery_in(tx: &Connection, id: &str) -> Result<(), N
     )?;
     Ok(())
 }
+
+/// An alert is news, not a task: once shown, it is not offered again, whether
+/// it is acknowledged or not. Other notices keep their retries.
+fn end_alert_offers(db: &Connection, shown: &[String]) -> Result<(), NoticeError> {
+    for id in shown {
+        db.execute(
+            "UPDATE agent_notices SET next_attempt=?1 WHERE id=?2 AND producer=?3",
+            params![NEVER, id, ALERT_PRODUCER],
+        )?;
+    }
+    Ok(())
+}
+
 fn deliver_at<T>(
     db: &mut Connection,
     key: &str,
@@ -1264,15 +1295,11 @@ fn deliver_at<T>(
             let delay = (30_000_i64 * (1_i64 << notice.delivery_attempt.saturating_sub(1).min(4)))
                 .min(300_000);
             tx.execute(
-                "UPDATE agent_notices SET attempts=?1,
-                 next_attempt=CASE producer WHEN ?4 THEN ?5 ELSE ?2 END WHERE id=?3",
+                "UPDATE agent_notices SET attempts=?,next_attempt=? WHERE id=?",
                 params![
                     notice.delivery_attempt,
                     now.saturating_add(delay),
-                    notice.id,
-                    // An alert is news, not a task: it is offered once.
-                    ALERT_PRODUCER,
-                    NEVER
+                    notice.id
                 ],
             )?;
         }
