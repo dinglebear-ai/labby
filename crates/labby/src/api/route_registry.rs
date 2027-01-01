@@ -518,6 +518,7 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     ));
     #[cfg(feature = "gateway")]
     routes.extend(crate::api::services::agent_host::webhooks::public_descriptors());
+    routes.extend(crate::api::services::file_stash::link_descriptors());
     routes.extend(prefixed(
         "/v1/integration",
         crate::api::services::integration_identity::descriptors(),
@@ -525,6 +526,10 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
     routes.extend(prefixed(
         "/v1/oauth/relay",
         crate::api::services::oauth_relay::admin_descriptors(),
+    ));
+    routes.extend(prefixed(
+        "/v1/oauth_relay",
+        crate::api::services::oauth_relay::actions::descriptors(),
     ));
     routes.extend(prefixed(
         "/v1/catalog",
@@ -680,6 +685,12 @@ pub fn build_integrated_trusted_host_route_descriptors() -> Vec<RouteDescriptor>
                     | "ai_catalog"
                     // Mounted only on a standalone host, like the relay.
                     | "agent_host_webhook"
+                    | "stash_link_download"
+                    | "stash_link_upload"
+                    | "stash_public_open"
+                    | "stash_public_unlock"
+                    | "stash_public_sign_in"
+                    | "stash_public_signed_in"
             )
         })
         .collect()
@@ -769,6 +780,9 @@ pub(crate) fn oauth_protocol_routes_for_provider(
                     labby_auth::config::InboundProviderKind::Linear => {
                         "mounted only when OAuth is configured with the Linear provider"
                     }
+                    labby_auth::config::InboundProviderKind::McpTeam => {
+                        "mounted only when OAuth is configured with the Verified team MCP provider"
+                    }
                 }
             } else {
                 "mounted only when OAuth is configured"
@@ -838,6 +852,9 @@ mod tests {
             "/callback/{machine_id}",
             "/mcp",
             "/webhooks/{address}",
+            "/stash-links/{token}",
+            "/s/{slug}",
+            "/s/{slug}/sign-in",
             "/dev/mockup",
             "/apps",
         ] {
@@ -925,3 +942,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "route_registry/mcp_team_tests.rs"]
+mod mcp_team_tests;

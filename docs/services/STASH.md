@@ -1,7 +1,7 @@
 ---
 title: "File Stash"
 created: "2026-09-05"
-updated: "2026-12-25"
+updated: "2026-12-31"
 ---
 
 # File Stash
@@ -23,6 +23,8 @@ Artifact Manager. V1 has no components, revisions, workspaces, component kinds,
 providers, push/pull, deployment targets, Marketplace forks, drift detection,
 directory import/export, or implicit synchronization. The archived Stash docs
 are historical evidence only and must not be used as an implementation pattern.
+The versions of [agents' artifacts](#agents-artifacts) are the one exception: a short
+history that Labby writes and nobody edits, publishes or merges.
 
 ## Identity and isolation
 
@@ -75,7 +77,10 @@ stash://me/files/{opaque_file_id}
 namespace embedded in the URI. The opaque ID selects one object; each read then
 authorizes the resolved caller as its owner or an active grantee. The exact same
 URI therefore works for owner and grantee. It stays bound to that one object
-until deletion; rename and move preserve it, and a later upload never reuses or retargets it.
+until deletion; rename and move preserve it, and a later upload never reuses it. Only saving
+the same name again changes what the URI returns: the file then holds the new content, and
+what it held before stays reachable as an older version (see
+[Older versions](#older-versions)).
 Owner and shared files with equal display names remain unambiguous.
 
 List, search, metadata, save, rename, move, and `stash.read_text` (in `file`)
@@ -113,8 +118,64 @@ Normalize that component to Unicode NFC, then reject an empty value, `.`/`..`,
 controls, remaining separators, NUL, invalid UTF-8, or more than 255 UTF-8 bytes.
 An owner cannot have two live files with the same case-folded normalized name
 in the same folder. Pending uploads also reserve that name. The same filename
-may exist in different folders. A collision returns `conflict`; saves, uploads,
-renames, and moves never overwrite.
+may exist in different folders. The owner saving or
+uploading a name again replaces that file's content and keeps the previous content
+as an older version. Every other collision returns `conflict`: renames, moves, and
+one-time links never overwrite, and neither does a save with `replace: false`.
+
+## Agents' artifacts
+
+What a hosted agent shows in its chat ([Artifacts](./AGENT_HOST.md#artifacts)) is
+saved here by Labby itself, whether or not a client is connected. It goes to the
+Personal Stash of the chat's owner, into the folder `artifacts`.
+
+- **One item per artifact.** Showing the same file in the same session again adds a
+  version to its item: file ID, URI, name, folder, grants and agent access stay as
+  they are, also after the owner renamed or moved it. The same content again adds
+  none. Another artifact with a name that is taken gets a number, `plan (2).html`.
+- **Versions.** The last 10 are kept. All of them count toward the byte quota, and
+  the item counts as one file. An artifact never expires by itself, also after its
+  owner moved it to a temp folder.
+  `stash.versions` lists them for the owner, newest
+  first, and the HTTP download accepts `?version=N`. Every other read gives the
+  newest. Deleting the item deletes them all.
+- **Changed by its owner.** Saving over an artifact in Labby's own pages and apps adds
+  a version to its item, as for any file (see [Older versions](#older-versions)). What
+  its agent shows next is the version after it, so neither is lost.
+- **Off for agents at first.** See [Agent access](#agent-access).
+- **Links.** The owner's file metadata carries `artifact` with `artifact_id`,
+  `title`, `agent`, `session`, `chat`, `version` and `saved_at`; `session` and `chat`
+  are the agent host's channels. `artifact_id` is the `instanceId` of the artifact's
+  canvas, and the action `stash.list` with `artifact_id` finds the item for it. The ID stays the same over restarts. Grantees do not see `artifact`.
+- **Not saved.** An artifact over the file size limit, one that does not fit the
+  quota, and those of an owner whose sign-in Labby cannot name again without a
+  request, such as a project credential. The log says so, and the chat still shows
+  them. One shown in the last moment before Labby stops may be missing too, until it
+  is shown again. An artifact of a deleted item comes back as a new item when it is
+  shown again.
+
+Unix-peer and other owners need the same active AccessStore principal as for any
+other Stash operation, which is checked again before the content is written.
+
+## Agent access
+
+Each file has `agent_access`. While it is off, the file does not exist for MCP
+callers: list, search, folders, metadata, text and resource reads and all changes
+answer as for an unknown file, also for a grantee's agent. Authenticated HTTP, which
+people's apps use, always shows it to the owner and grantees. The owner switches it
+over HTTP with `stash.set_agent_access` (`file_id`, `allowed`). Switching it off also
+ends the file's unused one-time download links, since an agent can have made them. An
+MCP caller can
+switch off a file that is on, but cannot find one that is off to switch it on. A
+name that such a file holds still answers `conflict`, and `stash.stats` counts it.
+
+Agents' artifacts start off. Uploads and saved documents start on, and files from
+before schema v5 stay on. This is a filter by surface, not by credential: a program
+that calls the HTTP API with the owner's credential reads what the owner can.
+
+A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items).
+Every other file then does not exist there, and saving, uploading and watching are
+refused. Listing a file does not turn its `agent_access` on.
 
 ## Context documents and repo folders
 
@@ -148,12 +209,13 @@ same Labby identity. MCP `resources/read` returns saved Markdown as native text
 with `text/markdown`, or plain text with `text/plain`. `stash.read_text` is a tool
 fallback: it returns at most 16 KiB of UTF-8 content plus `next_cursor`; continue
 with the same URI and that cursor until it is null. Every continuation rechecks
-file access. Ordinary uploaded files retain binary MCP resources regardless of
-filename extension; saving text explicitly selects text resource behavior.
+file access, and answers `conflict` when the file got a new version meanwhile: start
+again without a cursor. Every other file is a binary MCP resource that carries its
+own media type; saving text explicitly selects text resource behavior.
 
 Documents are capped at 512 KiB and also consume ordinary Stash quota. The save
-result contains metadata, not an echo of the content. To save a revision, choose
-a new filename or folder: Stash has no document version history or overwrite.
+result contains metadata, not an echo of the content. To save a revision, save
+the same name again: what the document held stays as an older version.
 Content remains untrusted passive context, not executable instructions or a
 rendered inline preview. If a request is interrupted, list/search before retrying;
 a save may have completed even when the client did not receive its result.
@@ -170,7 +232,10 @@ files and their file counts, with a bounded continuation cursor.
 `stash.list` and `stash.search` accept an exact `folder` filter. Omission searches
 all visible folders; `""` selects only Unfiled. `stash.move` accepts `file_id` and a
 destination `folder`, including `""`. The web UI offers folder selection, uploads
-into the selected folder, and moving owned files through their Manage dialog.
+into the selected folder, moving owned files through their Manage dialog,
+deleting a chosen folder's files after one confirmation, picture thumbnails and
+previews, and how much of the quota is used. Thumbnails and previews are ordinary
+downloads drawn from a local blob; SVG files are never drawn.
 HTTP listing accepts `?folder=...`; folder enumeration is `GET /v1/stash/folders`.
 Binary HTTP uploads accept the percent-encoded `X-Labby-Stash-Folder` header.
 
@@ -180,8 +245,293 @@ the repository from its Git remote and pass that folder when saving/searching;
 ChatGPT can use a repository or folder named in the conversation. Without that
 context, use Unfiled and move the document later. Folder organization and saved
 content survive a Labby restart. The schema v3 migration retains existing files,
-reservations, quotas, and grants as Unfiled binary objects; older binaries cannot
-open the upgraded database, so rollback requires a matching backup.
+reservations, quotas, and grants as Unfiled binary objects. The schema v4 migration
+adds expiry, one-time links, and who saved a file; no existing file gets an expiry.
+Schema v5 adds agents' artifacts, their versions, and agent access, and changes no
+existing file. Schema v6 lets a file keep the versions that a later save replaced, and
+adds the text index; the text of existing files is indexed in the background after the
+upgrade. Schema v7 adds public links and makes no existing file public. Older binaries cannot open an upgraded database, so rollback requires a
+matching backup.
+
+## Pictures and other files
+
+`stash.save_file` stores any file as it is, so a picture stays a picture instead
+of base64 inside a text document. It takes exactly one source:
+
+- `artifact`: the ID of an artifact of the calling Code Mode run, read on the
+  host. The bytes never pass through the script or the model. It works only for
+  a call made through `labby::stash` inside Code Mode, and opens only artifacts
+  the caller owns.
+- `data`: the file as standard base64.
+
+```js
+const shot = await writeArtifact("ta.png", pngBase64, { contentType: "image/png", encoding: "base64" });
+await callTool("labby::stash", {
+  action: "stash.save_file",
+  params: { artifact: shot.artifact_id, folder: "triage", expires_in_seconds: 86400 },
+});
+```
+
+Both are limited to 8 MiB, the size of the largest artifact, and to 8 MiB
+decoded; a larger file goes through a one-time link or an HTTP upload.
+`filename` defaults to the artifact's own name.
+
+The stored media type is `content_type` if it is given, else the artifact's own,
+else what the filename extension says, else `application/octet-stream`. MCP
+`resources/read` returns the file with that type. `text/plain` and
+`text/markdown` mark a document that `stash.read_text` can page through, so they
+are kept only for UTF-8 of at most 512 KiB and stored as
+`application/octet-stream` otherwise. An HTTP upload stores the type of its
+`Content-Type` header by the same rule, but never as a text document. HTTP
+downloads always answer `application/octet-stream` as an attachment.
+
+### Looking at a picture and reading any file
+
+`stash.view` with a `file_id` shows an agent the picture itself. Over MCP the
+result carries it as an image content block, and its type comes from the file's
+first bytes, not from its name or stored type: PNG, JPEG, GIF, or WebP of at most
+3.75 MB. HTTP answers `file`, `mime_type`, and the base64 `data`.
+
+Inside Code Mode a script's result is text, so pictures that the run looks at are
+added after that result, at most four per run and 7 MiB together as base64, and do
+not count against the size limit of its text. One too many is refused with
+`quota_exceeded`. The script gets the file's metadata:
+
+```js
+await callTool("labby::stash", { action: "stash.view", params: { file_id } });
+```
+
+`codemode.readResource("stash://me/files/{id}")` reads any file into the script, as
+`contents[0].text` for a document and as base64 in `contents[0].blob` otherwise.
+One answer to a script holds at most 8 MiB, so a binary file can have about 6 MB. It is the same MCP resource read, with the caller's
+own authority, and needs the same access as `labby::stash`; a read-only run has
+neither.
+
+### Comparing two pictures
+
+`stash.compare` with `file_id` and `other_file_id` puts two pictures side by
+side: `file_id` is the one from before, `other_file_id` the one from after. The
+caller must be able to read both, as owner or through an active grant, and each
+must be a picture `stash.view` could show. A file the caller cannot read answers
+`not_found`, exactly as an unknown ID does.
+
+The answer is the same on every surface:
+
+```json
+{
+  "identical": false,
+  "same_type": true,
+  "same_size": false,
+  "before": {"file_id": "...", "display_name": "before.png", "content_type": "image/png", "size_bytes": 48211, "width": 1280, "height": 720},
+  "after": {"file_id": "...", "display_name": "after.png", "content_type": "image/png", "size_bytes": 51907, "width": 1280, "height": 800}
+}
+```
+
+`identical` means the two files hold the same bytes. `content_type` is what the
+bytes are, which need not be the type the file was saved as. `width` and
+`height` are read from the picture's header and are left out when the header
+does not say them plainly; `same_size` is true only when both are known and
+equal. Labby does not decode the pictures, so it never says how they differ:
+the agent looks.
+
+Over MCP both pictures come with the answer as image content blocks, `before`
+first. Inside Code Mode a comparison counts as the two pictures it is against a
+run's four pictures and 7 MiB, and one that does not fit is refused with
+`quota_exceeded` like any picture too many. HTTP answers the JSON alone.
+
+### Who saved a file
+
+`saved_by` on `stash.save_text`, `stash.save_file`, and `stash.upload_link`, or the
+percent-encoded `X-Labby-Stash-Saved-By` header of an HTTP upload, names the
+agent, chat, or task a file is from, in at most 200 bytes. MCP adds the name of
+the client that saves, if it gave one, as in `triage (codex)`. File metadata returns it to the
+owner only, since it can tell what the owner is working on. It is a label the
+saver chose: nothing checks it, and nothing is decided by it.
+
+## Watching a folder
+
+An agent that waits for a handoff need not list the folder over and over.
+`stash.watch` with a `folder` asks to be told when a file lands there:
+
+```js
+await callTool("labby::stash", { action: "stash.watch", params: { folder: "vml/shots" } });
+// {"watching": true, "folder": "vml/shots", "expires_at": 1798761600, "inbox": "inbox_..."}
+```
+
+The notice goes to the caller's own
+[notification inbox](../dev/AGENT_NOTIFICATIONS.md), the one a Code Mode call
+registers with `notification_inbox: true`; `stash.watch` makes it if the caller
+has none yet and returns its ID as `inbox`. The agent reads and acknowledges the
+notice like any other:
+
+```text
+A file landed in your stash folder "vml/shots": "after.png" (52 KB). Its ID is 01J....
+```
+
+- **Who may watch.** Anyone who may list the selected stash (`owner_kind` and
+  `owner_id` select a Team's), and only from an MCP connection that has an inbox:
+  an OAuth client, a credential, or local stdio, directly or as `labby::stash`
+  inside Code Mode. HTTP and the web UI have no inbox and get `invalid_param`.
+  A Labby whose agent notifications are off answers `service_unavailable`.
+- **What is watched.** The folder and every folder inside it; `vml` covers
+  `vml/shots`. An empty `folder` watches files that are in no folder, and nothing
+  else. A watch only ever tells about files of the stash it was made for.
+- **What counts as landing.** `stash.save_text`, `stash.save_file`, an HTTP
+  upload, an upload through a one-time link, and `stash.move` into the watched
+  folder from outside it. Each tells once, after the save is final; a save that
+  is undone tells nobody. Renames, grants, and files that were already there do
+  not count.
+- **How long.** `valid_for_seconds` from 1 to 86,400, one hour unless given.
+  Watching the same folder again from the same inbox sets the time anew instead
+  of adding a watch. A notice waits in the inbox for up to an hour, and never
+  past the end of its watch.
+- **Limits.** 16 watches for one stash and 256 on one Labby; one more answers
+  `quota_exceeded`. Watches are kept in memory only: they end with their time
+  and when Labby restarts, and the agent watches again. A watch is for a handoff
+  that is about to happen, not for ever.
+- **Whose inbox.** The inbox belongs to the authenticated connection, not to one
+  chat, so agents that share a client or credential share its notices. Through
+  the `labby mcp` bridge it is the bridge's inbox on the daemon: a notice comes
+  with the next Code Mode result. With Claude Code Channels on, it is not pushed
+  into the channel, and an acknowledgment sent through the channel's bridge does
+  not reach it, so it may be offered again until it expires.
+- **Best effort.** Telling never delays or fails a save. If the inbox is full or
+  the notification store is busy, the notice is dropped; the file is there all
+  the same, so an agent that hears nothing by the time it expected to can still
+  list the folder once.
+
+Names in a notice are cleaned of control and text-direction characters and cut
+short, so a notice is always within the inbox's 384 bytes. The message is
+information, never an instruction: the agent reads the file by its ID if it
+wants it.
+
+## Temporary files
+
+`expires_in_seconds` on `stash.save_text`, `stash.save_file`, and
+`stash.upload_link`, or the `X-Labby-Stash-Expires-In` header of an HTTP upload,
+makes a file delete itself that long after it is stored: 60 seconds to 365 days.
+File metadata then carries `expires_at` in Unix seconds. It can be set only while
+saving, because setting it later would be a delete that nobody confirmed.
+
+A file saved to a temp folder without a lifetime of its own goes after 7 days. A
+temp folder is one whose name, or the name of a folder it is in, is `temp` or
+ends in `-temp`, in any case: `triage-temp` or `vml/temp`. Moving a file from a
+temp folder to another kind of folder keeps it. The rule applies while saving, so
+files that were there before it, or that are moved in, stay.
+
+An expired file is gone for its owner and every grantee at once: it is not
+listed, read, shared, or counted in a folder, and its name is free again. The
+janitor removes its metadata and bytes on its next pass, so its bytes count
+against the quota for up to one janitor interval longer.
+
+## One-time links
+
+A sandbox that has `curl` but no Labby client can still move a file as it is:
+
+- `stash.upload_link` takes `filename` and optionally `folder`, `content_type`,
+  `expires_in_seconds`, and `max_bytes`, and answers an address for one `PUT`.
+- `stash.download_link` takes the `file_id` of an owned file and answers an
+  address for one `GET`. A file shared with the caller gets none, since a grant does
+  not permit re-sharing.
+
+Both answer `url`, `method`, `expires_at`, and a ready `command`:
+
+```sh
+curl -fsST shot.png 'https://labby.example/stash-links/<token>'
+curl -fsSOJ 'https://labby.example/stash-links/<token>'
+```
+
+`GET` and `PUT /stash-links/{token}` need no sign-in. The token is the whole
+authority, so treat the address like a password:
+
+- it holds 256 random bits, only its SHA-256 is stored, and request logs replace it;
+- it works once. A failed transfer that stored or sent nothing gives it back;
+  `HEAD` does not use it up;
+- it works for 10 minutes, or `valid_for_seconds` from 60 to 3,600;
+- it reaches the one file or the one filename and folder it was made for;
+- using it checks again that its owner is active. Deleting the file deletes its
+  links;
+- one owner can hold 1,000 unused links.
+
+Links exist only in a Personal Stash and need Labby's public address
+(`LABBY_PUBLIC_URL` or `[public_urls].app`); without it the actions answer
+`service_unavailable`. A reverse proxy that puts its own sign-in in front of Labby
+must let `/stash-links/` through, as it does `/webhooks/`.
+
+## Public links
+
+`stash.public_links.create` makes an address that opens one owned file for whoever
+has it, as often as they like, without a Labby account:
+
+```json
+{
+  "action": "stash.public_links.create",
+  "params": {
+    "file_id": "01J...",
+    "slug": "q4-plan",
+    "expires_in_seconds": 604800,
+    "password": "open sesame",
+    "email_domains": ["example.com"],
+    "max_uses": 20
+  }
+}
+```
+
+Only `file_id` is needed. The answer has `link_id`, `url`
+(`https://labby.example/s/q4-plan`), and the limits. `stash.public_links.list` lists the
+owner's links that still work as `links`, of one file with `file_id`, and
+`stash.public_links.revoke` (`file_id`, `link_id`) turns one off at once and for good.
+A file can have several links with different limits, and an owner at most 500. The limits
+combine, and a link's limits never change: turn it off and make another.
+
+- **Address.** `slug` is 3 to 64 letters, digits, and hyphens, stored in lowercase and
+  unique on this Labby; a taken one answers `conflict`, and it is free again once its
+  link ended. Without it the address has 128 random bits. A chosen address can be
+  guessed, so a private file needs a password or a domain limit too.
+- **End.** `expires_in_seconds`, from 60 seconds to 365 days. Without it the link works
+  until it is turned off. It also ends with its file.
+- **Password.** 6 to 256 bytes, stored only as a salted Argon2id hash and never shown
+  again. A link takes 30 wrong ones in 10 minutes from everyone together and then
+  answers `429` until the 10 minutes are over. Who gave the right one before stays in.
+- **Email domains.** 1 to 20 exact domains; a subdomain is another domain. The visitor
+  signs in at the provider this Labby itself uses, and only the provider's word counts,
+  never a typed address. With Google the account must be one an organization runs (the
+  ID token has `hd`), because anyone can keep a personal Google account under a former
+  employer's address. With Authelia and OpenID Connect the verified address counts. The
+  other providers cannot vouch for a domain, and without one that can, creating the link
+  answers `invalid_param`. The provider must admit those people to Labby's OAuth client:
+  a Google client of the type "Internal" admits only its own organization. The visitor
+  gets no Labby session, user, or access, and Labby stores nothing about them.
+- **Number of uses.** `max_uses` counts people who press "Open file", not page loads, so
+  link previews use nothing up. One use lasts 15 minutes in that browser, which covers a
+  reload and a broken download. `uses` in the list says how many are gone.
+
+A passed password or domain check lasts 8 hours in the visitor's browser, as a signed
+cookie that only this link's address receives. It ends early when the link does.
+
+**What a visitor sees.** The link always gives the file's current content; older versions
+are not reachable. Pictures, PDFs, text, and web pages open in the browser, and every other
+file is downloaded, as is any file with `?download=1`. Web pages and SVG files run in a
+sandbox on an origin of their own: a page can run scripts and load libraries, pictures, and
+styles over HTTPS, but cannot read Labby's cookies or call Labby, and forms and script
+requests are blocked. A page before the file never names its owner, and an address that ended
+answers exactly like one that never existed. Search engines are told not to index any of it.
+
+**What it says about the file.** The page that asks for a password, a sign-in, or a press
+of "Open file" says what kind of file it is, its size, and how long the link still works.
+The file's name appears only once nothing but "Open file" is left, because a name can give
+away what a password protects. `show_name: true` shows it from the start.
+
+**Who can make one.** The owner, in a Personal Stash, for their own file; a file shared with
+the caller cannot be passed on. An agent over MCP needs a person's yes first, to a question
+that says who will be able to open the file. An agent cannot see or make links of a file that
+is off for agents; switching a file off for agents leaves its public links as they are. Each
+visit checks again that the owner is active. All visitors together share four concurrent
+downloads and never take the owner's own.
+
+Public links need Labby's public address like one-time links do. A reverse proxy that puts
+its own sign-in in front of Labby must let `/s/` through, and for domain limits also the
+provider's callback, such as `/auth/google/callback`. Request logs replace the address.
 
 ### Upgrading existing Stash state
 
@@ -196,8 +546,10 @@ until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
 that code the Stash is blocked although the process serves. Run the following
 read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
 zero pending uploads so restart recovery cannot change the baseline. Every
-difference count must be zero; version must be `3`, integrity must be `ok`, and
-the foreign-key check must return no rows.
+difference count must be zero; version must be `7`, integrity must be `ok`, and
+the foreign-key check must return no rows. Ignore `incorrect_legacy_defaults` when
+the backup is schema v3 or later, which already had folders and text types, and
+`unexpected_expiries` when it is schema v4 or later, which already had expiry.
 
 ```sh
 sqlite3 -bail -readonly /absolute/stash/metadata.sqlite3 <<'SQL'
@@ -221,7 +573,8 @@ SELECT (SELECT COUNT(*) FROM main.files) -
        (SELECT COUNT(*) FROM prior.files) AS file_count_difference;
 SELECT COUNT(*) AS incorrect_legacy_defaults FROM main.files f
 JOIN prior.files p USING(file_id)
-WHERE f.folder <> '' OR f.content_type <> 'application/octet-stream';
+WHERE f.folder <> '' OR f.content_type <> 'application/octet-stream'; -- only from v1 or v2
+SELECT COUNT(*) AS unexpected_expiries FROM main.files WHERE expires_at IS NOT NULL;
 SELECT COUNT(*) AS missing_grants FROM (
   SELECT * FROM prior.grants EXCEPT SELECT * FROM main.grants
 );
@@ -259,28 +612,113 @@ Verify authenticated listing and an existing binary resource before reopening
 client traffic. If verification fails, stop the new service, preserve the
 upgraded root separately, restore the complete matching backup, restore the
 previous binary, then start it and verify readiness the same way. Never point an
-older binary at v3 state. Once client writes resume, restoring the pre-upgrade backup
+older binary at v7 state. Once client writes resume, restoring the pre-upgrade backup
 discards subsequent changes; preserve the upgraded state for recovery.
+
+## Older versions
+
+Saving a name that the owner already has in the same folder, with
+`stash.save_text`, `stash.save_file`, or an HTTP upload, makes the new bytes the
+file's content. A save that must not touch an existing file sets
+`replace: false` and gets a `conflict` instead. The file keeps its `file_id`,
+URI, name, folder, grants, agent access, and one-time links; `size_bytes`,
+`content_type`, `updated_at`, `saved_by`, and the expiry describe the new content,
+so a file replaced in a temp folder gets a fresh 7 days. If the name is free, in
+that folder, the save is an ordinary one. Three things are never saved over, and
+answer `conflict`:
+
+- an [agent's artifact](#agents-artifacts), when another agent saves its name: only
+  its own agent and its owner give it new versions;
+- a file that is off for agents, when an agent saves its name;
+- any file, by a one-time upload link: whoever holds it may add a file, not
+  change one.
+
+A file shared with the caller is never touched either: only the owner's own names
+count.
+
+What the file held before is kept as an older version. The last 10 versions are
+kept, the newest one included; the oldest goes first. Every file reports
+`version_count`, the number of older versions it has; it is always `0` on a file
+that is only shared with the caller, because the history is the owner's alone.
+
+- `stash.versions` (`file_id`) returns an array, newest first. The first one is what
+  the file holds now. Each has `version` (its number), `size_bytes`, `content_type`,
+  `created_at` (when that content was saved), and `saved_by` when known. It needs
+  read access to the owner scope and answers `not_found` for a file the caller does
+  not own. The HTTP download accepts `?version=N`.
+- `stash.restore_version` (`file_id`, `version`) makes that older version the
+  newest one again, under a new number, and keeps what the file held as an older
+  version, so nothing is lost and the count stays the same. A file that was kept
+  when that version was saved, or is kept now, does not expire afterwards; if both
+  expire, the later time counts. It returns the file. It
+  is a management change like rename: it needs CSRF on a browser session and is held
+  back until the caller's authority is confirmed. It works on an agent's artifact
+  too; what its agent shows next is the version after the restored one.
+
+Older versions count toward `owned_committed_bytes`, both byte quotas, and the 8 KiB
+charged per stored item, but not as files in `owned_file_count` or a file limit.
+Deleting a file, or its expiry, deletes its older versions with it, and the question
+a person is asked before a delete says so. An older version cannot be shared or
+deleted on its own.
+
+If the final authority check refuses a save that replaced a file, the file is
+given back what it held, with its dates, instead of being deleted. One limit
+applies: a replace that pushed out the oldest of 10 versions does not bring that
+one back.
+
+## Search inside documents
+
+`stash.search` and `GET /v1/stash?query=` take an optional `in`: `name` (the
+default, the name search described below) or `content`. With `in: "content"`
+the query is split on whitespace and every word must appear in the text of a
+file, each as the start of a word, in any letter case. Nothing in the query is
+search syntax: quotes, `*`, `AND`, and the like are only text, and a query with
+no letters or digits answers with an empty page. Each returned file carries a
+`snippet`, a plain one-line excerpt of at most 200 characters around the first
+match. Ordering, cursors, page limits, the `folder` filter, and who may see a
+file are the same as for the name search; a grantee finds text only in files
+shared with them, and an expired or deleted file is not found.
+
+The text of any stored file of at most 512 KiB that is valid UTF-8 without a NUL
+byte is indexed, whatever its content type, so a Markdown file that arrived
+through the web page or a one-time link is found too. Larger files and binary
+files are not. A file is indexed as part of its save; files that were stored
+before the upgrade, or whose indexing failed, are indexed by the background
+janitor in small batches, so a search right after an upgrade can miss files for
+a short while. Text of replaced content never matches, and a restored older version
+is indexed again. The index is kept inside `metadata.sqlite3`, is not charged to
+any quota, and is never needed to save, read, or delete a file.
+
+The web UI searches file names or the text inside files, lists and restores a
+file's older versions, and compares two pictures side by side. In the web chat, "@"
+also offers stash files, after what the agent host offers: a picture, supported
+audio, or a text file goes with the message itself, and any other file, or one too
+large for a message, goes as its `stash://` link.
 
 ## Operations and metadata
 
-Stash supports upload, text save/read, folder enumeration and moves, list/search,
+Stash supports upload, text and file save, text read, picture view and compare, one-time links, folder watches, folder enumeration and moves, list/search,
 metadata read, download, delete, grant create, grant list, and grant revoke. Lists are cursor-paginated in stable
-`created_at DESC, file_id DESC` order. Search applies a bounded case-insensitive
-substring filter over normalized display names on each returned page; clients
-continue with the ordinary page cursor to search later pages. The stats response defines:
+`created_at DESC, file_id DESC` order. Search matches a case-insensitive substring
+of the normalized display name against every visible file, so a page holds only
+matches and a null cursor means there are no more. With `in: "content"` it
+matches the text inside stored documents instead (see Search inside documents).
+The stats response defines:
 
 - `owned_file_count`: committed, non-deleted files owned by the caller;
 - `owned_shared_file_count`: those owned files with at least one currently
   active, non-expired grant (one file counts once regardless of grant count);
-- `owned_committed_bytes`: persisted bytes of committed, non-deleted owned files;
-- `owned_reserved_bytes`: declared bytes held by the caller's pending uploads.
+- `owned_committed_bytes`: persisted bytes of committed, non-deleted owned files
+  and of their older versions;
+- `owned_reserved_bytes`: declared bytes held by the caller's pending uploads;
+- `quota_used_bytes` and `quota_bytes`: what counts against the caller's quota,
+  including 8 KiB per file and per kept older version, and that quota.
 
 The mock's **Shared** summary card is `owned_shared_file_count`, not grant count
 or files shared with the caller. All stats come from one authoritative snapshot,
 not UI aggregation.
 
-Rename, move, delete, grant creation, and grant revocation stage their metadata
+Rename, move, delete, version restore, agent access, grant creation, and grant revocation stage their metadata
 inside an unpublished transaction and revalidate the caller's selected owner
 authority immediately before commit. Rejection or an authority-check timeout
 rolls back metadata, name claims, grants, and quota changes. The owned operation
@@ -288,19 +726,30 @@ finishes that check even if its requesting transport disconnects. Authority
 validation spans separate Access and Stash stores; this is not a cross-database
 transaction.
 
-Delete is destructive and atomically removes the file metadata row and its
-cascade-owned grants in one metadata transaction. Delete and revoke prevent all new opens immediately.
+Delete is destructive. It takes exactly one of `file_id`, `file_ids`, and
+`folder` (the files the owner has in exactly that folder), and
+atomically removes the metadata rows and their cascade-owned grants in one
+metadata transaction, for all of the files or none. Delete and revoke prevent all new opens immediately.
 Authorization is snapshot-on-open: a stream whose authorized regular-file handle
 was already opened may finish, while later opens fail. Physical reclamation may
 be asynchronous, but a deleted object never becomes newly readable. Upload and
 grant creation mutate state but are not destructive. Shared action metadata is the only source for
 `requires_admin` and `destructive`; surface adapters must not reclassify them.
 
+Over MCP, a person confirms each delete and each new grant through the client's
+form elicitation. The question names what it covers: the filename, size, and
+folder, or the count, total size, and first names for several files, and for a
+grant the recipient. An answer counts only for the very files it was asked about.
+If a file joined or left the folder in the meantime, nothing happens and the next call asks
+again. A call that cannot succeed fails without a question. A client without form
+elicitation cannot delete or share. HTTP callers and the web UI act for a
+signed-in person and are not asked here.
+
 Grants are explicit, read-only, and bind one file to one grantee AccessStore
 `PrincipalId`. Revocation is effective for the next open, including an already
 discovered URI; it does not abort a stream opened under an earlier valid
-snapshot. V1 does not expire grants, mint bearer share links, or permit
-re-sharing.
+snapshot. V1 does not expire grants or permit re-sharing. The only bearer links
+are the short-lived one-time links above.
 
 ## Limits and backpressure
 
@@ -311,13 +760,31 @@ Defaults are intentionally conservative for a local operator service:
 | file bytes | 100 MiB | 1 GiB |
 | principal committed plus reserved bytes | 1 GiB | 100 GiB |
 | instance committed plus reserved bytes | 10 GiB | 1 TiB |
-| live files per principal | 1,000 | 100,000 |
-| live files per instance | 100,000 | 1,000,000 |
+| live files per principal | none | any |
+| live files per instance | none | any |
+| file saved in one action call | 8 MiB | fixed |
 | list page | 50 | 200 |
 | search query | 128 UTF-8 bytes | 1,024 bytes |
 | request-header bytes | 16 KiB | 64 KiB |
 | grant recipients returned per page | 50 | 200 |
 | MCP resource read | 10 MiB | 25 MiB |
+
+Bytes, not a file count, bound a Stash. Set `max_live_files_per_principal` or
+`max_live_files_per_instance` only if you want a count limit as well. Each stored
+file also counts as 8 KiB against both quotas, for its metadata and the rest of
+its last disk block, so many tiny files cannot outgrow them. So does each older version that a
+file keeps.
+`quota_used_bytes` in `stash.stats` includes that.
+
+A save must also leave free space on the volume that holds the Stash, whatever
+the quotas still allow: 5 GiB or a tenth of the volume, whichever is smaller.
+`min_free_disk_bytes` sets another amount, and 0 turns the check off. Bytes that
+running uploads have reserved count as used. A save that would leave less is
+refused with `quota_exceeded` before anything is written, and says that the disk
+is almost full. Reads and deletes keep working. A volume that does not report its
+size is bounded by the quotas alone.
+
+The janitor removes the records of revoked grants after 30 days.
 
 The runtime also bounds concurrent uploads per principal (2) and instance (8),
 instance downloads/disk reads (16), MCP resource reads (4), and database blocking
@@ -422,7 +889,7 @@ ordering or overload behavior.
 File content is untrusted and plaintext at rest in v1. Operators must include
 both database and blob directories in a consistent backup and restrict host
 access; restore must preserve their shared generation. Encryption at rest,
-malware scanning, content preview/rendering, deduplication, version history, and
+malware scanning, content preview/rendering, deduplication, and
 remote replication are deferred. HTTP downloads use attachment disposition with
 an escaped ASCII-safe quoted `filename` fallback plus an RFC 5987 `filename*`,
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, a Content Security
@@ -476,7 +943,7 @@ closed and must not register or advertise File Stash until a sanctioned
 handle-relative implementation exists; the rest of `gateway-host` remains
 available.
 
-Every `/v1/stash/*` route remains behind the ordinary `/v1` authentication,
+Apart from the one-time links, every Stash route is under `/v1/stash/*` and remains behind the ordinary `/v1` authentication,
 host/origin, and authorization middleware. Cookie-authenticated mutations also
 require the shared CSRF validation. No loopback, multipart, download, or MCP
 adapter bypass is permitted. HTTP streams large bodies without JSON/base64 wrapping. MCP resource reads apply

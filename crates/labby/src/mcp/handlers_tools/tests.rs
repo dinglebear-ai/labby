@@ -329,24 +329,6 @@ async fn code_mode_manager(
     manager
 }
 
-fn test_labby_runner_spawn() -> crate::dispatch::gateway::code_mode::RunnerSpawn {
-    let current = std::env::current_exe().expect("current test executable");
-    let debug_dir = current
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("target debug directory");
-    let program = debug_dir.join(format!("labby{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        program.is_file(),
-        "test Labby binary missing: {}",
-        program.display()
-    );
-    crate::dispatch::gateway::code_mode::RunnerSpawn {
-        program,
-        args: vec!["internal".to_string(), "code-mode-runner".to_string()],
-    }
-}
-
 async fn code_mode_manager_with_test_runner(
     enabled: bool,
     upstreams: Vec<crate::config::UpstreamConfig>,
@@ -361,7 +343,9 @@ async fn code_mode_manager_with_test_runner(
             std::path::PathBuf::from("config.toml"),
             runtime,
         )
-        .with_code_mode_runner_spawn(test_labby_runner_spawn()),
+        .with_code_mode_runner_spawn(
+            crate::dispatch::gateway::config_store::test_labby_runner_spawn(),
+        ),
     );
     manager
         .seed_config_unchecked_for_tests(
@@ -2723,6 +2707,7 @@ async fn code_mode_snippets_router_preserves_cli_discovery_and_contract() {
             guard.token(),
             request,
             false,
+            None,
         ),
     )
     .await
@@ -2847,6 +2832,7 @@ async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reac
             guard.token(),
             exec,
             true,
+            None,
         ),
     )
     .await
@@ -2880,6 +2866,7 @@ async fn code_mode_labby_namespace_replaces_native_routers_only_where_it_is_reac
             guard.token(),
             remove,
             false,
+            None,
         ),
     )
     .await
@@ -3947,6 +3934,64 @@ async fn calling_a_tool_nobody_offers_is_an_unknown_tool_error() {
     let text = call_tool_error_text(server, "no_such_tool").await;
     let envelope: Value = serde_json::from_str(&text).expect("error envelope");
     assert_eq!(envelope["error"]["kind"], "unknown_tool", "{envelope}");
+}
+
+/// Two servers offer `search`. A caller is listed the first one it may use, and
+/// its call must reach that server, not another one with the same name.
+#[tokio::test]
+async fn a_shared_tool_name_calls_the_server_it_was_listed_for() {
+    let pool = Arc::new(UpstreamPool::new());
+    let mut upstreams = Vec::new();
+    for (name, read_only) in [("alpha", false), ("beta", true)] {
+        let upstream: Arc<str> = Arc::from(name);
+        let mut tool = fixture_upstream_tool(&upstream, "search", None);
+        tool.tool.description = Some(format!("search of {name}").into());
+        tool.tool.annotations = Some(rmcp::model::ToolAnnotations::new().read_only(read_only));
+        pool.insert_entry_for_test(
+            name,
+            fixture_upstream_entry(name, HashMap::from([("search".to_string(), tool)])),
+        )
+        .await;
+        upstreams.push(fixture_upstream_config(name));
+    }
+    let manager = code_mode_manager_with_pool_multi(false, upstreams, pool).await;
+    let server = test_server(
+        completion_test_registry(),
+        Some(manager),
+        crate::mcp::route_scope::McpRouteScope::Root,
+    );
+    let (transport, _client_transport) = tokio::io::duplex(64);
+    let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+
+    for (scope, listed, other) in [("lab", "alpha", "beta"), ("lab:read", "beta", "alpha")] {
+        let context = || scoped_context(running.peer().clone(), &[scope]);
+        let listing = running
+            .service()
+            .list_tools_impl(None, context())
+            .await
+            .expect("list tools");
+        let tools = listing.tools.iter().filter(|tool| tool.name == "search");
+        let descriptions = tools.map(|tool| tool.description.as_deref().unwrap_or_default());
+        assert_eq!(
+            descriptions.collect::<Vec<_>>(),
+            [format!("search of {listed}")]
+        );
+
+        let call = CallToolRequestParams::new("search");
+        let result = Box::pin(running.service().call_tool_impl(call, context()))
+            .await
+            .expect("call tool result");
+        // The fixture servers are not running, so the failed call names the one
+        // that was tried.
+        let text = result.content[0].as_text().expect("text").text.as_str();
+        assert!(
+            text.contains(&format!("{listed}::search"))
+                && !text.contains(&format!("{other}::search")),
+            "{scope}: {text}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -8510,6 +8555,7 @@ async fn code_mode_stash_exception_does_not_admit_in_process_peers() {
 mod codemode_arguments;
 mod codemode_notices;
 mod codemode_shared_runs;
+mod linked_labby;
 mod member_access;
 mod snippet_authority;
 mod unknown_actions;

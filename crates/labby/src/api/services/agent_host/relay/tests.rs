@@ -5,6 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use labby_agent_host::accounts::{Accounts, CLAUDE_TOKEN_ENV, SecretSealer};
+use labby_agent_host::host::Host;
+use labby_agent_host::map::AcpMapper;
+use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
+use labby_agent_host::store::SqliteSessionStore;
 use labby_agent_host::usage::{Dimension, Query, Usage};
 use labby_agent_host::{
     AccountId, AccountResolver as _, AgentHostError, OwnerId, ProviderKind, SecretValue,
@@ -12,8 +16,10 @@ use labby_agent_host::{
 use serde_json::json;
 
 use super::*;
+use crate::config::AgentHostPreferences;
 use crate::dispatch::agent_host::relay::{OpenHost, OpenUsage, Setup, pipe};
-use crate::dispatch::agent_host::{self, AgentHostDispatchContext};
+use crate::dispatch::agent_host::shared_settings::SharedSettings;
+use crate::dispatch::agent_host::{self, AgentHostDispatchContext, LabbyHost};
 
 const TOKEN: &str = "sk-ant-oat-made-up";
 const CLAUDE: ProviderKind = ProviderKind::Claude;
@@ -44,6 +50,9 @@ struct Labby {
     /// Its record of token use opens.
     records: Arc<AtomicBool>,
     open_usage: OpenUsage,
+    config: std::path::PathBuf,
+    /// Whose settings it says it takes.
+    followed: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Labby {
@@ -51,7 +60,9 @@ impl Labby {
         drop(rustls::crypto::ring::default_provider().install_default());
         let database = folder.path().join(format!("{name}.sqlite3"));
         let accounts = Accounts::open(&database, folder.path().join(name), Arc::new(Plain));
-        let accounts = Arc::new(accounts.unwrap());
+        let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../labby-agent-host/src/accounts/sign_in/fake_login.py");
+        let accounts = Arc::new(accounts.unwrap().with_codex_program(fake));
         // Says whose chats these are and then repeats what it hears, until it
         // is asked to drop the client.
         let open_host: OpenHost = Arc::new(move |owner| {
@@ -92,7 +103,12 @@ impl Labby {
                 Ok(opened.get_or_init(start).await.clone())
             })
         });
+        let config = folder.path().join(format!("{name}.toml"));
+        let followed = Arc::<std::sync::Mutex<Option<String>>>::default();
+        let says = Arc::clone(&followed);
         let relay = Relay::new(Setup {
+            settings: SharedSettings::new(config.clone(), Arc::new(|_| {}))
+                .with_followed(Arc::new(move |labby| *says.lock().unwrap() = labby)),
             accounts: Arc::clone(&accounts),
             installation: format!("installation-{name}"),
             name: name.into(),
@@ -108,7 +124,34 @@ impl Labby {
             admin: Arc::new(true.into()),
             records,
             open_usage,
+            config,
+            followed,
         }
+    }
+
+    fn followed(&self) -> Option<String> {
+        self.followed.lock().unwrap().clone()
+    }
+
+    /// Save `config.toml` as a person does, with the watcher seeing it.
+    async fn save(&self, config: &str) {
+        std::fs::write(&self.config, config).unwrap();
+        self.relay.settings_changed().await;
+    }
+
+    fn saved(&self) -> String {
+        std::fs::read_to_string(&self.config).unwrap_or_default()
+    }
+
+    /// Wait until `config.toml` holds `line`.
+    async fn takes(&self, line: &str) {
+        for _ in 0..400 {
+            if self.saved().contains(line) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("never took {line}: {}", self.saved());
     }
 
     async fn serve(&self, at: Option<SocketAddr>) -> Server {
@@ -132,7 +175,17 @@ impl Labby {
     }
 
     async fn act(&self, action: &str, params: Value) -> Result<Value, ToolError> {
+        self.act_on(None, action, params).await
+    }
+
+    async fn act_on(
+        &self,
+        host: Option<LabbyHost>,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ToolError> {
         let context = AgentHostDispatchContext {
+            actor: None,
             owner: self.owner.clone(),
             accounts: Arc::clone(&self.accounts),
             made_by: Some(MadeBy {
@@ -144,6 +197,7 @@ impl Labby {
             links: agent_host::peers::Links::new(None, "", None),
             caller: agent_host::usage::UsageCaller::default(),
             devices: Err(ToolError::internal_message("no devices here")),
+            host,
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
     }
@@ -315,8 +369,9 @@ async fn a_machine_joins_borrows_and_leaves() {
     assert_eq!(listed[0]["borrowed"]["name"], "main", "{listed}");
     assert_eq!(laptop.token(None).await.unwrap(), TOKEN);
     let status = main
-        .until("connected", |status| {
-            status["machines"][0]["connected"] == true
+        .until("connected with a loan", |status| {
+            let machine = &status["machines"][0];
+            machine["connected"] == true && !machine["loans"][0].is_null()
         })
         .await;
     assert_eq!(
@@ -395,6 +450,53 @@ async fn while_the_main_labby_is_away_loans_last_and_errors_say_when_it_is_tried
     assert_eq!(laptop.token(Some(&home)).await.unwrap(), TOKEN);
     let status = laptop.connected().await;
     assert_eq!(status["joined"]["loans"].as_array().unwrap().len(), 2);
+}
+
+/// Labby asks the agent of each account what it offers, over and over. That does
+/// not keep an account on loan, unless a chat uses it.
+#[tokio::test]
+async fn a_look_gives_the_login_back_unless_a_chat_uses_it() {
+    let (_folder, main, server, laptop, work) = two().await;
+    laptop.connected().await;
+    let look = async || {
+        let found = laptop
+            .accounts
+            .resolve_to_look(&laptop.owner, CLAUDE, &work);
+        assert_eq!(found.await.unwrap().env[CLAUDE_TOKEN_ENV].expose(), TOKEN);
+    };
+    let over = || laptop.accounts.look_over(&laptop.owner, &work);
+    let lent = |status: &Value| status["machines"][0]["loans"].as_array().unwrap().len();
+    let held = async || {
+        let status = laptop.ask("relay.status", json!({})).await;
+        status["joined"]["loans"].as_array().unwrap().len()
+    };
+    look().await;
+    assert_eq!(lent(&main.ask("relay.status", json!({})).await), 1);
+    over();
+    assert_eq!(held().await, 0);
+    main.until("given back", |status| lent(status) == 0).await;
+
+    // A chat starts during a look, and then one runs through the next look.
+    look().await;
+    laptop.token(Some(&work)).await.unwrap();
+    over();
+    look().await;
+    over();
+    assert_eq!(held().await, 1);
+
+    // The account cannot be had while the main Labby is away.
+    let reachable = async || laptop.accounts.usable().await.unwrap()[0].reachable;
+    assert!(reachable().await);
+    server.task.abort();
+    main.relay.shut_down().await;
+    laptop
+        .until("waiting", |status| status["joined"]["state"] == "waiting")
+        .await;
+    assert!(!reachable().await);
+    let back = Labby::start(&_folder, "main");
+    let _server = back.serve(Some(server.address)).await;
+    laptop.connected().await;
+    assert!(reachable().await);
 }
 
 #[tokio::test]
@@ -500,6 +602,63 @@ async fn machines_open_each_others_agent_hosts_through_the_main_labby() {
     .await;
     let away = laptop.open("desk").await.unwrap_err();
     assert!(away.user_message().contains("not connected"), "{away}");
+}
+
+#[tokio::test]
+async fn a_session_moves_to_a_machine_that_joined() {
+    let (_folder, main, _server, laptop, _work) = two().await;
+    main.until("connected", |status| {
+        status["machines"][0]["connected"] == true
+    })
+    .await;
+    let (events, _received) = tokio::sync::mpsc::channel(1);
+    let host = Host::with_agents(
+        AgentHostPreferences::default().limits(),
+        labby_agent_host::host::default_agents(),
+        SqliteSessionStore::memory().unwrap(),
+        Arc::new(AcpProviderRuntime::new(
+            ProviderConfig::default(),
+            events.clone(),
+        )),
+        Arc::clone(&main.accounts),
+        AcpMapper::new(events),
+    );
+    let ask = |machine: &'static str| {
+        let wanted = json!({ "session": "a", "to": machine });
+        main.act_on(Some(host.clone()), "sessions.move", wanted)
+    };
+    let nobody = ask("nobody").await.unwrap_err();
+    assert_eq!(nobody.kind(), "gateway_unavailable", "{nobody}");
+    // Its host was opened: this one only repeats what it hears, so the move
+    // waits for an answer until the machine goes away.
+    let (moved, ()) = tokio::join!(ask("laptop"), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        laptop.relay.shut_down().await;
+    });
+    let moved = moved.unwrap_err();
+    assert!(
+        moved.user_message().contains("the Labby `laptop`"),
+        "{moved}"
+    );
+}
+
+/// A linked server can have the name of a machine that joined, and nobody could
+/// tell which of the two opens.
+#[tokio::test]
+async fn a_name_that_a_link_and_a_joined_machine_share_is_refused() {
+    let (folder, main, server, laptop, _work) = two().await;
+    let desk = Labby::start(&folder, "desk");
+    desk.join_as(&main, &server, "desk", json!(true)).await;
+    let twice = main.relay.refuse_twice(&main.owner, "laptop").await;
+    assert_eq!(twice.unwrap_err().kind(), "conflict");
+    let eve = OwnerId::new("eve");
+    main.relay.refuse_twice(&eve, "laptop").await.unwrap();
+    // It opens no chats, so the name can only mean the link.
+    main.relay.refuse_twice(&main.owner, "desk").await.unwrap();
+    // As `join --main-upstream main` leaves it: both are the same Labby.
+    laptop.connected().await;
+    let same = laptop.relay.refuse_twice(&laptop.owner, "main").await;
+    same.unwrap();
 }
 
 #[tokio::test]
@@ -894,6 +1053,7 @@ async fn a_machine_removed_while_it_opens_a_host_is_cut_off() {
         })
     };
     main.relay = Relay::new(Setup {
+        settings: SharedSettings::new(main.config.clone(), Arc::new(|_| {})),
         accounts: Arc::clone(&main.accounts),
         installation: "installation-main".into(),
         name: "main".into(),
@@ -1055,4 +1215,261 @@ async fn a_full_join_after_an_accounts_only_one_sends_the_rest() {
         laptop.usage_sent().await;
         main.counts(turns, Dimension::Machine).await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn joined_codex_approves_only_the_shared_account_on_the_target_machine() {
+    let (folder, main, server, laptop, claude) = two().await;
+    laptop.connected().await;
+    let (account, _) = main.accounts.add_codex(&main.owner, "codex").await.unwrap();
+    let hub = &main.relay.hub;
+    let params = json!({"account_id":account.id});
+    let start = "agent_host.accounts.sign_in";
+    assert!(
+        hub.codex(&main.owner, "laptop", start, &params)
+            .await
+            .is_err()
+    );
+    main.ask("relay.share", json!({"id":account.id})).await;
+    laptop.has(2).await;
+    assert!(
+        hub.codex(&main.owner, "laptop", start, &json!({"account_id":claude}))
+            .await
+            .is_err()
+    );
+    assert!(
+        hub.codex(&main.owner, "laptop", "agent_host.accounts.remove", &params)
+            .await
+            .is_err()
+    );
+    let status = hub
+        .codex(&main.owner, "laptop", "agent_host.accounts.check", &params)
+        .await
+        .unwrap();
+    assert_eq!(status["ready"], false);
+    let started = hub
+        .codex(&main.owner, "laptop", start, &params)
+        .await
+        .unwrap();
+    assert_eq!(started["url"], "https://auth.example/codex/device");
+    let mut finish = json!({"account_id":account.id,"sign_in_id":started["sign_in_id"]});
+    let home = folder.path().join("laptop");
+    let pending = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains("/.sign-in-"))
+        .unwrap();
+    std::fs::write(pending.join("approve"), "").unwrap();
+    let done = hub
+        .codex(
+            &main.owner,
+            "laptop",
+            "agent_host.accounts.sign_in_finish",
+            &finish,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done["status"], "done");
+    let login = std::path::Path::new(account.id.as_str()).join("auth.json");
+    assert!(home.join(&login).is_file());
+    assert!(!folder.path().join("main").join(&login).exists());
+    let started = hub
+        .codex(&main.owner, "laptop", start, &params)
+        .await
+        .unwrap();
+    let stop = "agent_host.accounts.sign_in_cancel";
+    assert!(
+        hub.codex(&main.owner, "laptop", stop, &finish)
+            .await
+            .is_err()
+    );
+    finish["sign_in_id"].clone_from(&started["sign_in_id"]);
+    assert_eq!(
+        hub.codex(&main.owner, "laptop", stop, &finish)
+            .await
+            .unwrap()["cancelled"],
+        true
+    );
+    let restricted = Labby::start(&folder, "restricted");
+    let invite = main
+        .ask(
+            "relay.invite",
+            json!({"machine":"restricted","accounts_only":false}),
+        )
+        .await;
+    restricted
+        .ask(
+            "relay.join",
+            json!({"url":server.url(),"code":invite["code"],"accounts_only":true}),
+        )
+        .await;
+    restricted.connected().await;
+    let status = main.ask("relay.status", json!({})).await;
+    let machines = status["machines"].as_array().unwrap();
+    assert!(
+        machines
+            .iter()
+            .any(|m| m["name"] == "laptop" && m["codex_sign_in"] == true)
+    );
+    assert!(machines.iter().any(|m| m["name"] == "restricted"
+        && m["accounts_only"] == false
+        && m["codex_sign_in"] == false));
+    let error = hub
+        .codex(&main.owner, "restricted", start, &params)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), "agent_host_peer_refused");
+}
+
+/// Three Labbys: only the one whose owner chose it follows the main one, also
+/// when that changes, until it stops.
+#[tokio::test]
+async fn a_machine_takes_the_main_labbys_settings_only_when_it_is_told_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = Labby::start(&folder, "main");
+    main.save("upstream_request_timeout_ms = 90000\n[mcp]\nport = 1234\n")
+        .await;
+    let server = main.serve(None).await;
+    let (laptop, desk) = (
+        Labby::start(&folder, "laptop"),
+        Labby::start(&folder, "desk"),
+    );
+    laptop.save("[mcp]\nport = 9999\n").await;
+    let status = desk.join(&main, &server, "desk").await;
+    assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+
+    // Chosen as it joins, so they are there when that is answered.
+    let invite = main.ask("relay.invite", json!({"machine": "laptop"})).await;
+    let params = json!({"url": server.url(), "code": invite["code"], "follow_settings": true});
+    let status = laptop.ask("relay.join", params).await;
+    let settings = &status["joined"]["settings"];
+    assert_eq!(settings["following"], true, "{status}");
+    assert!(
+        settings["problem"].is_null() && !settings["taken_at"].is_null(),
+        "{status}"
+    );
+    let saved = laptop.saved();
+    assert!(
+        saved.contains("upstream_request_timeout_ms = 90000"),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("port = 9999") && !saved.contains("1234"),
+        "{saved}"
+    );
+
+    assert_eq!(laptop.followed().as_deref(), Some("main"));
+
+    // A change goes out at once.
+    main.save("upstream_request_timeout_ms = 80000\n[agent_host]\nidle_stop_minutes = 7\n")
+        .await;
+    laptop.takes("upstream_request_timeout_ms = 80000").await;
+    let status = laptop
+        .until("told of the restart", |status| {
+            status["joined"]["settings"]["needs_restart"] == json!(["agent_host.idle_stop_minutes"])
+        })
+        .await;
+    assert!(
+        status["joined"]["settings"]["problem"].is_null(),
+        "{status}"
+    );
+    desk.connected().await;
+    assert_eq!(desk.saved(), "");
+
+    // What was taken stays, and nothing more comes.
+    let status = laptop
+        .ask("relay.follow_settings", json!({"follow": false}))
+        .await;
+    assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+    assert_eq!(laptop.followed(), None);
+    main.save("upstream_request_timeout_ms = 70000\n").await;
+    laptop.ask("relay.retry", json!({})).await;
+    assert!(laptop.saved().contains("80000"), "{}", laptop.saved());
+
+    let status = desk.ask("relay.follow_settings", json!({})).await;
+    assert_eq!(status["joined"]["settings"]["following"], true, "{status}");
+    desk.takes("70000").await;
+
+    // Also when the main Labby ends it. The settings stay.
+    assert_eq!(desk.followed().as_deref(), Some("main"));
+    main.ask("relay.remove", json!({"machine": "desk"})).await;
+    desk.until("ended", |status| status["joined"]["state"] == "ended")
+        .await;
+    assert_eq!(desk.followed(), None);
+    assert!(desk.saved().contains("70000"), "{}", desk.saved());
+}
+
+/// The settings are the whole installation's, so one person's choice stands
+/// until that person takes it back.
+#[tokio::test]
+async fn one_person_chooses_whose_settings_a_machine_takes() {
+    let (folder, main, server, mut laptop, _) = two().await;
+    let first = laptop.owner.clone();
+    laptop.ask("relay.follow_settings", json!({})).await;
+    laptop.owner = OwnerId::new("another-person");
+    let alone = laptop.act("relay.follow_settings", json!({})).await;
+    assert_eq!(alone.unwrap_err().kind(), "conflict");
+    // Refused before the code is used up, so it still works without that.
+    let invite = main
+        .ask("relay.invite", json!({"machine": "laptop-too"}))
+        .await;
+    let mut params = json!({"url": server.url(), "code": invite["code"], "follow_settings": true});
+    let both = laptop.act("relay.join", params.clone()).await;
+    assert_eq!(both.unwrap_err().kind(), "conflict");
+    params.as_object_mut().unwrap().remove("follow_settings");
+    let status = laptop.ask("relay.join", params).await;
+    assert_eq!(status["joined"]["settings"]["following"], false, "{status}");
+    for follow in [true, false] {
+        let refused = laptop
+            .act("relay.follow_settings", json!({"follow": follow}))
+            .await;
+        assert_eq!(refused.unwrap_err().kind(), "conflict");
+    }
+
+    // Leaving ends it, and then another may choose.
+    let second = std::mem::replace(&mut laptop.owner, first);
+    laptop.ask("relay.leave", json!({})).await;
+    let left = laptop.act("relay.follow_settings", json!({})).await;
+    assert_eq!(left.unwrap_err().kind(), "not_found");
+    laptop.owner = second;
+    let status = laptop.ask("relay.follow_settings", json!({})).await;
+    assert_eq!(status["joined"]["settings"]["following"], true, "{status}");
+    drop(folder);
+}
+
+#[tokio::test]
+async fn settings_never_go_in_a_circle_and_a_broken_file_keeps_no_account_away() {
+    let (_folder, main, _server, laptop, _work) = two().await;
+    laptop.save("upstream_request_timeout_ms = 60000\n").await;
+    // The main Labby takes its own from the machine that joins it.
+    let back = laptop.serve(None).await;
+    main.join(&laptop, &back, "main").await;
+    // One exchange can have begun before the choice, so the one after it tells.
+    main.ask("relay.follow_settings", json!({})).await;
+    main.takes("60000").await;
+    let problem = |status: &Value| status["joined"]["settings"]["problem"].clone();
+    assert!(problem(&main.connected().await).is_null());
+    laptop.ask("relay.follow_settings", json!({})).await;
+    let without = |status: &Value| {
+        let said = problem(status);
+        said.as_str()
+            .is_some_and(|said| said.contains("gives no settings"))
+    };
+    laptop.until("told that there are none", without).await;
+    assert!(laptop.saved().contains("60000"), "{}", laptop.saved());
+
+    main.ask("relay.follow_settings", json!({"follow": false}))
+        .await;
+    laptop.ask("relay.retry", json!({})).await;
+    laptop
+        .until("given some", |status| problem(status).is_null())
+        .await;
+    std::fs::write(&main.config, "not = = toml").unwrap();
+    main.share("spare").await;
+    laptop.has(2).await;
+    laptop
+        .until("told of the problem", |status| !problem(status).is_null())
+        .await;
+    assert_eq!(laptop.token(None).await.unwrap(), TOKEN);
 }

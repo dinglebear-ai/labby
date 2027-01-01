@@ -83,3 +83,27 @@ fn tool_outside_tools_allowlist_says_so() {
         "{err}"
     );
 }
+
+fn linked(scope: ToolScope) -> ToolScope {
+    scope.with_linked_namespaces([("tracker".to_string(), "main".to_string())].into())
+}
+
+#[test]
+fn a_scope_that_names_a_link_includes_what_is_behind_it() {
+    let scope = linked(scope(&["main"], &[]));
+    let id = scoped_call_id(&scope, "Tracker::find", "Tracker", "find").expect("behind the link");
+    assert_eq!(id, "tracker::find");
+    assert!(scope.allows("tracker", "find"));
+    assert!(!scope.allows("wiki", "find"));
+}
+
+#[test]
+fn a_scope_can_name_one_namespace_behind_a_link() {
+    let scope = linked(scope(&["tracker"], &[]));
+    assert!(scope.allows("tracker", "find"));
+    assert!(!scope.allows("main", "codemode"));
+    // The filter does not say which links may stand for others; the route does.
+    assert_eq!(scope.link_namespaces(), None);
+    let route = ToolScope::scoped_namespaces(vec!["main".into()], Vec::new());
+    assert_eq!(route.link_namespaces(), Some(&["main".to_string()].into()));
+}

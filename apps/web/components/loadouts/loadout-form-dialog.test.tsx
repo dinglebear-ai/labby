@@ -15,6 +15,8 @@ const existing = {
   expose_resources: true,
   expose_prompts: true,
   expose_skills: true,
+  snippets: ['daily'],
+  files: [],
 }
 
 function saveButton() {
@@ -67,6 +69,10 @@ test('loadout dialog preserves existing upstreams when gateway options are unava
     assert.equal(save.disabled, false)
     await act(async () => { save.click() })
     assert.deepEqual(saved?.upstreams, ['alpha'])
+    // Dropping a list would let the loadout hold everything again.
+    assert.deepEqual(saved?.snippets, ['daily'])
+    assert.deepEqual(saved?.files, [])
+    assert.equal('skills' in (saved ?? {}), false)
   } finally {
     await view.unmount()
   }

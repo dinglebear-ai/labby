@@ -186,7 +186,10 @@ impl Default for LiveLabbyBuilder {
     fn default() -> Self {
         Self {
             readiness_deadline: DEFAULT_DEADLINE,
-            extra_env: BTreeMap::new(),
+            extra_env: std::env::var_os("LABBY_LIVE_BROWSER_ASSETS_DIR")
+                .map(|dir| (OsString::from("LABBY_WEB_ASSETS_DIR"), dir))
+                .into_iter()
+                .collect(),
             args: Vec::new(),
             port: None,
             bind_ip: std::net::Ipv4Addr::LOCALHOST.into(),
@@ -3544,6 +3547,17 @@ mod tests {
             .await
             .expect("bounded TCP connect")
             .expect("TCP socket");
+            if let Some(dir) = std::env::var_os("LABBY_LIVE_BROWSER_ASSETS_DIR") {
+                let index = std::fs::read(PathBuf::from(dir).join("index.html")).unwrap();
+                let response = reqwest::Client::new()
+                    .get(format!("http://{address}/index.html"))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), reqwest::StatusCode::OK);
+                assert_eq!(response.bytes().await.unwrap().as_ref(), index.as_slice());
+            }
         }
         let cleanup = guard.finish().await;
         assert!(

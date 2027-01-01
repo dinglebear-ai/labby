@@ -639,12 +639,11 @@ impl LabMcpServer {
                 && self.route_scope.exposes_tools()
                 && let Some(oauth_subject) = oauth_subject.as_ref()
             {
-                let subject_tool_limit = MAX_UPSTREAM_TOOLS.saturating_sub(upstream_tool_count);
                 for (upstream, upstream_tools) in pool
                     .cached_subject_scoped_tools_bounded(
                         &oauth_configs,
                         oauth_subject.as_ref(),
-                        subject_tool_limit,
+                        MAX_UPSTREAM_TOOLS,
                     )
                     .await
                 {

@@ -35,8 +35,8 @@ use crate::dispatch::agent_host::SERVICE;
 use crate::dispatch::agent_host::pulse::{self, PING_EVERY, Pulse, SILENT_FOR};
 use crate::dispatch::agent_host::relay::hub::Hub;
 use crate::dispatch::agent_host::relay::{
-    JoinRequest, KEY_MISSING, KEY_REFUSED, MAX_MESSAGE_BYTES, Relay, TICKET_HEADER,
-    installation_relay,
+    CODEX_SIGN_IN_HEADER, JoinRequest, KEY_MISSING, KEY_REFUSED, MAX_MESSAGE_BYTES, Relay,
+    TICKET_HEADER, installation_relay,
 };
 use crate::dispatch::error::ToolError;
 
@@ -409,11 +409,14 @@ async fn connect(
     let caller = Caller::new(here, &headers, peer).await?;
     let upgrade = asked(upgrade)?;
     let leash = caller.leash().await?;
+    let codex_sign_in = headers
+        .get(CODEX_SIGN_IN_HEADER)
+        .is_some_and(|value| value == "1");
     Ok(upgrade
         .max_message_size(MAX_BODY_BYTES)
         .on_upgrade(move |socket| async move {
             let (hub, machine) = (&caller.relay.hub, &caller.machine);
-            let mut presence = hub.arrived(machine, leash);
+            let mut presence = hub.arrived(machine, leash, codex_sign_in);
             let reason = tokio::select! {
                 reason = stay(socket, hub, machine, &mut presence) => reason,
                 () = caller.refused() => "its key is not good any more",

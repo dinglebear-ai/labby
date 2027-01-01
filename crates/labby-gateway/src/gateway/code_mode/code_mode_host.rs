@@ -7,7 +7,7 @@
 //! the snippet store. The crate never sees any of it.
 
 use labby_codemode::snippet::store::{
-    builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet,
+    builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet_for_agent,
 };
 use labby_codemode::{
     CatalogDescriptor, CodeModeCallError, CodeModeCaller, CodeModeCatalogKind, CodeModeConfig,
@@ -25,8 +25,11 @@ use serde_json::{Map, Value};
 
 use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::manager::GatewayManager;
+use crate::gateway::manager::linked;
 use crate::gateway::palette::CapabilityContract;
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
+use crate::upstream::pool::linked::is_linked_tool;
+use crate::upstream::pool::linked_wire::mark;
 use crate::upstream::pool::{CapabilityCallError, CheckedToolCallError};
 use crate::upstream::tool_error::mcp_error_data_kind;
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
@@ -416,6 +419,27 @@ impl GatewayManager {
     }
 }
 
+/// What a call tells a linked Labby about the run it comes from.
+#[derive(Debug, Clone, Copy, Default)]
+struct LinkCall {
+    /// Links the run itself already came through.
+    hops: u64,
+    read_only: bool,
+    /// It runs code there, which can call on in turn.
+    runs_code: bool,
+    response_bytes: Option<u64>,
+}
+
+impl LinkCall {
+    fn of(scope: &ToolScope) -> Self {
+        Self {
+            hops: scope.link_hops(),
+            read_only: scope.is_read_only(),
+            ..Self::default()
+        }
+    }
+}
+
 impl CodeModeHost for GatewayManager {
     async fn list_tools(
         &self,
@@ -490,14 +514,39 @@ impl CodeModeHost for GatewayManager {
                 .await
                 .map_err(|error| *error);
         }
-        let upstream = self.canonical_code_mode_upstream(upstream, scope).await?;
-        let upstream = upstream.as_str();
+        if let Some(link) = linked::snippet_call_link(upstream) {
+            return self
+                .call_linked_snippet(link, tool, params, caller, surface, scope, &ctx)
+                .await
+                .map_err(Into::into);
+        }
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
 
-        let upstream_tool = self
-            .resolve_code_mode_upstream_tool(upstream, tool, Some(&owner), oauth_subject)
-            .await?;
+        // A name that is no configured upstream's may be one behind a linked
+        // Labby. The call then goes to the link, under the name it uses.
+        let (upstream, upstream_tool, linked_id) = match self
+            .canonical_code_mode_upstream(upstream, scope)
+            .await
+        {
+            Ok(upstream) => {
+                let resolved = self
+                    .resolve_code_mode_upstream_tool(&upstream, tool, Some(&owner), oauth_subject)
+                    .await?;
+                (upstream, resolved, None)
+            }
+            Err(not_local) => {
+                let target = self
+                    .resolve_linked_call(upstream, tool, caller, scope, not_local)
+                    .await?;
+                (target.link, target.tool, Some(target.id))
+            }
+        };
+        let upstream = upstream.as_str();
+        let tool_name = upstream_tool.tool.name.to_string();
+        let tool = tool_name.as_str();
+        let sent_id = format!("{upstream}::{tool}");
+        let shown_id = linked_id.clone().unwrap_or_else(|| sent_id.clone());
 
         // Discovery is advisory; authorization is checked again against the
         // live descriptor immediately before invocation so an annotation
@@ -515,7 +564,7 @@ impl CodeModeHost for GatewayManager {
             return Err(ToolError::Sdk {
                 sdk_kind: "forbidden".to_string(),
                 message: format!(
-                    "Tool `{upstream}::{tool}` is not available in a read-only Code Mode run (`codemode_read`): the upstream does not annotate it `readOnlyHint: true`. Use the `codemode` tool to call it (requires the `lab` or `lab:admin` scope); if this client only holds `lab:read`, reconnect it with the `lab` scope."
+                    "Tool `{shown_id}` is not available in a read-only Code Mode run (`codemode_read`): the upstream does not annotate it `readOnlyHint: true`. Use the `codemode` tool to call it (requires the `lab` or `lab:admin` scope); if this client only holds `lab:read`, reconnect it with the `lab` scope."
                 ),
             }
             .into());
@@ -539,18 +588,27 @@ impl CodeModeHost for GatewayManager {
             );
             return Err(ToolError::Sdk {
                 sdk_kind: "forbidden".to_string(),
-                message: format!(
-                    "Tool `{upstream}::{tool}` requires Code Mode execute permission."
-                ),
+                message: format!("Tool `{shown_id}` requires Code Mode execute permission."),
             }
             .into());
         }
-        // Files extension: artifact handles become FileInputs, which the
-        // host uploads itself when the upstream asks for them.
+        // Files extension: artifact and Stash handles become FileInputs, which
+        // the host uploads itself when the upstream asks for them, or the
+        // file's contents as a string where the script asked for that.
+        // A Stash file is opened as the caller, and only where the run could
+        // call Labby's own `stash` service.
+        let stash = super::files::RunStash {
+            manager: self,
+            surface,
+            scope,
+        };
         let (params, files) = super::files::prepare_file_arguments(
             params,
             upstream_tool.tool.input_schema.as_ref(),
-            ctx.artifacts.as_ref(),
+            super::files::FileSources {
+                artifacts: ctx.artifacts.as_ref(),
+                stash: Some(&stash),
+            },
         )
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
@@ -585,9 +643,14 @@ impl CodeModeHost for GatewayManager {
                 &owner,
                 oauth_subject,
                 Some(propagated_caller_auth(caller)),
-                Some(PropagatedCallerUpstreamScope::new(
-                    self.scope_upstreams(scope).await,
-                )),
+                // The scope names what is behind a link, not the link, and has
+                // been applied to that name above.
+                match linked_id {
+                    Some(_) => None,
+                    None => Some(PropagatedCallerUpstreamScope::new(
+                        self.scope_upstreams(scope).await,
+                    )),
+                },
                 Some(upstream_tool),
                 &checked_contract_hash,
                 destructive_permitted(surface, caller),
@@ -596,8 +659,10 @@ impl CodeModeHost for GatewayManager {
                 correlation.as_ref(),
                 input_handle,
                 files.as_ref(),
+                LinkCall::of(scope),
             )
-            .await?
+            .await
+            .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
             .outcome;
         if outcome.ui.is_none()
             && let Some(ui) = tool_ui
@@ -637,6 +702,9 @@ impl CodeModeHost for GatewayManager {
         super::resources::validate_read_uri(&uri)?;
         if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
             return super::resources::read_local_resource(self, &uri, caller, scope).await;
+        }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
         }
         if !scope.allows_resources() {
             return Err(ToolError::Sdk {
@@ -761,6 +829,21 @@ impl CodeModeHost for GatewayManager {
             param: "prompt".to_string(),
         })?;
 
+        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
+        let linked = match self.upstream_config(upstream).await {
+            Some(_) => None,
+            None => self.linked_namespace(upstream, caller, scope).await?,
+        };
+        let linked = linked.map(|(link, address)| {
+            let prefix = linked::prompt_prefix(&address);
+            (link, format!("{prefix}{native_name}"))
+        });
+        let (upstream, native_name) = linked
+            .as_ref()
+            .map_or((upstream, native_name), |(link, name)| {
+                (link.as_str(), name.as_str())
+            });
+
         if self
             .scope_upstreams(scope)
             .await
@@ -793,10 +876,8 @@ impl CodeModeHost for GatewayManager {
             });
         }
 
-        let exposure = crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(
-            upstream,
-            config.expose_prompts.clone(),
-        );
+        let exposure =
+            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
         if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
             return Err(ToolError::Sdk {
                 sdk_kind: "not_found".into(),
@@ -969,7 +1050,7 @@ impl CodeModeHost for GatewayManager {
         let builtin_dir = builtin_snippet_dir();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || {
-            let resolved = resolve_snippet(&lab_home, &builtin_dir, &name)?;
+            let resolved = resolve_snippet_for_agent(&lab_home, &builtin_dir, &name)?;
             let input = merge_snippet_input(&resolved, input)?;
             let code = code_for_snippet(&resolved)?;
             Ok::<_, ToolError>(ResolvedSnippet {
@@ -980,6 +1061,30 @@ impl CodeModeHost for GatewayManager {
         })
         .await
         .map_err(|err| ToolError::internal_message(format!("snippet resolve task failed: {err}")))?
+    }
+
+    /// A snippet saved here, else one behind a linked Labby, which runs there.
+    async fn resolve_snippet_for(
+        &self,
+        name: &str,
+        input: Value,
+        caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<ResolvedSnippet, ToolError> {
+        let not_local = match self.resolve_snippet(name, input.clone()).await {
+            // `<link>.<name>` is no name a snippet can be saved under here.
+            Err(error) if error.kind() == "not_found" || name.contains('.') => error,
+            settled => return settled,
+        };
+        match self.resolve_linked_snippet(name, caller, scope).await? {
+            Some(target) => Ok(ResolvedSnippet {
+                code: linked::snippet_code(&target),
+                name: target.name,
+                input,
+            }),
+            None => Err(not_local),
+        }
     }
 
     fn record_snippet_call(&self, name: Option<&str>, outcome: &str, elapsed: Duration) {
@@ -1366,7 +1471,12 @@ impl GatewayManager {
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
-                .call(token, request.clone(), scope.is_scoped())
+                .call(
+                    token,
+                    request.clone(),
+                    scope.is_scoped(),
+                    ctx.artifacts.clone(),
+                )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
@@ -1691,8 +1801,64 @@ impl GatewayManager {
             None,
             None,
             None,
+            LinkCall::default(),
         )
         .await
+    }
+
+    /// Run CODE through the `codemode` tool of the linked Labby LINK, asking
+    /// for RESPONSE_BYTES of answer when it takes such a request.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_code_on_link(
+        &self,
+        link: &str,
+        code: String,
+        response_bytes: Option<u64>,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: &labby_codemode::ExecCtx,
+    ) -> Result<ToolCallOutcome, ToolError> {
+        let owner = runtime_owner(caller, surface);
+        let oauth_subject = oauth_subject(caller);
+        let tool = self
+            .resolve_code_mode_upstream_tool(
+                link,
+                crate::upstream::pool::linked::CODE_MODE_TOOL,
+                Some(&owner),
+                oauth_subject,
+            )
+            .await?;
+        let contract_hash = CapabilityContract::execution_hash_from_upstream_tool(&tool)?;
+        let input_prefix = format!("cm{}", ctx.seq);
+        let outcome = self
+            .execute_upstream_tool_checked_traced(
+                link,
+                crate::upstream::pool::linked::CODE_MODE_TOOL,
+                serde_json::json!({ "code": code }),
+                &owner,
+                oauth_subject,
+                Some(propagated_caller_auth(caller)),
+                None,
+                Some(tool),
+                &contract_hash,
+                destructive_permitted(surface, caller),
+                "forbidden",
+                ctx.trace_context.as_deref(),
+                None,
+                ctx.input
+                    .as_ref()
+                    .map(|input| (input, input_prefix.as_str())),
+                None,
+                LinkCall {
+                    runs_code: true,
+                    response_bytes,
+                    ..LinkCall::of(scope)
+                },
+            )
+            .await?
+            .outcome;
+        Ok(outcome)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1713,6 +1879,7 @@ impl GatewayManager {
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&super::files::CodeModeFiles>,
+        link: LinkCall,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
         self.execute_upstream_tool_checked_inner(
             upstream,
@@ -1730,6 +1897,7 @@ impl GatewayManager {
             correlation,
             input,
             files,
+            link,
         )
         .await
         .map_err(|error| CodeModeCallError::into_contract_tool_error(*error))
@@ -1752,6 +1920,7 @@ impl GatewayManager {
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
         files: Option<&super::files::CodeModeFiles>,
+        link: LinkCall,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
         let id = format!("{upstream}::{tool}");
         let arguments =
@@ -1859,6 +2028,28 @@ impl GatewayManager {
         {
             upstream_params.meta = Some(caller_meta(auth, caller_scope.as_ref()));
         }
+        // Tells a linked Labby that the name is one it listed as behind it.
+        let linked = is_linked_tool(&previewed_tool.tool).then_some(&previewed_tool);
+        if linked.is_some() || link.runs_code {
+            mark(
+                &mut upstream_params.meta,
+                link.hops.saturating_add(1),
+                link.read_only,
+            );
+        }
+        if let Some(bytes) = link.response_bytes {
+            upstream_params
+                .meta
+                .get_or_insert_with(rmcp::model::RequestMetaObject::default)
+                .0
+                .0
+                .insert(
+                    labby_runtime::code_mode_response_budget::RESPONSE_BUDGET_META_KEY.to_owned(),
+                    serde_json::json!({
+                        (labby_runtime::code_mode_response_budget::RESPONSE_BUDGET_BYTES_FIELD): bytes
+                    }),
+                );
+        }
         let outbound_trace = match trace_context {
             Some(parent) => Some(
                 inject_outbound_tool_trace(&mut upstream_params, parent, correlation).map_err(
@@ -1928,6 +2119,7 @@ impl GatewayManager {
             },
             input,
             files,
+            linked,
         );
         let checked =
             instrument_outbound_future(checked_call, outbound_trace.as_ref(), correlation)
@@ -2220,7 +2412,7 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
 
 /// Map a Code Mode caller + surface onto an `UpstreamRuntimeOwner`. Lifted out
 /// of the (now neutral) `CodeModeCaller` so the kernel carries no gateway type.
-pub(super) fn runtime_owner(
+pub(crate) fn runtime_owner(
     caller: &CodeModeCaller,
     surface: CodeModeSurface,
 ) -> UpstreamRuntimeOwner {
@@ -2244,12 +2436,18 @@ pub(super) fn runtime_owner(
 ///
 /// Admin/operator callers share the single gateway-owned upstream credential
 /// (`SHARED_GATEWAY_OAUTH_SUBJECT`); non-admin callers keep their own `sub` so a
-/// personal upstream grant is used. Missing or blank subjects fail closed for
+/// personal upstream grant is used. An agent of the static token's owner on a
+/// Labby without OAuth has no grant of its own to use, so its host marks it to
+/// use the gateway-owned one (`installation_sign_ins`). Missing or blank subjects fail closed for
 /// every non-admin caller, including callers wrapped in host authority.
 /// Trusted-local callers are explicitly administrative; an absent subject on
 /// a scoped caller is never evidence of local trust.
-pub(super) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
-    if caller.is_admin() {
+pub(crate) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
+    if caller.is_admin()
+        || caller
+            .host_context()
+            .is_some_and(|host| host.installation_sign_ins)
+    {
         return Some(SHARED_GATEWAY_OAUTH_SUBJECT);
     }
     caller
@@ -3179,6 +3377,8 @@ mod tests {
                     request_id: "request".into(),
                 }),
                 shared_subject: false,
+                installation_sign_ins: false,
+                goes_first: false,
             },
         };
         let auth = propagated_caller_auth(&caller);

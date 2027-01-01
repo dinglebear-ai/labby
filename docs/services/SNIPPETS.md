@@ -12,7 +12,7 @@ The generated [action catalog](../generated/action-catalog.md) is authoritative 
 
 ## Read-Only Discovery
 
-`snippets.list`, `help`, and `schema` are discovery operations. Built-in snippets are loaded from the checked-in snippet directory and user snippets are resolved from the Labby home. `snippets.list` returns `snippets` and bounded per-file `diagnostics`; invalid user files continue to block the corresponding built-in because execution never silently falls back. The UI shows only effective entries with override provenance. Listing caches validation and metadata by content digest, and detects edits by reading the current bytes. The LRU cache retains at most 128 entries and 8 MiB of charged metadata; entries above 2 MiB are not cached. Charges include keys, strings, collections, JSON and errors. A file that Labby lacks permission to read is left out until its mode or owner changes. When reading or checking a file fails for another reason, the Code Mode catalog is not cached, so the next search tries again, and a warning names the file and the reason. See [performance measurements](../dev/SNIPPET_PERFORMANCE.md) for the reproducible listing and batch benchmark.
+`snippets.list`, `help`, and `schema` are discovery operations. Built-in snippets are loaded from the checked-in snippet directory and user snippets are resolved from the Labby home. `snippets.list` returns `snippets` and bounded per-file `diagnostics`, both with `agent_access` (agents get neither for a snippet that is turned off); invalid user files continue to block the corresponding built-in because execution never silently falls back. The UI shows only effective entries with override provenance. Listing caches validation and metadata by content digest, and detects edits by reading the current bytes. The LRU cache retains at most 128 entries and 8 MiB of charged metadata; entries above 2 MiB are not cached. Charges include keys, strings, collections, JSON and errors. A file that Labby lacks permission to read is left out until its mode or owner changes. When reading or checking a file fails for another reason, the Code Mode catalog is not cached, so the next search tries again, and a warning names the file and the reason. See [performance measurements](../dev/SNIPPET_PERFORMANCE.md) for the reproducible listing and batch benchmark.
 
 ## Tool Declaration Scope
 
@@ -35,6 +35,26 @@ every fixture rule must also name a tool in that declaration.
 Nested `codemode.run()` inherits the already-established execution scope. Trusted
 local saved snippets may compose inside that declared scope; route-scoped callers
 still cannot use nested snippet resolution to widen their authority.
+
+## Turning A Snippet Off
+
+`snippets.set_agent_access` (`name`, `allowed`; `lab:admin`) turns one snippet on
+or off for agents, and `labby snippet enable|disable NAME` does the same from the
+CLI. Every snippet starts on. `snippets.list` gives the state as `agent_access`.
+
+While a snippet is off, it does not exist for MCP callers: `snippets.list` leaves
+it out, and every action that takes its name answers `not_found`. Code Mode does
+not find it, and `codemode.run()` cannot run it, whoever started the run. The HTTP
+API and the CLI are the owner's surfaces, so they still show it, run it and switch
+it. An MCP caller can turn off a snippet that is on, but cannot find one that is
+off to turn it on. This is a filter by surface, not by credential.
+
+The switch belongs to the name. It covers a built-in and the user snippet that
+replaces it, and an edit keeps it. Removing a user snippet forgets the switch,
+unless a built-in or a second file of that name is left. The names that are off are kept in
+`$LABBY_HOME/snippets/.switched-off.json`. If that file is damaged, every snippet
+is off for agents until it is repaired or deleted. A Labby version from before
+this switch ignores the file and serves every snippet.
 
 ## Who May Run And Create Snippets
 
@@ -68,7 +88,7 @@ These actions still require `lab:admin`:
   (`shadow_builtin: true`) through `snippets.create`. A non-admin can create
   only new names. User snippets share one store, so this rule keeps one person
   from replacing another person's snippet.
-- `snippets.remove` and `snippets.promote`.
+- `snippets.remove`, `snippets.promote` and `snippets.set_agent_access`.
 - Reading snippet bodies and owner records: `snippets.get`, `snippets.preview`,
   `snippets.replay`, `snippets.receipt`, `snippets.history`,
   `snippets.artifact`, and `snippets.fixture`. A guarded

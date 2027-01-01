@@ -1,7 +1,10 @@
 'use client'
 
+import { memo, useMemo } from 'react'
 import { Clipboard, Pencil, RefreshCw } from 'lucide-react'
 import type { PhoenixEvent, PhoenixMessage } from '@/lib/api/phoenix-client'
+import { visible } from './phoenix-approval-card'
+import { CompletionIcon } from './phoenix-completions'
 import { PhoenixEventTimeline, formatPhoenixDuration, isPhoenixAgentDelta, isPhoenixToolCallEvent, phoenixAgentDelta, phoenixEventTime, phoenixToolCalls } from './phoenix-event-timeline'
 
 type MessageEntry = { kind: 'message'; time: number; order: number; index: number; message: PhoenixMessage }
@@ -101,14 +104,14 @@ function PhoenixToolCalls({ events }: { events: PhoenixEvent[] }) {
       return <div key={call.id} data-phoenix-call={call.status ?? 'unknown'} className="phoenix-call" title={call.server ? call.server + ' · ' + call.name : call.name}>
         <span aria-hidden className={failed ? 'orbit-dot orbit-dot-error' : 'orbit-dot orbit-dot-pink'}/>
         <span className="phoenix-call-name">{call.name}{call.args ? ' ' + call.args : ''}</span>
-        <span className="phoenix-meta">{[failed ? 'failed' : undefined, timing].filter(Boolean).join(' · ')}</span>
+        <span className="phoenix-meta">{[failed ? 'failed' : undefined, call.exitCode ? `exit ${call.exitCode}` : undefined, timing].filter(Boolean).join(' · ')}</span>
       </div>
     })}
   </section>
 }
 
-export function PhoenixConversation({ messages, events, copiedIndex, onRetry, onCopy, onEdit }: { messages: PhoenixMessage[]; events: PhoenixEvent[]; copiedIndex?: number; onRetry: (index: number) => void; onCopy: (text: string, index: number) => void; onEdit: (index: number, text: string) => void }) {
-  const chunks = buildChunks(messages, events)
+export const PhoenixConversation = memo(function PhoenixConversation({ messages, events, copiedIndex, onRetry, onCopy, onEdit }: { messages: PhoenixMessage[]; events: PhoenixEvent[]; copiedIndex?: number; onRetry: (index: number) => void; onCopy: (text: string, index: number) => void; onEdit: (index: number, text: string) => void }) {
+  const chunks = useMemo(() => buildChunks(messages, events), [messages, events])
   return <>
     {chunks.map((chunk) => {
       if (chunk.kind === 'events') return <div key={chunk.id} className="phoenix-msg-bot">
@@ -123,8 +126,8 @@ export function PhoenixConversation({ messages, events, copiedIndex, onRetry, on
         </div>
       }
       const message = chunk.message
-      if (message.role === 'user') return <div data-phoenix-message="user" key={chunk.id} className="group flex shrink-0 flex-col items-end gap-[3px]"><div className="phoenix-msg-user">{message.text}</div><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy} onEdit={onEdit}/></div>
+      if (message.role === 'user') return <div data-phoenix-message="user" key={chunk.id} className="group flex shrink-0 flex-col items-end gap-[3px]"><div className="phoenix-msg-user">{message.text}</div>{message.attachments?.length ? <ul aria-label="Sent with this message" className="phoenix-sent-with">{message.attachments.map(({ name, kind }, place) => <li key={place} title={visible(name)}><CompletionIcon kind={kind} size={12}/><span>{visible(name)}</span></li>)}</ul> : null}<Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy} onEdit={onEdit}/></div>
       return <div data-phoenix-message="assistant" key={chunk.id} className="phoenix-msg-bot group"><p>{message.text}</p><Reactions message={message} index={chunk.index} copiedIndex={copiedIndex} onRetry={onRetry} onCopy={onCopy}/></div>
     })}
   </>
-}
+})

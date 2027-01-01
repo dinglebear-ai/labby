@@ -125,7 +125,7 @@ async fn ensure_action_fixture(
         ))
     } else if matches!(
         intent.action.as_str(),
-        "snippets.test" | "snippets.validate"
+        "snippets.test" | "snippets.validate" | "snippets.set_agent_access"
     ) {
         Some((
             "/v1/snippets",
@@ -547,26 +547,29 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             insufficient.is_empty(),
             "API outcomes below declared minimum evidence: {insufficient:?}; {diagnostics}"
         );
-        // The registered server-logs actions are all valid read-only calls, so
-        // exercise its adapter's unknown-action mapping explicitly instead of
+        // Every registered server-logs action is a valid read-only call and
+        // every relay action works on the disposable registry, so exercise
+        // their adapters' unknown-action mapping explicitly instead of
         // misclassifying a valid catalog action as the negative case.
-        let (invalid_logs_status, invalid_logs_body) = post_action(
-            &client,
-            &guard.connection().base_url,
-            "/v1/server_logs",
-            "server_logs.__e2e_invalid__",
-            serde_json::json!({}),
-            true,
-        )
-        .await;
-        assert!(invalid_logs_status.is_client_error());
-        let invalid_logs: serde_json::Value =
-            serde_json::from_slice(&invalid_logs_body).expect("structured server-logs error");
-        let invalid_logs_error = invalid_logs.get("error").unwrap_or(&invalid_logs);
-        assert!(invalid_logs_error.get("kind").is_some());
-        assert!(invalid_logs_error.get("recovery").is_some());
-        assert!(invalid_logs_error.get("side_effects").is_some());
-        structured_errors.insert("server_logs".into());
+        for service in ["server_logs", "oauth_relay"] {
+            let (status, body) = post_action(
+                &client,
+                &guard.connection().base_url,
+                &format!("/v1/{service}"),
+                &format!("{service}.__e2e_invalid__"),
+                serde_json::json!({}),
+                true,
+            )
+            .await;
+            assert!(status.is_client_error(), "{service}: {status}");
+            let body: serde_json::Value =
+                serde_json::from_slice(&body).expect("structured unknown-action error");
+            let error = body.get("error").unwrap_or(&body);
+            assert!(error.get("kind").is_some());
+            assert!(error.get("recovery").is_some());
+            assert!(error.get("side_effects").is_some());
+            structured_errors.insert(service.to_owned());
+        }
         let api_services = action_scenarios::services_for(Surface::Api);
         let mut success_capable_services = api_services.clone();
         // The Artifact library needs a Project-bound caller, so its live success
@@ -593,6 +596,7 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
         let required_destructive_denials = BTreeSet::from([
             "browser".into(),
             "gateway".into(),
+            "oauth_relay".into(),
             "setup".into(),
             "skill_sources".into(),
             "snippets".into(),

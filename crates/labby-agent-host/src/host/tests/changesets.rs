@@ -11,6 +11,7 @@ use ahp_types::errors::json_rpc_error_codes as rpc;
 use super::*;
 use crate::host::dispatchable::file_uri;
 use crate::host::resources::changesets::git::tests::{git, repository};
+use crate::host::resources::changesets::patiently;
 
 const SESSION: &str = "ahp-session:/s1";
 
@@ -165,6 +166,16 @@ async fn a_change_is_listed_with_what_was_there_before() {
     let new = desk.shows("new.txt").await;
     assert_eq!(new["edit"]["diff"], json!({"added": 2, "removed": 0}));
     assert!(new["edit"].get("before").is_none(), "{new}");
+    // One question for every file, so it says what becomes of such a one.
+    let shown = json!({"channel": desk.changeset});
+    let shown = desk.alice.call("subscribe", shown).await;
+    let question = &shown["result"]["snapshot"]["state"]["operations"][0]["confirmation"];
+    let question = question.as_str().unwrap();
+    assert!(
+        question.contains("a new file is deleted for good"),
+        "{question}"
+    );
+    assert!(question.contains("staged"), "{question}");
 
     // What was there before can be read, by who may see the changeset.
     let before = changed["edit"]["before"]["content"]["uri"].clone();
@@ -354,6 +365,30 @@ async fn what_cannot_be_done_is_refused_and_changes_nothing() {
     assert_eq!(desk.text("a.txt"), "changed\n");
 }
 
+/// Only plain files are put back, and a new link is none.
+#[tokio::test]
+async fn a_new_link_stays() {
+    let mut desk = Desk::new().await;
+    let link = desk.top.join("new-link");
+    symlink("a.txt", &link).unwrap();
+    let shown = desk.shows("new-link").await;
+    let answer = desk.revert(&shown).await;
+    assert_eq!(answer["error"]["code"], rpc::INVALID_REQUEST, "{answer}");
+    assert!(link.is_symlink());
+    // Also one that is only staged by now.
+    git(&desk.top, &["add", "new-link"]);
+    std::fs::remove_file(&link).unwrap();
+    let (changeset, uri) = (desk.changeset.clone(), desk.uri("new-link"));
+    let state = until(&mut desk.alice, &changeset, |state| {
+        file(state, &uri).is_some_and(|file| file["edit"].get("after").is_none())
+    })
+    .await;
+    let shown = file(&state, &uri).unwrap().clone();
+    let answer = desk.revert(&shown).await;
+    assert_eq!(answer["error"]["code"], rpc::INVALID_REQUEST, "{answer}");
+    assert_eq!(git(&desk.top, &["ls-files", "new-link"]), "new-link\n");
+}
+
 #[tokio::test]
 async fn a_folder_that_became_a_link_leads_nowhere() {
     let mut desk = Desk::new().await;
@@ -504,6 +539,30 @@ async fn a_review_mark_lasts_until_the_file_changes() {
         refusal["params"]["rejectionReason"].is_string(),
         "{refusal}"
     );
+}
+
+#[tokio::test]
+async fn a_changeset_on_a_disk_that_hangs_shows_an_error_until_it_answers() {
+    let mut desk = Desk::new().await;
+    let (answer, disk) = std::sync::mpsc::channel::<()>();
+    let ask = move || {
+        disk.recv().ok();
+        Ok(())
+    };
+    let asked = patiently(&desk.top, Duration::from_millis(50), ask).await;
+    assert_eq!(asked.unwrap_err()["errorType"], "timedOut");
+    let changeset = desk.changeset.clone();
+    let state = until(&mut desk.alice, &changeset, |state| {
+        state["status"] == "error"
+    })
+    .await;
+    assert_eq!(state["error"]["errorType"], "timedOut", "{state}");
+    // Only that folder.
+    let elsewhere = patiently(std::path::Path::new("/"), Duration::from_secs(10), || Ok(1));
+    assert_eq!(elsewhere.await, Ok(1));
+    drop(answer);
+    desk.write("a.txt", "two\n");
+    desk.shows("a.txt").await;
 }
 
 #[tokio::test]

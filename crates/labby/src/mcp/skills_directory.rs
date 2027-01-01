@@ -38,7 +38,7 @@ impl LabMcpServer {
                 upstreams
                     .iter()
                     .map(|u| (u.name.as_str(), u.enabled, u.proxy_skills)),
-                |name| self.route_scope.allows_upstream(name),
+                |name| self.route_scope.allows_skills_of(name),
             );
         }
         true
@@ -56,7 +56,7 @@ impl LabMcpServer {
                     .upstream
                     .iter()
                     .map(|u| (u.name.as_str(), u.enabled, u.proxy_skills)),
-                |name| self.route_scope.allows_upstream(name),
+                |name| self.route_scope.allows_skills_of(name),
             );
         }
         true
@@ -94,11 +94,15 @@ impl LabMcpServer {
         let listing = first_party_skill_listing(&registry);
         let page = directory_page(&listing, &params, &registry.catalog_visibility_key())
             .map_err(super::skills::skill_read_error)?;
+        let mut manifests = std::collections::HashMap::with_capacity(listing.skills.len());
+        for skill in &listing.skills {
+            manifests.entry(skill.uri.as_str()).or_insert(skill);
+        }
         let resources = page
             .resources
             .iter()
             .map(|child| {
-                if let Some(skill) = listing.skills.iter().find(|skill| skill.uri == child.uri) {
+                if let Some(skill) = manifests.get(child.uri.as_str()) {
                     return super::handlers_resources::skill_manifest_resource(skill);
                 }
                 let mut resource = rmcp::model::Resource::new(&child.uri, &child.name);

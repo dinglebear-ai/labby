@@ -23,9 +23,11 @@ use ahp_types::actions::StateAction;
 use ahp_types::commands::ChannelDeliveryResumeOptions;
 use ahp_types::errors::{ahp_error_codes as ahp_codes, json_rpc_error_codes as rpc_codes};
 use ahp_types::state::{
-    AgentInfo, AutomationRunState, ChatInteractivity, ChatState, ChatSummary, MessageKind,
-    ResponsePart, RootState, SessionLifecycle, SessionState, SessionSummary, ToolCallState, Turn,
+    AgentInfo, AutomationRunState, ChatInteractivity, ChatOrigin, ChatState, ChatSummary,
+    MessageKind, ResponsePart, RootState, SessionChatSummary, SessionLifecycle, SessionState,
+    SessionSummary, ToolCallState, Turn,
 };
+use labby_runtime::work::{self, Work};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -45,14 +47,21 @@ use super::dispatchable::{
     type_of,
 };
 use super::replay::{DedupeWindow, ReplayRing};
+use super::terminal::Login;
 use super::window::{Incoming, Out, Windows};
-use super::{GoBack, Job, Limits, Reopen, Rewind, Unset};
+use super::{Chore, GoBack, Job, Limits, Reopen, Rewind, Unset};
 use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
 mod activity;
 mod annotations;
+mod attached;
 pub(crate) mod canvases;
+mod doing;
+mod folders;
+pub(super) mod library;
+pub(super) mod looks;
+mod models;
 mod past_use;
 pub(super) mod plugins;
 mod replies;
@@ -63,11 +72,14 @@ mod waiting;
 mod windows;
 
 pub use activity::{AloneAgent, Live, LiveSession, SessionPhase};
+pub(super) use doing::PACE as ACTIVITY_PACE;
+#[cfg(unix)]
+pub(super) use folders::Changes;
 #[cfg(test)]
 pub(super) use tcp::MOST_OPEN as MOST_FORWARDS;
 pub(super) use tcp::Waits;
 pub(super) use telemetry::is_telemetry;
-pub(super) use windows::AutomationAction;
+pub(super) use windows::LaterAction;
 use windows::resume_offers;
 
 mod watches;
@@ -80,6 +92,7 @@ pub(super) use watches::Grant;
 const ACTIVITY_MASK: u32 = (1 << 5) - 1;
 const STATUS_ERROR: u32 = 2;
 const STATUS_INPUT_NEEDED: u32 = 24;
+const STATUS_IN_PROGRESS: u32 = 8;
 const STATUS_IDLE: u32 = 1;
 
 pub(super) type ConnId = u64;
@@ -204,6 +217,11 @@ pub(super) struct SessionEntry {
     copying_plugins: Arc<tokio::sync::Mutex<()>>,
     /// Those that this run of the agent has.
     plugins_given: Vec<std::path::PathBuf>,
+    /// The plugins of Labby's own library that were off when this run of the
+    /// agent started, by customization id.
+    library_off: BTreeSet<String>,
+    /// The options that gave the others to it, for one that takes them so.
+    pub(super) library_options: Map<String, Value>,
     /// The token a client handed over that this run of the agent has.
     signed_in: Option<u64>,
     /// What this run of the agent knows Labby's own MCP server as while the
@@ -241,7 +259,7 @@ pub(super) struct SessionEntry {
     /// The setting the last start got no answer for, until the agent gives one.
     unanswered: Option<String>,
     pub(super) unsaved: Unsaved,
-    jobs: mpsc::UnboundedSender<Job>,
+    jobs: mpsc::UnboundedSender<Box<Job>>,
     /// Closes when the session is removed.
     pub(super) here: watch::Sender<()>,
 }
@@ -303,6 +321,7 @@ struct ChatEntry {
     taken: Vec<String>,
     /// What telemetry needs of the turn in it.
     told: telemetry::Told,
+    doing: doing::Told,
     /// The last turn a client started here and when that reached the host.
     /// Its `startedAt` is of the client's clock. `None` once it is resumed: it
     /// then lasts from its first start.
@@ -311,6 +330,8 @@ struct ChatEntry {
     /// session's catalog and the list. The state keeps what AHP's reducer made
     /// of the turn's own time, as every client does.
     changed: Option<String>,
+    /// Counts the open turn as work, for an update of Labby.
+    turn: Option<Work>,
 }
 
 impl ChatEntry {
@@ -427,6 +448,36 @@ struct ClientRecord {
 
 type ClientKey = (OwnerId, String);
 
+/// How long after its start failed an agent can still write to a copy: Claude's
+/// does as it stops, about two seconds later.
+const STOPPING_SECONDS: i64 = 30;
+
+/// A copy or a new session that an agent makes for the session `uri`. Its id,
+/// and so whose it is, is not known until the start is over, and never if that
+/// fails: a copy can be there all the same.
+#[derive(Debug, Clone)]
+pub(super) struct Unnamed {
+    pub(super) uri: String,
+    pub(super) provider: ProviderKind,
+    pub(super) owner: OwnerId,
+    pub(super) since: jiff::Timestamp,
+    /// When the start failed.
+    pub(super) until: Option<jiff::Timestamp>,
+}
+
+impl Unnamed {
+    /// Whether a chat last used `at` can be this one. Agents can tell the time
+    /// in seconds, or not at all.
+    pub(super) fn can_be(&self, at: Option<jiff::Timestamp>) -> bool {
+        at.is_none_or(|at| {
+            let until = self
+                .until
+                .is_none_or(|until| at.as_second() <= until.as_second() + STOPPING_SECONDS);
+            until && at.as_second() >= self.since.as_second()
+        })
+    }
+}
+
 /// The host's state. Guarded by one mutex in the server; nothing here waits.
 pub(super) struct Core {
     pub(super) limits: Limits,
@@ -444,11 +495,24 @@ pub(super) struct Core {
     watches: HashMap<String, watches::Watch>,
     changesets: HashMap<String, ChangesetEntry>,
     canvases: HashMap<String, canvases::CanvasEntry>,
+    /// Where the artifacts that agents make are kept, if anywhere.
+    pub(super) keeping: Option<super::keeping::Keeping>,
+    folders: folders::Folders,
+    chores: mpsc::UnboundedSender<Chore>,
+    /// What they are read from, until something does them.
+    chores_waiting: Option<mpsc::UnboundedReceiver<Chore>>,
     terminals: HashMap<String, TerminalEntry>,
+    pub(super) login: Login,
     /// The serverSeq of the last change to each owner's list of terminals.
     terminals_changed: HashMap<OwnerId, u64>,
     /// The serverSeq of the last change to each owner's number of sessions.
     sessions_changed: HashMap<OwnerId, u64>,
+    /// The models each owner's root state lists.
+    models_shown: HashMap<OwnerId, models::Models>,
+    /// The serverSeq of the last change to the agents as each owner sees them,
+    /// and of the last one for everybody.
+    agents_changed: HashMap<OwnerId, u64>,
+    agents_changed_for_all: u64,
     /// Every shell's follower holds a clone of the sender until its shell has
     /// stopped. `None` once the host opens no more terminals.
     shells: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -466,17 +530,21 @@ pub(super) struct Core {
     /// stays until its start fails or its dispose finishes.
     pub(super) resumed: HashMap<(ProviderKind, String), (String, OwnerId)>,
     /// Where a client's change of the host's own settings goes.
-    settings: Option<mpsc::UnboundedSender<Map<String, Value>>>,
+    settings: Option<mpsc::UnboundedSender<(Source, Map<String, Value>)>>,
     /// What clients can sign in to for an agent, by its provider.
     sign_ins: BTreeMap<ProviderKind, crate::SignInSpec>,
     /// The tokens clients handed over, by whose they are and what for.
     tokens: HashMap<(OwnerId, String), sign_in::Token>,
     last_token: u64,
+    /// What agents say a new session offers.
+    looks: looks::Looks,
     /// The copies of plugins that are being made, for any session.
     copying: HashSet<std::path::PathBuf>,
     last_offer: u64,
     /// Agents that cannot call the tools of clients, as their last start showed.
     no_client_tools: HashSet<ProviderKind>,
+    /// Agent sessions being made, and copies whose start failed.
+    pub(super) unnamed: Vec<Unnamed>,
     /// Labby is stopping, which ends every agent.
     ending: bool,
     /// Adapters being stopped; they keep their running slot until stopped.
@@ -519,6 +587,7 @@ fn action(value: Value) -> StateAction {
 impl Core {
     pub(super) fn new(limits: Limits, agents: Vec<AgentInfo>) -> Self {
         let ring = ReplayRing::new(limits.replay_actions, limits.replay_bytes);
+        let (chores, waiting) = mpsc::unbounded_channel();
         Self {
             limits,
             seq: 0,
@@ -542,9 +611,17 @@ impl Core {
             watches: HashMap::new(),
             changesets: HashMap::new(),
             canvases: HashMap::new(),
+            keeping: None,
+            folders: HashMap::new(),
+            chores,
+            chores_waiting: Some(waiting),
             terminals: HashMap::new(),
+            login: Login::default(),
             terminals_changed: HashMap::new(),
             sessions_changed: HashMap::new(),
+            models_shown: HashMap::new(),
+            agents_changed: HashMap::new(),
+            agents_changed_for_all: 0,
             shells: Some(mpsc::channel(1)),
             ring,
             clients: HashMap::new(),
@@ -557,9 +634,11 @@ impl Core {
             sign_ins: BTreeMap::new(),
             tokens: HashMap::new(),
             last_token: 0,
+            looks: looks::Looks::default(),
             copying: HashSet::new(),
             last_offer: 0,
             no_client_tools: HashSet::new(),
+            unnamed: Vec::new(),
             ending: false,
             stopping: 0,
             own_server: None,
@@ -567,6 +646,18 @@ impl Core {
             tcp_waits: Waits::default(),
             tcp_open: HashMap::new(),
         }
+    }
+
+    fn chore(&self, chore: Chore) {
+        // Only fails when the host is going.
+        drop(self.chores.send(chore));
+    }
+
+    /// The chores to do from now on, for the first that asks.
+    pub(super) fn take_chores(&mut self) -> Option<mpsc::UnboundedReceiver<Chore>> {
+        let chores = self.chores_waiting.take()?;
+        self.show_activities();
+        Some(chores)
     }
 
     // ── Connections ────────────────────────────────────────────────────
@@ -790,6 +881,7 @@ impl Core {
         for uri in subs {
             self.drop_subscriber(conn, uri);
         }
+        self.release_watches(Some(conn));
     }
 
     fn drop_subscriber(&mut self, conn: ConnId, uri: &str) {
@@ -799,7 +891,6 @@ impl Core {
         if let Some(chat) = self.chats.get_mut(uri) {
             chat.views.remove(&conn);
         }
-        self.release_watches(Some(conn));
     }
 
     fn subscribers_mut(&mut self, uri: &str) -> Option<&mut HashSet<ConnId>> {
@@ -1012,7 +1103,7 @@ impl Core {
             "serverSeq": self.seq,
             "serverInfo": {"name": "labby-agent-host", "version": env!("CARGO_PKG_VERSION")},
             "snapshots": snapshots,
-            "completionTriggerCharacters": ["/"],
+            "completionTriggerCharacters": ["/", "@"],
             "tcpConnections": {},
             "telemetry": telemetry::capabilities(),
             "multipleChatProviders": {},
@@ -1051,6 +1142,7 @@ impl Core {
             .map(|windows| resume_offers(windows, &subs))
             .transpose()?;
         let owner = self.owner_of(conn).unwrap_or_else(|| OwnerId::new(""));
+        self.refresh_models(&owner);
         let key = (owner, client_id.to_owned());
         let known = self.clients.contains_key(&key);
         self.bind_client(conn, client_id)
@@ -1123,13 +1215,12 @@ impl Core {
                 .filter_map(|text| serde_json::from_str(text).ok())
                 .collect();
             let root = floors.get(ahp_types::common::ROOT_RESOURCE_URI);
-            if let Some(changed) = self.sessions_changed.get(&key.0)
-                && root.is_some_and(|floor| changed > floor)
-            {
+            let own = root.map(|floor| self.missed_of_root(&key.0, *floor));
+            for (seq, envelope) in own.into_iter().flatten() {
                 // The ring is every owner's, so it does not hold this one's
-                // count. The last one replaces those before it.
-                let at = actions.partition_point(|a| a["serverSeq"].as_u64() < Some(*changed));
-                actions.insert(at, self.session_count_envelope(&key.0, *changed));
+                // count or models. The last one replaces those before it.
+                let at = actions.partition_point(|a| a["serverSeq"].as_u64() < Some(seq));
+                actions.insert(at, envelope);
             }
             json!({"type": "replay", "actions": actions, "missing": missing})
         } else {
@@ -1196,6 +1287,11 @@ impl Core {
         turns: Option<usize>,
     ) -> Option<Value> {
         let inc = self.visible_inc(conn, uri)?;
+        if kind_of(uri) == Some(Kind::Root)
+            && let Some(owner) = self.owner_of(conn)
+        {
+            self.refresh_models(&owner);
+        }
         self.add_subscriber(conn, uri);
         let state = match kind_of(uri)? {
             Kind::Root => to_value(&self.root_for(&self.owner_of(conn)?)),
@@ -1440,7 +1536,7 @@ impl Core {
         modified_at: String,
         record: Option<SessionRecord>,
         extras: SessionExtras,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let (jobs, receiver) = mpsc::unbounded_channel();
         let id = SessionId::new(session_id_of(uri).unwrap_or(uri));
         let chat = |chat_uri: String| ChatState {
@@ -1485,8 +1581,10 @@ impl Core {
                     held: false,
                     taken: Vec::new(),
                     told: telemetry::Told::default(),
+                    doing: doing::Told::default(),
                     arrived: None,
                     changed: None,
+                    turn: None,
                 },
             );
         }
@@ -1523,6 +1621,8 @@ impl Core {
                 plugin_offers: HashMap::new(),
                 copying_plugins: Arc::default(),
                 plugins_given: Vec::new(),
+                library_off: BTreeSet::new(),
+                library_options: Map::new(),
                 signed_in: None,
                 own_server: None,
                 agent_folder: None,
@@ -1570,8 +1670,9 @@ impl Core {
         working_directories: Vec<String>,
         active_client: Option<Value>,
         extras: SessionExtras,
+        runs_under: Option<&AccountId>,
         job: Job,
-    ) -> Result<mpsc::UnboundedReceiver<Job>, RpcError> {
+    ) -> Result<mpsc::UnboundedReceiver<Box<Job>>, RpcError> {
         if kind_of(uri) != Some(Kind::Session) {
             return Err(rpc_error(
                 rpc_codes::INVALID_PARAMS,
@@ -1613,14 +1714,15 @@ impl Core {
             working_directories,
             active_client,
             extras,
+            runs_under,
             job,
         );
         self.list_plugins(uri);
         Ok(jobs)
     }
 
-    /// Add a new session and have its agent started. The caller runs the
-    /// returned job queue.
+    /// Add a new session and have its agent started, as it seems under the
+    /// account `runs_under`. The caller runs the returned job queue.
     #[allow(clippy::too_many_arguments)]
     fn open_session(
         &mut self,
@@ -1630,8 +1732,9 @@ impl Core {
         working_directories: Vec<String>,
         active_client: Option<Value>,
         extras: SessionExtras,
+        runs_under: Option<&AccountId>,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let created_at = now();
         let chat_uri = dispatchable::new_chat_uri();
         let mut state = session_state(
@@ -1646,7 +1749,7 @@ impl Core {
         // action brings a schema. So a client that follows the start has the one
         // `resolveSessionConfig` shows for the agent, and gets the values with it.
         let mut config = crate::map::config::empty();
-        config.schema.properties = self.offered_settings(&owner, provider);
+        config.schema.properties = self.offered_settings(&owner, provider, runs_under);
         state.config = Some(config);
         state.origin = session_origin(&extras);
         let modified_at = created_at.clone();
@@ -1671,7 +1774,7 @@ impl Core {
     pub(super) fn hydrate(
         &mut self,
         mut records: Vec<(SessionRecord, SessionExtras)>,
-    ) -> Vec<(String, mpsc::UnboundedReceiver<Job>)> {
+    ) -> Vec<(String, mpsc::UnboundedReceiver<Box<Job>>)> {
         let mut queues = Vec::new();
         let mut owners = HashSet::new();
         self.settle_parents(&mut records);
@@ -1810,6 +1913,7 @@ impl Core {
                     entry.record = Some(record);
                     entry.last_activity = Instant::now();
                 }
+                self.show_account(uri);
                 // A client may have changed them meanwhile.
                 self.sync_changesets(uri, true);
                 self.commit_internal(uri, action(json!({"type": "session/ready"})));
@@ -2065,9 +2169,20 @@ impl Core {
 
     /// Whether the chat lacks history that the agent's session has.
     pub(super) fn set_partial(&mut self, uri: &str, partial: bool) {
-        if let Some(entry) = self.sessions.get_mut(uri) {
-            entry.partial = partial;
+        let Some(entry) = self.sessions.get_mut(uri) else {
+            return;
+        };
+        if std::mem::replace(&mut entry.partial, partial) == partial {
+            return;
         }
+        // Fails only for a session that is gone.
+        drop(self.update_meta(uri, |meta| {
+            if partial {
+                meta.insert(HISTORY_UNREAD.to_owned(), json!(true));
+            } else {
+                meta.remove(HISTORY_UNREAD);
+            }
+        }));
     }
 
     /// The agent deleted the session: remove it here too, also when the client
@@ -2108,6 +2223,11 @@ impl Core {
     pub(super) fn agent_titled(&mut self, uri: &str, title: &str, replayed: bool) {
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
+        };
+        // How claude-agent-acp keeps in the chat's file that it is archived.
+        let title = match entry.state.provider.as_str() {
+            "claude" => title.strip_prefix("[archived] ").unwrap_or(title),
+            _ => title,
         };
         if entry.state.title == title {
             self.agent_agrees(uri);
@@ -2223,6 +2343,7 @@ impl Core {
             }
             if entry.parent.is_none() {
                 self.publish_session_count(&entry.owner);
+                self.forget_folders(&entry.owner);
             }
         }
         self.release_watches(None);
@@ -2295,43 +2416,33 @@ impl Core {
             Some(limit) => usize::try_from(limit).unwrap_or(max).min(max),
             None => max,
         };
-        let mut items: Vec<(String, String, Value)> = self
+        let mut items: Vec<(&str, &String)> = self
             .sessions
             .iter()
             .filter(|(_, s)| s.owner == owner && s.parent.is_none())
-            .map(|(uri, _)| {
-                let summary = self.session_summary(uri);
-                let modified = summary["modifiedAt"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                (modified, uri.clone(), summary)
-            })
+            .map(|(uri, s)| (s.modified_at(), uri))
             .collect();
         // Newest first, then by URI.
-        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        items.sort_unstable_by(|a, b| b.0.cmp(a.0).then_with(|| a.1.cmp(b.1)));
         let start = match cursor {
             None => 0,
             Some(cursor) => {
                 let (modified, uri) = cursor
                     .split_once('|')
                     .ok_or_else(|| rpc_error(rpc_codes::INVALID_PARAMS, "invalid cursor"))?;
-                items
-                    .iter()
-                    .position(|(m, u, _)| {
-                        m.as_str() < modified || (m.as_str() == modified && u.as_str() > uri)
-                    })
-                    .unwrap_or(items.len())
+                items.partition_point(|(m, u)| {
+                    *m > modified || (*m == modified && u.as_str() <= uri)
+                })
             }
         };
         let end = (start + limit).min(items.len());
         let page: Vec<Value> = items[start..end]
             .iter()
-            .map(|(_, _, s)| s.clone())
+            .map(|(_, uri)| self.session_summary(uri))
             .collect();
         let mut result = json!({"items": page});
         if end < items.len() {
-            let (modified, uri, _) = &items[end - 1];
+            let (modified, uri) = items[end - 1];
             result["nextCursor"] = json!(format!("{modified}|{uri}"));
         }
         Ok(result)
@@ -2425,7 +2536,11 @@ impl Core {
         client_id: &str,
         opened: &Opened,
     ) -> Result<u64, String> {
-        let parsed = &opened.parsed;
+        let mut parsed = opened.parsed.clone();
+        if let Some(message) = attached::message_in(&mut parsed) {
+            crate::map::models::asked_for(message);
+        }
+        let parsed = &mut parsed;
         let kind = kind_of(channel).ok_or("unknown channel")?;
         let reason = {
             let agent = self.session_of(channel);
@@ -2461,6 +2576,7 @@ impl Core {
                 cuts: agent.map(|entry| &entry.cuts),
                 reopen_refusal: self.reopen_refusal(channel, parsed),
                 no_client_tools: agent.is_some_and(|entry| self.lacks_client_tools(entry.provider)),
+                own_names: agent.map(|entry| &entry.extras.own_names),
             };
             dispatchable::validate(kind, &env, parsed)
                 .or_else(|| {
@@ -2487,6 +2603,11 @@ impl Core {
         if let Some(reason) = reason {
             return Err(reason);
         }
+        if let Some(message) = attached::message_in(&mut *parsed) {
+            let attached = self.attach_chats(conn, channel, message)?;
+            self.keep_attached(channel, attached);
+        }
+        let parsed = &*parsed;
         let rewind = self.rewind_of(channel, parsed);
         let reopen = self.reopen_of(channel, parsed);
         // Folders reach the other chats with their own copy of the action.
@@ -2751,7 +2872,7 @@ impl Core {
         let mut list = self.servers(uri, &entry.extras, given);
         let plugins = entry.state.customizations.iter().flatten().map(to_value);
         if let Some(list) = list.as_array_mut() {
-            list.extend(plugins.filter(|one| one["clientId"].is_string()));
+            list.extend(plugins.filter(|one| one["type"] == "plugin"));
         }
         let listed = entry.state.customizations.as_deref().unwrap_or_default();
         if to_value(&listed) != list {
@@ -2803,21 +2924,25 @@ impl Core {
             return;
         }
         can.multiple_working_directories = takes.then(super::server::fixed_first_folder);
-        self.commit_internal(
-            ahp_types::common::ROOT_RESOURCE_URI,
-            action(json!({"type": "root/agentsChanged", "agents": to_value(&agents)})),
-        );
+        self.set_agents(agents);
     }
 
     /// Show clients the host's own settings, and send on what they change.
     pub(super) fn set_settings(
         &mut self,
         settings: ahp_types::state::RootConfigState,
-    ) -> mpsc::UnboundedReceiver<Map<String, Value>> {
+    ) -> mpsc::UnboundedReceiver<(Source, Map<String, Value>)> {
         let (changes, changed) = mpsc::unbounded_channel();
         self.root.config = Some(settings);
         self.settings = Some(changes);
         changed
+    }
+
+    /// The product changed the host's own settings itself.
+    pub(super) fn settings_changed(&self, change: Map<String, Value>) {
+        if let Some(settings) = &self.settings {
+            drop(settings.send((Source::Host, change)));
+        }
     }
 
     /// Show clients that the host's own settings are these after all, if they
@@ -3006,11 +3131,12 @@ impl Core {
     fn commit(
         &mut self,
         channel: &str,
-        action: StateAction,
+        mut action: StateAction,
         source: Source,
         origin: Option<Value>,
         from: Option<ConnId>,
     ) -> Result<u64, String> {
+        self.record_model(channel, &mut action);
         let action_type = type_of(&action);
         let kind = kind_of(channel).ok_or_else(|| "unknown channel".to_owned())?;
         if dispatchable::scope_of(&action_type) != Some(kind) {
@@ -3033,6 +3159,11 @@ impl Core {
                 let outcome = apply_action_to_chat(&mut chat.state, &action);
                 if matches!(outcome, ReduceOutcome::Applied) {
                     chat.note_time(&action, source);
+                }
+                if chat.state.active_turn.is_none() {
+                    chat.turn = None;
+                } else if chat.turn.is_none() {
+                    chat.turn = Some(work::begin(work::Kind::Agent));
                 }
                 outcome
             }
@@ -3080,6 +3211,7 @@ impl Core {
             ReduceOutcome::OutOfScope => return Err(format!("{action_type} is out of scope")),
             ReduceOutcome::Invalid(error) => return Err(error.to_string()),
         }
+        self.record_resumed(channel, &action);
         if action_type == "chat/error" {
             let error = &raw["part"]["error"];
             tracing::warn!(
@@ -3151,12 +3283,17 @@ impl Core {
     fn stamp(&mut self, key: &str, channel: &str, action: Value, origin: Option<Value>) -> Value {
         self.seq += 1;
         let seq = self.seq;
+        let slot = replaced_by_next(channel, &action);
         let mut envelope = json!({"channel": channel, "action": action, "serverSeq": seq});
         if let Some(origin) = origin {
             envelope["origin"] = origin;
         }
         if !matches!(kind_of(channel), Some(Kind::Terminal | Kind::Changeset)) {
-            self.ring.push(seq, key, envelope.to_string());
+            let encoded = envelope.to_string();
+            match slot {
+                Some(slot) => self.ring.push_latest(seq, key, encoded, slot),
+                None => self.ring.push(seq, key, encoded),
+            }
         }
         envelope
     }
@@ -3212,7 +3349,8 @@ impl Core {
                 if let StateAction::RootConfigChanged(change) = action
                     && let Some(settings) = &self.settings
                 {
-                    drop(settings.send(change.config.clone().into_iter().collect()));
+                    let change = change.config.clone().into_iter().collect();
+                    drop(settings.send((Source::Client, change)));
                 }
             }
             Kind::Root
@@ -3249,6 +3387,10 @@ impl Core {
                         .collect();
                     for chat in chats {
                         self.consume_queued(&chat);
+                    }
+                    // It counts as one whose agent said what it offers only now.
+                    if let Some(entry) = self.sessions.get(channel) {
+                        self.refresh_models(&entry.owner.clone());
                     }
                 }
                 let indexed = matches!(
@@ -3393,6 +3535,14 @@ impl Core {
                 }
                 self.keep_reply(channel, action);
                 self.sync_chat(channel);
+                if matches!(
+                    action,
+                    StateAction::ChatTurnComplete(_)
+                        | StateAction::ChatTurnCancelled(_)
+                        | StateAction::ChatError(_)
+                ) {
+                    self.count_changes(channel);
+                }
             }
         }
     }
@@ -3544,7 +3694,7 @@ impl Core {
             {
                 return;
             }
-            drop(entry.jobs.send(job));
+            drop(entry.jobs.send(Box::new(job)));
         }
     }
 
@@ -3590,6 +3740,7 @@ impl Core {
     /// Publish chat changes to the owning session: its catalog entry and its
     /// outstanding input requests.
     fn sync_chat(&mut self, chat_uri: &str) {
+        self.show_activity(chat_uri);
         let Some(chat) = self.chats.get(chat_uri) else {
             return;
         };
@@ -3650,50 +3801,22 @@ impl Core {
         }
     }
 
-    /// The root catalog entry of a session, aggregated over its chats as the
-    /// session channel specification describes.
+    /// The root catalog entry of a session, aggregated over its chats: of the
+    /// one that [drives it](driver) the status, and the first line on what goes
+    /// on from there. The session channel specification has a chat that waits or
+    /// failed go before the default chat. Here one that runs does too.
     fn session_summary(&self, uri: &str) -> Value {
         let Some(entry) = self.sessions.get(uri) else {
             return Value::Null;
         };
         let state = &entry.state;
         let modified = entry.modified_at().to_owned();
-        let mut chats = Vec::new();
-        let mut contributor: Option<(bool, &str, u32, Option<&String>)> = None;
-        for chat in &state.chats {
-            chats.push(json!({
-                "resource": chat.resource,
-                "title": chat.title,
-                "status": chat.status,
-            }));
-            let is_default = state.default_chat.as_deref() == Some(chat.resource.as_str());
-            let newer = contributor.is_none_or(|(default, at, _, _)| {
-                !default && (is_default || chat.modified_at.as_str() > at)
-            });
-            if newer {
-                contributor = Some((
-                    is_default,
-                    &chat.modified_at,
-                    chat.status,
-                    chat.activity.as_ref(),
-                ));
-            }
-        }
-        let (mut activity, mut activity_text) = contributor.map_or(
-            (state.status & ACTIVITY_MASK, state.activity.as_ref()),
-            |(_, _, status, text)| (status & ACTIVITY_MASK, text),
-        );
-        for wanted in [STATUS_ERROR, STATUS_INPUT_NEEDED] {
-            if let Some(chat) = state
-                .chats
-                .iter()
-                .find(|c| c.status & ACTIVITY_MASK == wanted)
-            {
-                activity = wanted;
-                activity_text = chat.activity.as_ref();
-                break;
-            }
-        }
+        let chats: Vec<Value> = state.chats.iter().map(listed_chat).collect();
+        let driver = driver(state);
+        let mut activity = driver.map_or(state.status, |chat| chat.status) & ACTIVITY_MASK;
+        // A chat that waits or failed can do nothing itself while others go on.
+        let mut lines = driver.into_iter().chain(&state.chats);
+        let activity_text = lines.find_map(|chat| chat.activity.as_ref());
         if state.lifecycle == SessionLifecycle::Failed {
             activity = STATUS_ERROR;
         }
@@ -3719,21 +3842,46 @@ impl Core {
         if let Some(origin) = &state.origin {
             summary["origin"] = to_value(origin);
         }
+        if let Some(project) = self.project_in(entry) {
+            summary["project"] = to_value(project);
+        }
+        if let Some(changes) = self.changes_in(entry) {
+            summary["changes"] = changes;
+        }
         // Validate the shape against the protocol type.
         serde_json::from_value::<SessionSummary>(summary.clone()).map_or(summary, |s| to_value(&s))
     }
 
+    /// Bring a session's own activity in line with that of its chats, and tell
+    /// the list of what changed.
     fn publish_summary(&mut self, uri: &str) {
         let now = self.session_summary(uri);
         let Some(entry) = self.sessions.get_mut(uri) else {
             return;
         };
+        let line = now.get("activity").and_then(Value::as_str);
+        // As for a chat's, not before somebody has connected.
+        if line != entry.state.activity.as_deref()
+            && entry.parent.is_none()
+            && self.chores_waiting.is_none()
+        {
+            let mut news = json!({"type": "session/activityChanged"});
+            if let Some(line) = line {
+                news["activity"] = json!(line);
+            }
+            // Which comes back here for the rest.
+            self.commit_internal(uri, action(news));
+            return;
+        }
         if entry.published == now {
             return;
         }
         let (mut changes, _) = diff(&entry.published, &now);
-        if entry.published.get("activity").is_some() && now.get("activity").is_none() {
-            changes.insert("activity".to_owned(), json!(""));
+        // An update can say that something is empty, but not that it is gone.
+        for (gone, empty) in [("activity", json!("")), ("changes", json!({}))] {
+            if entry.published.get(gone).is_some() && now.get(gone).is_none() {
+                changes.insert(gone.to_owned(), empty);
+            }
         }
         entry.published = now;
         if changes.is_empty() {
@@ -3792,13 +3940,6 @@ impl Core {
             },
             "serverSeq": seq,
         })
-    }
-
-    /// Whether `uri` is the root and shows another number of sessions since
-    /// `floor`. The replay ring does not hold that.
-    fn missed_session_count(&self, owner: &OwnerId, uri: &str, floor: u64) -> bool {
-        let changed = self.sessions_changed.get(owner);
-        kind_of(uri) == Some(Kind::Root) && changed.is_some_and(|changed| *changed > floor)
     }
 
     /// Send an owner's clients their number of sessions.
@@ -3962,6 +4103,28 @@ impl Core {
         }
     }
 
+    /// The sessions without a known id that an agent makes, or made in vain,
+    /// for anyone but `owner`.
+    pub(super) fn unnamed_of_others(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+    ) -> Vec<Unnamed> {
+        let all = self.unnamed.iter();
+        all.filter(|one| one.provider == provider && one.owner != *owner)
+            .cloned()
+            .collect()
+    }
+
+    /// The agent has opened the session, so looking at it may as well.
+    pub(super) fn opened(&mut self, uri: &str) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && std::mem::take(&mut entry.extras.unopened)
+        {
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
+    }
+
     /// An adapter that was being stopped has stopped.
     pub(super) fn stopped(&mut self) {
         self.stopping = self.stopping.saturating_sub(1);
@@ -4039,6 +4202,7 @@ impl Core {
                 self.enqueue(uri, Job::Rename);
             }
         }
+        self.show_account(uri);
     }
 
     /// Tell clients which account the session at `uri` is under now.
@@ -4114,8 +4278,10 @@ impl Core {
                 held: false,
                 taken: Vec::new(),
                 told: telemetry::Told::default(),
+                doing: doing::Told::default(),
                 arrived: None,
                 changed: None,
+                turn: None,
             };
             self.chats.insert(uri.to_owned(), entry);
         }
@@ -4343,6 +4509,15 @@ impl Core {
         }
     }
 
+    pub(super) fn keep_own_names(&mut self, uri: &str, names: crate::OwnNames) {
+        if let Some(entry) = self.sessions.get_mut(uri)
+            && entry.extras.own_names != names
+        {
+            entry.extras.own_names = names;
+            self.enqueue(uri, Job::PersistExtras(None));
+        }
+    }
+
     /// Stop keeping the settings `gone` picks for the agent's next start.
     pub(super) fn forget_settings(&mut self, uri: &str, gone: impl Fn(&str) -> bool) {
         let Some(entry) = self.sessions.get_mut(uri) else {
@@ -4384,38 +4559,28 @@ impl Core {
             }
         }
         self.sync_config(uri);
+        if let Some(owner) = self.sessions.get(uri).map(|entry| entry.owner.clone()) {
+            self.refresh_models(&owner);
+        }
     }
 
-    /// The settings the owner's most recently used session of `provider`
-    /// offers: the agent lists its modes, models and options only once a
-    /// session runs. Empty when the owner has none whose agent said so.
-    pub(super) fn offered_settings(
+    /// The owner's most recently used session of `provider`, under `account` if
+    /// one is named, whose agent said what it offers.
+    fn last_configured(
         &self,
         owner: &OwnerId,
         provider: ProviderKind,
-    ) -> HashMap<String, ahp_types::state::SessionConfigPropertySchema> {
-        self.last_configured(owner, provider)
-            .and_then(|entry| entry.state.config.as_ref())
-            .map(|config| config.schema.properties.clone())
-            .unwrap_or_default()
-    }
-
-    /// One of [`Self::offered_settings`] with the choices its schema has no
-    /// room for, if that session's agent has run since the host started.
-    pub(super) fn whole_setting(
-        &self,
-        owner: &OwnerId,
-        provider: ProviderKind,
-        key: &str,
-    ) -> Option<ahp_types::state::SessionConfigPropertySchema> {
-        let meta = self.last_configured(owner, provider)?.state.meta.as_ref()?;
-        crate::map::config::whole_property(meta.get("acpSession")?, key)
-    }
-
-    fn last_configured(&self, owner: &OwnerId, provider: ProviderKind) -> Option<&SessionEntry> {
+        account: Option<&AccountId>,
+    ) -> Option<&SessionEntry> {
         self.sessions
             .values()
             .filter(|entry| entry.owner == *owner && entry.provider == provider)
+            .filter(|entry| {
+                let record = entry.record.as_ref();
+                account.is_none_or(|account| {
+                    record.is_some_and(|record| record.account.as_ref() == Some(account))
+                })
+            })
             // One whose agent has not started only shows another's.
             .filter(|entry| entry.state.lifecycle == SessionLifecycle::Ready)
             .filter(|entry| {
@@ -4585,6 +4750,67 @@ impl Core {
                 let chat = self.chats.get(chat);
                 chat.is_none_or(|chat| chat.subs.is_empty())
             })
+    }
+
+    /// Refuse a session that `conn` cannot see, or that has not started yet.
+    pub(super) fn has_started(&self, conn: ConnId, uri: &str) -> Result<(), RpcError> {
+        self.visible_inc(conn, uri)
+            .filter(|_| kind_of(uri) == Some(Kind::Session))
+            .ok_or_else(|| not_found(uri))?;
+        if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+            return Err(rpc_error(
+                rpc_codes::INVALID_REQUEST,
+                "session is not ready",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The entries that run the chats of the session at `uri`, its own first,
+    /// or why they cannot leave this host together now.
+    pub(super) fn chats_to_move(&self, uri: &str) -> Result<Vec<String>, String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.parent.is_some() {
+            return Err("it is a chat of another session, and moves with that".to_owned());
+        }
+        let mut chats = self.children(uri);
+        chats.sort_unstable();
+        chats.insert(0, uri.to_owned());
+        for uri in &chats {
+            if self.sessions[uri].state.lifecycle == SessionLifecycle::Creating {
+                return Err("one of its chats is still starting".to_owned());
+            }
+            self.at_rest(uri)?;
+        }
+        Ok(chats)
+    }
+
+    /// Why an entry cannot leave this host now, if it cannot: its agent works
+    /// on something, or is about to.
+    pub(super) fn at_rest(&self, uri: &str) -> Result<(), String> {
+        let entry = self.sessions.get(uri).ok_or("the session is gone")?;
+        if entry.rewinding || entry.reading {
+            return Err("its agent is still busy with its history".to_owned());
+        }
+        if entry.deleting || entry.moving || entry.reopening > 0 {
+            return Err("it is being changed or deleted".to_owned());
+        }
+        for chat in &entry.state.chats {
+            let Some(chat) = self.chats.get(&chat.resource) else {
+                continue;
+            };
+            if chat.state.active_turn.is_some()
+                || chat.state.background_work.iter().flatten().next().is_some()
+            {
+                return Err("its agent is still working".to_owned());
+            }
+            if chat.state.steering_message.is_some()
+                || chat.state.queued_messages.iter().flatten().next().is_some()
+            {
+                return Err("a message is still waiting for its agent".to_owned());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn take_idle(&mut self) {
@@ -4864,6 +5090,61 @@ fn empty_chat(uri: &str, at: &str) -> ChatState {
         "turns": [],
     }))
     .expect("chat state literal")
+}
+
+/// Why the replay ring can drop an earlier action once it has this one: the slot
+/// that both fill. For what changes often and leaves nothing behind.
+fn replaced_by_next(channel: &str, action: &Value) -> Option<String> {
+    let kind = action["type"].as_str()?;
+    match kind {
+        "chat/activityChanged" | "session/activityChanged" => Some(format!("{kind} {channel}")),
+        "session/chatUpdated" => {
+            let changes = action["changes"].as_object()?;
+            let only = changes.len() == 1 && changes.contains_key("activity");
+            only.then(|| format!("{kind} {channel} {}", action["chat"]))
+        }
+        _ => None,
+    }
+}
+
+/// The chat whose status a session has in the list: one that waits for a
+/// person, else one that failed, else one that runs, else the default chat, or
+/// without one the chat that changed last. Of several in one state the default
+/// chat counts, or else the first, so that chats that run side by side do not
+/// take turns.
+fn driver(state: &SessionState) -> Option<&ChatSummary> {
+    let default = state.default_chat.as_deref();
+    let default = state
+        .chats
+        .iter()
+        .find(|chat| default == Some(&chat.resource));
+    [STATUS_INPUT_NEEDED, STATUS_ERROR, STATUS_IN_PROGRESS]
+        .into_iter()
+        .find_map(|wanted| {
+            let mut chats = default.into_iter().chain(&state.chats);
+            chats.find(|chat| chat.status & ACTIVITY_MASK == wanted)
+        })
+        .or(default)
+        .or_else(|| state.chats.iter().max_by_key(|chat| &chat.modified_at))
+}
+
+/// A chat's entry in the list of sessions.
+fn listed_chat(chat: &ChatSummary) -> Value {
+    let mut origin = chat.origin.clone();
+    if let Some(ChatOrigin::SideChat { selection, .. }) = &mut origin {
+        // It can be long, and every change of the session sends this again.
+        *selection = None;
+    }
+    to_value(&SessionChatSummary {
+        resource: chat.resource.clone(),
+        title: chat.title.clone(),
+        origin,
+        interactivity: chat.interactivity,
+        // Only one that is not the session's, as in the chat itself.
+        provider: chat.provider.clone(),
+        status: Some(chat.status),
+        changes: None,
+    })
 }
 
 /// A chat's catalog entry in its session. It is made after every action on the

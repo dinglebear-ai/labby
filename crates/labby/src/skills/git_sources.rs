@@ -23,18 +23,24 @@
 //! good checkout live, and a restart serves the cached checkout before the
 //! first fetch finishes, so a git host outage never removes skills.
 //!
+//! Without a configured `path`, a checkout is searched for every folder that
+//! commonly holds skills; see [`super::discovery`]. All of them are scanned, and
+//! a skill found in several folders is served once, from the first of them.
+//!
 //! Sources share the first-party limits with the operator's skills, active
 //! Artifacts, and each other, and are admitted in configured order. One that
 //! does not fit is refused whole: a new commit that breaks a limit is not
 //! published and the source stays on its previous commit; a commit that no
 //! longer fits because something before it grew serves nothing until it fits
-//! again. Either way the reason is in the source's `last_error`.
+//! again. Either way the reason is in the source's `last_error`. Folders found
+//! besides a source's main ones are admitted after every source's main folders
+//! and are left out one by one.
 //!
 //! Credentials come from the host's git configuration (credential helpers, SSH
 //! agent). Git never prompts, never runs hooks, and never uses the `ext`
 //! remote helper. Logged errors have userinfo stripped from URLs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -43,8 +49,12 @@ use std::time::Duration;
 use labby_runtime::skills::{SKILL_MD_FILE, first_party_skill_uri};
 use serde::Serialize;
 
+use crate::chat_library::{self, PluginNames, SourceAgent};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
+use crate::plugin_layout::{confined, read_capped, real_dir, remote_plugins};
+use crate::plugin_servers::{self, KeepError, PluginServer};
 
+use super::discovery::{skill_dirs, skill_folders};
 use super::local::SkillRoot;
 use super::registry::{FirstPartyGenerationManager, first_party_generation_manager};
 
@@ -120,74 +130,135 @@ fn read_current(layout: &Layout) -> Option<Current> {
     Current::decode(&std::fs::read_to_string(layout.current()).ok()?)
 }
 
-/// The directory scanned for a source's skills, if it has a usable checkout
-/// fetched from its currently configured url and ref.
-fn cached_root(home: &Path, source: &GitSkillSourceConfig) -> Option<SkillRoot> {
+/// The folders scanned for a source's skills, in order of preference, if it has
+/// a usable checkout fetched from its currently configured url and ref.
+fn cached_folders(home: &Path, source: &GitSkillSourceConfig) -> Option<Vec<SkillRoot>> {
     let current = read_current(&Layout::new(home, &source.name))?;
-    checkout_root(home, source, &current)
+    checkout_folders(home, source, &current)
 }
 
-/// Like [`cached_root`], for the fetched checkout `current` names.
-fn checkout_root(
+/// Like [`cached_folders`], for the fetched checkout `current` names.
+fn checkout_folders(
     home: &Path,
     source: &GitSkillSourceConfig,
     current: &Current,
-) -> Option<SkillRoot> {
+) -> Option<Vec<SkillRoot>> {
     let layout = Layout::new(home, &source.name);
     if current.url != url_key(&source.url) || current.git_ref != ref_key(source) {
         return None;
     }
-    let checkout = layout.checkouts().join(&current.commit);
-    if !real_dir(&checkout) {
+    let checkout = used_folder(&layout.checkouts().join(&current.commit), source)?;
+    let mut roots = skill_folders(&checkout, &source.name, source.path.as_deref())?;
+    for root in &mut roots {
+        root.off = source.disabled_skills.clone();
+    }
+    Some(roots)
+}
+
+/// The part of a checkout that the source uses.
+fn used_folder(checkout: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
+    if !real_dir(checkout) {
         return None;
     }
-    let path = match source.path.as_deref().map(|p| p.trim_matches('/')) {
-        Some(path) if !path.is_empty() => confined(&checkout, path)?,
-        Some(_) => checkout,
-        // Repositories commonly keep skills under `skills/`.
-        None => confined(&checkout, "skills").unwrap_or(checkout),
-    };
-    Some(SkillRoot {
-        path,
-        source: Some(source.name.clone()),
-    })
+    confined(checkout, source.root.as_deref().unwrap_or_default())
 }
 
-/// Whether `path` is a directory and not a symlink.
-fn real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+/// Why a fetched commit of `source` has no folder to scan.
+fn missing_path(source: &GitSkillSourceConfig, commit: &str) -> String {
+    let parts = [source.root.as_deref(), source.path.as_deref()];
+    let folder = parts
+        .into_iter()
+        .flatten()
+        .map(|part| part.trim_matches('/'));
+    let folder: Vec<_> = folder.filter(|part| !part.is_empty()).collect();
+    format!(
+        "commit {commit} has no folder `{}`, the configured path",
+        folder.join("/")
+    )
 }
 
-/// `checkout/relative`, if every component is a real directory inside the
-/// checkout. A repository controls its own tree, so a symlinked component
-/// could otherwise point the scan at any directory on the host.
-fn confined(checkout: &Path, relative: &str) -> Option<PathBuf> {
-    let mut path = checkout.to_path_buf();
-    for part in relative.split('/').filter(|part| !part.is_empty()) {
-        // Only plain names: a prefix or root component (such as `C:` on
-        // Windows) would replace the checkout path instead of joining it.
-        let mut components = Path::new(part).components();
-        if !matches!(
-            (components.next(), components.next()),
-            (Some(std::path::Component::Normal(_)), None)
-        ) {
-            return None;
-        }
-        path.push(part);
-        if !real_dir(&path) {
-            return None;
-        }
+/// The live checkout of a source, whether or not it holds skills.
+fn live_checkout(home: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
+    let layout = Layout::new(home, &source.name);
+    let current = read_current(&layout)?;
+    if current.url != url_key(&source.url) || current.git_ref != ref_key(source) {
+        return None;
     }
-    Some(path)
+    used_folder(&layout.checkouts().join(&current.commit), source)
 }
 
-/// Roots for every configured source with a usable checkout, in order.
+/// A source's folders, split into the skills it exposes and, as further
+/// folders, the rest, which only Code Mode finds.
+fn split_exposed(
+    checkout: &Path,
+    source: &GitSkillSourceConfig,
+    roots: Vec<SkillRoot>,
+) -> Vec<SkillRoot> {
+    let Some(patterns) = source.expose_skills.as_deref() else {
+        return roots;
+    };
+    let plugins = PluginNames::of_checkout(checkout, &source.name);
+    let mut split = Vec::new();
+    let mut unlisted = Vec::new();
+    for mut root in roots {
+        let plugin = plugins.of(&root.folder);
+        let (exposed, rest): (BTreeSet<_>, BTreeSet<_>) = offered_skills(&root)
+            .into_iter()
+            .partition(|name| chat_library::picks(patterns, plugin, name));
+        if !rest.is_empty() {
+            unlisted.push(SkillRoot {
+                only: Some(rest),
+                unlisted: true,
+                ..root.clone()
+            });
+        }
+        root.only = Some(exposed);
+        split.push(root);
+    }
+    split.append(&mut unlisted);
+    split
+}
+
+/// The folders of the checkout `current` names, as the loader takes them.
+fn exposed_folders(
+    home: &Path,
+    source: &GitSkillSourceConfig,
+    current: &Current,
+) -> Option<Vec<SkillRoot>> {
+    let roots = checkout_folders(home, source, current)?;
+    let checkouts = Layout::new(home, &source.name).checkouts();
+    let checkout = used_folder(&checkouts.join(&current.commit), source)?;
+    Some(split_exposed(&checkout, source, roots))
+}
+
+/// The order the loader reads folders in: every source's main folders, then
+/// every source's extra ones. What a repository keeps outside `skills/` never
+/// takes a name or room from another source's main folders.
+fn load_order(sources: impl IntoIterator<Item = Vec<SkillRoot>>) -> Vec<SkillRoot> {
+    let mut roots: Vec<_> = sources.into_iter().flatten().collect();
+    // Stable, so each group keeps the order of the sources.
+    roots.sort_by_key(load_rank);
+    roots
+}
+
+fn load_rank(root: &SkillRoot) -> (bool, bool) {
+    (root.unlisted, root.extra)
+}
+
+/// [`exposed_folders`] of the live checkout.
+fn cached_exposed(home: &Path, source: &GitSkillSourceConfig) -> Option<Vec<SkillRoot>> {
+    let current = read_current(&Layout::new(home, &source.name))?;
+    exposed_folders(home, source, &current)
+}
+
+/// Roots for every configured source with a usable checkout, in load order.
 fn cached_roots(home: &Path, prefs: &SkillsPreferences) -> Vec<SkillRoot> {
-    prefs
-        .sources
-        .iter()
-        .filter_map(|source| cached_root(home, source))
-        .collect()
+    load_order(
+        prefs
+            .sources
+            .iter()
+            .filter_map(|source| cached_exposed(home, source)),
+    )
 }
 
 /// Result of one sync.
@@ -541,14 +612,31 @@ pub(crate) struct SourceStatus {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     pub(crate) git_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<String>,
     pub(crate) interval_secs: u64,
     /// Commit in use, if any. Its skills are not served while the whole source
     /// is refused; `last_error` then says why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) commit: Option<String>,
+    /// Folders of the checkout that hold skills, in order of preference.
+    pub(crate) folders: Vec<SourceFolder>,
     /// Skills in the served checkout, with whether each one is served.
     pub(crate) skills: Vec<SourceSkill>,
+    /// Subagents in the served checkout, with whether chats get each one.
+    pub(crate) agents: Vec<SourceAgent>,
+    /// What the source exposes: every skill when there is no list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) expose_skills: Option<Vec<String>>,
+    pub(crate) expose_agents: Vec<String>,
+    /// Plugins that its marketplace lists from other repositories. Each can be
+    /// added as a source of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) remote_plugins: Vec<ListedPlugin>,
+    /// MCP servers of its plugins. None runs until `gateway.add` adds it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) servers: Vec<PluginServer>,
     pub(crate) syncing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) last_attempt_at: Option<String>,
@@ -558,37 +646,125 @@ pub(crate) struct SourceStatus {
     pub(crate) last_error: Option<String>,
 }
 
-/// One skill folder in a source's checkout.
+/// One plugin of a marketplace that is in another repository, with what
+/// `skill_sources.add` takes for it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct ListedPlugin {
+    pub(crate) name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) category: Option<String>,
+    pub(crate) url: String,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub(crate) git_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) root: Option<String>,
+    /// The source that already has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) added_as: Option<String>,
+}
+
+/// Two spellings of one repository are the same here.
+fn repository(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    url.strip_suffix(".git").unwrap_or(url).to_ascii_lowercase()
+}
+
+/// The plugins that the marketplace in `checkout` lists from other repositories.
+fn listed_plugins(checkout: &Path, configured: &[GitSkillSourceConfig]) -> Vec<ListedPlugin> {
+    let plugins = remote_plugins(checkout).into_iter();
+    let listed = plugins.map(|plugin| {
+        let root = (!plugin.root.is_empty()).then_some(plugin.root);
+        let same = |source: &&GitSkillSourceConfig| {
+            let used = source.root.as_deref().map(|root| root.trim_matches('/'));
+            repository(&source.url) == repository(&plugin.url)
+                && used.is_none_or(|used| Some(used) == root.as_deref())
+        };
+        ListedPlugin {
+            added_as: configured
+                .iter()
+                .find(same)
+                .map(|source| source.name.clone()),
+            name: plugin.name,
+            description: plugin.description,
+            category: plugin.category,
+            url: plugin.url,
+            git_ref: plugin.git_ref,
+            root,
+        }
+    });
+    listed.collect()
+}
+
+/// One folder of a source's checkout that holds skills.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SourceFolder {
+    /// Path in the repository; `.` is its top level.
+    pub(crate) path: String,
+    /// Skills in this folder, including copies of ones in earlier folders.
+    pub(crate) skills: usize,
+    /// Why nothing of this folder is served, if it was left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+/// Another copy of a skill, in a folder that comes later or is not usable.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SkillCopy {
+    pub(crate) folder: String,
+    /// The plugin that folder is in.
+    pub(crate) plugin: String,
+    /// Whether its `SKILL.md` is byte for byte the one in use. A copy built for
+    /// another tool usually differs, and so does a different skill.
+    pub(crate) same_skill_md: bool,
+    /// Its description, when that differs from the one in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    /// Why it could not be served, when it was tried.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+/// One skill in a source's checkout.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct SourceSkill {
     pub(crate) name: String,
+    /// The folder this copy is in; `.` is the top level of the repository.
+    pub(crate) folder: String,
+    /// The plugin it is in. A repository that is none has its source's name.
+    pub(crate) plugin: String,
     /// Frontmatter `description`, when `SKILL.md` parses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
     /// `skill://` URI clients load it by.
     pub(crate) uri: String,
-    /// `served`, `shadowed` (an earlier root has the same name), or `invalid`
-    /// (not served, for the given reason).
+    /// Whether the skill is turned on. While it is off, Labby does not serve it.
+    pub(crate) agent_access: bool,
+    /// `served`, `off` (turned off, so no agent gets it), `unlisted` (not in
+    /// `expose_skills`, so only Code Mode finds it), `shadowed` (an earlier root
+    /// has the same name), or `invalid` (not served, for the given reason).
     pub(crate) status: &'static str,
+    /// Whether `expose_skills` picks it. A skill that is shadowed or invalid is
+    /// not listed either way.
+    pub(crate) exposed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    /// Copies in other folders of the same source, which are not used.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) copies: Vec<SkillCopy>,
 }
 
 /// Largest `SKILL.md` read for a listing or a read.
 const MAX_SKILL_MD_BYTES: u64 = labby_runtime::skills::limits::MAX_SKILL_RESOURCE_BYTES as u64;
 
-/// Read a regular, non-symlink file under the size cap.
-fn read_capped(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_SKILL_MD_BYTES {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
+/// The `SKILL.md` of one skill folder.
+fn read_skill_md(dir: &Path) -> Option<String> {
+    read_capped(&dir.join(SKILL_MD_FILE), MAX_SKILL_MD_BYTES)
 }
 
-fn skill_description(dir: &Path) -> Option<String> {
-    let body = read_capped(&dir.join("SKILL.md"))?;
-    labby_runtime::skills::parse_skill_md_frontmatter(&body)
+fn description_of(skill_md: &str) -> Option<String> {
+    labby_runtime::skills::parse_skill_md_frontmatter(skill_md)
         .ok()?
         .get("description")?
         .as_str()
@@ -603,7 +779,26 @@ fn source_refusal<'a>(
     let key = super::local::source_rejection_key(source);
     rejected
         .iter()
-        .find(|rejection| rejection.skill == key)
+        .find(|rejection| rejection.skill == key && rejection.folder.is_none())
+        .map(|rejection| rejection.reason.as_str())
+}
+
+/// Why the current generation left out one folder of a source, or what the source
+/// does not expose of it, if it did.
+fn folder_refusal<'a>(
+    source: &str,
+    folder: &str,
+    unlisted: bool,
+    rejected: &'a [super::local::LocalSkillRejection],
+) -> Option<&'a str> {
+    let key = if unlisted {
+        super::local::unlisted_rejection_key(source)
+    } else {
+        super::local::source_rejection_key(source)
+    };
+    rejected
+        .iter()
+        .find(|rejection| rejection.skill == key && rejection.folder.as_deref() == Some(folder))
         .map(|rejection| rejection.reason.as_str())
 }
 
@@ -611,67 +806,204 @@ fn source_refusal<'a>(
 struct Live<'a> {
     rejected: &'a [super::local::LocalSkillRejection],
     /// Manifest URIs that are served.
-    uris: std::collections::BTreeSet<&'a str>,
+    uris: BTreeSet<&'a str>,
+    /// The source each of them came from, by skill name. Copies in two sources
+    /// share a URI, so the URI alone does not say whose copy is live.
+    owners: &'a BTreeMap<String, String>,
     /// Why the generation lags the directories, if it does.
     stalled: Option<String>,
 }
 
-/// Skills in one root, marked against names earlier roots already serve and
-/// the live generation. Adds the served names to `taken`.
-fn source_skills(
+/// A copy that is not used.
+struct Copied {
+    folder: String,
+    plugin: String,
+    dir: PathBuf,
+    /// Why it could not be served, if it was tried.
+    reason: Option<String>,
+}
+
+/// The copies of one skill name in a source, while its folders are walked.
+struct Listed {
+    skill: SourceSkill,
+    dir: PathBuf,
+    copies: Vec<Copied>,
+}
+
+impl Listed {
+    fn finish(self) -> SourceSkill {
+        let chosen = read_skill_md(&self.dir);
+        let mut skill = self.skill;
+        skill.copies = self
+            .copies
+            .into_iter()
+            .map(|copy| {
+                let skill_md = read_skill_md(&copy.dir);
+                let reason = copy.reason;
+                SkillCopy {
+                    folder: copy.folder,
+                    plugin: copy.plugin,
+                    same_skill_md: skill_md.is_some() && skill_md == chosen,
+                    description: skill_md
+                        .as_deref()
+                        .and_then(description_of)
+                        .filter(|description| Some(description) != skill.description.as_ref()),
+                    reason: reason.filter(|reason| Some(reason) != skill.reason.as_ref()),
+                }
+            })
+            .collect();
+        skill
+    }
+}
+
+/// Whether, and why, the skill `name` in one folder of `source` is served.
+fn skill_status(
     source: &str,
-    root: &Path,
-    taken: &mut std::collections::BTreeSet<String>,
+    root: &SkillRoot,
+    name: &str,
+    uri: &str,
+    taken: &BTreeSet<String>,
     live: &Live<'_>,
-) -> Vec<SourceSkill> {
-    let rejected = live.rejected;
-    let refusal = source_refusal(source, rejected);
-    skill_dirs(root)
-        .into_iter()
-        .map(|name| {
-            let dir = root.join(&name);
-            let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
-            let invalid = rejected
-                .iter()
-                .find(|rejection| {
-                    // Only this source's own rejection, or an active Artifact
-                    // of the same name, makes this copy invalid; another root's
-                    // invalid copy of the name does not.
-                    rejection.skill == name
-                        && !rejection.reason.contains("earlier skill root")
-                        && match rejection.source.as_deref() {
-                            Some(owner) => owner == source,
-                            None => rejection.reason == "active_skill_collision",
-                        }
-                })
-                .map(|rejection| rejection.reason.clone())
-                .or_else(|| refusal.map(str::to_string));
-            let (status, reason) = if taken.contains(&name) {
-                (
-                    "shadowed",
-                    Some("a skill with the same name is already served by Labby, the skills directory, or an earlier source".into()),
-                )
-            } else if let Some(reason) = invalid {
-                ("invalid", Some(reason))
-            } else if !live.uris.contains(uri.as_str()) {
-                let reason = live
-                    .stalled
-                    .clone()
-                    .unwrap_or_else(|| "not in the published skill set yet".into());
-                ("invalid", Some(reason))
-            } else {
-                taken.insert(name.clone());
-                ("served", None)
-            };
-            SourceSkill {
-                description: skill_description(&dir),
-                uri,
-                name,
-                status,
-                reason,
-            }
+) -> (&'static str, Option<String>) {
+    // Copies in two sources share a URI, so it does not say whose copy is live.
+    let is_live =
+        live.uris.contains(uri) && live.owners.get(name).is_some_and(|owner| owner == source);
+    if root.off.contains(name) {
+        // Off frees the name for another source. While the generation is stuck,
+        // the skill may still be in it and hold the name.
+        return match &live.stalled {
+            Some(reason) if is_live && !taken.contains(name) => (
+                "served",
+                Some(format!("turned off, but still served: {reason}")),
+            ),
+            _ => ("off", None),
+        };
+    }
+    if taken.contains(name) {
+        return (
+            "shadowed",
+            Some("a skill with the same name is already served by Labby, the skills directory, or another source".into()),
+        );
+    }
+    let invalid = live
+        .rejected
+        .iter()
+        .find(|rejection| {
+            // Only this folder's own rejection, or an active Artifact of the
+            // same name, makes this copy invalid; another root's invalid copy
+            // of the name does not.
+            rejection.skill == name
+                && !rejection.reason.contains("earlier skill root")
+                && match rejection.source.as_deref() {
+                    Some(owner) => {
+                        owner == source && rejection.folder.as_ref() == Some(&root.folder)
+                    }
+                    None => rejection.reason == "active_skill_collision",
+                }
         })
-        .collect()
+        .map(|rejection| rejection.reason.as_str())
+        .or_else(|| source_refusal(source, live.rejected))
+        .or_else(|| folder_refusal(source, &root.folder, root.unlisted, live.rejected));
+    if let Some(reason) = invalid {
+        ("invalid", Some(reason.to_string()))
+    } else if !is_live {
+        let reason = live
+            .stalled
+            .clone()
+            .unwrap_or_else(|| "not in the published skill set yet".into());
+        ("invalid", Some(reason))
+    } else {
+        ("served", None)
+    }
+}
+
+/// Add the skills of one folder to `listed`, marked against names already
+/// served and the live generation. Adds the served names to `taken`.
+///
+/// Folders come in the order the loader reads them, and as there, a name takes
+/// its first copy that is not invalid. Every other copy is kept in the list, so
+/// a different skill that happens to share the name is never lost silently.
+fn list_folder(
+    source: &str,
+    root: &SkillRoot,
+    plugins: &PluginNames,
+    listed: &mut Vec<Listed>,
+    taken: &mut BTreeSet<String>,
+    live: &Live<'_>,
+) {
+    let copied = |dir, reason| Copied {
+        folder: root.folder.clone(),
+        plugin: plugins.of(&root.folder).to_string(),
+        dir,
+        reason,
+    };
+    for name in offered_skills(root) {
+        let dir = root.path.join(&name);
+        let known = listed.iter().position(|item| item.skill.name == name);
+        if let Some(known) = known
+            && listed[known].skill.status != "invalid"
+        {
+            listed[known].copies.push(copied(dir, None));
+            continue;
+        }
+        let uri = first_party_skill_uri(&name, SKILL_MD_FILE);
+        let (status, reason) = skill_status(source, root, &name, &uri, taken, live);
+        if let Some(known) = known
+            && status == "invalid"
+        {
+            listed[known].copies.push(copied(dir, reason));
+            continue;
+        }
+        let mut status = status;
+        if status == "served" {
+            taken.insert(name.clone());
+            if root.unlisted {
+                status = "unlisted";
+            }
+        }
+        let off = root.off.contains(&name);
+        let skill = SourceSkill {
+            description: read_skill_md(&dir).as_deref().and_then(description_of),
+            uri,
+            name,
+            folder: root.folder.clone(),
+            plugin: plugins.of(&root.folder).to_string(),
+            status,
+            exposed: !root.unlisted,
+            agent_access: !off,
+            reason,
+            copies: Vec::new(),
+        };
+        match known {
+            // This copy is used in place of the invalid one before it.
+            Some(known) => {
+                let item = &mut listed[known];
+                let before = std::mem::replace(&mut item.skill, skill);
+                let before_dir = std::mem::replace(&mut item.dir, dir);
+                item.copies.insert(
+                    0,
+                    Copied {
+                        folder: before.folder,
+                        plugin: before.plugin,
+                        dir: before_dir,
+                        reason: before.reason,
+                    },
+                );
+            }
+            None => listed.push(Listed {
+                skill,
+                dir,
+                copies: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// Names of the skill folders `root` offers, sorted.
+fn offered_skills(root: &SkillRoot) -> Vec<String> {
+    let mut names = skill_dirs(&root.path);
+    names.retain(|name| root.offers(name));
+    names
 }
 
 /// One skill's `SKILL.md` and file list, read from the served checkout.
@@ -793,6 +1125,7 @@ impl Runtime {
     fn status(
         &self,
         source: &GitSkillSourceConfig,
+        folders: Vec<SourceFolder>,
         skills: Vec<SourceSkill>,
         refusal: Option<&str>,
     ) -> SourceStatus {
@@ -805,14 +1138,26 @@ impl Runtime {
                 current.url == url_key(&source.url) && current.git_ref == ref_key(source)
             })
             .map(|current| current.commit);
+        let checkout = live_checkout(&self.home, source);
         SourceStatus {
             name: source.name.clone(),
             url: redact(source.url.trim()),
             git_ref: source.git_ref.clone(),
+            root: source.root.clone(),
             path: source.path.clone(),
             interval_secs: source.interval_secs(),
             commit,
+            folders,
             skills,
+            agents: chat_library::current().agents_of(&source.name),
+            expose_skills: source.expose_skills.clone(),
+            expose_agents: source.expose_agents.clone().unwrap_or_default(),
+            remote_plugins: checkout.as_deref().map_or_else(Vec::new, |checkout| {
+                listed_plugins(checkout, &self.prefs().sources)
+            }),
+            servers: checkout.as_deref().map_or_else(Vec::new, |checkout| {
+                plugin_servers::servers(&self.home, checkout, &source.name)
+            }),
             syncing: state.syncing,
             last_attempt_at: state.last_attempt_at,
             last_success_at: state.last_success_at,
@@ -824,8 +1169,10 @@ impl Runtime {
     /// served, shadowed, or invalid against the live generation.
     fn statuses(&self) -> Vec<SourceStatus> {
         let generation = self.manager.generation();
+        let owners = self.manager.skill_sources();
         let rejected = &generation.rejected;
         let live = Live {
+            owners: &owners,
             rejected,
             uris: generation
                 .providers
@@ -850,26 +1197,62 @@ impl Runtime {
                         && rejection.reason != "active_skill_collision"
                 })
             })
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         // Bundled skills are always served first.
         taken.extend(
             super::EMBEDDED_FILES
                 .iter()
                 .map(|(name, _, _)| (*name).to_string()),
         );
-        self.prefs()
+        let prefs = self.prefs();
+        let mut sources = prefs
             .sources
             .iter()
             .map(|source| {
-                let skills = cached_root(&self.home, source)
-                    .map(|root| source_skills(&source.name, &root.path, &mut taken, &live))
-                    .unwrap_or_default();
+                let folders = cached_folders(&self.home, source).unwrap_or_default();
+                (source, folders, Vec::new())
+            })
+            .collect::<Vec<_>>();
+        // The order of `load_order`, with the place of each folder's source.
+        let mut roots = Vec::new();
+        for (at, (source, folders, _)) in sources.iter().enumerate() {
+            let Some(checkout) = live_checkout(&self.home, source) else {
+                continue;
+            };
+            let plugins = Arc::new(PluginNames::of_checkout(&checkout, &source.name));
+            let split = split_exposed(&checkout, source, folders.clone());
+            roots.extend(
+                split
+                    .into_iter()
+                    .map(|root| (at, Arc::clone(&plugins), root)),
+            );
+        }
+        roots.sort_by_key(|(_, _, root)| load_rank(root));
+        for (at, plugins, root) in &roots {
+            let (source, _, listed) = &mut sources[*at];
+            list_folder(&source.name, root, plugins, listed, &mut taken, &live);
+        }
+        sources
+            .into_iter()
+            .map(|(source, roots, listed)| {
+                let mut skills = listed.into_iter().map(Listed::finish).collect::<Vec<_>>();
+                skills.sort_by(|a, b| a.name.cmp(&b.name));
+                let folders = roots
+                    .iter()
+                    .map(|root| SourceFolder {
+                        path: root.folder.clone(),
+                        skills: offered_skills(root).len(),
+                        reason: folder_refusal(&source.name, &root.folder, false, rejected)
+                            .map(str::to_string),
+                    })
+                    .filter(|folder| folder.skills > 0)
+                    .collect();
                 let held_back = live
                     .stalled
                     .as_deref()
                     .filter(|_| skills.iter().any(|skill| skill.reason == live.stalled));
                 let refusal = source_refusal(&source.name, rejected).or(held_back);
-                self.status(source, skills, refusal)
+                self.status(source, folders, skills, refusal)
             })
             .collect()
     }
@@ -878,13 +1261,31 @@ impl Runtime {
     /// Serialized, so a slower call never installs roots older than a faster one.
     async fn republish(&self) -> Result<(), String> {
         let _held = self.publish.lock().await;
-        let roots = cached_roots(&self.home, &self.prefs());
+        let (home, prefs) = (self.home.clone(), self.prefs());
         let manager = self.manager;
-        super::watch::publish(self.on_change.as_ref(), move || {
+        let published = super::watch::publish(self.on_change.as_ref(), move || {
+            let roots = cached_roots(&home, &prefs);
             manager.set_source_roots(roots);
             manager.rescan_local_skills()
         })
-        .await
+        .await;
+        self.refresh_agents().await;
+        published
+    }
+
+    /// Give chats the subagents of the current checkouts. Called while `publish`
+    /// is held, so it never goes back to an older checkout.
+    async fn refresh_agents(&self) {
+        let (home, prefs) = (self.home.clone(), self.prefs());
+        let refresh = move || refresh_agents(&home, &prefs);
+        if let Err(error) = tokio::task::spawn_blocking(refresh).await {
+            tracing::error!(
+                subsystem = "skills",
+                action = "skills.agents",
+                error = %error,
+                "could not read the subagents of the skill sources"
+            );
+        }
     }
 
     /// Like `republish`, with `source` on the fetched commit `record`, which
@@ -897,32 +1298,45 @@ impl Runtime {
         record: &Current,
     ) -> Result<(), String> {
         let _held = self.publish.lock().await;
-        let roots = self
-            .prefs()
-            .sources
-            .iter()
-            .filter_map(|configured| {
-                if configured == source {
-                    checkout_root(&self.home, configured, record)
-                } else {
-                    cached_root(&self.home, configured)
-                }
-            })
-            .collect();
+        if checkout_folders(&self.home, source, record).is_none() {
+            return Err(missing_path(source, &record.commit));
+        }
+        let (home, prefs) = (self.home.clone(), self.prefs());
+        let (updated, commit) = (source.clone(), record.clone());
         let manager = self.manager;
-        let name = source.name.clone();
         super::watch::publish(self.on_change.as_ref(), move || {
-            manager.publish_source_update(roots, &name)
+            let roots = load_order(prefs.sources.iter().filter_map(|configured| {
+                // A switch flipped during the fetch does not make this another
+                // checkout; the folders take the switches as they are now.
+                if configured.same_except_switches(&updated) {
+                    exposed_folders(&home, configured, &commit)
+                } else {
+                    cached_exposed(&home, configured)
+                }
+            }));
+            manager.publish_source_update(roots, &updated.name)
         })
         .await?;
-        write_current(&Layout::new(&self.home, &source.name), record).await
+        write_current(&Layout::new(&self.home, &source.name), record).await?;
+        self.refresh_agents().await;
+        Ok(())
     }
 
-    /// Whether a rescan could bring back skills of the source `name`: it is
-    /// left out of the live generation, or that generation is behind.
+    /// Whether a rescan could bring back skills of the source `name`: it, or one
+    /// of its folders, is left out of the live generation, or that generation is
+    /// behind.
     fn held_back(&self, name: &str) -> bool {
+        let keys = [
+            super::local::source_rejection_key(name),
+            super::local::unlisted_rejection_key(name),
+        ];
         self.manager.stalled().is_some()
-            || source_refusal(name, &self.manager.generation().rejected).is_some()
+            || self
+                .manager
+                .generation()
+                .rejected
+                .iter()
+                .any(|rejection| keys.contains(&rejection.skill))
     }
 
     /// Sync one source now, publish any change, and record the outcome.
@@ -950,7 +1364,7 @@ impl Runtime {
             // Nothing was published or recorded. Serve what `current` names,
             // which may fit by now even if it did not before.
             let _reported = self.republish().await;
-            let kept = if cached_root(&self.home, &source).is_some() {
+            let kept = if cached_folders(&self.home, &source).is_some() {
                 "the source stays on its previous commit"
             } else {
                 "the source has no earlier commit to serve"
@@ -959,6 +1373,13 @@ impl Runtime {
                 "commit {} was fetched but not published ({reason}); {kept}",
                 record.commit
             ));
+        }
+        // The path can have changed without a new commit.
+        if matches!(result, Ok(SyncOutcome::Unchanged))
+            && let Some(current) = read_current(&Layout::new(&self.home, name))
+            && checkout_folders(&self.home, &source, &current).is_none()
+        {
+            result = Err(missing_path(&source, &current.commit));
         }
         match &result {
             Ok(SyncOutcome::Updated(record)) => {
@@ -1058,7 +1479,12 @@ impl Runtime {
             .collect::<BTreeMap<_, _>>();
         for config in &prefs.sources {
             match previous.remove(&config.name) {
-                Some(running) if running.config == *config => sources.push(running),
+                // The loop looks its source up at every sync, so new switches
+                // need no restart and no fetch.
+                Some(mut running) if running.config.same_except_switches(config) => {
+                    running.config = config.clone();
+                    sources.push(running);
+                }
                 Some(running) => {
                     running.task.abort();
                     sources.push(self.start(config.clone()));
@@ -1076,28 +1502,48 @@ impl Runtime {
     }
 }
 
-/// Names of skill folders directly under `root`.
-fn skill_dirs(root: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    let mut names = entries
-        .flatten()
-        // The folder itself must be a real directory: a symlinked folder could
-        // point outside the checkout, and `join` would follow it.
-        .filter(|entry| real_dir(&entry.path()))
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_string();
-            super::local::is_checkout_skill(&name, &entry.path()).then_some(name)
+/// Give chats the subagents that the live checkouts hold and `prefs` exposes.
+fn refresh_agents(home: &Path, prefs: &SkillsPreferences) {
+    let checkouts = prefs.sources.iter().filter_map(|source| {
+        Some(chat_library::Checkout {
+            source: source.name.clone(),
+            dir: live_checkout(home, source)?,
+            expose: source.expose_agents.clone().unwrap_or_default(),
         })
-        .collect::<Vec<_>>();
-    names.sort();
-    names
+    });
+    chat_library::refresh(home, checkouts.collect());
 }
 
-/// Status of every configured git skill source, in configured order.
-pub(crate) fn statuses() -> Vec<SourceStatus> {
-    RUNTIME.get().map_or_else(Vec::new, Runtime::statuses)
+/// Status of every configured git skill source, in configured order. Read off the
+/// async runtime: it goes through every checkout.
+pub(crate) async fn statuses() -> Vec<SourceStatus> {
+    let Some(runtime) = RUNTIME.get() else {
+        return Vec::new();
+    };
+    let read = tokio::task::spawn_blocking(|| runtime.statuses()).await;
+    read.unwrap_or_else(|error| {
+        tracing::error!(
+            subsystem = "skills",
+            action = "skills.git_sync",
+            error = %error,
+            "could not read the status of the skill sources"
+        );
+        Vec::new()
+    })
+}
+
+/// Copy what one MCP server of a source's plugin runs, as `files` names it, so
+/// that an upstream can be made of it. Blocking.
+pub(crate) fn keep_server(
+    source: &str,
+    plugin: &str,
+    server: &str,
+    files: Option<&str>,
+) -> Result<(), KeepError> {
+    let runtime = RUNTIME.get().ok_or(KeepError::NotFound)?;
+    let config = runtime.lookup(source).ok_or(KeepError::NotFound)?;
+    let checkout = live_checkout(&runtime.home, &config).ok_or(KeepError::NotFound)?;
+    plugin_servers::keep_server(&runtime.home, &checkout, source, plugin, server, files)
 }
 
 /// Read one skill of one source from its served checkout.
@@ -1110,24 +1556,35 @@ pub(crate) fn read_skill(source: &str, skill: &str) -> Result<SkillReadout, Sync
     if skill.is_empty() || skill.starts_with('.') || skill.contains(['/', '\\']) {
         return Err(missing());
     }
-    let root = cached_root(&runtime.home, &config).ok_or_else(missing)?;
-    let dir = root.path.join(skill);
-    if !real_dir(&dir) {
-        return Err(missing());
-    }
-    let skill_md = read_capped(&dir.join("SKILL.md")).ok_or_else(missing)?;
-    let listed = runtime
-        .statuses()
+    let listed = find_skill(source, skill)?;
+    let dir = cached_folders(&runtime.home, &config)
         .into_iter()
-        .find(|status| status.name == source)
-        .and_then(|status| status.skills.into_iter().find(|item| item.name == skill))
+        .flatten()
+        .find(|root| root.folder == listed.folder)
+        .map(|root| root.path.join(skill))
+        .filter(|dir| real_dir(dir))
         .ok_or_else(missing)?;
+    let skill_md = read_skill_md(&dir).ok_or_else(missing)?;
     Ok(SkillReadout {
         source: source.to_string(),
         skill: listed,
         files: skill_files(&dir),
         skill_md,
     })
+}
+
+/// One skill of one source, as [`statuses`] lists it.
+pub(crate) fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, SyncRequestError> {
+    let runtime = RUNTIME.get().ok_or(SyncRequestError::NotRunning)?;
+    runtime
+        .statuses()
+        .into_iter()
+        .find(|status| status.name == source)
+        .ok_or_else(|| SyncRequestError::UnknownSource(source.to_string()))?
+        .skills
+        .into_iter()
+        .find(|item| item.name == skill)
+        .ok_or_else(|| SyncRequestError::UnknownSkill(skill.to_string()))
 }
 
 /// Why an on-demand sync could not run.
@@ -1163,8 +1620,8 @@ pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, Sy
         .iter()
         .map(|source| source.name.as_str())
         .collect::<Vec<_>>();
-    Ok(runtime
-        .statuses()
+    Ok(statuses()
+        .await
         .into_iter()
         .filter(|status| wanted.contains(&status.name.as_str()))
         .collect())
@@ -1173,12 +1630,15 @@ pub(crate) async fn sync_now(name: Option<&str>) -> Result<Vec<SourceStatus>, Sy
 /// Apply a new `[skills]` configuration to the running process: start added
 /// sources, stop removed ones, drop their caches, and republish. A no-op
 /// when the sources did not change or sync is not running.
-pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
-    let Some(runtime) = RUNTIME.get() else {
-        return;
-    };
+///
+/// Republishing runs on its own; await the returned task to know that it is
+/// done, and why it was refused if it was.
+pub(crate) fn reconfigure(
+    prefs: &SkillsPreferences,
+) -> Option<tokio::task::JoinHandle<Result<(), String>>> {
+    let runtime = RUNTIME.get()?;
     if !runtime.apply(prefs) {
-        return;
+        return None;
     }
     tracing::info!(
         subsystem = "skills",
@@ -1186,10 +1646,22 @@ pub(crate) fn reconfigure(prefs: &SkillsPreferences) {
         sources = prefs.sources.len(),
         "applied a new set of git skill sources"
     );
-    tokio::spawn(async move {
+    Some(tokio::spawn(async move {
+        // Publish first: pruning can wait for a fetch that is still running,
+        // and a skill that was turned off must not stay served meanwhile.
+        let published = runtime.republish().await;
         runtime.prune_removed().await;
-        let _reported = runtime.republish().await;
-    });
+        published
+    }))
+}
+
+/// Publish the sources as configured now and wait for it. Says why when the
+/// change was refused and the previous skills stay live.
+pub(crate) async fn publish_switches() -> Result<(), String> {
+    match RUNTIME.get() {
+        Some(runtime) => runtime.republish().await,
+        None => Err("git skill sources run only in the Labby server".to_string()),
+    }
 }
 
 /// Serve every source's cached checkout now, then keep each source in sync.
@@ -1204,6 +1676,8 @@ pub(crate) fn spawn(prefs: &SkillsPreferences, on_change: impl Fn() + Send + Syn
         // Startup: nobody is connected yet, so there is nobody to notify.
         let _outcome = manager.rescan_local_skills();
     }
+    refresh_agents(&home, prefs);
+    chat_library::prune(&home);
     let runtime = Runtime {
         home,
         manager,

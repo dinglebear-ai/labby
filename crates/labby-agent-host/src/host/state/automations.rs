@@ -615,12 +615,12 @@ impl Core {
             .position(owner, resource)
             .ok_or_else(|| not_found(resource))?;
         let shown = self.automations.held[at].shown;
+        let more = self.automation_entry(at).runs_next_cursor.is_some();
         let after = match cursor {
             None => shown,
-            Some(cursor) => cursor
-                .parse()
-                .ok()
-                .filter(|after| (RUN_PAGE..=shown).contains(after))
+            Some(cursor) => (RUN_PAGE..=shown)
+                .step_by(RUN_PAGE)
+                .find(|after| (*after < shown || more) && after.to_string() == cursor)
                 .ok_or_else(|| {
                     rpc_error(
                         rpc_codes::INVALID_PARAMS,
@@ -628,7 +628,6 @@ impl Core {
                     )
                 })?,
         };
-        let more = self.automation_entry(at).runs_next_cursor.is_some();
         // Another client may have fetched this page already.
         if more && after == shown {
             self.automations.held[at].shown += RUN_PAGE;
@@ -646,8 +645,9 @@ impl Core {
         provider: ProviderKind,
         working_directories: Vec<String>,
         message: &Message,
+        runs_under: Option<&AccountId>,
         job: Job,
-    ) -> mpsc::UnboundedReceiver<Job> {
+    ) -> mpsc::UnboundedReceiver<Box<Job>> {
         let extras = SessionExtras {
             conversation: event.and_then(|event| event.conversation.clone()),
             read_only: event.is_some_and(|event| event.read_only),
@@ -658,7 +658,16 @@ impl Core {
             ..SessionExtras::default()
         };
         let owner = run.owner.clone();
-        let jobs = self.open_session(owner, uri, provider, working_directories, None, extras, job);
+        let jobs = self.open_session(
+            owner,
+            uri,
+            provider,
+            working_directories,
+            None,
+            extras,
+            runs_under,
+            job,
+        );
         self.queue_for_run(run, uri, message);
         jobs
     }

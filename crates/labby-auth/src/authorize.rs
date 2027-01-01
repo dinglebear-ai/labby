@@ -71,7 +71,7 @@ const NATIVE_START_MEDIA_TYPE: &str = "application/vnd.labby.native-oauth-start+
 /// Extract the `IpAddr` from a `SocketAddr`, normalizing IPv4-mapped IPv6
 /// addresses (`::ffff:a.b.c.d`) back to plain IPv4 so per-IP rate-limiting
 /// keys are consistent regardless of listener address family (lab-77y5.10).
-fn remote_ip(addr: SocketAddr) -> IpAddr {
+pub(crate) fn remote_ip(addr: SocketAddr) -> IpAddr {
     match addr.ip() {
         IpAddr::V6(v6) => v6
             .to_ipv4_mapped()
@@ -807,10 +807,7 @@ pub async fn callback(
     );
     // Only an admitted identity's upstream grant is kept.
     #[cfg(feature = "upstream-oauth-rmcp")]
-    if let (Some(grant), crate::oauth_provider::InboundProviderRuntime::Linear(provider)) =
-        (upstream_grant, &*state.inbound_provider)
-        && let Some(mcp) = &provider.mcp
-    {
+    if let (Some(grant), Some(mcp)) = (upstream_grant, state.inbound_provider.mcp_login()) {
         callback_try!(
             mcp.save_grant(&state.store, &google.subject, &request.scope, *grant)
                 .await,
@@ -5004,3 +5001,7 @@ pub mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "upstream-oauth-rmcp"))]
+#[path = "authorize/mcp_team_admission_tests.rs"]
+mod mcp_team_admission_tests;

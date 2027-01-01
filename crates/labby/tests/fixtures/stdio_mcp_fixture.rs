@@ -170,6 +170,9 @@ impl ServerHandler for FixtureServer {
             );
             tools.push(confirm);
         }
+        if std::env::var_os("FIXTURE_APP").is_some() {
+            tools.extend(app_tools());
+        }
         if self.forge {
             let object = |properties: serde_json::Map<String, serde_json::Value>| {
                 Arc::new(serde_json::Map::from_iter([
@@ -287,6 +290,13 @@ impl ServerHandler for FixtureServer {
         {
             return Ok(confirm_response(&request));
         }
+        if request.name.as_ref().starts_with("board.") && std::env::var_os("FIXTURE_APP").is_some()
+        {
+            let payload = serde_json::json!({"tool": request.name, "arguments": request.arguments});
+            return Ok(
+                CallToolResult::success(vec![ContentBlock::text(payload.to_string())]).into(),
+            );
+        }
         if !self.forge || !request.name.as_ref().starts_with("forge.") {
             return Err(ErrorData::invalid_params("unknown fixture tool", None));
         }
@@ -334,6 +344,11 @@ impl ServerHandler for FixtureServer {
                 "fixture.forge-status",
             ));
         }
+        if std::env::var_os("FIXTURE_APP").is_some() {
+            resources.push(
+                Resource::new(APP_URI, "fixture.board").with_mime_type("text/html;profile=mcp-app"),
+            );
+        }
         Ok(ListResourcesResult::with_all_items(resources))
     }
 
@@ -355,6 +370,13 @@ impl ServerHandler for FixtureServer {
                 status.to_string(),
                 request.uri,
             )])
+            .into());
+        }
+        if request.uri == APP_URI && std::env::var_os("FIXTURE_APP").is_some() {
+            return Ok(ReadResourceResult::new(vec![
+                ResourceContents::text("<p>fixture board</p>", request.uri)
+                    .with_mime_type("text/html;profile=mcp-app"),
+            ])
             .into());
         }
         if request.uri != "fixture://status" {
@@ -468,6 +490,36 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     running.waiting().await?;
     Ok(())
+}
+
+const APP_URI: &str = "ui://fixture/board";
+
+/// An MCP App for relay tests: `board.open` shows it, and only the widget may
+/// call `board.refresh`.
+fn app_tools() -> [Tool; 2] {
+    let tool = |name: &'static str, description: &'static str, ui: serde_json::Value| {
+        let mut tool = Tool::new(name, description, Arc::new(serde_json::Map::new()));
+        tool.annotations = Some(
+            rmcp::model::ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true),
+        );
+        tool.meta = serde_json::from_value(serde_json::json!({ "ui": ui })).ok();
+        tool
+    };
+    [
+        tool(
+            "board.open",
+            "Open the fixture board app",
+            serde_json::json!({ "resourceUri": APP_URI }),
+        ),
+        tool(
+            "board.refresh",
+            "Refresh the open board",
+            serde_json::json!({ "resourceUri": APP_URI, "visibility": ["app"] }),
+        ),
+    ]
 }
 
 /// `fixture.confirm`: return `input_required` with a form elicitation until

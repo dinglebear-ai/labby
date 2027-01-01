@@ -1215,7 +1215,7 @@ fn first_link(connection: &Connection, link_id: &str) -> AccessStoreResult<Optio
         .transpose()
 }
 
-fn sign_in_refusal(
+pub(super) fn sign_in_refusal(
     connection: &Connection,
     identity: &VerifiedIdentity,
     email: &str,

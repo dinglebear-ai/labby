@@ -368,7 +368,12 @@ async fn auth_callback(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     query: Query<labby_auth::types::CallbackQuery>,
-) -> Result<impl IntoResponse, LabAuthError> {
+) -> Result<axum::response::Response, LabAuthError> {
+    // Visitors of public stash links come back here too, since a provider
+    // knows one callback address. They get no session.
+    if let Some(done) = services::file_stash::finish_visitor_sign_in(&state, addr, &query).await {
+        return Ok(done);
+    }
     Ok(labby_auth::authorize::callback(
         State(app_auth_state(&state)?),
         labby_auth::authorize::RemoteAddr(addr),
@@ -506,6 +511,12 @@ fn build_v1_router(
             "/oauth/relay",
             services::oauth_relay::admin_routes(state.clone()),
         );
+        if state.enabled_services.contains("oauth_relay") {
+            v1 = v1.nest(
+                "/oauth_relay",
+                services::oauth_relay::actions::routes(state.clone()),
+            );
+        }
         #[cfg(feature = "skills")]
         {
             v1 = v1.nest("/artifacts", services::skills::routes(state.clone()));
@@ -960,13 +971,25 @@ pub(crate) fn build_router_with_external_auth(
         v1_group
     };
 
+    // An agent's token is for Labby's tools, so no other route takes one.
+    let mcp_auth_layer =
+        || {
+            // A Project credential is bound to the resource of one route.
+            let layer = make_auth_layer(false).with_product_credential_resource_required(true);
+            #[cfg(feature = "gateway")]
+            let layer =
+                layer.with_agent_tokens(state.static_agent_tokens.clone().map(
+                    |tokens| -> Arc<dyn labby_auth::middleware::AgentTokenVerifier> { tokens },
+                ));
+            layer
+        };
     let mcp_protected = mcp_router.map(|mcp| {
         if credential_auth_configured {
             mcp.route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
                 crate::dispatch::setup::client_evidence::middleware,
             ))
-            .route_layer(make_auth_layer(false))
+            .route_layer(mcp_auth_layer())
         } else {
             mcp
         }
@@ -1023,6 +1046,9 @@ pub(crate) fn build_router_with_external_auth(
         let well_known_oauth = crate::api::upstream_oauth::well_known_routes(state.clone());
         route_group = route_group.merge(browser_oauth).merge(well_known_oauth);
         route_group = route_group.merge(services::agent_host::webhooks::public_routes());
+    }
+    if !integrated_trusted_host {
+        route_group = route_group.merge(services::file_stash::link_routes(state.clone()));
     }
     let labby_server_card_mounted = mcp_protected.is_some() && !integrated_trusted_host;
     if let Some(mcp) = mcp_protected.filter(|_| !integrated_trusted_host) {
@@ -1387,7 +1413,7 @@ pub fn build_router_with_bearer(
 /// - `api.cors_origins` in config.toml (array of strings)
 ///
 /// Always includes `http://localhost`, `http://127.0.0.1`, and `http://[::1]`
-/// as safe loopback defaults.
+/// as safe loopback defaults. `*` is not an origin and is ignored.
 fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::{HeaderValue, Method};
@@ -1406,6 +1432,10 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     let env_origins: Vec<HeaderValue> = raw_origins
         .iter()
         .filter_map(|s| match s.parse::<HeaderValue>() {
+            Ok(v) if v == "*" => {
+                tracing::warn!("ignoring the CORS origin `*`; list each origin instead");
+                None
+            }
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::warn!(
@@ -1494,6 +1524,10 @@ async fn service_actions(
 mod http2_tests;
 
 #[cfg(test)]
+#[path = "router_cors_tests.rs"]
+mod cors_tests;
+
+#[cfg(test)]
 #[path = "router"]
 mod tests {
     mod regressions;
@@ -1555,8 +1589,10 @@ mod tests {
         }
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
-            name @ ("access" | "artifacts" | "browser" | "doctor" | "gateway" | "server_logs"
-            | "setup" | "skill_sources" | "snippets") => service_dispatch_path(name),
+            name @ ("access" | "artifacts" | "browser" | "doctor" | "gateway" | "oauth_relay"
+            | "server_logs" | "setup" | "skill_sources" | "snippets") => {
+                service_dispatch_path(name)
+            }
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),

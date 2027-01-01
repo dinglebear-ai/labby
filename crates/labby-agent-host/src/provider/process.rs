@@ -267,7 +267,10 @@ impl Drop for Unsent<'_> {
 }
 
 /// An in-flight operation on a process; dropping it ends the lease.
-pub(super) struct Lease(Arc<AdapterProcess>);
+pub(super) struct Lease(
+    Arc<AdapterProcess>,
+    #[expect(dead_code)] labby_runtime::work::Work,
+);
 
 impl Lease {
     pub(super) fn process(&self) -> &Arc<AdapterProcess> {
@@ -750,7 +753,9 @@ impl AdapterProcess {
             return None;
         }
         *leases += 1;
-        Some(Lease(Arc::clone(self)))
+        // An update of Labby waits until the operation is over.
+        let work = labby_runtime::work::begin(labby_runtime::work::Kind::Agent);
+        Some(Lease(Arc::clone(self), work))
     }
 
     /// No sessions routed and no operation in flight.
@@ -1584,6 +1589,12 @@ async fn read_line<R: AsyncBufRead + Unpin>(
         // The last line, with no ending.
         return Ok(Some((line, false)));
     }
+    // Only a trailing CR can still be part of a legal line ending.
+    if line.last() == Some(&b'\r') && reader.fill_buf().await?.first() == Some(&b'\n') {
+        reader.consume(1);
+        line.pop();
+        return Ok(Some((line, false)));
+    }
     line.truncate(limit);
     if matches!(overflow, Overflow::Stop) {
         return Ok(Some((line, true)));
@@ -1673,6 +1684,9 @@ pub(super) fn find_command(command: &str) -> Option<PathBuf> {
             .find(|candidate| candidate.is_file())
     })
 }
+
+#[cfg(test)]
+mod line_tests;
 
 #[cfg(test)]
 mod tests {

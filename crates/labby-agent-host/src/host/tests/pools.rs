@@ -30,6 +30,10 @@ impl AccountResolver for Pool {
         Accounts.resolve(owner, provider, account.as_ref()).await
     }
 
+    async fn label_of(&self, _: &OwnerId, account: &AccountId) -> Option<String> {
+        Some(format!("my {account}"))
+    }
+
     async fn login_refused(&self, _: &OwnerId, account: &AccountId, why: &str) -> Option<String> {
         Some(format!("{why}: sign in to {account} again"))
     }
@@ -217,6 +221,8 @@ async fn a_session_whose_turn_is_refused_at_a_limit_moves_once_to_the_next_accou
     settle().await;
     assert_eq!((account(), closes()), (Some(AccountId::new("personal")), 1));
 
+    // A client that follows it is told of the new account, and one that opens
+    // it now sees it.
     let snapshot = alice
         .call("subscribe", json!({"channel": "ahp-session:/s1"}))
         .await;
@@ -292,6 +298,41 @@ async fn a_refused_login_is_named_in_the_chat_and_the_next_message_starts_the_ag
     settle().await;
     assert!(last().contains("sign in to work again"), "{}", last());
     assert_eq!(closes(), 2);
+}
+
+/// A session can be under another account than the person thinks, as after a
+/// move, so the refusal says which one it is about.
+#[tokio::test]
+async fn a_turn_refused_at_a_limit_says_whose_it_is() {
+    let (host, _, _, _, mut alice, recorder) = recorded(Some("work"), "s1").await;
+    assert!(wait_ready(&mut alice, "ahp-session:/s1").await);
+    let (events, receiver) = mpsc::channel(8);
+    let _pump = host.run_provider_events(receiver);
+    let v1 =
+        json!({"turnId": "t0", "error": "agent provider failed: Weekly limit.", "atLimit": true});
+    // ACP v2 has it in an answer that is no error itself.
+    let v2 = json!({"turnId": "t0", "result": {"stopReason": "error",
+        "error": {"code": -32003, "message": "Weekly limit"}}});
+    let other = json!({"turnId": "t0", "error": "agent provider failed: Weekly limit"});
+    for (params, is_named) in [(v1, true), (v2, true), (other, false)] {
+        let count = recorder.0.lock().unwrap().len();
+        let answer = ProviderEvent::Notification {
+            session_id: SessionId::new("s1"),
+            method: crate::map::PROMPT_RESULT_METHOD.into(),
+            params,
+        };
+        events.send(answer).await.unwrap();
+        for _ in 0..200 {
+            if recorder.0.lock().unwrap().len() > count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let last = recorder.0.lock().unwrap().last().cloned().unwrap();
+        assert!(last.contains("Weekly limit"), "{last}");
+        let named = last.contains("Weekly limit. This chat runs on your account `my work`");
+        assert_eq!(named, is_named, "{last}");
+    }
 }
 
 fn quota(session: &str, of: Option<&str>) -> ProviderEvent {
@@ -518,6 +559,7 @@ async fn a_moving_session_is_deleted_from_every_account_once_it_moved() {
             provider: ProviderKind,
             account: &AccountId,
             _: &str,
+            _: &[String],
         ) -> Result<Vec<AccountLaunch>> {
             assert_eq!(account.as_str(), "personal");
             let work = AccountId::new("work");

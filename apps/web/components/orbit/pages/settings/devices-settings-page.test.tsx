@@ -29,7 +29,7 @@ async function open(reply: Reply) {
     calls.push(call)
     const answer = reply(call)
     if (answer) return answer
-    if (call.action === 'gateway.ssh_hosts.list') return Response.json(['dev'])
+    if (call.action === 'agent_host.devices.hosts') return Response.json({ hosts: ['dev'] })
     if (call.action === 'agent_host.devices.list') return Response.json({ devices: [] })
     if (call.action === 'agent_host.accounts.list') return Response.json([])
     throw new Error(`no reply for ${call.action}`)
@@ -87,8 +87,8 @@ test('a known host is added with nothing but its name, shows its step, then open
     await page.submit()
     assert.deepEqual(page.sent('devices.check').map((call) => call.params), [{ ssh: 'dev' }])
     assert.deepEqual(page.sent('devices.add').map((call) => call.params), [{ ssh: 'dev', name: 'dev' }])
-    assert.match(page.text(), /Step 3 of 6: Installing Node\.js/)
-    assert.match(page.container.querySelector('[role=status]')?.textContent ?? '', /dev: Step 3 of 6/)
+    assert.match(page.text(), /Step 5 of 8: Installing Node\.js/)
+    assert.match(page.container.querySelector('[role=status]')?.textContent ?? '', /dev: Step 5 of 8/)
     assert.ok(page.button('Remove dev') === undefined)
     assert.equal(page.input('device-ssh').value, '')
     listed = [{ name: 'dev', ssh: 'dev', state: 'ready' }]
@@ -146,6 +146,62 @@ test('a host that refuses the key, or whose key changed, is not added', async ()
   } finally { await page.unmount() }
 })
 
+test('a machine that Labby has already is named and not added', async () => {
+  let already: unknown = { as: 'linked', name: 'macpoo' }
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.check') return Response.json({ ...known, already })
+    return undefined
+  })
+  try {
+    await page.type('device-ssh', 'me@mac')
+    await page.submit()
+    assert.match(page.alert(), /me@mac is already linked to this Labby, as macpoo\./)
+    already = { as: 'device', name: 'box' }
+    await page.submit()
+    assert.match(page.alert(), /me@mac is already a device of yours, as box\./)
+    already = { as: 'this' }
+    await page.submit()
+    assert.match(page.alert(), /me@mac is the machine this Labby runs on\./)
+    assert.equal(page.input('device-ssh').value, 'me@mac')
+    assert.equal(page.sent('devices.add').length, 0)
+  } finally { await page.unmount() }
+})
+
+test('the suggested hosts follow the devices', async () => {
+  let listed: unknown[] = [ready]
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.list') return Response.json({ devices: listed })
+    if (call.action === 'agent_host.devices.hosts') return Response.json({ hosts: listed.length ? ['nas'] : ['nas', 'dev'] })
+    if (call.action === 'agent_host.devices.remove') { listed = []; return Response.json({}) }
+    return undefined
+  })
+  const suggested = () => [...document.querySelectorAll('datalist option')].map((option) => option.getAttribute('value'))
+  try {
+    assert.deepEqual(suggested(), ['nas'])
+    await page.click('Remove dev')
+    await page.click('Remove device')
+    assert.deepEqual(suggested(), ['nas', 'dev'])
+    assert.equal(page.sent('devices.hosts').length, 2, 'asked only when the devices change')
+  } finally { await page.unmount() }
+})
+
+test('what is kept for devices, and why a device downloads by itself, are said', async () => {
+  const page = await open((call) => {
+    if (call.action === 'agent_host.devices.list') {
+      return Response.json({
+        devices: [{ name: 'dev', ssh: 'dev', state: 'installing', step: 'downloads', note: 'The device downloads some of it itself, because this Labby could not: npm is away' }],
+        downloads: { bytes: 405_686_354, limit_bytes: 2 ** 31 },
+      })
+    }
+    return undefined
+  })
+  try {
+    assert.match(page.text(), /Step 2 of 8: Downloading Node\.js, Claude and Codex to this Labby/)
+    assert.match(page.text(), /because this Labby could not: npm is away/)
+    assert.match(page.text(), /keeps 406 MB of downloads to set up devices with, and never more than 2\.1 GB/)
+  } finally { await page.unmount() }
+})
+
 test('a refused name keeps what was typed', async () => {
   const page = await open((call) => {
     if (call.action === 'agent_host.devices.check') return Response.json(known)
@@ -173,7 +229,7 @@ test('a failed device says why and can be set up again under its own name', asyn
   try {
     assert.match(page.alert(), /curl is not installed/)
     const steps = () => [...page.container.querySelectorAll('ol li')].map((step) => step.textContent)
-    assert.deepEqual(steps().slice(1, 4), ['Installing Labby, done', 'Installing Node.js, stopped here', 'Installing the Claude and Codex adapters, not started'])
+    assert.deepEqual(steps().slice(3, 6), ['Installing Labby, done', 'Installing Node.js, stopped here', 'Installing the Claude and Codex adapters, not started'])
     assert.match(page.text(), /keeps what is already installed/)
     await page.click('Set up box again')
     assert.match(page.alert(), /me@dev does not answer/)
@@ -181,7 +237,7 @@ test('a failed device says why and can be set up again under its own name', asyn
     check = Response.json(known)
     await page.click('Set up box again')
     assert.deepEqual(page.sent('devices.add').map((call) => call.params), [{ ssh: 'me@dev', name: 'box' }])
-    assert.match(page.text(), /Step 1 of 6/)
+    assert.match(page.text(), /Step 1 of 8/)
     assert.equal(steps()[0], 'Checking the device, under way')
   } finally { await page.unmount() }
 })

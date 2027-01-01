@@ -35,10 +35,12 @@ mod enrichment;
 mod imports;
 mod inspection;
 mod lifecycle;
+mod linked;
 mod oauth;
 mod publication;
 mod recovery;
 mod secret_env;
+mod tool_discovery;
 mod views;
 
 /// Shared test stub registry knowing a single `deploy` service. The host's real
@@ -601,8 +603,10 @@ fn fixture_stdio_upstream(name: &str) -> UpstreamConfig {
         headers_env: Default::default(),
         agent_host_url: None,
         bearer_token_env: None,
-        command: Some("npx".to_string()),
-        args: Vec::new(),
+        // This placeholder must exit promptly. Bare npx waits for input and
+        // consumes the full handshake timeout on every config reload.
+        command: Some("node".to_string()),
+        args: vec!["--version".to_string()],
         env: BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,

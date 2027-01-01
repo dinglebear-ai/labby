@@ -478,6 +478,11 @@ fn mcp_extensions(directory_read: bool) -> ExtensionCapabilities {
     let mut extensions = ExtensionCapabilities::new();
     #[cfg(feature = "gateway")]
     extensions.extend(mcp_apps_ui_extension());
+    #[cfg(feature = "gateway")]
+    extensions.insert(
+        labby_gateway::upstream::pool::linked_wire::LINKED_EXTENSION_KEY.to_string(),
+        super::linked_labby::extension_settings(),
+    );
     // The MCP files extension is not listed here: Labby only passes targets
     // through, so it advertises it per route from the upstreams that do (see
     // `merge_upstream_extensions` and `files_extension::advertised_settings`).
@@ -805,7 +810,7 @@ impl ServerHandler for LabMcpServer {
                     "",
                 )
             };
-            instructions.push_str(&format!("\n\nCode Mode is a gateway to connected tools, skills, resources, prompts, subagents, and reusable snippets. Search by intent before assuming a capability is unavailable. Load using-codemode and using-snippets when relevant. Use returned IDs, helpers, and schemas; never guess parameters. Discovery, description, and execution can share one run when the script can construct valid arguments from discovered metadata.\n\nBatch independent calls with codemode.batch(), with bounded concurrency; await dependencies in order. {read_hint} Process large intermediate data inside the sandbox and return only useful summaries, coverage, pagination, and errors. JavaScript state does not persist between executions.\n\nDiscover upstream resources with codemode.listResources(upstream), then codemode.readResource(uri), preserving returned URIs. Parse, filter, and aggregate resources inside the sandbox. Unscoped admin/trusted-local callers can discover Labby operator resources with codemode.listResources('labby'): gateway servers, status, limits, and capability overview.\n\nPersist large string outputs with writeArtifact(relativePath, content, {{contentType}}). Keep its receipt. Authenticated writes return artifact_id; use codemode.readArtifact(id), codemode.artifactInfo(id), and codemode.listArtifacts({{limit, cursor}}) in later runs. Artifacts belong to their creating caller and scope and are subject to retention; anonymous writes are not enrolled for retrieval. Pass an artifact_id where a tool takes a file ({{artifact: id}}); files a tool returns come back saved as artifacts.{read_artifact_note}\n\nAvailability does not grant permission. Follow the user's scope. Inspect recovery guidance and side_effects before retrying; a timeout does not undo writes. Verify uncertain outcomes before repeating mutations. Keep secrets out of logs, outputs, and artifacts."));
+            instructions.push_str(&format!("\n\nCode Mode is a gateway to connected tools, skills, resources, prompts, subagents, and reusable snippets. Search by intent before assuming a capability is unavailable. Load using-codemode and using-snippets when relevant. Use returned IDs, helpers, and schemas; never guess parameters. Discovery, description, and execution can share one run when the script can construct valid arguments from discovered metadata.\n\nBatch independent calls with codemode.batch(), with bounded concurrency; await dependencies in order. {read_hint} Process large intermediate data inside the sandbox and return only useful summaries, coverage, pagination, and errors. JavaScript state does not persist between executions.\n\nDiscover upstream resources with codemode.listResources(upstream), then codemode.readResource(uri), preserving returned URIs. Parse, filter, and aggregate resources inside the sandbox. Unscoped admin/trusted-local callers can discover Labby operator resources with codemode.listResources('labby'): gateway servers, status, limits, and capability overview.\n\nPersist large string outputs with writeArtifact(relativePath, content, {{contentType}}). Keep its receipt. Authenticated writes return artifact_id; use codemode.readArtifact(id), codemode.artifactInfo(id), and codemode.listArtifacts({{limit, cursor}}) in later runs. Artifacts belong to their creating caller and scope and are subject to retention; anonymous writes are not enrolled for retrieval. Pass an artifact_id or a File Stash file ID where a tool takes a file ({{artifact: id}} or {{stash: id}}); where it takes the contents as a string, add as: \"base64\" or \"text\". Files a tool returns come back saved as artifacts.{read_artifact_note}\n\nAvailability does not grant permission. Follow the user's scope. Inspect recovery guidance and side_effects before retrying; a timeout does not undo writes. Verify uncertain outcomes before repeating mutations. Keep secrets out of logs, outputs, and artifacts."));
             if let Some(config) = &snapshot {
                 let storage = labby_codemode::effective_storage_limits();
                 instructions.push_str(&format!("\n\nCurrent Code Mode limits: {} milliseconds per run, {} upstream calls, {} response bytes and approximately {} response tokens for the complete envelope. Limits are ceilings, not targets. Individual tool results, snippets, and artifacts have separate budgets. Unscoped admin/trusted-local callers can read lab://gateway/limits for current effective settings.", config.timeout_ms, storage["max_calls_per_run"], config.max_response_bytes, config.max_response_tokens));
@@ -960,6 +965,11 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             if super::agent_events::is_method(&request.method) {
                 return caller_view.handle_event_request(request, &context).await;
+            }
+
+            #[cfg(feature = "gateway")]
+            if request.method == labby_gateway::upstream::pool::linked_wire::LINKED_LIST_METHOD {
+                return caller_view.handle_linked_list(&request, &context).await;
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {
@@ -1164,6 +1174,18 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         super::agent_events::catch_up_events_list_change(&self.peers, &registered).await;
 
+        if let Some(work) = context
+            .request_context()
+            .extensions
+            .get::<http::request::Parts>()
+            .and_then(|parts| {
+                parts
+                    .extensions
+                    .get::<crate::http_connections::RequestWork>()
+            })
+        {
+            work.only_listens();
+        }
         let stopping = &self.peers.stopping;
         tokio::select! {
             () = context.cancelled() => {}

@@ -1509,7 +1509,7 @@ fn auth_finding(check: &str, severity: Severity, message: impl Into<String>) -> 
 /// and an unrecognised one is a warning there rather than a failure.
 fn provider_finding(is_oauth: bool, setting: Option<&str>) -> Finding {
     const INVALID: &str =
-        "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc";
+        "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, oidc, or mcp_team";
     match setting {
         Some(provider) if labby_auth::config::InboundProviderKind::parse(provider).is_some() => {
             auth_finding(
@@ -1662,6 +1662,7 @@ pub fn run_auth_checks_with_config(
             && config.google.client_secret.is_empty()
             && config.authelia.is_none()
             && config.linear.is_none()
+            && config.mcp_team.is_none()
             && config.oidc.is_none()
     });
     let config_fingerprint = config
@@ -1948,7 +1949,7 @@ pub fn run_auth_checks_with_config(
                 "auth:linear-client-id",
                 Severity::Ok,
                 format!(
-                    "LABBY_LINEAR_CLIENT_ID not needed — Linear sign-in goes through the {mcp_upstream} upstream (LABBY_LINEAR_MCP_UPSTREAM)"
+                    "LABBY_LINEAR_CLIENT_ID not needed — Linear sign-in goes through the {mcp_upstream} upstream (LABBY_LINEAR_MCP_UPSTREAM). This checks configuration only: inbound sign-in still requires get_user(me) with Linear user ID and email. Upstream service consent is a separate operation."
                 ),
             ));
         }
@@ -1959,6 +1960,34 @@ pub fn run_auth_checks_with_config(
                 format!("{key} is set"),
                 &format!("{key} is required for Linear"),
                 &format!("{key} is only required for Linear"),
+            );
+            findings.push(auth_finding(id, severity, message));
+        }
+    }
+
+    if provider == "mcp_team" {
+        let staff = config.and_then(|config| config.mcp_team.as_ref());
+        for (id, value, key) in [
+            (
+                "auth:mcp-team-upstream",
+                staff.map(|config| config.mcp.upstream.clone()),
+                "LABBY_MCP_TEAM_UPSTREAM",
+            ),
+            (
+                "auth:mcp-team-issuer",
+                staff.map(|config| config.issuer_url.to_string()),
+                "LABBY_MCP_TEAM_ISSUER_URL",
+            ),
+        ] {
+            let value = value.unwrap_or_else(|| std::env::var(key).unwrap_or_default());
+            let (severity, message) = oauth_required_env(
+                &value,
+                is_oauth,
+                format!(
+                    "{key} is set — configuration only; team identity and Labby admission must be verified at sign-in"
+                ),
+                &format!("{key} is required for Verified team MCP sign-in"),
+                &format!("{key} is only required for Verified team MCP sign-in"),
             );
             findings.push(auth_finding(id, severity, message));
         }
@@ -2370,7 +2399,7 @@ mod auth_tests {
         assert!(matches!(severity, Severity::Warn), "{message}");
         assert_eq!(
             message,
-            "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc; unused while OAuth is not enabled, but OAuth would refuse it"
+            "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, oidc, or mcp_team; unused while OAuth is not enabled, but OAuth would refuse it"
         );
         let (severity, message) = case(false, Some("linear"));
         assert!(matches!(severity, Severity::Ok));
@@ -2381,7 +2410,7 @@ mod auth_tests {
             assert!(matches!(severity, Severity::Fail), "{setting:?}: {message}");
             assert_eq!(
                 message,
-                "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, or oidc"
+                "LABBY_AUTH_PROVIDER is invalid; expected google, authelia, linear, oidc, or mcp_team"
             );
         }
         let (severity, message) = case(true, None);
@@ -2563,3 +2592,11 @@ mod auth_tests {
         assert!(finding.message.contains("pending migration"));
     }
 }
+
+#[cfg(test)]
+#[path = "system/linear_identity_diagnostics.rs"]
+mod linear_identity_diagnostics;
+
+#[cfg(test)]
+#[path = "system/mcp_team_diagnostics.rs"]
+mod mcp_team_diagnostics;

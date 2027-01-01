@@ -64,6 +64,10 @@ pub(crate) fn map_store_error(
             message: format!("a {what} with this id already exists; choose another id"),
             existing_id: what.to_ascii_lowercase().replace(' ', "_"),
         },
+        E::TeamMembershipExists => ToolError::Conflict {
+            message: "this person already has a membership in the team".to_owned(),
+            existing_id: "team_membership".to_owned(),
+        },
         E::ProjectLoadoutConflict => ToolError::Conflict {
             message: "project already has a different loadout assignment".to_owned(),
             existing_id: "project_loadout".to_owned(),

@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::{property_jsdoc, quote_prop};
 
 /// How a files-extension file argument renders: an artifact handle.
-pub(crate) const FILE_HANDLE_TYPE: &str = "{ artifact: string } | string";
+pub(crate) const FILE_HANDLE_TYPE: &str = "{ artifact: string } | { stash: string } | string";
 
 /// Test-only unlabeled entry point; production callers go through
 /// `generate_tool_types`, which labels renders with the tool id.
@@ -379,9 +379,7 @@ fn array_type(schema: &Value, root: &Value, depth: usize, budget: &mut TypeRende
 }
 
 fn resolve_ref<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
-    reference
-        .strip_prefix('#')
-        .and_then(|pointer| root.pointer(pointer))
+    crate::schema::resolve_local_ref(root, reference)
 }
 
 fn union(types: impl Iterator<Item = String>) -> String {

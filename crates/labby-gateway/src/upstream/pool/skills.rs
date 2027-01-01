@@ -135,7 +135,6 @@ pub(crate) struct OperatorSkillRejection {
 /// validated-but-hidden skills so the admin UI can manage exposure safely.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OperatorSkills {
-    pub(crate) supports_skills: Option<bool>,
     pub(crate) discovered_count: usize,
     pub(crate) skills: Vec<OperatorSkill>,
     pub(crate) rejected: Vec<OperatorSkillRejection>,
@@ -211,18 +210,13 @@ impl UpstreamPool {
     pub(crate) async fn upstream_skills_operator(
         &self,
         config: &UpstreamConfig,
+        subject: Option<&str>,
     ) -> Result<OperatorSkills, UpstreamSkillsError> {
         if !config.proxy_skills {
-            return Ok(OperatorSkills {
-                supports_skills: self
-                    .cached_upstream_summary(&config.name)
-                    .await
-                    .and_then(|summary| summary.supports_skills),
-                ..OperatorSkills::default()
-            });
+            return Ok(OperatorSkills::default());
         }
 
-        let exposed = self.upstream_skills(config, None).await?;
+        let exposed = self.upstream_skills(config, subject).await?;
         let policy =
             resolve_request_skill_exposure_policy(&config.name, config.expose_skills.clone());
         let provider = SkillProviderId::new(SkillProviderKind::McpUpstream, config.name.clone());
@@ -255,10 +249,6 @@ impl UpstreamPool {
             .collect();
 
         Ok(OperatorSkills {
-            supports_skills: self
-                .cached_upstream_summary(&config.name)
-                .await
-                .and_then(|summary| summary.supports_skills),
             discovered_count: exposed.catalog.discovered_count,
             skills,
             rejected,
@@ -686,6 +676,7 @@ impl UpstreamPool {
     }
 
     pub(super) async fn invalidate_skills_for_subject(&self, name: &str, subject: Option<&str>) {
+        self.linked.forget(name, subject);
         // Advance the epoch before touching the cache. Any refresh that captured
         // the previous value is prevented from publishing after this point.
         {
@@ -711,6 +702,7 @@ impl UpstreamPool {
     /// connection and a config; when both are replaced wholesale, so is the
     /// cache.
     pub async fn clear_all_cached_skills(&self) {
+        self.linked.clear();
         {
             let mut epochs = self.skills_cache_epochs.write().await;
             for epoch in epochs.values_mut() {

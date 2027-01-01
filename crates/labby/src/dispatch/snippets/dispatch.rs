@@ -13,7 +13,8 @@ use super::execution::{execute_snippet_outcome, receipt_owner};
 use super::store::{
     builtin_snippet_dir, code_for_snippet, create_promoted_user_snippet,
     create_user_snippet_guarded, list_snippets_with_diagnostics, remove_user_snippet,
-    resolve_snippet, validate_snippet_body, validate_snippet_name,
+    resolve_snippet, resolve_snippet_for_agent, set_snippet_access, validate_snippet_body,
+    validate_snippet_name,
 };
 
 #[derive(Debug, Deserialize)]
@@ -44,6 +45,13 @@ struct ExecParams {
 struct ValidateParams {
     name: Option<String>,
     body: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessParams {
+    name: String,
+    allowed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +105,14 @@ impl SnippetDispatchContext {
         }
     }
 
+    /// Whether an agent is asking. MCP callers are agents, and a snippet that
+    /// is turned off does not exist for them. The HTTP API and the CLI are the
+    /// surfaces of the person who owns the switch.
+    #[must_use]
+    pub fn is_agent(&self) -> bool {
+        self.execution_surface == CodeModeSurface::Mcp
+    }
+
     /// Scoped execution must retain the verified caller even without actor telemetry.
     pub fn validate_principal(&self) -> Result<(), ToolError> {
         if matches!(
@@ -122,8 +138,19 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
 }
 
 /// Every operation that executes, creates, or accesses owner-scoped records must
-/// retain the surface's actual caller, route and capability ceiling.
+/// retain the surface's actual caller, route and capability ceiling. The ones
+/// that name a saved snippet need the surface, because a snippet that is turned
+/// off does not exist for agents.
 pub fn requires_execution_context(action: &str) -> bool {
+    uses_owner_records(action)
+        || matches!(
+            action,
+            "snippets.get" | "snippets.validate" | "snippets.remove" | "snippets.set_agent_access"
+        )
+}
+
+/// Operations that need a verified initiating principal.
+fn uses_owner_records(action: &str) -> bool {
     matches!(
         action,
         "snippets.exec"
@@ -194,7 +221,7 @@ async fn dispatch_inner_owned(
     dispatch_context: Option<SnippetDispatchContext>,
     source_limit_override: Option<usize>,
 ) -> Result<Value, ToolError> {
-    if requires_execution_context(action)
+    if uses_owner_records(action)
         && let Some(context) = &dispatch_context
     {
         context.validate_principal()?;
@@ -203,6 +230,7 @@ async fn dispatch_inner_owned(
         .as_ref()
         .map(|context| context.execution_scope.clone())
         .unwrap_or_default();
+    within_loadout(action, &params, &execution_scope)?;
     let execution_caller = dispatch_context
         .as_ref()
         .map(|context| context.execution_caller.clone())
@@ -211,6 +239,9 @@ async fn dispatch_inner_owned(
         .as_ref()
         .map(|context| context.execution_surface)
         .unwrap_or(CodeModeSurface::Cli);
+    let agent = dispatch_context
+        .as_ref()
+        .is_some_and(SnippetDispatchContext::is_agent);
     match action {
         "help" => Ok(help_payload("snippets", ACTIONS)),
         "schema" => {
@@ -222,6 +253,13 @@ async fn dispatch_inner_owned(
                 list_snippets_with_diagnostics(home, &builtin_snippet_dir())
             })
             .await?;
+            if agent {
+                list.retain_for_agents();
+            }
+            list.snippets
+                .retain(|item| execution_scope.allows_snippet(&item.name));
+            list.diagnostics
+                .retain(|skipped| execution_scope.allows_snippet(&skipped.name));
             if dispatch_context
                 .as_ref()
                 .is_some_and(|ctx| !ctx.is_admin || !ctx.execution_caller.is_admin())
@@ -264,10 +302,7 @@ async fn dispatch_inner_owned(
         }
         "snippets.get" => {
             let name = require_str(&params, "name")?.to_owned();
-            to_json(
-                store_operation(move |home| resolve_snippet(home, &builtin_snippet_dir(), &name))
-                    .await?,
-            )
+            to_json(store_operation(move |home| resolve_for(home, &name, agent)).await?)
         }
         "snippets.create" => {
             let params: CreateParams = parse_params(params)?;
@@ -319,14 +354,34 @@ async fn dispatch_inner_owned(
         "snippets.validate" => {
             let params: ValidateParams = parse_params(params)?;
             store_operation(move |home| {
-                validate_snippet(home, params.name.as_deref(), params.body.as_deref())
+                validate_snippet(home, params.name.as_deref(), params.body.as_deref(), agent)
             })
             .await
         }
         "snippets.remove" => {
             let name = require_str(&params, "name")?.to_owned();
             let builtins = builtin_snippet_dir();
-            to_json(store_operation(move |home| remove_user_snippet(home, &builtins, &name)).await?)
+            to_json(
+                store_operation(move |home| {
+                    if agent {
+                        resolve_for(home, &name, agent)?;
+                    }
+                    remove_user_snippet(home, &builtins, &name)
+                })
+                .await?,
+            )
+        }
+        "snippets.set_agent_access" => {
+            let params: AccessParams = parse_params(params)?;
+            to_json(
+                store_operation(move |home| {
+                    if agent {
+                        resolve_for(home, &params.name, agent)?;
+                    }
+                    set_snippet_access(home, &builtin_snippet_dir(), &params.name, params.allowed)
+                })
+                .await?,
+            )
         }
         "snippets.exec" => {
             let params: ExecParams = parse_params(params)?;
@@ -404,6 +459,50 @@ async fn dispatch_inner_owned(
     }
 }
 
+/// A connection whose loadout lists its snippets has those and no others: it
+/// cannot name another one, save one, or bring its own source to run.
+fn within_loadout(action: &str, params: &Value, scope: &ToolScope) -> Result<(), ToolError> {
+    if !scope.lists_snippets() || matches!(action, "help" | "schema") {
+        return Ok(());
+    }
+    if matches!(action, "snippets.create" | "snippets.promote")
+        || (action == "snippets.exec" && params.get("body").is_some_and(|body| !body.is_null()))
+    {
+        return Err(ToolError::Forbidden {
+            message: "this connection holds only the snippets its loadout lists".into(),
+            required_scopes: Vec::new(),
+        });
+    }
+    match params.get("name").and_then(Value::as_str) {
+        Some(name) => require_listed(scope, name),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a snippet that the connection's loadout does not list.
+pub(super) fn require_listed(scope: &ToolScope, name: &str) -> Result<(), ToolError> {
+    if scope.allows_snippet(name) {
+        return Ok(());
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "not_found".into(),
+        message: format!("snippet `{name}` not found"),
+    })
+}
+
+/// Resolve a saved snippet for this kind of caller.
+pub(super) fn resolve_for(
+    home: &std::path::Path,
+    name: &str,
+    agent: bool,
+) -> Result<super::store::ResolvedSnippet, ToolError> {
+    if agent {
+        resolve_snippet_for_agent(home, &builtin_snippet_dir(), name)
+    } else {
+        resolve_snippet(home, &builtin_snippet_dir(), name)
+    }
+}
+
 // Filesystem reads and advisory file locks run on the blocking pool.
 pub(super) async fn store_operation<T: Send + 'static>(
     operation: impl FnOnce(&std::path::Path) -> Result<T, ToolError> + Send + 'static,
@@ -472,6 +571,7 @@ fn validate_snippet(
     home: &std::path::Path,
     name: Option<&str>,
     body: Option<&str>,
+    agent: bool,
 ) -> Result<Value, ToolError> {
     if let Some(body) = body {
         let name = name.ok_or_else(|| {
@@ -491,7 +591,7 @@ fn validate_snippet(
 
     let name =
         name.ok_or_else(|| missing_param("missing required parameter `name` or `body`", "name"))?;
-    let snippet = resolve_snippet(home, &builtin_snippet_dir(), name)?;
+    let snippet = resolve_for(home, name, agent)?;
     let _code = code_for_snippet(&snippet)?;
     to_json(json!({
         "valid": true,

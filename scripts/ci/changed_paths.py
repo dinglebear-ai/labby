@@ -108,6 +108,7 @@ RUST_TEST_INPUTS = {
     "apps/web/lib/api/doctor-client.ts",
     "apps/web/lib/api/gateway-client.ts",
     "apps/web/lib/api/metrics-client.ts",
+    "apps/web/lib/api/oauth-relay-client.ts",
     "apps/web/lib/api/server-logs-client.ts",
     "apps/web/lib/api/setup-client.ts",
     "apps/web/lib/api/skill-library-client.ts",
@@ -473,7 +474,8 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     )
     embedded_inputs = any_match(paths, lambda p: starts(
         p, ".config/provision/", "plugins/labby/.apm/skills/using-labby/", "plugins/labby/.apm/skills/using-codemode/",
-        "plugins/labby/.apm/skills/using-snippets/", "docs/contracts/schemas/",
+        "plugins/labby/.apm/skills/using-snippets/", "plugins/labby/.apm/skills/making-pages/",
+        "docs/contracts/schemas/",
     ) or p == "docs/contracts/skills-extension.md" or (
         p.rpartition("/")[0] == "docs/snippets" and p.endswith((".md", ".js", ".json"))
     ))

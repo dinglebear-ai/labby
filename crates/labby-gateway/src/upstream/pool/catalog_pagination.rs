@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rmcp::RoleClient;
-use rmcp::model::{PaginatedRequestParams, Prompt, Resource, ResourceTemplate, Tool};
+use rmcp::model::{MetaObject, PaginatedRequestParams, Prompt, Resource, ResourceTemplate, Tool};
 use rmcp::service::{Peer, ServiceError};
 use serde::Serialize;
 use thiserror::Error;
@@ -21,6 +21,8 @@ use tokio::time::Instant;
 use super::capability_call::{bounded_service_error_text, service_error_is_rate_limit};
 use super::helpers::classify_upstream_error;
 use super::helpers::max_response_bytes;
+use super::linked::linked_instance;
+use super::linked_wire::{mark_list, set_behind};
 use super::logging::is_capability_unsupported;
 
 const MAX_CATALOG_PAGES: usize = 64;
@@ -222,7 +224,8 @@ where
             items.push(item);
         }
 
-        let Some(next) = next_cursor else {
+        // Some servers send an empty cursor instead of leaving it out.
+        let Some(next) = next_cursor.filter(|next| !next.is_empty()) else {
             return Ok(items);
         };
         if next.len() > MAX_CURSOR_BYTES {
@@ -368,13 +371,45 @@ fn tools_or_empty_when_unsupported(
     }
 }
 
+/// PARAMS for a list from the linked Labby LINKED, so that it does not ask back.
+/// VIA are the Labbys this one is answering.
+fn asked_for(
+    linked: Option<&str>,
+    params: Option<PaginatedRequestParams>,
+    via: &[String],
+) -> Option<PaginatedRequestParams> {
+    if linked.is_none() {
+        return params;
+    }
+    let mut params = params.unwrap_or_default();
+    mark_list(&mut params.meta, via);
+    Some(params)
+}
+
+/// Note on ROWS that they are behind the linked Labby LINKED.
+fn note_link<T>(
+    linked: Option<&str>,
+    rows: &mut [T],
+    meta: impl Fn(&mut T) -> &mut Option<MetaObject>,
+) {
+    if let Some(instance) = linked {
+        for row in rows {
+            set_behind(meta(row), instance);
+        }
+    }
+}
+
 pub(super) async fn list_prompts(
     peer: &Peer<RoleClient>,
     deadline: Duration,
     item_limit: usize,
+    via: &[String],
 ) -> Result<Vec<Prompt>, CatalogPaginationError> {
+    let linked = linked_instance(peer);
+    let linked = linked.as_deref();
     collect_bounded(deadline, item_limit, |params| async move {
-        let result = peer.list_prompts(params).await?;
+        let mut result = peer.list_prompts(asked_for(linked, params, via)).await?;
+        note_link(linked, &mut result.prompts, |row| &mut row.meta);
         Ok((result.prompts, result.next_cursor))
     })
     .await
@@ -397,9 +432,13 @@ pub(super) async fn list_resources(
     peer: &Peer<RoleClient>,
     deadline: Duration,
     item_limit: usize,
+    via: &[String],
 ) -> Result<Vec<Resource>, CatalogPaginationError> {
+    let linked = linked_instance(peer);
+    let linked = linked.as_deref();
     collect_bounded(deadline, item_limit, |params| async move {
-        let result = peer.list_resources(params).await?;
+        let mut result = peer.list_resources(asked_for(linked, params, via)).await?;
+        note_link(linked, &mut result.resources, |row| &mut row.meta);
         Ok((result.resources, result.next_cursor))
     })
     .await
@@ -434,15 +473,23 @@ pub(super) async fn list_resource_templates_with_budget(
     peer: &Peer<RoleClient>,
     deadline: Duration,
     item_limit: usize,
+    via: &[String],
     budget: &SharedCatalogBudget,
 ) -> Result<Vec<ResourceTemplate>, CatalogPaginationError> {
+    let linked = linked_instance(peer);
+    let linked = linked.as_deref();
     collect_bounded_with_budget(deadline, item_limit, Some(budget), |params| async move {
-        let result = peer.list_resource_templates(params).await?;
+        let mut result = peer
+            .list_resource_templates(asked_for(linked, params, via))
+            .await?;
+        note_link(linked, &mut result.resource_templates, |row| &mut row.meta);
         Ok((result.resource_templates, result.next_cursor))
     })
     .await
 }
 
+#[cfg(test)]
+mod empty_cursor_tests;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
 mod tests {

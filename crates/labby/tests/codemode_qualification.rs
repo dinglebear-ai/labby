@@ -481,14 +481,15 @@ async fn q3_call_budget_rejects_before_the_third_effect() {
 }
 
 #[tokio::test]
-async fn q3_queue_limit_rejects_before_dispatch_and_settles_started_effect() {
+async fn q3_queued_call_waits_its_turn_and_keeps_its_whole_timeout() {
     let limits = Limits {
         // Allow cold proxy preparation without changing the queue oracle's
         // 150ms transport limit below or its deterministic 250ms delayed call.
         timeout_ms: 5_000,
         // The safe prewarm crosses a real stdio process and can take more
         // than 50ms on a busy CI runner. Keep this below forge.delay's
-        // deterministic 250ms so the queue oracle still proves timeout.
+        // deterministic 250ms so the queue oracle still proves timeout. The
+        // second call waits longer than this for the only slot.
         upstream_request_timeout_ms: Some(150),
         upstream_max_in_flight: Some(1),
         ..Limits::default()
@@ -532,7 +533,7 @@ async fn q3_queue_limit_rejects_before_dispatch_and_settles_started_effect() {
     kinds.sort_unstable();
     assert_eq!(
         kinds,
-        vec!["queue_saturated", "timeout"],
+        vec!["timeout", "timeout"],
         "queue trace: {}",
         execution.diagnostic()
     );
@@ -544,7 +545,7 @@ async fn q3_queue_limit_rejects_before_dispatch_and_settles_started_effect() {
         .fixture_invocation_count()
         .await
         .expect("final effects");
-    assert_eq!(after - before, 1, "queued call never reaches the fixture");
+    assert_eq!(after - before, 2, "the queued call is sent in its turn");
     let identity = runner.identity();
     let cleanup = runner.finish().await;
     write_report(

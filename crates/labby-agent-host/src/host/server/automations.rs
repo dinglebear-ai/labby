@@ -21,7 +21,7 @@ use crate::host::automations::{
     Admission, Answered, AutomationRecord, OwnerGate, RunRecord, webhooks_of,
 };
 use crate::host::dispatchable::{AUTOMATIONS_URI, automation_id_of, new_run_uri};
-use crate::host::state::{AutomationAction, Conversation, RunEnd, Signal};
+use crate::host::state::{Conversation, LaterAction, RunEnd, Signal};
 use crate::store::SqliteSessionStore;
 
 pub(crate) mod webhooks;
@@ -343,6 +343,8 @@ where
     let Some(automations) = inner.automations.get() else {
         return;
     };
+    // First, since work that an update waits for may need the lock.
+    let _work = work::admit(work::Kind::Agent).await;
     let _changing = automations.changes.lock().await;
     let due = inner.dispatcher.lock().due_automations(now);
     for (record, busy) in due {
@@ -634,6 +636,8 @@ async fn start<S, P, A, M>(
     if continued {
         return;
     }
+    let (owner, provider) = (&run.owner, plan.provider);
+    let runs_under = looks::runs_under(inner, owner, provider, plan.account.as_ref()).await;
     let jobs = {
         let mut core = inner.dispatcher.lock();
         core.set_run(&run);
@@ -644,6 +648,7 @@ async fn start<S, P, A, M>(
             plan.provider,
             plan.directories,
             &message,
+            runs_under.as_ref(),
             Job::Create {
                 account: plan.account,
                 resume: None,
@@ -734,7 +739,7 @@ async fn settle<S, P, A, M>(
 pub(super) async fn dispatch<S, P, A, M>(
     inner: &Arc<Inner<S, P, A, M>>,
     conn: ConnId,
-    asked: &AutomationAction,
+    asked: &LaterAction,
 ) {
     let (channel, client_seq) = (asked.channel.as_str(), asked.client_seq);
     let Some(automations) = inner.automations.get() else {

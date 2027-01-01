@@ -70,7 +70,7 @@ async fn sessions_are_listed_by_the_hosts_clock() {
     let offers = |uri: &str| {
         let dispatcher = host.dispatcher();
         let core = dispatcher.lock();
-        core.offered_settings(&OwnerId::new("alice"), ProviderKind::Claude)
+        core.offered_settings(&OwnerId::new("alice"), ProviderKind::Claude, None)
             .contains_key(uri)
     };
 

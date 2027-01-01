@@ -180,6 +180,20 @@ impl SavedToken {
         changes_hands.then_some(url)
     }
 
+    /// Whether the saved connection is to the server of this file at the listen
+    /// address it had, and the server at `own` no longer answers there.
+    #[must_use]
+    pub fn connects_to_former_address(&self, own: &ServerAddress) -> bool {
+        let former = ServerAddress {
+            host: self.address.host.clone(),
+            port: self.address.port,
+            public_url: None,
+        };
+        self.server_url
+            .as_deref()
+            .is_some_and(|url| former.answers_at(url) && !own.answers_at(url))
+    }
+
     /// Why a local server's token cannot be saved beside a connection to `url`.
     #[must_use]
     pub fn other_server_message(&self, url: &str) -> String {

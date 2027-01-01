@@ -341,6 +341,11 @@ impl AgentEvents {
     }
 
     async fn deliver(self: &Arc<Self>, claim: Arc<Claim>, cancel: CancellationToken) {
+        // An update of Labby waits until the receiver's answer is written down.
+        let _work = tokio::select! {
+            work = labby_runtime::work::admit(labby_runtime::work::Kind::Delivery) => Some(work),
+            () = cancel.cancelled() => None,
+        };
         let started_at = std::time::Instant::now();
         let result = if let Some(authority_cancel) = self.authority_cancellation(&claim.authority) {
             tokio::select! {

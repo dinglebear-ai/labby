@@ -192,10 +192,15 @@ fn check(definition: &AutomationDefinition) -> Result<(), String> {
     if message.text.is_empty() && message.attachments.iter().flatten().next().is_none() {
         return Err("the message is empty".to_owned());
     }
+    let mut attached = message.attachments.iter().flatten();
+    if attached.any(|one| matches!(one, ahp_types::state::MessageAttachment::Chat(_))) {
+        return Err("an automation's message cannot attach a chat".to_owned());
+    }
     let session = &definition.session;
     if session.model.is_some() || message.model.is_some() {
         return Err(
-            "this host lists no models to select; name one in session.config instead".to_owned(),
+            "this host picks no model for an automation; name one in session.config instead"
+                .to_owned(),
         );
     }
     if session.agent.is_some() || message.agent.is_some() {
@@ -429,7 +434,7 @@ impl AutomationRecord {
             return None;
         }
         let until = after_date(&self.definition).unwrap_or(Timestamp::MAX);
-        let mut oldest: Option<(Timestamp, AutomationTriggeredRunOrigin)> = None;
+        let mut oldest: Option<(Timestamp, Timestamp, AutomationTriggeredRunOrigin)> = None;
         for trigger in &self.definition.triggers {
             let AutomationTrigger::Schedule(trigger) = trigger else {
                 continue;
@@ -468,18 +473,21 @@ impl AutomationRecord {
                 }
                 continue;
             }
-            // The others wait for their turn, so none is always passed over.
-            if oldest.as_ref().is_none_or(|(first, _)| at < *first) {
+            // Pick the longest wait, even when schedules coincide. The run
+            // still represents the latest occurrence of that trigger.
+            if let Some(due) = cron.next_after(*from)
+                && oldest.as_ref().is_none_or(|(first, _, _)| due < *first)
+            {
                 let origin = AutomationTriggeredRunOrigin {
                     trigger_id: trigger.id.clone(),
                     scheduled_for: Some(at.to_string()),
                     catch_up: late.then_some(true),
                     event: None,
                 };
-                oldest = Some((at, origin));
+                oldest = Some((due, at, origin));
             }
         }
-        let run = oldest.map(|(at, origin)| {
+        let run = oldest.map(|(_, at, origin)| {
             self.considered.insert(origin.trigger_id.clone(), at);
             if let Some(count) = &mut self.run_count {
                 *count += 1;

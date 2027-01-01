@@ -59,6 +59,8 @@ use super::capability_call::{
     CapabilityCallError, timed_capability_call, timed_capability_call_with_timeout,
 };
 use super::helpers::redact_resource_uri_for_logging;
+use super::linked::linked_instance;
+use super::linked_wire::mark_list;
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
 
 /// Stable typed failures from the upstream Agent Skills path. Arbitrary peer
@@ -461,6 +463,9 @@ impl UpstreamPool {
 
             let mut params = PaginatedRequestParams::default();
             params.cursor = cursor.clone();
+            if linked_instance(peer).is_some() {
+                mark_list(&mut params.meta, &[]);
+            }
             let request = ClientRequest::ListSkillsRequest(ListSkillsRequest::with_param(params));
 
             let page_start = Instant::now();

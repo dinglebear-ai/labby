@@ -193,7 +193,10 @@ mod tests {
             let access = AccessRuntime::blocked_for_test(AccessBlockedReason::Locked);
             assert_eq!(
                 gate_for(login, Arc::new(access)).needs_store,
-                login == InboundProviderKind::Oidc,
+                matches!(
+                    login,
+                    InboundProviderKind::Oidc | InboundProviderKind::McpTeam
+                ),
                 "{login:?}"
             );
         }

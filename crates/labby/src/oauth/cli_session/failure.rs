@@ -170,6 +170,21 @@ fn busy(server: &str, doing: Doing, pid: Option<u32>) -> ToolError {
     )
 }
 
+/// A Labby answers at `server` but signs people in at `own`, its public address.
+pub(super) fn other_address(server: &Url, own: &Url) -> ToolError {
+    let (server, own) = (shown(server), shown(own));
+    with_next(
+        "invalid_param",
+        AgentRecoveryAction::ReviseAndRetry,
+        format!(
+            "The Labby at {server} says that its address is {own}, and it signs people in only there."
+        ),
+        format!(
+            "If {own} is your Labby, run `labby auth login --server {own}`. Its address is LABBY_PUBLIC_URL in its settings."
+        ),
+    )
+}
+
 /// Why `labby auth login` failed. A sign-in saved earlier is still there.
 pub(super) fn of_login(server: &Url, error: &anyhow::Error) -> ToolError {
     if let Some(known) = error.downcast_ref::<ToolError>() {

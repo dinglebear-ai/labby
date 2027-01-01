@@ -117,8 +117,9 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
     use base64::Engine as _;
     use sha2::{Digest as _, Sha256};
 
-    let mut identity = live_identity::LiveIdentity::bootstrap_with_scopes(
+    let mut identity = live_identity::LiveIdentity::bootstrap_with_policy_and_scopes(
         "stash-live-owner",
+        &live_identity::stash_policy(&["lab:read", "lab:admin"]),
         &["lab:read", "lab:admin"],
     )
     .await
@@ -245,7 +246,7 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
             .header("accept", "application/json, text/event-stream")
             .header("content-type", "application/json")
     };
-    let initialized = mcp_headers(client.post(format!("{}/mcp", identity.base())))
+    let initialized = mcp_headers(identity.protected_mcp_post(&client))
         .json(&serde_json::json!({
             "jsonrpc":"2.0", "id":1, "method":"initialize",
             "params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"stash-live","version":"1"}}
@@ -254,7 +255,7 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
         .await
         .expect("MCP initialize");
     assert_eq!(initialized.status(), StatusCode::OK);
-    let mcp_read: Value = mcp_headers(client.post(format!("{}/mcp", identity.base())))
+    let mcp_read: Value = mcp_headers(identity.protected_mcp_post(&client))
         .json(&serde_json::json!({
             "jsonrpc":"2.0", "id":2, "method":"resources/read",
             "params":{"uri":format!("stash://me/files/{file_id}")}
@@ -421,6 +422,16 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
     assert!(!root.exists(), "owned installation survived cleanup");
 }
 
+/// The static token owns these documents: Code Mode at the main address reads
+/// them, and that address takes no Project credential.
+#[cfg(target_os = "linux")]
+async fn provision_context_owner(identity: &live_identity::LiveIdentity) {
+    identity
+        .provision_stash_recipient("stash-context", "Context owner")
+        .await
+        .expect("provision the owner of the documents");
+}
+
 // These requests run against the real child daemon. Bind dependent actions to
 // the save receipt instead of treating the matrix's placeholder IDs as success.
 #[cfg(target_os = "linux")]
@@ -432,7 +443,7 @@ async fn context_api(
 ) -> Value {
     client
         .post(format!("{}/v1/stash", identity.base()))
-        .bearer_auth(identity.credential_for_request())
+        .bearer_auth(identity.static_token_for_request())
         .json(&serde_json::json!({"action": action, "params": params}))
         .send()
         .await
@@ -453,7 +464,7 @@ async fn context_rpc(
 ) -> Value {
     let response: Value = client
         .post(format!("{}/mcp", identity.base()))
-        .bearer_auth(identity.credential_for_request())
+        .bearer_auth(identity.static_token_for_request())
         .header("accept", "application/json, text/event-stream")
         .json(&serde_json::json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}))
         .send()
@@ -529,6 +540,7 @@ async fn context_documents_keep_text_and_uri_across_surfaces_move_and_restart() 
     )
     .await
     .expect("context owner bootstrap");
+    provision_context_owner(&identity).await;
     let root = identity.root().to_path_buf();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -629,4 +641,222 @@ async fn context_documents_keep_text_and_uri_across_surfaces_move_and_restart() 
             outcome.record();
         }
     }
+}
+
+/// Runs the exact `curl` command a one-time link hands out, against the
+/// running daemon rather than the public address that fronts it.
+#[cfg(target_os = "linux")]
+async fn run_link_command(
+    command: &str,
+    base: &str,
+    directory: &std::path::Path,
+) -> std::process::Output {
+    tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(command.replace(LINK_ORIGIN, base))
+        .env("NO_PROXY", "*")
+        .current_dir(directory)
+        .output()
+        .await
+        .expect("run curl")
+}
+
+#[cfg(target_os = "linux")]
+const LINK_ORIGIN: &str = "https://labby.example.test";
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_time_stash_links_move_a_real_file_with_curl_alone() {
+    let identity = live_identity::LiveIdentity::bootstrap_with_policy_scopes_and_env(
+        "stash-link-owner",
+        &live_identity::stash_policy(&["lab:read", "lab:admin"]),
+        &["lab:read", "lab:admin"],
+        &[("LABBY_PUBLIC_URL", LINK_ORIGIN)],
+    )
+    .await
+    .expect("bootstrap owner");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let stash = async |action: &str, params: Value| -> Value {
+        identity.protected_mcp_post(&client)
+            .bearer_auth(identity.credential_for_request())
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "stash")
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "stash",
+                    "arguments": {"action": action, "params": params},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "stash-link", "version": "1"},
+                        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
+                    }
+                }
+            }))
+            .send()
+            .await
+            .expect("stash call")
+            .json()
+            .await
+            .expect("stash response")
+    };
+    let data = |response: &Value| response["result"]["structuredContent"]["data"].clone();
+
+    let directory = tempfile::tempdir().expect("link files");
+    let bytes: Vec<u8> = (0..=255_u8).cycle().take(3 * 1024 * 1024 + 7).collect();
+    std::fs::write(directory.path().join("FILE"), &bytes).expect("source file");
+
+    let response = stash(
+        "stash.upload_link",
+        serde_json::json!({"filename": "frame grab.png", "expires_in_seconds": 3600}),
+    )
+    .await;
+    let link = data(&response);
+    let command = link["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("upload link: {response}"));
+    let sent = run_link_command(command, identity.base(), directory.path()).await;
+    assert!(sent.status.success(), "{sent:?}");
+    let saved: Value = serde_json::from_slice(&sent.stdout).expect("saved file");
+    let file_id = saved["file_id"].as_str().expect("file id");
+    let response = stash("stash.metadata", serde_json::json!({"file_id": file_id})).await;
+    let kept = data(&response);
+    assert_eq!(
+        kept["expires_at"].as_i64().expect("expiry"),
+        kept["created_at"].as_i64().expect("creation") + 3600,
+        "{response}"
+    );
+    let again = run_link_command(command, identity.base(), directory.path()).await;
+    assert!(!again.status.success(), "a link works once: {again:?}");
+
+    let response = stash(
+        "stash.download_link",
+        serde_json::json!({"file_id": file_id}),
+    )
+    .await;
+    let link = data(&response);
+    let command = link["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("download link: {response}"));
+    let output = tempfile::tempdir().expect("download directory");
+    let received = run_link_command(command, identity.base(), output.path()).await;
+    assert!(received.status.success(), "{received:?}");
+    let names: Vec<_> = std::fs::read_dir(output.path())
+        .expect("downloaded files")
+        .map(|entry| entry.expect("downloaded file").path())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(std::fs::read(&names[0]).expect("downloaded bytes"), bytes);
+    let again = run_link_command(command, identity.base(), output.path()).await;
+    assert!(!again.status.success(), "a link works once: {again:?}");
+
+    let response = stash("stash.delete", serde_json::json!({"file_id": file_id})).await;
+    assert_eq!(
+        response["result"]["resultType"], "input_required",
+        "{response}"
+    );
+    assert!(
+        response["result"]["inputRequests"]
+            .to_string()
+            .contains("frame grab.png"),
+        "{response}"
+    );
+
+    let cleanup = identity.cleanup().await.expect("cleanup");
+    assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
+}
+
+/// A real Code Mode run reads a picture's bytes into the script and hands the
+/// picture itself to the model.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_code_mode_run_opens_stash_files_and_shows_a_picture() {
+    let identity = live_identity::LiveIdentity::bootstrap_with_scopes(
+        "stash-run-owner",
+        live_identity::AUTHORITY_SCOPES,
+    )
+    .await
+    .expect("run owner bootstrap");
+    provision_context_owner(&identity).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(action_scenarios::CHILD_DEADLINE)
+        .build()
+        .unwrap();
+    // A picture larger than the whole text budget of a run's answer.
+    let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    picture.extend((0..=255_u8).cycle().take(1_500_000));
+    let picture = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(picture)
+    };
+    let saved = context_api(
+        &client,
+        &identity,
+        "stash.save_file",
+        serde_json::json!({"filename": "shot.png", "folder": "triage-temp", "data": picture}),
+    )
+    .await;
+    assert_eq!(
+        saved["expires_at"].as_i64().expect("temp folder expiry"),
+        saved["created_at"].as_i64().expect("creation") + 7 * 24 * 60 * 60
+    );
+    let code = r#"
+        const file = FILE;
+        const read = await codemode.readResource(file.uri);
+        const saved = await callTool("labby::stash", { action: "stash.save_text", params: {
+            filename: "note.md", content: "hello", saved_by: "triage" } });
+        const note = await codemode.readResource((saved.data ?? saved).uri);
+        const seen = await callTool("labby::stash", { action: "stash.view", params: { file_id: file.file_id } });
+        const strange = await codemode.readResource("stash://me/files/01ARZ3NDEKTSV4RRFFQ69G5FAV")
+            .then(() => { throw new Error("read a file that is not there"); }, error => String(error.message ?? error));
+        return {
+            type: read.contents[0].mimeType, length: read.contents[0].blob.length,
+            note: note.contents[0].text, saver: (saved.data ?? saved).saved_by,
+            seen: JSON.stringify(seen), strange,
+        };
+    "#
+    .replace("FILE", &serde_json::json!({"uri": saved["uri"], "file_id": saved["file_id"]}).to_string());
+    let result = context_rpc(
+        &client,
+        &identity,
+        "tools/call",
+        serde_json::json!({"name": "codemode", "arguments": {"code": format!("async () => {{{code}}}")}}),
+    )
+    .await;
+    assert_ne!(result["isError"], true, "{result}");
+    let content = result["content"].as_array().expect("content");
+    let pictures: Vec<_> = content
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .collect();
+    assert_eq!(pictures.len(), 1);
+    assert_eq!(pictures[0]["mimeType"], "image/png");
+    assert!(
+        pictures[0]["data"] == picture.as_str(),
+        "the picture arrives whole"
+    );
+    let text: String = content
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    for expected in [
+        r#""type":"image/png""#,
+        &format!(r#""length":{}"#, picture.len()),
+        r#""note":"hello""#,
+        r#""saver":"triage""#,
+        r#""strange":"#,
+        "shot.png",
+    ] {
+        assert!(
+            text.replace(": ", ":").contains(expected),
+            "{expected}: {text}"
+        );
+    }
+    assert!(text.len() < 24_576, "{}", text.len());
+
+    let cleanup = identity.cleanup().await.expect("cleanup");
+    assert!(cleanup.is_clean(), "cleanup: {:?}", cleanup.failures);
 }

@@ -185,6 +185,49 @@ async fn reload_refuses_an_out_of_range_timeout_and_keeps_the_running_pool() {
     );
 }
 
+/// A dotenv file ends at its first broken line, so reloading one would leave
+/// every server without its credential.
+#[tokio::test]
+async fn no_reload_applies_a_dotenv_file_that_does_not_parse() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let env = dir.path().join(".env");
+    let cfg = GatewayConfig {
+        upstream: vec![fixture_http_upstream("alpha")],
+        ..GatewayConfig::default()
+    };
+    write_gateway_config(&path, &cfg).expect("write config");
+    std::fs::write(&env, "ALPHA_TOKEN=one\n").expect("write env");
+    let manager = GatewayManager::new(path, GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first reload");
+    let running = manager.current_pool().await.expect("pool");
+
+    std::fs::write(&env, "NOTE=\"do-not-print\nALPHA_TOKEN=one\n").expect("break env");
+    let by_hand = manager.reload_with_origin(Some("sigusr1"), None).await;
+    let after_save = manager
+        .reload_after_file_change(
+            "config_watch",
+            Duration::from_secs(20),
+            Vec::new(),
+            Box::new(TestHost::accepting()),
+        )
+        .await;
+    for (trigger, error) in [
+        ("by hand", by_hand.err()),
+        ("after a save", after_save.err()),
+    ] {
+        assert!(error.is_some(), "a reload {trigger} applied a broken .env");
+        let message = error.unwrap().to_string();
+        assert!(message.contains("line 1, key `NOTE`"), "{message}");
+        assert!(!message.contains("do-not-print"), "{message}");
+    }
+    let kept = manager.current_pool().await.expect("pool");
+    assert!(Arc::ptr_eq(&running, &kept), "the servers keep running");
+}
+
 #[tokio::test]
 async fn gateway_test_does_not_schedule_background_reprobes() {
     UpstreamPool::reset_probe_task_schedule_count_for_tests("ephemeral-stdio");

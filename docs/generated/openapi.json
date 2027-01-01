@@ -974,7 +974,7 @@
           "auth"
         ],
         "summary": "Remove an allowlisted email and revoke what it granted",
-        "description": "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. The Principal row is kept; Team owner authority is never touched.",
+        "description": "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. For optional MCP Team onboarding, the original automatic Member grant is revoked too (audited as access.mcp_team_onboarding.revoke); other Teams and manually changed Team roles remain. The Principal row is kept; Team owner authority is never touched.",
         "parameters": [
           {
             "name": "email",
@@ -1711,6 +1711,162 @@
           },
           "500": {
             "description": "Catalog discovery failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/oauth_relay": {
+      "post": {
+        "tags": [
+          "oauth_relay"
+        ],
+        "summary": "Dispatch action to oauth_relay",
+        "description": "Execute an action on the oauth_relay service. Use `action: \"help\"` to list available actions. Actions whose schema reports `requires_admin: true` require the `lab:admin` scope. Every non-2xx response uses AgentErrorResponse; follow `recovery.guidance` and do not repeat requests unchanged when `side_effects` is `possible` or `unknown`.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Oauth_relayActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful action response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown action or malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing, invalid, or must be renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated caller lacks required scope or policy permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Requested service, action target, or upstream was not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict, ambiguity, stale state, or restart required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or generated content exceeds the configured limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation, confirmation, path-safety, or tool-execution error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit or queue saturation; honor recovery.retry_after_ms when present",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal failure requiring diagnostic inspection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream gateway, provider, OAuth-resource, or transport failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service or provider temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Operation timed out; use recovery guidance before retrying",
             "content": {
               "application/json": {
                 "schema": {
@@ -3133,6 +3289,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "One of the owner's saved versions; omission gives the newest",
+            "required": false,
+            "schema": {
+              "type": "integer"
             }
           }
         ],
@@ -7781,6 +7946,124 @@
           }
         }
       },
+      "Oauth_relayActionRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "help",
+              "schema",
+              "oauth_relay.list",
+              "oauth_relay.check",
+              "oauth_relay.add",
+              "oauth_relay.update",
+              "oauth_relay.enable",
+              "oauth_relay.disable",
+              "oauth_relay.remove"
+            ]
+          },
+          "params": {
+            "type": "object"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayAddParams": {
+        "type": "object",
+        "required": [
+          "machine_id",
+          "target"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayCheckParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayDisableParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayEnableParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayRemoveParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "machine_id": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relayOauth_relayUpdateParams": {
+        "type": "object",
+        "required": [
+          "machine_id"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "Oauth_relaySchemaParams": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          }
+        }
+      },
       "Server_logsActionRequest": {
         "type": "object",
         "required": [
@@ -8214,6 +8497,9 @@
               "skill_sources.sync",
               "skill_sources.read",
               "skill_sources.add",
+              "skill_sources.expose",
+              "skill_sources.keep_server",
+              "skill_sources.set_agent_access",
               "skill_sources.remove"
             ]
           },
@@ -8240,6 +8526,21 @@
           "url"
         ],
         "properties": {
+          "create": {
+            "type": "boolean"
+          },
+          "expose_agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expose_skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "interval_secs": {
             "type": "integer"
           },
@@ -8252,7 +8553,55 @@
           "ref": {
             "type": "string"
           },
+          "root": {
+            "type": "string"
+          },
           "url": {
+            "type": "string"
+          }
+        }
+      },
+      "Skill_sourcesSkill_sourcesExposeParams": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Skill_sourcesSkill_sourcesKeep_serverParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "plugin",
+          "server"
+        ],
+        "properties": {
+          "files": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "server": {
             "type": "string"
           }
         }
@@ -8279,6 +8628,25 @@
         ],
         "properties": {
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Skill_sourcesSkill_sourcesSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "skill",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "skill": {
             "type": "string"
           }
         }
@@ -8313,6 +8681,7 @@
               "snippets.create",
               "snippets.promote",
               "snippets.validate",
+              "snippets.set_agent_access",
               "snippets.remove",
               "snippets.test",
               "snippets.fixture"
@@ -8542,6 +8911,21 @@
           }
         }
       },
+      "SnippetsSnippetsSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "name",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "SnippetsSnippetsTestParams": {
         "type": "object",
         "properties": {
@@ -8583,7 +8967,16 @@
             "type": "string",
             "enum": [
               "stash.save_text",
+              "stash.save_file",
+              "stash.upload_link",
+              "stash.download_link",
+              "stash.public_links.create",
+              "stash.public_links.list",
+              "stash.public_links.revoke",
               "stash.read_text",
+              "stash.view",
+              "stash.compare",
+              "stash.watch",
               "stash.folders",
               "stash.move",
               "stash.list",
@@ -8591,6 +8984,9 @@
               "stash.stats",
               "stash.metadata",
               "stash.rename",
+              "stash.versions",
+              "stash.restore_version",
+              "stash.set_agent_access",
               "stash.delete",
               "stash.grants.create",
               "stash.grants.list",
@@ -8599,6 +8995,47 @@
           },
           "params": {
             "type": "object"
+          }
+        }
+      },
+      "StashArtifactDoc": {
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "title",
+          "agent",
+          "session",
+          "chat",
+          "version",
+          "saved_at"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "artifact_id": {
+            "type": "string",
+            "description": "The `instanceId` of its canvas, the same for each version."
+          },
+          "chat": {
+            "type": "string",
+            "description": "The `ahp-chat:` URI of its chat."
+          },
+          "saved_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "session": {
+            "type": "string",
+            "description": "The `ahp-session:` URI of its session."
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The newest version, from 1."
           }
         }
       },
@@ -8614,9 +9051,25 @@
           "created_at",
           "updated_at",
           "owned",
-          "owner_ref"
+          "owner_ref",
+          "agent_access"
         ],
         "properties": {
+          "agent_access": {
+            "type": "boolean",
+            "description": "Whether agents may find and read it."
+          },
+          "artifact": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StashArtifactDoc",
+                "description": "Set for an artifact that Labby saved for the caller."
+              }
+            ]
+          },
           "content_type": {
             "type": "string"
           },
@@ -8817,13 +9270,17 @@
           }
         }
       },
-      "StashStashDeleteParams": {
+      "StashStashCompareParams": {
         "type": "object",
         "required": [
-          "file_id"
+          "file_id",
+          "other_file_id"
         ],
         "properties": {
           "file_id": {
+            "type": "string"
+          },
+          "other_file_id": {
             "type": "string"
           },
           "owner_id": {
@@ -8835,6 +9292,47 @@
               "personal",
               "team"
             ]
+          }
+        }
+      },
+      "StashStashDeleteParams": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "file_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashDownload_linkParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "valid_for_seconds": {
+            "type": "integer"
           }
         }
       },
@@ -8939,6 +9437,9 @@
       "StashStashListParams": {
         "type": "object",
         "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
           "cursor": {
             "type": "string"
           },
@@ -9006,6 +9507,91 @@
           }
         }
       },
+      "StashStashPublic_linksCreateParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "email_domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "max_uses": {
+            "type": "integer"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "password": {
+            "type": "string"
+          },
+          "show_name": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "StashStashPublic_linksListParams": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashPublic_linksRevokeParams": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "link_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "link_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
       "StashStashRead_textParams": {
         "type": "object",
         "required": [
@@ -9055,6 +9641,70 @@
           }
         }
       },
+      "StashStashRestore_versionParams": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "version"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "StashStashSave_fileParams": {
+        "type": "object",
+        "properties": {
+          "artifact": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "saved_by": {
+            "type": "string"
+          }
+        }
+      },
       "StashStashSave_textParams": {
         "type": "object",
         "required": [
@@ -9064,6 +9714,9 @@
         "properties": {
           "content": {
             "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
           },
           "filename": {
             "type": "string"
@@ -9087,6 +9740,12 @@
               "personal",
               "team"
             ]
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "saved_by": {
+            "type": "string"
           }
         }
       },
@@ -9101,6 +9760,13 @@
           },
           "folder": {
             "type": "string"
+          },
+          "in": {
+            "type": "string",
+            "enum": [
+              "name",
+              "content"
+            ]
           },
           "limit": {
             "type": "integer"
@@ -9120,6 +9786,31 @@
           }
         }
       },
+      "StashStashSet_agent_accessParams": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
       "StashStashStatsParams": {
         "type": "object",
         "properties": {
@@ -9132,6 +9823,101 @@
               "personal",
               "team"
             ]
+          }
+        }
+      },
+      "StashStashUpload_linkParams": {
+        "type": "object",
+        "required": [
+          "filename"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "max_bytes": {
+            "type": "integer"
+          },
+          "saved_by": {
+            "type": "string"
+          },
+          "valid_for_seconds": {
+            "type": "integer"
+          }
+        }
+      },
+      "StashStashVersionsParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashViewParams": {
+        "type": "object",
+        "required": [
+          "file_id"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          }
+        }
+      },
+      "StashStashWatchParams": {
+        "type": "object",
+        "required": [
+          "folder"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "owner_kind": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "team"
+            ]
+          },
+          "valid_for_seconds": {
+            "type": "integer"
           }
         }
       },

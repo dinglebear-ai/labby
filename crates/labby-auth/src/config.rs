@@ -11,7 +11,8 @@ use crate::oauth_provider::InboundProvider;
 
 pub use crate::config_providers::{
     AUTHELIA_CALLBACK_PATH, AutheliaConfig, GOOGLE_CALLBACK_PATH, InboundProviderKind,
-    LINEAR_CALLBACK_PATH, LinearConfig, OIDC_CALLBACK_PATH, OidcConfig, TrustedIssuerOrigin,
+    LINEAR_CALLBACK_PATH, LinearConfig, MCP_TEAM_CALLBACK_PATH, McpTeamConfig, OIDC_CALLBACK_PATH,
+    OidcConfig, TrustedIssuerOrigin, validate_mcp_team_namespace_transition,
 };
 
 const DEFAULT_CALLBACK_PATH: &str = GOOGLE_CALLBACK_PATH;
@@ -198,6 +199,7 @@ pub struct AuthConfig {
     pub google: GoogleConfig,
     pub authelia: Option<AutheliaConfig>,
     pub linear: Option<LinearConfig>,
+    pub mcp_team: Option<McpTeamConfig>,
     /// Generic OpenID Connect sign-in. Used only when `inbound_provider` names
     /// it: configuration alone never turns it on.
     pub oidc: Option<OidcConfig>,
@@ -283,6 +285,7 @@ impl Default for AuthConfig {
             google: GoogleConfig::default(),
             authelia: None,
             linear: None,
+            mcp_team: None,
             oidc: None,
             access_token_ttl: Duration::from_secs(DEFAULT_ACCESS_TOKEN_TTL_SECS),
             refresh_token_ttl: Duration::from_secs(DEFAULT_REFRESH_TOKEN_TTL_SECS),
@@ -317,7 +320,44 @@ impl Default for AuthConfig {
     }
 }
 
+/// Longest `return_to` a browser login keeps, in bytes.
+pub const MAX_LOGIN_RETURN_BYTES: usize = 4096;
+
 impl AuthConfig {
+    /// `path` on the address where browser logins land. Only that address
+    /// holds the browser's session cookie, and it differs from `public_url`
+    /// when the Google callback names another host.
+    #[must_use]
+    pub fn browser_url(&self, path: &str) -> Option<Url> {
+        let google = matches!(
+            self.inbound_provider,
+            None | Some(InboundProviderKind::Google)
+        );
+        let (mut url, base) = match self.google.callback_url.as_ref().filter(|_| google) {
+            Some(callback) => {
+                let base = callback.path().strip_suffix(&self.google.callback_path);
+                (callback.clone(), base.unwrap_or_default().to_owned())
+            }
+            None => {
+                let public = self.public_url.as_ref()?;
+                (public.clone(), public.path().to_owned())
+            }
+        };
+        url.set_path(&format!("{}{path}", base.trim_end_matches('/')));
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url)
+    }
+
+    /// Whether browser logins land on another origin than the gateway's.
+    #[must_use]
+    pub fn browser_uses_another_address(&self) -> bool {
+        match (&self.public_url, self.browser_url("/")) {
+            (Some(public), Some(browser)) => public.origin() != browser.origin(),
+            _ => false,
+        }
+    }
+
     /// Whether `email` is one of the configured administrators
     /// (case-insensitive through the shared email normalization).
     #[must_use]
@@ -343,7 +383,10 @@ impl AuthConfig {
     /// Maximum interval before this provider must prove its identity again.
     #[cfg(any(test, feature = "http-axum"))]
     pub(crate) fn inbound_identity_ttl(&self, kind: InboundProviderKind) -> Duration {
-        if kind == InboundProviderKind::Linear {
+        if matches!(
+            kind,
+            InboundProviderKind::Linear | InboundProviderKind::McpTeam
+        ) {
             self.refresh_token_ttl.min(Duration::from_hours(24))
         } else {
             self.refresh_token_ttl
@@ -358,6 +401,9 @@ impl AuthConfig {
             InboundProvider::Google(config) => config.client_id,
             InboundProvider::Authelia(config) => config.client_id,
             InboundProvider::Oidc(config) => config.client_id,
+            InboundProvider::McpTeam(config) => {
+                format!("mcp:{}:{}", config.mcp.upstream, config.mcp.url)
+            }
             InboundProvider::Linear(config) => match &config.mcp {
                 Some(mcp) => format!("mcp:{}:{}:{}", mcp.upstream, mcp.url, config.workspace_id),
                 None => format!("{}:{}", config.client_id, config.workspace_id),
@@ -572,11 +618,13 @@ impl AuthConfig {
         let authelia_configured = self.authelia.is_some();
         let linear_configured = self.linear.is_some();
         let oidc_configured = self.oidc.is_some();
+        let mcp_team_configured = self.mcp_team.is_some();
         if [
             google_configured,
             authelia_configured,
             linear_configured,
             oidc_configured,
+            mcp_team_configured,
         ]
         .into_iter()
         .filter(|configured| *configured)
@@ -593,6 +641,13 @@ impl AuthConfig {
         {
             return Err(AuthError::Config(format!(
                 "{prefix} Linear inbound OAuth requires explicit email admission; domain policies are not supported"
+            )));
+        }
+        if mcp_team_configured
+            && (!self.allowed_email_domains.is_empty() || !self.viewer_email_domains.is_empty())
+        {
+            return Err(AuthError::Config(format!(
+                "{prefix} Verified team MCP inbound OAuth requires explicit email admission; domain policies are not supported"
             )));
         }
 
@@ -638,10 +693,17 @@ impl AuthConfig {
             Some(InboundProviderKind::Authelia) => Err(AuthError::Config(format!(
                 "{prefix}_AUTH_PROVIDER selects authelia but Authelia credentials are not configured"
             ))),
+            Some(InboundProviderKind::McpTeam) => {
+                self.mcp_team.as_ref().ok_or_else(|| AuthError::Config(format!("{prefix}_MCP_TEAM_UPSTREAM and {prefix}_MCP_TEAM_ISSUER_URL are required")))?.validate()?;
+                Ok(InboundProviderKind::McpTeam)
+            }
             Some(InboundProviderKind::Oidc) => {
                 self.validate_oidc()?;
                 Ok(InboundProviderKind::Oidc)
             }
+            None if mcp_team_configured => Err(AuthError::Config(format!(
+                "{prefix}_MCP_TEAM_* settings require explicit {prefix}_AUTH_PROVIDER=mcp_team"
+            ))),
             None if oidc_configured => Err(AuthError::Config(format!(
                 "{prefix}_OIDC_* settings are present but not selected; set {prefix}_AUTH_PROVIDER=oidc to sign in with them"
             ))),
@@ -656,6 +718,7 @@ impl AuthConfig {
         Ok(match self.selected_inbound_provider()? {
             InboundProvider::Google(_) => crate::google::GOOGLE_ISSUER.to_owned(),
             InboundProvider::Linear(_) => crate::linear::LINEAR_ISSUER.to_owned(),
+            InboundProvider::McpTeam(config) => config.identity_issuer().to_owned(),
             InboundProvider::Authelia(login) => {
                 login.issuer_url.as_str().trim_end_matches('/').to_owned()
             }
@@ -676,6 +739,13 @@ impl AuthConfig {
                 .clone()
                 .map(InboundProvider::Oidc)
                 .ok_or_else(|| AuthError::Config("OIDC configuration is incomplete".into())),
+            InboundProviderKind::McpTeam => self
+                .mcp_team
+                .clone()
+                .map(InboundProvider::McpTeam)
+                .ok_or_else(|| {
+                    AuthError::Config("Verified team MCP configuration is incomplete".into())
+                }),
             InboundProviderKind::Linear => self
                 .linear
                 .clone()
@@ -826,7 +896,7 @@ pub(crate) fn plain_email_domain(email: &str) -> Option<&str> {
     (!local.is_empty() && !domain.contains('@') && valid_viewer_domain(domain)).then_some(domain)
 }
 
-fn valid_viewer_domain(domain: &str) -> bool {
+pub(crate) fn valid_viewer_domain(domain: &str) -> bool {
     domain.len() <= 253
         && domain.contains('.')
         && domain.is_ascii()
@@ -1015,7 +1085,7 @@ impl AuthConfigBuilder {
             .map(|provider| {
                 InboundProviderKind::parse(&provider).ok_or_else(|| {
                     AuthError::Config(format!(
-                        "{key_provider} must be google, authelia, linear, or oidc"
+                        "{key_provider} must be google, authelia, linear, oidc, or mcp_team"
                     ))
                 })
             })
@@ -1056,6 +1126,22 @@ impl AuthConfigBuilder {
                 })
             })
             .transpose()?;
+        let staff_upstream = read_string(&vars, &env_key(&prefix, "MCP_TEAM_UPSTREAM"));
+        let staff_url = read_url(&vars, &env_key(&prefix, "MCP_TEAM_URL"))?;
+        let staff_issuer = read_url(&vars, &env_key(&prefix, "MCP_TEAM_ISSUER_URL"))?;
+        let mcp_team = match (staff_upstream, staff_url, staff_issuer) {
+            (Some(upstream), Some(url), Some(issuer_url)) => Some(McpTeamConfig {
+                mcp: crate::config_providers::LinearMcpLogin { upstream, url },
+                issuer_url,
+            }),
+            (None, None, None) => None,
+            _ => {
+                return Err(AuthError::Config(
+                    "Verified team MCP requires a named OAuth upstream and explicit trusted issuer"
+                        .into(),
+                ));
+            }
+        };
         let key_o_issuer = env_key(&prefix, "OIDC_ISSUER_URL");
         let oidc_issuer = read_url(&vars, &key_o_issuer)?;
         let oidc_client_id = read_string(&vars, &env_key(&prefix, "OIDC_CLIENT_ID"));
@@ -1143,6 +1229,7 @@ impl AuthConfigBuilder {
             },
             authelia,
             linear,
+            mcp_team,
             oidc,
             access_token_ttl: Duration::from_secs(
                 read_u64(&vars, &key_at_ttl)?.unwrap_or(DEFAULT_ACCESS_TOKEN_TTL_SECS),
@@ -1367,6 +1454,9 @@ fn read_bool(vars: &HashMap<String, String>, key: &str) -> Result<Option<bool>, 
         })
         .transpose()
 }
+
+#[cfg(test)]
+mod browser_url_tests;
 
 #[cfg(test)]
 mod tests {

@@ -93,6 +93,7 @@ subtle = "2"
 sha2 = "0.11"
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 hmac.workspace = true
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 chacha20poly1305 = "0.10"
 dashmap = "6"
 diffy-imara = "0.3"
@@ -101,6 +102,7 @@ tokio-util = { version = "0.7", features = ["rt", "compat", "codec"] }
 strip-ansi-escapes = "0.2"
 
 hex = "0.4"
+mime_guess = "2"
 zeroize = "1"
 getrandom = "0.4"
 ulid = "1"

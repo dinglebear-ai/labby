@@ -653,7 +653,14 @@ async fn connect_http_upstream_with_notifications<H: ClientHandler + Clone>(
     }
 }
 
-pub(crate) fn configured_custom_headers(
+/// The upstream's own `headers` and `headers_env`, which every request to it
+/// carries.
+///
+/// # Errors
+///
+/// Fails on an invalid name or value, and when a variable that `headers_env`
+/// names has no value.
+pub fn configured_custom_headers(
     config: &UpstreamConfig,
 ) -> anyhow::Result<HashMap<HeaderName, HeaderValue>> {
     configured_custom_headers_with_env(config, crate::upstream::auth::configured_header_value)

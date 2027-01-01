@@ -90,6 +90,11 @@ impl AgentHostError {
         };
         let error = serde_json::from_str::<serde_json::Value>(error).ok()?;
         let data = error.get("data").filter(|data| !data.is_null())?;
+        // The message says that the plan is used up and until when. This is the
+        // same for programs.
+        if data.get("rateLimit").is_some() {
+            return None;
+        }
         let text = [data, &data["message"], &data["details"]];
         let text = text.iter().find_map(|text| text.as_str());
         let more = text.map_or_else(|| data.to_string(), str::to_owned);
@@ -170,6 +175,11 @@ mod tests {
                 "an error without a message: d",
             ),
             (r#"{"message":"m","data":{"a":1}}"#, "m", r#"m: {"a":1}"#),
+            (
+                r#"{"message":"used up","data":{"rateLimit":{"status":"rejected"}}}"#,
+                "used up",
+                "used up",
+            ),
         ] {
             let error = AgentHostError::Provider(error.into());
             assert_eq!(

@@ -1,7 +1,7 @@
 ---
 title: "Runtime Configuration"
 created: "2026-07-30"
-updated: "2026-12-27"
+updated: "2026-12-28"
 ---
 
 # Runtime Configuration
@@ -219,8 +219,10 @@ A file-save reload first validates the whole file exactly as startup does. If
 any section is invalid, nothing is applied, the running configuration stays in
 force, and the warning names the key and line without its value. A valid file
 then reconciles the gateway, reconnecting only the upstreams whose settings or
-resolved credentials changed. Without a `config.toml`, a saved `.env` still
-reloads. Deleting the file while Labby runs applies nothing, so its servers stay.
+resolved credentials changed. Every reload, `SIGUSR1` and `gateway.reload`
+included, also refuses a `.env` that does not parse, so that one missing quote
+cannot drop the servers whose credentials follow it. Without a `config.toml`, a
+saved `.env` still reloads. Deleting the file while Labby runs applies nothing, so its servers stay.
 
 | Applies on reload | Needs a restart |
 | --- | --- |
@@ -231,9 +233,15 @@ reloads. Deleting the file while Labby runs applies nothing, so its servers stay
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
+| Upstream credentials in `.env` | `.env`: `LABBY_MCP_HTTP_*` (with `LABBY_MCP_HTTP_TOKEN`), `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL`, `LABBY_MCP_TRANSPORT`, `LABBY_MCP_UNIX_*`, `LABBY_MCP_ALLOWED_HOSTS`, `LABBY_CORS_ORIGINS`, `LABBY_HOST_VALIDATION_DISABLED`, `LABBY_WEB_*`, `LABBY_MCP_NO_BUNDLED_SKILLS` |
+| | `.env`: `LABBY_AUTH_*`, `LABBY_AUTHELIA_*`, `LABBY_GOOGLE_*`, `LABBY_OIDC_*`, `LABBY_MCP_TEAM_*`, `LABBY_LINEAR_CLIENT_ID`, `LABBY_LINEAR_WORKSPACE_ID`, `LABBY_LINEAR_MCP_UPSTREAM`, `LABBY_LINEAR_MCP_URL`, `LABBY_TOKEN_ENCRYPTION_KEY`, `LABBY_OAUTH_ENCRYPTION_KEY`, `LABBY_ADMIN_ENABLED` |
+| | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` |
 
 When a save changes a section that needs a restart, the daemon logs one warning
-naming those sections, and repeats it only when that set changes. Stdio
+naming those sections, and repeats it only when that set changes. It does the
+same for the `.env` settings above, by name and without their values: until the
+restart the earlier value stays in force, so a replaced `LABBY_MCP_HTTP_TOKEN`
+is still accepted and the new one is not. Stdio
 upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
 Bearer, header and stdio `secret_env` credentials saved in `.env` reconnect
 the upstreams that use them; a stdio child restarts with the new value. That includes the host service, whose unit also loads `.env` through
@@ -257,6 +265,7 @@ environment is an external override and stays authoritative until restart.
   child-environment inheritance, and shutdown preference.
 - `[api]`: CORS preferences and the explicit trusted-forwarded-authority opt-in.
   **Settings → Surfaces → CORS origins** edits `cors_origins` the same way.
+  List each origin; `*` is ignored with a warning.
 - `[web]`: exported asset location and development-only auth bypass.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus
@@ -296,10 +305,18 @@ environment is an external override and stays authoritative until restart.
 - `[agent_host]` `name`: what your other Labbys call this one over the
   [relay](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
   Left out, it is the host's name. Read at start.
-- `[agent_host]` `acp_v2` (`false` by default): offer the agents above the
+- A Labby that joined another one can take some of these settings from it. The
+  other one's values are then written here, and changes to them here do not last:
+  see [Share accounts with your other machines](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
+- `[agent_host]` `acp_v2` (`true` by default): offer the agents above the
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time. AHP clients
   can change it while Labby runs, which writes it here.
+- `[agent_host]` `claude_skills` and `codex_skills` (`"search"` by default): how
+  the chats that Labby starts [find its skills](../services/AGENT_HOST.md#how-chats-find-skills).
+  `"search"` lists none and tells the agent to search them through Code Mode
+  first, `"list"` has the agent list each one itself, and `"off"` does neither.
+  Read at start.
 - `[agent_host.<name>.sign_in]`: what clients sign in to for an added agent (see
   [Sign-in through a client](../services/AGENT_HOST.md#sign-in-through-a-client)).
   `resource` is the resource a token is for, and `env` the environment variable
@@ -340,23 +357,43 @@ Labby can serve skills straight from git repositories and keep them current:
 name = "team"                                   # lowercase letters, digits, '-'
 url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
-path = "skills"       # optional; default: skills/ when present, else the repo root
+root = "plugins/kit"  # optional; use only this folder of the repository
+path = "skills"       # optional; default: every folder that commonly holds skills
 interval_secs = 300   # optional; default 300, minimum 30
+expose_skills = ["review-*"]       # optional; default: every skill
+expose_agents = ["review-kit:*"]   # optional; default: no subagent
+disabled_skills = ["old-notes"]    # optional; skill folders that are turned off
 ```
 
+`root` is for one plugin of a repository that holds many. Everything is looked
+for inside it, and `path` starts there. Labby keeps up to 128 sources.
+
+`expose_skills` picks the skills that clients list, and `expose_agents` the
+[subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby
+get. An entry is a name, or `plugin:name`, in which `*` stands for any text. An
+empty list picks nothing. Skills that are not picked are
+[found through Code Mode](../services/SKILL_SOURCES.md#listed-or-found) and take
+no name or room from one that is.
+
 The daemon fetches each source with the host's `git` (shallow, no tags, no
-submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves every
-directory under `path` that holds a `SKILL.md`, with the same loader, limits,
-and publication as `$LABBY_HOME/skills`. A new commit is published without a
+submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves its skills with
+the same loader, limits, and publication as `$LABBY_HOME/skills`. With a `path`,
+those are the directories directly under it that hold a `SKILL.md`. Without one,
+Labby checks [every known place](../services/SKILL_SOURCES.md#where-skills-are-found)
+and serves each skill it finds once. When a commit does not have the
+configured `root` or `path`, the sync fails with that reason and the source stays
+on its previous commit. A new commit is published without a
 restart and reaches clients as `notifications/resources/list_changed`; skills
 removed upstream disappear. Skills from git sources share the `skill://labby/`
 namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then
-sources in the order they are listed.
+sources in the order they are listed. Folders found besides a repository's
+`skills/` come after the main folders of every source.
 
 The limits are shared and spent in the same order, so list the sources that
 matter most first. A source that breaks a limit is refused whole, with the
 reason in its status; it takes nothing from `$LABBY_HOME/skills`, active
-Artifact Skills, or the sources listed before it. See
+Artifact Skills, or the sources listed before it. A folder found besides
+`skills/` that breaks one is left out by itself. See
 [Limits](../services/SKILL_SOURCES.md#limits).
 
 Credentials come from the host's git setup, such as a credential helper or SSH
@@ -370,7 +407,8 @@ removed ones stop being served and lose their cache.
 Admins can also manage sources through the `skill_sources` service (MCP tool,
 `POST /v1/skill_sources`): `skill_sources.list` reports each source's commit,
 skills, and last sync result; `skill_sources.sync` fetches now;
-`skill_sources.add` and `skill_sources.remove` edit `config.toml` in place.
+`skill_sources.add`, `skill_sources.expose` and `skill_sources.remove` edit
+`config.toml` in place.
 
 ## Phoenix Assistant
 
@@ -454,6 +492,39 @@ For the Linear inbound OAuth provider, `[auth]` accepts `provider = "linear"`,
 `LABBY_AUTH_PROVIDER`, `LABBY_LINEAR_CLIENT_ID` and
 `LABBY_LINEAR_WORKSPACE_ID`. See [Linear sign-in](OAUTH.md#linear) for access
 requirements and safe rollout. This is separate from upstream tool access.
+
+For the opt-in [Verified team MCP login](OAUTH.md#verified-team-mcp-login), `[auth]` accepts
+`provider = "mcp_team"`, `mcp_team_upstream` (the name of a configured
+dedicated HTTP user OAuth upstream using authorization-code PKCE and dynamic registration), and `mcp_team_issuer_url` (the exact trusted worker
+HTTPS issuer on the same origin as the MCP resource, with no trailing slash on non-root issuer paths). The environment equivalents are `LABBY_AUTH_PROVIDER`,
+`LABBY_MCP_TEAM_UPSTREAM` and `LABBY_MCP_TEAM_ISSUER_URL`. The MCP URL
+is resolved from the named upstream, not from an environment override. This
+provider requires explicit Labby email admission; external team identity and workspace
+roles do not grant Labby Team membership, roles or administrator scope. It is never inferred from credentials. For
+existing installations, use the documented login migration before switching.
+
+Optional host-only onboarding for new individually allowlisted ordinary members:
+
+```toml
+[auth.mcp_team_onboarding]
+team_id = "exact-local-team-id"
+role = "member"
+```
+
+Omit the table to keep existing admission behavior. Review the chosen active Team
+and its assigned Projects before enabling it; an active admin or owner Project
+assignment blocks automatic onboarding. This applies only with the effective
+`mcp_team` provider, and does not add anyone to the allowlist, change existing
+accounts, or grant a direct default Project or platform administration.
+Configured or allowlist administrators use the existing admission path.
+A new member receives only this Team membership and its configured Project
+access. Removing the email from the allowlist revokes that automatic Member
+grant and, as for everyone else, any Initial Team membership, default-Project
+membership, and platform administrator grant. Other Teams and manually changed
+Team roles are preserved.
+Disabling or retargeting the table does not migrate prior members. The existing
+Team management actions remain the way to change their memberships.
+
 
 For any other OpenID Connect login, `[auth]` accepts `provider = "oidc"`,
 `oidc_issuer_url` and `oidc_client_id`, or `LABBY_AUTH_PROVIDER`,
@@ -843,7 +914,7 @@ an operator cannot accidentally create an incomplete backup.
 
 The remaining keys are bounded resource controls: `max_file_bytes`,
 `principal_quota_bytes`, `instance_quota_bytes`,
-`max_live_files_per_principal`, `max_live_files_per_instance`, `page_size`, `max_query_bytes`,
+`max_live_files_per_principal`, `max_live_files_per_instance`, `min_free_disk_bytes`, `page_size`, `max_query_bytes`,
 `max_header_bytes`, `grant_recipients_page_size`, `max_mcp_read_bytes`,
 `queue_capacity`, `database_deadline_ms`, upload/download/MCP concurrency
 limits, upload and download idle/total deadlines, pending-upload TTL, and janitor batch/backoff/interval
@@ -851,7 +922,9 @@ limits. `download_idle_seconds` (default 30, 1 to 30) ends an HTTP download whos
 client stops reading, and `download_total_seconds` (default 600, at most 600 and
 at least the idle value) ends any download still running. Defaults and accepted
 maxima are defined in
-[the File Stash service contract](../services/STASH.md). Invalid or internally
+[the File Stash service contract](../services/STASH.md). `max_live_files_per_principal`
+and `max_live_files_per_instance` are unset by default, which means no limit on the
+number of files. Invalid or internally
 inconsistent values fail configuration validation; there are no environment
 aliases for these settings.
 

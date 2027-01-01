@@ -113,18 +113,7 @@ pub async fn dispatch_with_manager_scoped(
     // Own only the selected async family on the heap. This keeps both the
     // caller future and the shared routing poll frame small on serving stacks.
     match action {
-        "gateway.ssh_hosts.list" => {
-            let home = super::discovery::home_dir().ok_or_else(|| ToolError::Sdk {
-                message: "gateway account home directory is unavailable".into(),
-                sdk_kind: "ssh_config_unavailable".into(),
-            })?;
-            let contents = read_ssh_config(&home).map_err(|_| ToolError::Sdk {
-                message: "gateway account SSH config could not be read within the listing limit"
-                    .into(),
-                sdk_kind: "ssh_config_unavailable".into(),
-            })?;
-            to_json(ssh_host_aliases(&contents))
-        }
+        "gateway.ssh_hosts.list" => to_json(ssh_hosts()?),
         "gateway.host.metrics" => to_json(
             own_dispatch_future(|| {
                 super::host_metrics::sample(
@@ -277,6 +266,23 @@ pub async fn dispatch_with_manager_scoped(
         }
         unknown => unknown_action(unknown),
     }
+}
+
+/// The hosts in the SSH configuration of the gateway's own account.
+///
+/// # Errors
+///
+/// `ssh_config_unavailable` when it cannot be read.
+pub fn ssh_hosts() -> Result<Vec<String>, ToolError> {
+    let home = super::discovery::home_dir().ok_or_else(|| ToolError::Sdk {
+        message: "gateway account home directory is unavailable".into(),
+        sdk_kind: "ssh_config_unavailable".into(),
+    })?;
+    let contents = read_ssh_config(&home).map_err(|_| ToolError::Sdk {
+        message: "gateway account SSH config could not be read within the listing limit".into(),
+        sdk_kind: "ssh_config_unavailable".into(),
+    })?;
+    Ok(ssh_host_aliases(&contents))
 }
 
 fn ssh_host_aliases(contents: &str) -> Vec<String> {
@@ -539,6 +545,16 @@ async fn handle_import(
         discovered.retain(|s| filter.contains(s.source_client.as_str()));
     }
 
+    let unknown: Vec<ImportErrorView> = params
+        .names
+        .iter()
+        .filter(|name| !discovered.iter().any(|s| s.name == **name))
+        .map(|name| ImportErrorView {
+            name: name.clone(),
+            message: "no selected client configuration has a server with this name; `gateway.discover` lists them".to_string(),
+        })
+        .collect();
+
     // Reaching here: exactly one of `all=true` or a non-empty `names` list is set.
     // (both-provided is rejected above; neither-provided is rejected above)
     let to_import: Vec<_> = if params.all {
@@ -555,6 +571,7 @@ async fn handle_import(
     let cfg = manager.current_config().await;
     let (mut result, specs_to_add) =
         super::manager::partition_discovered_for_import(&cfg, to_import);
+    result.errors.extend(unknown);
 
     if params.dry_run {
         result.planned = specs_to_add
@@ -1514,29 +1531,38 @@ async fn handle_skills_list(
     let concurrency = crate::upstream::pool::upstream_discovery_concurrency(
         cfg.gateway.upstream_discovery_concurrency,
     );
+    let subject = enrichment_scope.oauth_subject.as_deref();
     let mut inspections = stream::iter(configs.into_iter().map(|config| {
         let pool = pool.clone();
         async move {
-            let fallback_support = pool
-                .cached_upstream_summary(&config.name)
-                .await
-                .and_then(|summary| summary.supports_skills);
-            let inspection = match pool.upstream_skills_operator(&config).await {
-                Ok(operator) => {
-                    let refresh_error = pool.upstream_skills_last_error(&config.name).await;
-                    (
-                        operator.supports_skills.or(fallback_support),
-                        project_operator_skills(&operator),
-                        operator.truncated,
-                        operator.age_secs,
-                        operator.refreshing,
-                        operator.refresh_age_secs,
-                        operator.retry_after_ms,
-                        refresh_error,
-                    )
-                }
+            let result = pool.upstream_skills_operator(&config, subject).await;
+            // Observe the same credential as discovery, including on failures.
+            let (supports_skills, refresh_error) = if config.oauth.is_some() {
+                let scoped = pool.cached_subject_summary(&config, subject).await;
+                (
+                    scoped.summary.supports_skills,
+                    scoped.skills_observation.error,
+                )
+            } else {
+                let support = pool
+                    .cached_upstream_summary(&config.name)
+                    .await
+                    .and_then(|summary| summary.supports_skills);
+                (support, pool.upstream_skills_last_error(&config.name).await)
+            };
+            let inspection = match result {
+                Ok(operator) => (
+                    supports_skills,
+                    project_operator_skills(&operator),
+                    operator.truncated,
+                    operator.age_secs,
+                    operator.refreshing,
+                    operator.refresh_age_secs,
+                    operator.retry_after_ms,
+                    refresh_error,
+                ),
                 Err(error) => (
-                    fallback_support,
+                    supports_skills,
                     OperatorSkillsProjection::default(),
                     false,
                     0,

@@ -143,3 +143,62 @@ async fn finished_work_belongs_to_the_principal_that_started_it() {
         "authority_changed"
     );
 }
+
+#[test]
+fn login_diagnostic_shared_upstream_denial_preserves_authority() {
+    for action in ["gateway.oauth.start", "gateway.oauth.wait"] {
+        let failure = map_authority_error(action, crate::access::AccessStoreError::NotAuthorized);
+        assert_eq!(failure.kind(), "forbidden");
+        let message = failure.user_message();
+        assert!(message.contains("admitted platform administrator"));
+        assert!(message.contains("selected server"));
+        assert!(message.contains("labby auth status"));
+        assert!(message.contains("owner recovery"));
+        assert!(gateway_transport_requires_admin(action));
+    }
+    let failure = map_authority_error(
+        "gateway.oauth.authorize",
+        crate::access::AccessStoreError::NotAuthorized,
+    );
+    assert_eq!(
+        failure.user_message(),
+        "Gateway operation is not authorized"
+    );
+    assert!(!gateway_transport_requires_admin("gateway.oauth.authorize"));
+}
+
+/// On a gateway whose owner signs in, no account is linked to the shared token.
+/// The refusal says that, and only then.
+#[tokio::test]
+async fn a_token_without_an_owner_is_told_to_sign_in() {
+    use crate::access::test_support::browser;
+    let directory = crate::access::test_support::secure_tempdir();
+    let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
+    runtime
+        .bootstrap_owner(
+            crate::access::BootstrapOwnerInput::new(browser("owner"), "Local", "Default").unwrap(),
+        )
+        .await
+        .unwrap();
+    let refused = authorize_against(&runtime, "gateway.mcp.list").await;
+    assert_eq!(refused.kind(), "forbidden");
+    let told = refused.to_string();
+    for expected in ["LABBY_MCP_HTTP_TOKEN", "no owner behind it", "Sign in"] {
+        assert!(told.contains(expected), "{told}");
+    }
+    let stranger = authorize_gateway_action(
+        &runtime,
+        browser("stranger"),
+        AuthorityCeiling::trusted_local(),
+        Some("installation"),
+        None,
+        "gateway.mcp.list",
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(
+        stranger.user_message(),
+        "Gateway operation is not authorized"
+    );
+}

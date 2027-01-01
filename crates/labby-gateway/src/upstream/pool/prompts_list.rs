@@ -19,6 +19,7 @@ use super::UpstreamPool;
 use super::capability::peer_declares_prompts;
 use super::catalog_pagination;
 use super::helpers::merge_upstream_prompts;
+use super::linked::linked_instance;
 use super::logging::{
     UpstreamRequestLog, is_capability_unsupported, log_upstream_capability_skipped,
 };
@@ -65,8 +66,13 @@ impl UpstreamPool {
         builtin_names: &[&str],
         allowed: Option<&BTreeSet<String>>,
         deadline_at: tokio::time::Instant,
+        via: &[String],
     ) -> (Vec<ListedUpstreamPrompt>, HashMap<String, String>) {
         let observed_peers = self.observe_routable_prompt_connections(allowed).await;
+        // Two linked Labbys that answered each other by asking would never end.
+        let (links, observed_peers): (Vec<_>, Vec<_>) = observed_peers
+            .into_iter()
+            .partition(|observed| !via.is_empty() && linked_instance(&observed.peer).is_some());
 
         // Deliberate bulkhead exception: this is a fan-out aggregation pass
         // over every routable upstream (catalog listing/refresh), not a
@@ -95,8 +101,13 @@ impl UpstreamPool {
                         );
                     }
                     let result = if peer_declares_prompts(&peer) {
-                        catalog_pagination::list_prompts(&peer, remaining, MAX_UPSTREAM_PROMPTS)
-                            .await
+                        catalog_pagination::list_prompts(
+                            &peer,
+                            remaining,
+                            MAX_UPSTREAM_PROMPTS,
+                            via,
+                        )
+                        .await
                     } else {
                         log_upstream_capability_skipped(UpstreamRequestLog::prompts_list(
                             observed.upstream(),
@@ -232,13 +243,24 @@ impl UpstreamPool {
             }
         }
 
+        if !links.is_empty() {
+            let catalog = self.catalog.read().await;
+            for name in links.iter().map(|link| link.upstream()) {
+                if let (Some(entry), Some(prompts)) =
+                    (catalog.get(name), catalog.cached_prompts(name))
+                {
+                    prompt_policies.insert(name.to_owned(), entry.prompt_exposure_policy.clone());
+                    upstream_prompts.push((name.to_owned(), prompts));
+                }
+            }
+        }
+
         // Bound only the merged envelope, after every server's complete,
         // independently validated snapshot has been published above. One
         // pass in upstream-name order keeps the result independent of
         // completion order and measures each prompt exactly once.
         super::helpers::bound_merged_catalog(
             &mut upstream_prompts,
-            MAX_UPSTREAM_PROMPTS,
             super::helpers::max_response_bytes(),
             |prompt| {
                 #[cfg(test)]
@@ -247,14 +269,7 @@ impl UpstreamPool {
                 serde_json::to_vec(prompt).map_or(usize::MAX, |body| body.len() + 1)
             },
         );
-        let (mut prompts, owners) = merge_upstream_prompts(builtin_names, upstream_prompts);
-        if prompts.len() > MAX_UPSTREAM_PROMPTS {
-            prompts.truncate(MAX_UPSTREAM_PROMPTS);
-            tracing::warn!(
-                limit = MAX_UPSTREAM_PROMPTS,
-                "upstream prompt catalog exceeds limit — truncating to cap"
-            );
-        }
+        let (prompts, owners) = merge_upstream_prompts(builtin_names, upstream_prompts);
         // Filter *after* the cache write, not before: the cached `prompt_names`
         // snapshot deliberately stays unfiltered because it is what
         // `gateway.discovered_prompts` shows the operator who is editing
@@ -272,7 +287,7 @@ impl UpstreamPool {
     pub async fn list_upstream_prompts(&self, builtin_names: &[&str]) -> Vec<Prompt> {
         let deadline_at = tokio::time::Instant::now() + self.request_timeout;
         let (prompts, _) = self
-            .collect_upstream_prompts(builtin_names, None, deadline_at)
+            .collect_upstream_prompts(builtin_names, None, deadline_at, &[])
             .await;
         prompts.into_iter().map(|listed| listed.prompt).collect()
     }
@@ -330,7 +345,7 @@ impl UpstreamPool {
     pub async fn prompt_ownership_map(&self, builtin_names: &[&str]) -> HashMap<String, String> {
         let deadline_at = tokio::time::Instant::now() + self.request_timeout;
         let (_, owners) = self
-            .collect_upstream_prompts(builtin_names, None, deadline_at)
+            .collect_upstream_prompts(builtin_names, None, deadline_at, &[])
             .await;
         owners
     }
@@ -373,7 +388,9 @@ impl UpstreamPool {
         }
 
         let deadline_at = tokio::time::Instant::now() + self.request_timeout;
-        let (_, owners) = self.collect_upstream_prompts(&[], None, deadline_at).await;
+        let (_, owners) = self
+            .collect_upstream_prompts(&[], None, deadline_at, &[])
+            .await;
         if let Some(owner) = owners.get(prompt_name) {
             return Some(owner.clone());
         }
@@ -400,18 +417,21 @@ impl UpstreamPool {
         deadline_at: tokio::time::Instant,
     ) -> Vec<Prompt> {
         let (prompts, _) = self
-            .collect_upstream_prompts(builtin_name_refs, allowed, deadline_at)
+            .collect_upstream_prompts(builtin_name_refs, allowed, deadline_at, &[])
             .await;
         prompts.into_iter().map(|listed| listed.prompt).collect()
     }
 
+    /// As [`Self::list_upstream_prompts_allowed_until`]. VIA are the linked
+    /// Labbys this is an answer for: what links have then comes from the cache.
     pub async fn list_upstream_prompts_with_provenance_allowed_until(
         &self,
         builtin_name_refs: &[&str],
         allowed: Option<&BTreeSet<String>>,
         deadline_at: tokio::time::Instant,
+        via: &[String],
     ) -> Vec<ListedUpstreamPrompt> {
-        self.collect_upstream_prompts(builtin_name_refs, allowed, deadline_at)
+        self.collect_upstream_prompts(builtin_name_refs, allowed, deadline_at, via)
             .await
             .0
     }
@@ -543,7 +563,7 @@ mod tests {
 
         let prompts = pool.list_upstream_prompts(&[]).await;
 
-        assert_eq!(prompts.len(), 3000.min(MAX_UPSTREAM_PROMPTS));
+        assert_eq!(prompts.len(), 3000);
         let measurements = pool.merged_prompt_measurements.load(Ordering::SeqCst);
         assert!(
             measurements <= 3000,
@@ -607,6 +627,7 @@ mod tests {
                 &[],
                 None,
                 tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                &[],
             )
             .await;
         assert_eq!(listed.len(), 2);

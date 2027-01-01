@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # MCP Surface
@@ -108,6 +108,14 @@ unchanged. Rejected requests return `invalid_param` before execution; granted
 requests are echoed in result `_meta` under the same key. The value is a
 context-size preference and grants no identity, scope, or permission. See
 [Programmatic response budgets](../dev/CODE_MODE.md#programmatic-response-budgets).
+
+## Linked Labbys
+
+Labby declares the extension `ai.dinglebear.labby/linked`. A Labby that has this
+one as an upstream lists what its caller could reach here through `codemode` with
+`ai.dinglebear.labby/linked/list`, and calls it with `tools/call` named
+`<namespace>::<tool>` and the same key in `_meta`. Neither opens anything that
+`codemode` does not. See the [contract](../contracts/linked-labby.md).
 
 ## Tool Results And `outputSchema`
 
@@ -708,10 +716,11 @@ never logged.
 
 Code Mode is a client of the extension itself. Where a tool's input schema marks
 a parameter with `x-mcp-file`, its TypeScript signature shows
-`{ artifact: string } | string`: a script passes the id of an artifact it owns,
-and the host checks the file against the parameter's `accept` and `maxSize`,
-sends a `FileInput` in its place, and uploads the bytes itself when the upstream
-asks. A file a tool returns is fetched, checked against its `size` and `digest`,
+`{ artifact: string } | { stash: string } | string`: a script passes the id of an
+artifact it owns (`{ artifact: id }` or the bare id) or of a File Stash file it
+may read (`{ stash: id }`), and the host checks the file against the parameter's
+`accept` and `maxSize`, sends a `FileInput` in its place, and uploads the bytes
+itself when the upstream asks. A file a tool returns is fetched, checked against its `size` and `digest`,
 and saved as a new artifact; the call's value is then
 `{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`, so one call's
 output can be the next call's input; files that could not be saved are listed in
@@ -727,6 +736,57 @@ unknown, check before calling again.
 refused. A saved file may be as large as an artifact (8 MiB by default,
 `LABBY_CODE_MODE_ARTIFACT_MAX_MIB`), and one result saves at most 16 files, all
 within `upstream_request_timeout_ms`; the rest are listed in `failedFiles`.
+
+#### Stash files as tool arguments
+
+`{ stash: id }` hands a File Stash file to a tool without the script loading it.
+Labby opens the file as the caller, with the checks of a
+`stash://me/files/<id>` resource read: the caller owns it or it is shared with
+them, and the run could call `labby::stash` (not a read-only run, and not one
+narrowed away from it; those get `forbidden`). The tool is told the file's
+display name and content type. The file may be as large as the Stash's MCP read
+limit (10 MiB by default), the same limit as reading it into the run, because
+it is the same read. Labby copies it to a private temporary file for the call
+and removes the copy when the call ends; nothing is added to the run's
+artifacts. A file that cannot be opened (unknown, not shared, no longer shared,
+expired) gets one `invalid_param` answer, whichever it was. Labby's own
+`labby::*` tools take a Stash file by their own parameters instead.
+
+#### Files as strings
+
+Many tools take a file's contents as a plain string instead: a mail tool's
+base64 `attachments[].content`, an issue tracker's `contentBase64`, a text body.
+There a script adds `as` to the handle, for either source:
+
+```js
+await codemode.gmail.create_draft({
+  to: ["sam@example.com"], subject: "Report", body: "Attached.",
+  attachments: [{ filename: meta.display_name, mimeType: meta.content_type,
+                  content: { stash: fileId, as: "base64" } }],
+});
+```
+
+- `{ stash: id, as: "base64" | "text" }` and `{ artifact: id, as: "base64" | "text" }`
+  are replaced by the file's contents as a string before the arguments are
+  checked against the tool's schema. Only an object with exactly these two keys
+  counts; any other object passes as it is.
+- It works wherever the schema admits a string, at any depth (16 levels), and on
+  tools without a schema. On an `x-mcp-file` parameter `as` is an error: pass the
+  handle alone.
+- `base64` is the standard alphabet with padding. A tool that wants URL-safe
+  base64 has to be fed another way, since the script never holds the string to
+  convert it. `text` requires valid UTF-8.
+- Where the schema itself says the string is base64 (`contentEncoding: "base64"`
+  or `format: "byte"`), a bare `{ stash: id }` or `{ artifact: id }` is converted
+  as base64. On any other string parameter a bare handle is an `invalid_param`
+  that says to add `as`.
+- The file name and content type are not filled in: such tools take them in
+  sibling fields, so the script passes them (from `stash.metadata` or the
+  artifact receipt).
+- The contents travel inside the arguments, so one call may carry 8 MiB of
+  them, counted after encoding (about 6 MiB of files as base64), in at most 64
+  handles. They are not uploaded and not saved, and the run's trace records the
+  handle the script wrote, never the contents.
 
 Current limits:
 

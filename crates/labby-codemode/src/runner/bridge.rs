@@ -11,7 +11,6 @@ pub(super) fn wrap_code_mode(code: &str, proxy: &str) -> String {
     format!(
         r#"
 globalThis.__labPendingToolCalls = new Map();
-globalThis.__labSnippetStack = [];
 globalThis.__labSnippetResolveCount = 0;
 globalThis.__labSnippetResolvedBytes = 0;
 globalThis.__labSnippetMaxDepth = 8;
@@ -53,17 +52,18 @@ globalThis.writeArtifact = (path, content, options = {{}}) => {{
     globalThis.__labPendingToolCalls.set(seq, {{ kind: "artifact", resolve, reject }});
   }});
 }};
-globalThis.__labRunSnippet = (name, input = {{}}) => {{
+// `stack` names the snippets that this one runs inside of, outermost first.
+globalThis.__labRunSnippet = (name, input = {{}}, stack = []) => {{
   if (typeof name !== "string" || name.trim() === "") {{
     return Promise.reject(new Error(JSON.stringify({{kind: "bad_snippet_name", message: "codemode.run name must be a non-empty string"}})));
   }}
   if (input === null || typeof input !== "object" || Array.isArray(input)) {{
     return Promise.reject(new Error(JSON.stringify({{kind: "invalid_param", message: "codemode.run input must be a JSON object"}})));
   }}
-  if (globalThis.__labSnippetStack.indexOf(name) !== -1) {{
+  if (stack.indexOf(name) !== -1) {{
     return Promise.reject(new Error(JSON.stringify({{kind: "snippet_recursion_limit", message: "snippet recursion detected for `" + name + "`"}})));
   }}
-  if (globalThis.__labSnippetStack.length >= globalThis.__labSnippetMaxDepth) {{
+  if (stack.length >= globalThis.__labSnippetMaxDepth) {{
     return Promise.reject(new Error(JSON.stringify({{kind: "snippet_depth_exceeded", message: "snippet depth limit exceeded"}})));
   }}
   if (globalThis.__labSnippetResolveCount >= globalThis.__labSnippetMaxResolves) {{
@@ -72,8 +72,16 @@ globalThis.__labRunSnippet = (name, input = {{}}) => {{
   globalThis.__labSnippetResolveCount++;
   return new Promise((resolve, reject) => {{
     const seq = globalThis.__labEmitSnippetResolve(name, __labEncodeResult(input));
-    globalThis.__labPendingToolCalls.set(seq, {{ kind: "snippet", name, resolve, reject }});
+    globalThis.__labPendingToolCalls.set(seq, {{ kind: "snippet", stack: [...stack, name], resolve, reject }});
   }});
+}};
+// Snippets can run side by side, so each one gets a `codemode` of its own, whose
+// `run` knows where it was called from.
+globalThis.__labEvalSnippet = (code, stack) => {{
+  const codemode = Object.defineProperties({{}}, Object.getOwnPropertyDescriptors(globalThis.codemode || {{}}));
+  codemode.run = (name, input) => globalThis.__labRunSnippet(name, input == null ? {{}} : input, stack);
+  // The code may end in a `//` comment.
+  return eval("(" + code + "\n)");
 }};
 globalThis.__labCodemodeStep = (name, fn) => {{
   if (typeof fn !== "function") {{
@@ -144,14 +152,9 @@ globalThis.__labSettlePendingOperation = (message) => {{
       pending.reject(new Error(JSON.stringify({{kind: "snippet_budget_exceeded", message: "resolved snippet code budget exceeded"}})));
       return;
     }}
-    Promise.resolve().then(async () => {{
-      globalThis.__labSnippetStack.push(pending.name);
-      try {{
-        return await (eval("(" + input.code + ")"))(__labDecodeResult(input.input));
-      }} finally {{
-        globalThis.__labSnippetStack.pop();
-      }}
-    }}).then(pending.resolve, pending.reject);
+    Promise.resolve()
+      .then(() => globalThis.__labEvalSnippet(input.code, pending.stack)(__labDecodeResult(input.input)))
+      .then(pending.resolve, pending.reject);
     return;
   }}
   if (input.type === "tool_error") {{
@@ -219,7 +222,7 @@ pub(super) fn js_emit_tool_call<'js>(
     if let Err(error) = crate::protocol::check_tool_params_bytes(params_json.len()) {
         return Err(call_error_to_js(&cx, &error));
     }
-    let params: Value = serde_json::from_str(&params_json).map_err(|err| {
+    let params: Value = js::parse_json(&params_json).map_err(|err| {
         js_type_error(
             cx.clone(),
             format!("callTool params must be JSON-serializable: {err}"),
@@ -322,7 +325,7 @@ pub(super) fn js_emit_snippet_resolve<'js>(
         .map(|input| input.to_string())
         .transpose()?
         .unwrap_or_else(|| "{}".to_string());
-    let input: Value = serde_json::from_str(&input_json).map_err(|err| {
+    let input: Value = js::parse_json(&input_json).map_err(|err| {
         js_type_error(
             cx.clone(),
             format!("snippet input must be JSON-serializable: {err}"),
@@ -395,7 +398,7 @@ pub(super) fn js_emit_step_result<'js>(
         .map(|value| value.to_string())
         .transpose()?
         .unwrap_or_else(|| "null".to_string());
-    let value: Value = serde_json::from_str(&value_json).map_err(|err| {
+    let value: Value = js::parse_json(&value_json).map_err(|err| {
         js_type_error(
             cx.clone(),
             format!("codemode.step result must be JSON-serializable: {err}"),
@@ -440,7 +443,7 @@ pub(super) fn js_main_promise_state(runtime: &js::Runtime) -> Result<JsMainPromi
                         match cx.json_stringify(val) {
                             Ok(Some(json_str)) => {
                                 let json_text = json_str.to_string()?;
-                                let value: Value = match serde_json::from_str(&json_text) {
+                                let value: Value = match js::parse_json(&json_text) {
                                     Ok(value) => value,
                                     Err(err) => {
                                         return Ok(JsMainPromiseState::Rejected(format!(

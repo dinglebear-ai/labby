@@ -1,5 +1,9 @@
 //! Authoritative metadata preview and guarded rerun through real product dispatch.
 #![cfg(feature = "gateway")]
+
+#[path = "snippet_preview/receipts.rs"]
+mod receipts;
+
 use labby::dispatch::snippets::dispatch::{
     SnippetDispatchContext, dispatch_with_manager_and_context,
 };
@@ -479,6 +483,50 @@ for line in sys.stdin:
             call(&manager, "snippets.validate", json!({"name":"echo-probe"}), &carol)
                 .await
                 .unwrap();
+
+            // Turned off, it is gone for agents, on every action that takes a
+            // name and in Code Mode, but not for the person's own surfaces.
+            let person = context("owner");
+            let mut agent = context("owner");
+            agent.execution_surface = CodeModeSurface::Mcp;
+            let name = json!({"name":"echo-probe"});
+            let switch = |on: bool| json!({"name":"echo-probe","allowed":on});
+            call(&manager, "snippets.set_agent_access", switch(false), &agent).await.unwrap();
+            for (action, params) in [
+                ("snippets.get", name.clone()),
+                ("snippets.validate", name.clone()),
+                ("snippets.preview", name.clone()),
+                ("snippets.exec", name.clone()),
+                ("snippets.test", json!({"name":"echo-probe","live":true})),
+                ("snippets.test", json!({"name":"echo-probe","fixture":{"expect":{"/reached":false}}})),
+                ("snippets.fixture", json!({"name":"echo-probe","schemas":{}})),
+                ("snippets.remove", name.clone()),
+                ("snippets.set_agent_access", switch(true)),
+            ] {
+                let refused = call(&manager, action, params, &agent).await.unwrap_err();
+                assert_eq!(refused.kind(), "not_found", "{action}: {refused}");
+            }
+            let listed = |list: &Value| {
+                let rows = list["snippets"].as_array().unwrap().clone();
+                rows.into_iter().find(|row| row["name"] == "echo-probe")
+            };
+            let list = call(&manager, "snippets.list", json!({}), &agent).await.unwrap();
+            assert_eq!(listed(&list), None);
+            let list = call(&manager, "snippets.list", json!({}), &person).await.unwrap();
+            assert_eq!(listed(&list).unwrap()["agent_access"], false);
+            call(&manager, "snippets.exec", name.clone(), &person).await.unwrap();
+            let nested = "async () => { try { await codemode.run('echo-probe', {}); return { ran: true }; } catch (error) { return { ran: false }; } }";
+            call(&manager, "snippets.create", json!({"name":"nested-probe","body":nested}), &person)
+                .await
+                .unwrap();
+            let run = json!({"name":"nested-probe"});
+            let mut local = SnippetDispatchContext::trusted_local();
+            local.execution_surface = CodeModeSurface::Mcp;
+            let ran = call(&manager, "snippets.exec", run.clone(), &local).await.unwrap();
+            assert_eq!(ran["result"]["ran"], false, "{ran}");
+            call(&manager, "snippets.set_agent_access", switch(true), &person).await.unwrap();
+            let ran = call(&manager, "snippets.exec", run, &local).await.unwrap();
+            assert_eq!(ran["result"]["ran"], true, "{ran}");
 
             // With the tool in the caller's own scope, the call goes through.
             let allowed = call(&manager, "snippets.exec", json!({"name":"echo-probe"}), &carol)

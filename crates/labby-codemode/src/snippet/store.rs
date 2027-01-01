@@ -11,7 +11,10 @@ mod types;
 pub use types::*;
 mod inputs;
 mod listing;
+mod markdown;
 pub use listing::{list_snippets, list_snippets_with_diagnostics};
+pub use markdown::extract_javascript_block;
+use markdown::is_markdown;
 mod validation;
 pub use inputs::merge_snippet_input;
 use inputs::parse_inputs_block;
@@ -21,10 +24,18 @@ use validation::{
     validate_snippet_source_structure,
 };
 mod publication;
+mod removal;
+pub use removal::remove_user_snippet;
+mod switches;
+pub use switches::{resolve_snippet_for_agent, set_snippet_access};
 #[cfg(test)]
 mod publication_tests;
 #[cfg(test)]
 mod reliability_tests;
+#[cfg(test)]
+mod source_text_tests;
+#[cfg(test)]
+mod switches_tests;
 
 use serde_json::{Map, Value};
 
@@ -133,43 +144,6 @@ fn invalid_name(name: &str) -> Result<(), ToolError> {
     })
 }
 
-/// Extract the first fenced JavaScript block from a Markdown snippet.
-pub fn extract_javascript_block(source: &str) -> Result<String, ToolError> {
-    let mut in_fence = false;
-    let mut wanted = false;
-    let mut body = Vec::new();
-
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some(info) = trimmed.strip_prefix("```") {
-            if in_fence {
-                if wanted {
-                    return Ok(body.join("\n").trim().to_string());
-                }
-                in_fence = false;
-                wanted = false;
-                body.clear();
-                continue;
-            }
-
-            let language = info.split_whitespace().next().unwrap_or_default();
-            in_fence = true;
-            wanted = matches!(language, "js" | "javascript");
-            body.clear();
-            continue;
-        }
-
-        if in_fence && wanted {
-            body.push(line);
-        }
-    }
-
-    Err(ToolError::InvalidParam {
-        message: "snippet markdown must contain a fenced ```js or ```javascript block".to_string(),
-        param: "body".to_string(),
-    })
-}
-
 /// Resolve and validate the executable JavaScript source for a snippet.
 pub fn code_for_snippet(snippet: &ResolvedSnippet) -> Result<String, ToolError> {
     code_for_snippet_by(snippet, crate::snippet_check::start_deadline())
@@ -189,7 +163,7 @@ fn code_for_snippet_by(
         .is_some_and(|ext| ext == "js")
     {
         snippet.body.clone()
-    } else if snippet.body.contains("```") {
+    } else if is_markdown(&snippet.body) {
         extract_javascript_block(&snippet.body)?
     } else {
         snippet.body.trim().to_string()
@@ -244,7 +218,10 @@ pub fn create_user_snippet_checked(
     let body = render_user_snippet_body(name, body, description)?;
     let path = publication::publish(&dir, name, &body, force, expected_digest)?;
     let (description, tags, inputs, tools) = snippet_metadata_fields(frontmatter(&body)?);
+    // A replaced snippet keeps its switch.
+    let agent_access = switches::switched_off(lab_home).is_ok_and(|off| !off.contains(name));
     Ok(SnippetInfo {
+        agent_access,
         content_digest: Some(cache::digest(&body)),
         tools,
         name: name.to_string(),
@@ -340,42 +317,14 @@ pub fn resolve_snippet(
         builtin_dir = %builtin_dir.display(),
         "saved snippet was not found in configured authorities"
     );
-    Err(ToolError::Sdk {
-        sdk_kind: "not_found".to_string(),
-        message: format!("snippet `{name}` not found"),
-    })
+    Err(not_found(name))
 }
 
-/// Remove a user snippet while refusing deletion of built-in snippets.
-pub fn remove_user_snippet(
-    lab_home: &Path,
-    builtin_dir: &Path,
-    name: &str,
-) -> Result<SnippetRemoveResult, ToolError> {
-    validate_snippet_name(name)?;
-    let user_dir = user_snippet_dir(lab_home);
-    let _lock = if user_dir.exists() {
-        Some(publication::lock(&user_dir)?)
-    } else {
-        None
-    };
-    if let Some(path) = find_snippet_file(&user_dir, name) {
-        fs::remove_file(&path).map_err(|e| io_error("remove snippet", &path, e))?;
-        return Ok(SnippetRemoveResult {
-            name: name.to_string(),
-            removed: true,
-        });
-    }
-    if find_snippet_file(builtin_dir, name).is_some() {
-        return Err(ToolError::InvalidParam {
-            message: format!("snippet `{name}` is built in; only user snippets can be removed"),
-            param: "name".to_string(),
-        });
-    }
-    Err(ToolError::Sdk {
+fn not_found(name: &str) -> ToolError {
+    ToolError::Sdk {
         sdk_kind: "not_found".to_string(),
-        message: format!("user snippet `{name}` not found"),
-    })
+        message: format!("snippet `{name}` not found"),
+    }
 }
 
 fn find_snippet_file(dir: &Path, name: &str) -> Option<PathBuf> {

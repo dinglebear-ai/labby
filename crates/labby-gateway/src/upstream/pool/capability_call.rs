@@ -186,6 +186,12 @@ impl CapabilityCallError {
             | rmcp::ServiceError::TransportClosed
             | rmcp::ServiceError::SubscriptionLagged { .. } => Self::Transport { message },
             rmcp::ServiceError::UnexpectedResponse => Self::Protocol { message },
+            // The SDK's own text is advice for whoever builds this program.
+            rmcp::ServiceError::ResponseTooLarge { max_line_length } => Self::ResponseTooLarge {
+                message: format!(
+                    "upstream response too large (above the {max_line_length} bytes that Labby reads at once); it was dropped. Ask for less, or raise `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` and restart."
+                ),
+            },
             rmcp::ServiceError::Cancelled { .. } => Self::Cancelled { message },
             rmcp::ServiceError::InputRequiredRoundsExceeded { .. } => {
                 Self::InputRequiredRoundsExceeded { message }
@@ -473,8 +479,14 @@ pub(super) fn classify_timeout_result<R>(
 /// Evicting or quarantining on it made the next caller open a new session (one
 /// more request against the same limit) and dropped the upstream's catalog,
 /// so every Code Mode run then failed at catalog refresh.
+///
+/// Nor does an answer above the transport's limit: it was dropped, and the
+/// connection goes on with everybody else's requests.
 pub(super) fn service_error_affects_connection_health(error: &rmcp::ServiceError) -> bool {
-    !matches!(error, rmcp::ServiceError::McpError(_)) && !service_error_is_rate_limit(error)
+    !matches!(
+        error,
+        rmcp::ServiceError::McpError(_) | rmcp::ServiceError::ResponseTooLarge { .. }
+    ) && !service_error_is_rate_limit(error)
 }
 
 /// Whether a transport-level failure is the upstream's HTTP 429. Only the
@@ -519,6 +531,7 @@ pub(super) async fn timed_capability_call<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -557,6 +570,7 @@ pub(super) async fn timed_capability_call_with_timeout<R, Fut, SizeFn>(
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -601,6 +615,7 @@ pub(super) async fn timed_task_call<R, Fut, SizeFn>(
     dispatched: &std::sync::atomic::AtomicBool,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -641,6 +656,7 @@ pub(super) async fn timed_capability_call_with_response_limit<R, Fut, SizeFn>(
     response_limit: usize,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -683,6 +699,7 @@ async fn timed_capability_call_with_timeout_and_limit<R, Fut, SizeFn>(
     dispatched: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -692,6 +709,11 @@ where
     // Enforce one wall-clock budget across peer acquisition, bulkhead wait, and
     // the RPC itself. Waiting for a permit must not extend the configured
     // upstream timeout, and queue pressure must not poison connection health.
+    // A Code Mode run has a time limit of its own, which ends the wait too. Its
+    // calls get their whole timeout once they have a permit: with more runs than
+    // permits, a call that waited was sent with little of it left and cut off
+    // while it ran.
+    let in_run = labby_codemode::in_code_mode_run();
     let gate_remaining = request_timeout.saturating_sub(start.elapsed());
     if gate_remaining.is_zero() {
         log_upstream_request_error(
@@ -719,8 +741,13 @@ where
     // the upstream having been contacted yet, so honour cancellation here too
     // — the relay path already does (`RelayPermitOutcome::Cancelled`). Nothing
     // needs telling upstream: no request has been sent.
+    let waiting = Instant::now();
     let permit_wait = tokio::time::timeout(
-        gate_remaining,
+        if in_run {
+            Duration::MAX
+        } else {
+            gate_remaining
+        },
         pool.acquire_upstream_call_permit_observed(upstream_name),
     );
     let permit_outcome = match cancel {
@@ -790,6 +817,11 @@ where
         }
     };
 
+    let start = if in_run {
+        start + waiting.elapsed()
+    } else {
+        start
+    };
     let outcome = poll_rpc_after_admission(
         pool,
         acquired,
@@ -849,7 +881,7 @@ where
                 pool,
                 event,
                 subject,
-                "ok",
+                super::usage_record::answered_outcome(&result),
                 start.elapsed().as_millis(),
                 Some(response_size),
             );
@@ -979,6 +1011,7 @@ pub(super) async fn timed_capability_call_str<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, String>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -998,6 +1031,8 @@ where
     .map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
+mod response_limit_tests;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
 #[allow(clippy::panic)]
@@ -1126,6 +1161,66 @@ mod tests {
             status[0].1,
             crate::upstream::types::UpstreamHealth::Healthy
         ));
+    }
+
+    #[tokio::test]
+    async fn a_code_mode_call_that_waited_for_a_permit_keeps_its_whole_timeout() {
+        let pool = Arc::new(UpstreamPool::new().with_upstream_call_concurrency(1));
+        let call = || async {
+            let held = pool.acquire_upstream_call_permit("fixture").await.unwrap();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                drop(held);
+            });
+            timed_capability_call_with_timeout(
+                &pool,
+                Duration::from_millis(200),
+                "fixture",
+                UpstreamCapability::Tools,
+                UpstreamRequestLog::tool("fixture", "forge", false),
+                Instant::now(),
+                async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok::<_, rmcp::ServiceError>(7)
+                },
+                |_| 0,
+                None,
+                |error| error.to_string(),
+                "timed out".to_owned(),
+                None,
+            )
+            .await
+        };
+        assert!(matches!(
+            call().await,
+            Err(CapabilityCallError::QueueSaturated { .. })
+        ));
+        let in_a_run = labby_codemode::holding_runner(call()).await;
+        assert_eq!(in_a_run.ok(), Some(7));
+
+        // The run's own time limit ends the wait, and nothing was sent.
+        let _held = pool.acquire_upstream_call_permit("fixture").await.unwrap();
+        let sent = AtomicBool::new(false);
+        let waiting = labby_codemode::holding_runner(timed_capability_call_with_timeout(
+            &pool,
+            Duration::from_millis(50),
+            "fixture",
+            UpstreamCapability::Tools,
+            UpstreamRequestLog::tool("fixture", "forge", false),
+            Instant::now(),
+            async {
+                sent.store(true, Ordering::SeqCst);
+                Ok::<_, rmcp::ServiceError>(7)
+            },
+            |_| 0,
+            None,
+            |error| error.to_string(),
+            "timed out".to_owned(),
+            None,
+        ));
+        let run = tokio::time::timeout(Duration::from_millis(200), waiting).await;
+        assert!(run.is_err(), "it waits past its own timeout");
+        assert!(!sent.load(Ordering::SeqCst));
     }
 
     #[tokio::test(start_paused = true)]

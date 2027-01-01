@@ -21,9 +21,15 @@ for a; do
     PreferredAuthentications=none) probe=1 ;;
     UserKnownHostsFile=*) file=${a#*\"}; file=${file%\"} ;;
     install|remove) setup=$a ;;
+    -G) settings=1 ;;
   esac
   previous=$a
 done
+# Where a host is: `NAME HOSTNAME` for each, or the name itself.
+if [ -n "$settings" ]; then
+  at=$(sed -n "s/^$previous //p" "$d/hosts" 2>/dev/null)
+  echo "hostname ${at:-$previous.invalid}"; exit
+fi
 if [ -n "$probe" ]; then
   echo "dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$file"
   echo "me@dev: Permission denied (publickey)." >&2; exit 255
@@ -81,11 +87,22 @@ impl Fixture {
     }
 
     async fn act(&self, owner: &str, action: &str, params: Value) -> Result<Value, ToolError> {
+        self.act_linked(owner, action, params, &[]).await
+    }
+
+    async fn act_linked(
+        &self,
+        owner: &str,
+        action: &str,
+        params: Value,
+        linked: &[Linked],
+    ) -> Result<Value, ToolError> {
         self.devices
             .dispatch(
                 &OwnerId::new(owner),
                 &format!("agent_host.devices.{action}"),
                 &params,
+                linked,
                 async |name| name == "den",
             )
             .await
@@ -195,6 +212,87 @@ async fn a_machine_that_takes_no_key_is_not_added() {
     assert_eq!(fixture.listed("ana").await, Vec::<Value>::new());
 }
 
+fn linked(name: &str, installation: &str) -> Linked {
+    Linked {
+        name: name.into(),
+        installation: Some(installation.into()),
+        url: None,
+    }
+}
+
+#[tokio::test]
+async fn only_hosts_that_can_be_new_devices_are_offered() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    // The device under another name, one that is linked by its name and one by
+    // its address, this machine, and two that Labby does not have.
+    fixture.put(
+        "hosts",
+        "dev 203.0.113.1\nbuild 203.0.113.1\nmac 203.0.113.2\nden 203.0.113.3\nhere 127.0.0.1\nnas 203.0.113.4\npi 203.0.113.5\n",
+    );
+    let hosts = ["dev", "build", "mac", "den", "here", "nas", "pi"].map(ToString::to_string);
+    let den = Linked {
+        name: "the den".into(),
+        installation: None,
+        url: Some("http://203.0.113.3:8765/mcp".into()),
+    };
+    let theirs = [linked("Mac", "inst_mac"), den];
+    let ana = OwnerId::new("ana");
+    let devices = &fixture.devices;
+    let offered = devices.new_hosts(&ana, hosts.to_vec(), &theirs).await;
+    assert_eq!(offered, ["nas", "pi"]);
+    // Somebody else has none of these.
+    let offered = devices
+        .new_hosts(&OwnerId::new("ben"), hosts.to_vec(), &[])
+        .await;
+    assert_eq!(offered, ["dev", "build", "mac", "den", "nas", "pi"]);
+
+    // One whose Labby was found by signing in to it is known from then on.
+    devices.saw_labbys("pi", vec!["inst_pi".into()]);
+    let pi = [linked("raspberry", "inst_pi")];
+    let offered = devices.new_hosts(&ana, hosts.to_vec(), &pi);
+    assert_eq!(offered.await, ["mac", "den", "nas"]);
+
+    // Gone from the list, it can be added again.
+    fixture
+        .act("ana", "remove", json!({"name": "dev", "forget": true}))
+        .await
+        .unwrap();
+    let offered = devices.new_hosts(&ana, hosts.to_vec(), &theirs).await;
+    assert_eq!(offered, ["dev", "build", "nas", "pi"]);
+}
+
+#[tokio::test]
+async fn a_checked_machine_says_what_labby_has_it_as() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::added("ana", &server).await;
+    let check = async |owner: &str, linked: &[Linked]| {
+        let params = json!({"ssh": "other"});
+        let checked = fixture.act_linked(owner, "check", params, linked).await;
+        checked.unwrap()["already"].clone()
+    };
+    // The Labby that was set up there has this ID.
+    assert_eq!(
+        check("ana", &[]).await,
+        json!({"as": "device", "name": "dev"})
+    );
+    assert_eq!(check("ben", &[]).await, Value::Null);
+    let theirs = [linked("laptop", "inst_other"), linked("mac", "inst_1")];
+    assert_eq!(
+        check("ben", &theirs).await,
+        json!({"as": "linked", "name": "mac"})
+    );
+    // One that failed can be set up again.
+    fixture
+        .devices
+        .change(&OwnerId::new("ana"), "dev", |device| {
+            device.state = State::Failed;
+        });
+    assert_eq!(check("ana", &[]).await, Value::Null);
+    fixture.put("installation-id", "inst_1\n");
+    assert_eq!(check("ana", &theirs).await, json!({"as": "this"}));
+}
+
 #[tokio::test]
 async fn what_reaches_ssh_is_never_an_option() {
     let fixture = Fixture::new();
@@ -230,6 +328,227 @@ async fn a_setup_that_fails_says_why_and_can_be_tried_again() {
     assert_eq!(message.len(), MAX_MESSAGE);
     let again = fixture.add("ana").await.unwrap();
     assert_eq!(again["step"], Value::Null);
+}
+
+/// What came of adding a device that lacks everything.
+struct Bare {
+    fixture: Fixture,
+    /// What each run of the setup script there was asked.
+    asked: Vec<String>,
+    device: Value,
+}
+
+impl Bare {
+    /// Add a device of PLATFORM, where SETUP runs before the answer. MAKES is
+    /// how this Labby downloads something into `$file`.
+    async fn add(platform: &str, setup: &str, makes: &str) -> Self {
+        let server = MockServer::start().await;
+        Mock::given(matchers::path("/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let mut fixture = Fixture::new();
+        fixture.labby(server.address().port());
+        let ready = std::fs::read_to_string(fixture.directory.path().join("setup")).unwrap();
+        fixture.put(
+            "setup",
+            &format!(
+                "echo step checking\n{setup}\ncase \"$*\" in *' ask ask') echo 'wants {platform} labby kit'; exit 0 ;; esac\n{ready}"
+            ),
+        );
+        // More than one pipe holds, and no text.
+        let program: Vec<u8> = (0..300_000_u32).flat_map(u32::to_le_bytes).collect();
+        fixture.devices.program = fixture.directory.path().join("this labby");
+        std::fs::write(&fixture.devices.program, &program).unwrap();
+        let here = fixture.directory.path().join("here");
+        std::fs::create_dir(&here).unwrap();
+        fixture.devices.downloads.shell = downloads::tests::shell(&here, makes);
+        fixture.add("ana").await.unwrap();
+        let list = fixture
+            .until("ana", |list| list[0]["state"] != "installing")
+            .await;
+        let calls = fixture.calls();
+        let asked = calls
+            .lines()
+            .filter_map(|call| Some(call.split_once(" sh -s -- ")?.1.to_string()))
+            .filter(|call| call.starts_with("install "))
+            .collect();
+        Self {
+            fixture,
+            asked,
+            device: list[0].clone(),
+        }
+    }
+
+    fn arrived(&self, name: &str) -> Vec<u8> {
+        std::fs::read(
+            self.fixture
+                .directory
+                .path()
+                .join(".labby-device")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// What this Labby downloaded.
+    fn downloaded(&self) -> String {
+        let asked = self.fixture.directory.path().join("here").join("asked");
+        std::fs::read_to_string(asked).unwrap_or_default()
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+/// The program and kit a run of the setup script was told to take.
+fn told(run: &str) -> Vec<&str> {
+    run.split(' ').skip(4).collect()
+}
+
+const ANOTHER: &str = if cfg!(target_os = "macos") {
+    "linux-x64"
+} else {
+    "darwin-arm64"
+};
+
+#[tokio::test]
+async fn a_device_like_this_machine_is_sent_this_program_and_a_kit() {
+    let Some(own) = own_platform() else { return };
+    let bare = Bare::add(own, "", "printf kit >\"$file\"").await;
+    assert_eq!(bare.device["state"], "ready", "{}", bare.device);
+    let program = std::fs::read(&bare.fixture.devices.program).unwrap();
+    assert!(bare.arrived(".sent-labby") == program, "it arrived whole");
+    assert_eq!(bare.arrived(".sent-kit"), b"kit");
+    let [first, second] = bare.asked.as_slice() else {
+        panic!("{:?}", bare.asked);
+    };
+    assert!(first.starts_with(&format!("install {VERSION} ")), "{first}");
+    assert_eq!(told(first), [ASK, ASK]);
+    assert_eq!(told(second), [sha256(&program), sha256(b"kit")]);
+    assert_eq!(bare.downloaded(), format!("kit {own}\n"));
+    // Its settings page says what that takes up here.
+    let list = bare.fixture.act("ana", "list", json!({})).await.unwrap();
+    assert_eq!(list["downloads"]["bytes"], 3 + 64);
+}
+
+#[tokio::test]
+async fn another_kind_of_device_is_sent_the_release_for_it() {
+    let makes =
+        "case $1$2 in releasev*) echo unreleased x; exit 1 ;; esac\nprintf \"$1 $2\" >\"$file\"";
+    let bare = Bare::add(ANOTHER, "", makes).await;
+    assert_eq!(bare.device["state"], "ready", "{}", bare.device);
+    // This version was never released, so it is the last one.
+    let [_, second] = bare.asked.as_slice() else {
+        panic!("{:?}", bare.asked);
+    };
+    assert!(second.starts_with("install latest "), "{second}");
+    assert_eq!(bare.arrived(".sent-labby"), b"release latest");
+    let kit = format!("kit {ANOTHER}");
+    assert_eq!(
+        told(second),
+        [sha256(b"release latest"), sha256(kit.as_bytes())]
+    );
+}
+
+#[tokio::test]
+async fn a_release_without_the_agent_host_is_the_last_one_instead() {
+    let refuse = "case \"$*\" in *' install v'*' ask ask' | *' install latest '*) ;; *) echo unreleased x; exit 1 ;; esac";
+    let bare = Bare::add(ANOTHER, refuse, "printf \"$2\" >\"$file\"").await;
+    assert_eq!(bare.device["state"], "ready", "{}", bare.device);
+    assert_eq!(bare.asked.len(), 4, "{:?}", bare.asked);
+    assert_eq!(told(&bare.asked[2]), [ASK, ASK]);
+    assert!(
+        bare.asked[3].starts_with("install latest "),
+        "{:?}",
+        bare.asked
+    );
+    assert_eq!(bare.arrived(".sent-labby"), b"latest");
+    // The kit was downloaded once and sent twice.
+    assert_eq!(bare.downloaded().matches("kit ").count(), 1);
+}
+
+#[tokio::test]
+async fn a_device_that_cannot_run_this_program_gets_the_released_one() {
+    let Some(own) = own_platform() else { return };
+    // Its system can be older than the one this Labby was built on.
+    let refuse = "case \"$*\" in *' ask ask') ;; *) [ \"$(cat \"$d/.labby-device/.sent-labby\")\" = released ] || { echo unusable x; exit 1; } ;; esac";
+    let makes = "case $1 in release) printf released ;; *) printf kit ;; esac >\"$file\"";
+    let bare = Bare::add(own, refuse, makes).await;
+    assert_eq!(bare.device["state"], "ready", "{}", bare.device);
+    assert_eq!(bare.asked.len(), 4, "{:?}", bare.asked);
+    assert_eq!(told(&bare.asked[2]), [ASK, ASK]);
+    assert_eq!(told(&bare.asked[3]), [sha256(b"released"), sha256(b"kit")]);
+    assert!(
+        bare.asked[3].starts_with(&format!("install {VERSION} ")),
+        "{:?}",
+        bare.asked
+    );
+
+    // The release does not run there either.
+    let refuse = "case \"$*\" in *' ask ask') ;; *) echo unusable x; exit 1 ;; esac";
+    let bare = Bare::add(own, refuse, makes).await;
+    assert_eq!(bare.device["error"]["kind"], "device_unsupported");
+    let why = bare.device["error"]["message"].as_str().unwrap();
+    assert!(why.contains("system libraries"), "{why}");
+    assert_eq!(bare.asked.len(), 4, "{:?}", bare.asked);
+}
+
+#[tokio::test]
+async fn a_device_downloads_what_this_labby_cannot() {
+    let makes = "echo 'error download_failed this Labby is offline'; exit 1";
+    // The device cannot either.
+    let setup = "case \"$*\" in *' fetch fetch') echo step node; echo 'error download_failed so is the device'; exit 1 ;; esac";
+    let bare = Bare::add(ANOTHER, setup, makes).await;
+    assert_eq!(bare.device["state"], "failed");
+    assert_eq!(told(&bare.asked[1]), [FETCH, FETCH]);
+    let said = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        said(&bare.device["error"]["message"]),
+        "so is the device",
+        "{}",
+        bare.device
+    );
+    assert!(
+        said(&bare.device["note"]).contains("this Labby is offline"),
+        "{}",
+        bare.device
+    );
+    assert_eq!(bare.device["step"], "node", "where it stopped");
+    assert!(!bare.fixture.calls().contains(".sent-"), "nothing is sent");
+
+    // One that can is ready, and has nothing left to say.
+    let bare = Bare::add(ANOTHER, "", makes).await;
+    assert_eq!(bare.device["state"], "ready");
+    assert_eq!(bare.device.get("note"), None);
+}
+
+#[tokio::test]
+async fn what_cannot_be_kept_there_says_why() {
+    let setup = "mkdir -p \"$d/.labby-device/.sent-kit\"";
+    let bare = Bare::add(ANOTHER, setup, "printf \"$2\" >\"$file\"").await;
+    assert_eq!(bare.device["state"], "failed");
+    assert_eq!(bare.asked.len(), 1, "{:?}", bare.asked);
+    assert_eq!(bare.device["step"], "sending");
+    let why = bare.device["error"]["message"].as_str().unwrap();
+    assert!(why.contains(".sent-kit"), "{why}");
+}
+
+#[test]
+fn what_a_device_wants_is_only_what_labby_knows() {
+    let wants = SetUp::wants("linux-arm64 kit");
+    assert!(matches!(
+        wants,
+        Some(SetUp::Wants {
+            platform: "linux-arm64",
+            labby: false,
+            kit: true
+        })
+    ));
+    for odd in ["", "linux-arm64", "../../etc kit", "linux-x64 kit shell"] {
+        assert!(SetUp::wants(odd).is_none(), "{odd}");
+    }
 }
 
 #[tokio::test]
@@ -278,6 +597,17 @@ async fn an_account_action_goes_to_the_device_with_its_token() {
         .await
         .unwrap();
     assert_eq!((status.as_u16(), &body["kind"]), (422, &json!("odd")));
+    // So does one on the chats it has.
+    let chats = json!({"action": "agent_host.chats.list", "params": {"account_id": "machine-1"}});
+    Mock::given(matchers::path("/v1/agent-host"))
+        .and(matchers::body_json(chats.clone()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"chats": []})))
+        .mount(&server)
+        .await;
+    let listed = fixture
+        .devices
+        .call(&ana, "dev", "agent_host.chats.list", &chats["params"]);
+    assert_eq!(listed.await.unwrap().0.as_u16(), 200);
     let error = fixture
         .devices
         .call(&ana, "dev", "agent_host.devices.list", &json!({}))

@@ -397,3 +397,44 @@ fn legacy_tool_describe_preserves_ambiguous_bare_name_behavior() {
     };
     assert_eq!(valid, vec!["github.issues", "linear.issues"]);
 }
+
+#[test]
+fn tools_are_found_by_names_and_words_in_any_script() {
+    let entries = vec![
+        tool("mail", "发送邮件", "发送一封电子邮件"),
+        tool("mail", "send_mail", "Отправить письмо получателю"),
+        tool("mail", "list_calendar", "列出日历事件"),
+        tool("mail", "upload", "Télécharger le résumé"),
+    ];
+    for (query, expected) in [
+        ("发送邮件", "mail::发送邮件"),
+        ("письмо", "mail::send_mail"),
+        ("ОТПРАВИТЬ письмо", "mail::send_mail"),
+        ("日历", "mail::list_calendar"),
+        ("résumé", "mail::upload"),
+    ] {
+        let found = search_visible_tools(&entries, &ToolScope::default(), query, 10).unwrap();
+        let ids = found.results.iter().map(|hit| hit.id.as_str());
+        assert_eq!(ids.collect::<Vec<_>>(), [expected], "{query}");
+    }
+}
+
+/// Tools whose names make the same helper key have no helper; their ids work.
+#[test]
+fn describe_names_no_helper_that_two_tools_would_share() {
+    let entries = vec![
+        tool("mail", "发送邮件", "send"),
+        tool("mail", "读取邮件", "read"),
+        tool("mail", "archive", "archive"),
+    ];
+    let helper = |id: &str| {
+        describe_visible_tool(&entries, &ToolScope::default(), id)
+            .unwrap()
+            .helper
+    };
+    assert_eq!(
+        helper("mail::发送邮件"),
+        "callTool(\"mail::发送邮件\", params)"
+    );
+    assert_eq!(helper("mail::archive"), "codemode.mail.archive");
+}

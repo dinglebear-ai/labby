@@ -72,6 +72,7 @@ impl LabMcpServer {
         let authenticated_principal = self.request_subject(context).map(ToOwned::to_owned);
         let execution_scope = execution_scope_for_route(&self.route_scope);
         let capability_filter_fingerprint = execution_scope.fingerprint();
+        let execution_scope = self.bind_linked_scope(execution_scope, context).await;
         let (execution_caller, execution_scope, _request_grants) = self
             .mcp_code_mode_caller(context, false, execution_scope)
             .await;

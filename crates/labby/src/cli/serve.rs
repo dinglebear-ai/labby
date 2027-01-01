@@ -325,7 +325,8 @@ async fn initialize_selected_file_stash_runtime(
                     root,
                     config.file_stash.clone(),
                 )
-                .await,
+                .await
+                .with_public_url(config.public_urls().app.as_deref()),
             );
             if let crate::file_stash::FileStashStatus::Blocked(reason) = runtime.status().await {
                 health.record_degraded(
@@ -518,6 +519,19 @@ async fn run_server(
                 error
             }
         })?;
+    // Before anything in the installation is opened: an update has its state
+    // copied first, and has this process wait to be released.
+    #[cfg(target_os = "linux")]
+    let (door, update_control) = if stdio_mode {
+        (crate::in_place::door::Door::open(), None)
+    } else {
+        let elsewhere = state_outside_installation(config, &installation_paths);
+        let crate::in_place::Startup { door, control } =
+            crate::in_place::start(installation_paths.root(), elsewhere).await?;
+        (door, control)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let door = crate::in_place::door::Door::open();
     remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
@@ -1093,16 +1107,13 @@ async fn run_server(
         crate::oauth::public_relay::PublicRelayRegistryStore::default_path(),
     );
     let public_relay_registry_path = public_relay_store.path().to_path_buf();
-    // The public relay is an optional feature. Only attempt to load — and
-    // only warn on failure — when the sidecar registry file actually
-    // exists; an absent file is the expected "not configured" state, not an
-    // error, and shouldn't spam startup logs on every unconfigured install.
-    // Matches the same `path().exists()` gate already used in
-    // `cli/doctor.rs::load_optional_public_relay_manager`.
-    if public_relay_store.path().exists() {
-        match crate::oauth::public_relay::PublicRelayRegistryManager::load(public_relay_store).await
-        {
-            Ok(manager) => {
+    // The public relay is an optional feature. An absent registry file is the
+    // expected "not configured" state, not an error: the manager is installed
+    // all the same, so that the first machine an admin adds works without a
+    // restart, and nothing is logged about it.
+    match crate::oauth::public_relay::PublicRelayRegistryManager::load(public_relay_store).await {
+        Ok(manager) => {
+            if manager.is_configured() {
                 tracing::info!(
                     subsystem = "startup",
                     phase = "oauth.public_relay.loaded",
@@ -1110,28 +1121,26 @@ async fn run_server(
                     machine_count = manager.count().await,
                     "public oauth callback relay registry loaded"
                 );
-                let manager = Arc::new(manager);
-                crate::oauth::public_relay::install_public_relay_manager(Arc::clone(&manager));
-                state = state.with_public_relay_manager(manager);
             }
-            Err(error) => {
-                crate::oauth::public_relay::set_public_relay_manager(None);
-                capability_health.record_degraded(
-                    crate::runtime_health::OAUTH_RELAY_UNAVAILABLE,
-                    format!("configured public OAuth callback relay failed to load: {error}"),
-                );
-                tracing::warn!(
-                    subsystem = "startup",
-                    phase = "oauth.public_relay.disabled",
-                    registry_path = %public_relay_registry_path.display(),
-                    kind = error.kind(),
-                    error = %error,
-                    "public oauth callback relay disabled because registry failed to load"
-                );
-            }
+            let manager = Arc::new(manager);
+            crate::oauth::public_relay::install_public_relay_manager(Arc::clone(&manager));
+            state = state.with_public_relay_manager(manager);
         }
-    } else {
-        crate::oauth::public_relay::set_public_relay_manager(None);
+        Err(error) => {
+            crate::oauth::public_relay::set_public_relay_manager(None);
+            capability_health.record_degraded(
+                crate::runtime_health::OAUTH_RELAY_UNAVAILABLE,
+                format!("configured public OAuth callback relay failed to load: {error}"),
+            );
+            tracing::warn!(
+                subsystem = "startup",
+                phase = "oauth.public_relay.disabled",
+                registry_path = %public_relay_registry_path.display(),
+                kind = error.kind(),
+                error = %error,
+                "public oauth callback relay disabled because registry failed to load"
+            );
+        }
     }
     if credential_auth_configured {
         match crate::observability::activity::ActorKeyDeriver::load_or_create() {
@@ -1258,6 +1267,9 @@ async fn run_server(
         unix_listener_config,
         peer_auth_enabled,
         args.auto_update,
+        door,
+        #[cfg(target_os = "linux")]
+        update_control,
     )
     .await;
     file_stash_runtime.shutdown().await;
@@ -1559,13 +1571,19 @@ async fn run_http(
     unix_listener_config: Option<HostedUnixConfig>,
     peer_auth_enabled: bool,
     auto_update: bool,
+    door: Arc<crate::in_place::door::Door>,
+    #[cfg(target_os = "linux")] update_control: Option<crate::in_place::control::Control>,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
     let code_mode_shutdown = state.gateway_manager.clone();
     #[cfg(feature = "gateway")]
     let agent_events = state.agent_events.clone();
     #[cfg(feature = "gateway")]
-    let agent_host = (state.config.clone(), Arc::clone(&state.access_runtime));
+    let agent_host = (
+        state.config.clone(),
+        Arc::clone(&state.access_runtime),
+        Arc::clone(&state.file_stash_runtime),
+    );
     // ── Single-master lock ────────────────────────────────────────────────────
     // Only one HTTP master instance may run per device at a time. Exits
     // immediately with a clear error if the lock is already held by another
@@ -1590,6 +1608,9 @@ async fn run_http(
             .write(true)
             .open(&lock_path)
             .with_context(|| format!("open master lock file {}", lock_path.display()))?;
+        if let Some(root) = std::env::var_os("LABBY_HOME") {
+            keep_master_lock_private(Path::new(&root));
+        }
         match lock_file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
@@ -1641,6 +1662,25 @@ async fn run_http(
         (state, None)
     };
 
+    // The state gets OAuth and the bearer token only as the router is built, so
+    // what starts before that is told of them here.
+    #[cfg(feature = "gateway")]
+    let agent_host_auth = auth_state.clone().map(Arc::new);
+    #[cfg(feature = "gateway")]
+    let (state, agent_tokens) = {
+        let own_mcp = match (&state.listener_host, &tcp_listener) {
+            (Some(host), Some(listener))
+                if mount_http_mcp
+                    && bearer_token.is_some()
+                    && state.trusted_host_verifier.is_none() =>
+            {
+                Some(format!("{host}:{}", listener.local_addr()?.port()))
+            }
+            _ => None,
+        };
+        state.with_agent_tokens(agent_host_auth.as_ref(), own_mcp.as_deref())
+    };
+
     let web_assets_enabled = state.web_assets_enabled();
     let bearer_token_configured = bearer_token.is_some();
     let resource_registry = auth_state
@@ -1661,23 +1701,41 @@ async fn run_http(
     if state.trusted_host_verifier.is_none()
         && let Some(installation) = state.installation_id.as_deref()
     {
-        crate::dispatch::agent_host::relay::start(
-            state.config.agent_host.clone(),
-            state.oauth_state.clone(),
-            crate::dispatch::agent_host::automations::AdministratorGate::new(
-                Arc::clone(&state.access_runtime),
-                state.oauth_state.clone(),
-                state.bearer_token.is_some(),
-            ),
-            installation.to_owned(),
-            state.config.public_urls().app,
-        );
+        // A chat over the relay never comes to the door, so it waits here.
+        let door = Arc::clone(&door);
+        let config = state.config.agent_host.clone();
+        let agent_tokens = agent_tokens.clone();
+        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
+            Arc::clone(&state.access_runtime),
+            agent_host_auth.clone(),
+            bearer_token_configured,
+        )
+        .with_stash(Arc::clone(&state.file_stash_runtime));
+        let installation = installation.to_owned();
+        let app = state.config.public_urls().app;
+        tokio::spawn(async move {
+            door.released().await;
+            crate::dispatch::agent_host::relay::start(
+                config,
+                agent_tokens,
+                gate,
+                installation,
+                app,
+            );
+        });
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(control) = &update_control {
+        // The same answer as `/ready`, which waits with every other request.
+        let state = state.clone();
+        control.ready_when(move || {
+            let state = state.clone();
+            Box::pin(async move { crate::api::health::readiness(&state).await.0.is_success() })
+        });
     }
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
     effective_mcp_config.port = Some(port);
-    #[cfg(feature = "gateway")]
-    let agent_host_auth = auth_state.clone().map(Arc::new);
     #[cfg(feature = "gateway")]
     let router = build_http_router(
         state,
@@ -1707,6 +1765,7 @@ async fn run_http(
         "http router ready"
     );
     let listener_status = HostedListenerStatus {
+        door: Arc::clone(&door),
         #[cfg(unix)]
         stopping,
         auto_update,
@@ -1719,18 +1778,32 @@ async fn run_http(
     // The agent host is mounted only with credentials configured.
     #[cfg(feature = "gateway")]
     if bearer_token_configured || agent_host_auth.is_some() {
-        let (config, access) = agent_host;
+        let (config, access, stash) = agent_host;
         let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
             access,
             agent_host_auth.clone(),
             bearer_token_configured,
-        );
-        crate::dispatch::agent_host::resume_installation_host(
-            &config.agent_host,
-            agent_host_auth.as_ref(),
-            gate,
         )
-        .await;
+        .with_stash(stash);
+        let resuming = async move {
+            crate::dispatch::agent_host::resume_installation_host(
+                &config.agent_host,
+                agent_tokens,
+                gate,
+            )
+            .await;
+        };
+        if door.is_released() {
+            resuming.await;
+        } else {
+            // Its automations act by themselves, and this process may yet be
+            // replaced by the version from before the update.
+            let door = Arc::clone(&door);
+            tokio::spawn(async move {
+                door.released().await;
+                resuming.await;
+            });
+        }
     }
     let hosted_listener = async move {
         match transport {
@@ -1757,7 +1830,15 @@ async fn run_http(
         .map(|events| {
             let cancel = tokio_util::sync::CancellationToken::new();
             let guard = cancel.clone().drop_guard();
-            (guard, tokio::spawn(events.run(cancel)))
+            let door = Arc::clone(&door);
+            let worker = tokio::spawn(async move {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = door.released() => {}
+                }
+                events.run(cancel).await;
+            });
+            (guard, worker)
         });
     let hosted_result = if let Some(registry) = resource_registry {
         tokio::select! {
@@ -1805,6 +1886,40 @@ async fn run_http(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Where this configuration keeps state that is not in the installation's
+/// folder. An update copies that as well.
+#[cfg(target_os = "linux")]
+fn state_outside_installation(
+    config: &LabConfig,
+    paths: &crate::installation::InstallationPaths,
+) -> Vec<PathBuf> {
+    // Where a link leads counts as well: the copy itself follows none. A
+    // relative path is relative to where the service runs, as it is for those
+    // who open it.
+    let places = |path: PathBuf| {
+        let target = std::fs::canonicalize(&path).ok();
+        std::path::absolute(path).ok().into_iter().chain(target)
+    };
+    let mut elsewhere: Vec<PathBuf> = crate::config::file_stash_root_path(config)
+        .into_iter()
+        .flat_map(places)
+        .collect();
+    if let Ok(auth) = resolve_auth_for_config(config) {
+        elsewhere.extend(places(auth.key_path));
+        for database in places(auth.sqlite_path) {
+            for end in ["", "-wal", "-shm", "-journal"] {
+                let mut name = database.clone().into_os_string();
+                name.push(end);
+                elsewhere.push(name.into());
+            }
+        }
+    }
+    elsewhere.retain(|path| !path.starts_with(paths.root()));
+    elsewhere.sort();
+    elsewhere.dedup();
+    elsewhere
+}
+
 /// Time a stopping server gives to calls and scripts that still run.
 const SHUTDOWN_CALL_GRACE: Duration = Duration::from_secs(30);
 /// Time to put idle runners away once nothing waits for a script any more.
@@ -1836,6 +1951,9 @@ async fn finish_code_mode_runs(runs: impl Future<Output = ()>, stop: impl Future
 #[cfg(all(test, feature = "gateway"))]
 mod finish_code_mode_runs_tests;
 
+#[cfg(all(test, feature = "gateway"))]
+mod protected_route_scopes_tests;
+
 async fn prune_resource_leases(
     registry: labby_auth::resource_registry::ResourceRegistry,
 ) -> std::convert::Infallible {
@@ -1856,6 +1974,7 @@ async fn prune_resource_leases(
 
 #[derive(Debug, Clone)]
 struct HostedListenerStatus {
+    door: Arc<crate::in_place::door::Door>,
     #[cfg(unix)]
     stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
@@ -1967,6 +2086,42 @@ async fn wait_for_reload_signals(transport: &'static str) -> Result<()> {
 #[cfg(all(unix, feature = "gateway"))]
 async fn reload_on_signal() {
     reload_gateway_on_signal(crate::dispatch::gateway::current_gateway_manager()).await;
+}
+
+/// Take write access to the lock and its folders in an installation root away
+/// from everybody else. The process umask, or an older Labby, can leave them
+/// group-writable, and `labby state export` refuses a root with such files.
+/// Only that export needs it, so a folder of another user is no reason to stop.
+fn keep_master_lock_private(root: &Path) {
+    #[cfg(unix)]
+    for path in [
+        ".local",
+        ".local/state",
+        ".local/state/labby",
+        ".local/state/labby/master.lock",
+    ] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = root.join(path);
+        let restricted = std::fs::metadata(&path).and_then(|metadata| {
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & 0o022 == 0 {
+                return Ok(());
+            }
+            permissions.set_mode(permissions.mode() & !0o022);
+            std::fs::set_permissions(&path, permissions)
+        });
+        if let Err(error) = restricted {
+            tracing::warn!(
+                subsystem = "startup",
+                phase = "master_lock.restrict",
+                path = %path.display(),
+                %error,
+                "others can write here, so `labby state export` will refuse this installation"
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = root;
 }
 
 /// Keep a copy of `config.toml` once serve accepted it, so a later broken edit
@@ -2378,7 +2533,7 @@ async fn serve_tcp_listener(
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (gate, listener) = stop_gate::gate(listener);
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let server = axum::serve(listener, bounded_service(router))
+        let server = axum::serve(listener, bounded_service(router, Arc::clone(&status.door)))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
                 gate.close(FIRST_REQUEST_GRACE).await;
@@ -2397,7 +2552,7 @@ async fn serve_tcp_listener(
     {
         let _ = status.auto_update;
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let service = bounded_service(router);
+        let service = bounded_service(router, Arc::clone(&status.door));
         axum::serve(listener, service).await?;
     }
     Ok(())
@@ -2486,7 +2641,7 @@ async fn serve_unix_listener(
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (gate, listener) = stop_gate::gate(listener);
     let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-    let server = axum::serve(listener, bounded_service(router))
+    let server = axum::serve(listener, bounded_service(router, Arc::clone(&status.door)))
         .with_graceful_shutdown(async {
             let _ = stopped.await;
             gate.close(FIRST_REQUEST_GRACE).await;
@@ -2987,6 +3142,7 @@ async fn build_gateway_runtime(
         .context("loaded gateway config failed validation")?;
     install_gateway_manager(Arc::clone(&gateway_manager));
     if !suppress_upstream_runtime {
+        gateway_manager.start_raw_tool_discovery().await;
         // A saved edit to config.toml or .env reloads this gateway, with no
         // SIGUSR1 needed. Recursive stdio children leave that to their parent.
         crate::config::watch::spawn(

@@ -74,7 +74,7 @@ pub(super) fn resource_proxying_test_upstream_config() -> UpstreamConfig {
     }
 }
 
-pub(super) fn named_test_upstream_config(name: &str) -> UpstreamConfig {
+pub(crate) fn named_test_upstream_config(name: &str) -> UpstreamConfig {
     UpstreamConfig {
         display_name: None,
         lifecycle: None,
@@ -93,7 +93,7 @@ pub(super) fn named_disabled_test_upstream_config(name: &str) -> UpstreamConfig 
     }
 }
 
-pub(super) fn test_tool(name: &str) -> rmcp::model::Tool {
+pub(crate) fn test_tool(name: &str) -> rmcp::model::Tool {
     rmcp::model::Tool::new(name.to_string(), "", Arc::new(serde_json::Map::new()))
 }
 
@@ -420,6 +420,11 @@ pub(super) async fn slow_response_pool(upstream_name: &str) -> Arc<UpstreamPool>
 }
 
 impl UpstreamPool {
+    #[cfg(test)]
+    pub(crate) async fn hold_catalog_writer_for_tests(&self) -> impl Drop + '_ {
+        self.catalog.write().await
+    }
+
     /// Register a hermetic skills-capable MCP peer for downstream facade tests.
     ///
     /// The peer returns `list_result` from `skills/list`, `get_entry` from

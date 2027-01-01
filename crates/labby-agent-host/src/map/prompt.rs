@@ -13,6 +13,7 @@ use ahp_types::state::{Annotation, ToolCallPendingConfirmationState};
 use serde_json::{Value, json};
 
 use super::turns::text;
+use crate::{AttachedChat, side_chat};
 
 const ALLOW: &[&str] = &["allow_once", "allow_always"];
 const REJECT: &[&str] = &["reject_once", "reject_always"];
@@ -125,9 +126,32 @@ fn comments(
     Ok(said)
 }
 
+/// What was said in the chat an attachment names, unless that is in the message
+/// already.
+fn chat_block(
+    attachment: &Value,
+    label: &str,
+    chats: &[AttachedChat],
+    already: &mut HashSet<String>,
+) -> Result<Option<Value>, String> {
+    let (resource, end) = (text(attachment, "resource"), text(attachment, "endTurn"));
+    let named = |one: &&AttachedChat| {
+        Some(one.resource.as_str()) == resource && one.end_turn.as_deref() == end
+    };
+    let chat = chats.iter().find(named).ok_or_else(|| {
+        format!("the attached chat {label} can no longer be read up to its turn; attach it again")
+    })?;
+    let new = already.insert(format!("{} {end:?}", chat.resource));
+    Ok(new.then(|| {
+        let share = side_chat::MAX_CHARS / chats.len().max(1);
+        json!({"type": "text", "text": side_chat::attached(chat, label, share)})
+    }))
+}
+
 fn attachment_block(
     attachment: &Value,
     annotations: &Annotations,
+    chats: &[AttachedChat],
     already: &mut HashSet<String>,
 ) -> Result<Option<Value>, String> {
     let label = text(attachment, "label").unwrap_or("attachment");
@@ -160,6 +184,7 @@ fn attachment_block(
         }
         Some("annotations") => comments(attachment, label, annotations, already)
             .map(|body| Some(json!({"type": "text", "text": body}))),
+        Some("chat") => chat_block(attachment, label, chats, already),
         other => Err(format!(
             "{} attachments are not supported by this host yet",
             other.unwrap_or("untyped")
@@ -167,17 +192,19 @@ fn attachment_block(
     }
 }
 
-/// Whether a message names comments on files.
-pub(super) fn names_annotations(message: &Value) -> bool {
+/// Whether a message has an attachment of this `kind`.
+pub(super) fn names(message: &Value, kind: &str) -> bool {
     let attachments = message.get("attachments").and_then(Value::as_array);
-    let named = |attachment: &Value| text(attachment, "type") == Some("annotations");
+    let named = |attachment: &Value| text(attachment, "type") == Some(kind);
     attachments.is_some_and(|all| all.iter().any(named))
 }
 
 /// An AHP message as an ACP prompt: its text, then one block per attachment.
+/// `chats` are those it attaches.
 pub(super) fn to_acp_prompt(
     message: &Value,
     annotations: &Annotations,
+    chats: &[AttachedChat],
 ) -> Result<Vec<Value>, String> {
     let mut blocks = Vec::new();
     let mut already = HashSet::new();
@@ -190,7 +217,12 @@ pub(super) fn to_acp_prompt(
         .into_iter()
         .flatten()
     {
-        blocks.extend(attachment_block(attachment, annotations, &mut already)?);
+        blocks.extend(attachment_block(
+            attachment,
+            annotations,
+            chats,
+            &mut already,
+        )?);
     }
     if blocks.is_empty() {
         return Err("the message is empty".to_owned());

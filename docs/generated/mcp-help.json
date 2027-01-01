@@ -1169,7 +1169,7 @@
         },
         {
           "name": "gateway.loadout.add",
-          "description": "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode",
+          "description": "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode, or holds single skills, snippets, and files",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -1222,7 +1222,7 @@
               "name": "patch",
               "ty": "json",
               "required": true,
-              "description": "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections"
+              "description": "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections. skills (skill:// SKILL.md URIs), snippets (names) and files (File Stash IDs) each hold exactly the listed items; [] holds none, null goes back to no list"
             }
           ],
           "returns": "GatewayLoadoutConfig"
@@ -3761,6 +3761,30 @@
           "returns": "SnippetValidation"
         },
         {
+          "name": "snippets.set_agent_access",
+          "description": "Turn a snippet on or off for agents; while it is off, they cannot find or run it",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Snippet name, of a user snippet or a built-in one"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "true turns the snippet on, false turns it off"
+            }
+          ],
+          "returns": "SnippetAccess"
+        },
+        {
           "name": "snippets.remove",
           "description": "Remove a user snippet",
           "destructive": true,
@@ -3994,6 +4018,190 @@
       ]
     },
     {
+      "name": "oauth_relay",
+      "description": "Manage and check the machines OAuth sign-in callbacks are passed on to",
+      "category": "bootstrap",
+      "status": "available",
+      "caller_bound": false,
+      "requires_http_subject": false,
+      "actions": [
+        {
+          "name": "help",
+          "description": "Show this action catalog",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [],
+          "returns": "Catalog"
+        },
+        {
+          "name": "schema",
+          "description": "Return the parameter schema for a named action",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "action",
+              "ty": "string",
+              "required": true,
+              "description": "Action name to describe"
+            }
+          ],
+          "returns": "Schema"
+        },
+        {
+          "name": "oauth_relay.list",
+          "description": "List OAuth relay machines from the public registry and config.toml, with the callback address, target, and whether each is on",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.check",
+          "description": "Try to connect to one relay machine's target and say whether it answers; no callback is sent",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            },
+            {
+              "name": "source",
+              "ty": "string",
+              "required": false,
+              "description": "Where the machine is set: registry or config; without it the registry is looked at first"
+            }
+          ],
+          "returns": "OauthRelayCheck"
+        },
+        {
+          "name": "oauth_relay.add",
+          "description": "Add a machine to the public relay registry; a name that is already registered is refused",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            },
+            {
+              "name": "target",
+              "ty": "string",
+              "required": true,
+              "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+            },
+            {
+              "name": "description",
+              "ty": "string",
+              "required": false,
+              "description": "Note shown beside the machine"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.update",
+          "description": "Change a registered machine's target or description; whether it is on stays as it is",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            },
+            {
+              "name": "target",
+              "ty": "string",
+              "required": false,
+              "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+            },
+            {
+              "name": "description",
+              "ty": "string",
+              "required": false,
+              "description": "Note shown beside the machine; an empty one clears it"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.enable",
+          "description": "Turn a registered relay machine on",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.disable",
+          "description": "Turn a registered relay machine off and keep it; callbacks for it are refused",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            }
+          ],
+          "returns": "OauthRelayList"
+        },
+        {
+          "name": "oauth_relay.remove",
+          "description": "Remove a machine from the public relay registry",
+          "destructive": true,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "machine_id",
+              "ty": "string",
+              "required": true,
+              "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+            }
+          ],
+          "returns": "OauthRelayList"
+        }
+      ]
+    },
+    {
       "name": "skill_sources",
       "description": "Ingest Agent Skills from git repositories and keep them in sync",
       "category": "bootstrap",
@@ -4028,7 +4236,7 @@
         },
         {
           "name": "skill_sources.list",
-          "description": "List git skill sources with the commit, skills, and sync status of each",
+          "description": "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, MCP servers of its plugins with what `gateway.add` takes for each once `skill_sources.keep_server` copied its files, and sync status of each",
           "destructive": false,
           "requires_admin": true,
           "required_scopes": [
@@ -4107,19 +4315,139 @@
               "description": "Branch, tag, or commit to follow; default is the remote's default branch"
             },
             {
+              "name": "root",
+              "ty": "string",
+              "required": false,
+              "description": "The one folder of the repository to use, such as a plugin that a marketplace lists from it; omit for the whole repository"
+            },
+            {
               "name": "path",
               "ty": "string",
               "required": false,
-              "description": "Directory in the repository holding one folder per skill; omit for skills/ when present, else the root; an empty string always scans the root"
+              "description": "The one directory to serve, holding one folder per skill; omit to find every skill folder (skills/, plugins, .agents, .claude, and other tools) and serve each skill once; an empty string scans only the root"
             },
             {
               "name": "interval_secs",
               "ty": "integer",
               "required": false,
               "description": "Seconds between fetches, at least 30; default 300"
+            },
+            {
+              "name": "expose_skills",
+              "ty": "string[]",
+              "required": false,
+              "description": "Skills that clients list, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source"
+            },
+            {
+              "name": "expose_agents",
+              "ty": "string[]",
+              "required": false,
+              "description": "Subagents to give to chats that Labby starts, in the same form; omit to keep the current choice, which is none for a new source"
+            },
+            {
+              "name": "create",
+              "ty": "boolean",
+              "required": false,
+              "description": "Refuse with `conflict` when a source has that name, instead of updating it"
             }
           ],
           "returns": "SkillSourceList"
+        },
+        {
+          "name": "skill_sources.expose",
+          "description": "Choose which skills and subagents of a git skill source are given out",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name: lowercase letters, digits, and '-'"
+            },
+            {
+              "name": "skills",
+              "ty": "string[]",
+              "required": false,
+              "description": "Skills that clients list, each `name` or `plugin:name`, `*` for any text; the others are found only through Code Mode. null lists every skill, omit to change nothing"
+            },
+            {
+              "name": "agents",
+              "ty": "string[]",
+              "required": false,
+              "description": "Subagents to give to chats that Labby starts, in the same form; an empty list or null gives none, omit to change nothing"
+            }
+          ],
+          "returns": "SkillSourceList"
+        },
+        {
+          "name": "skill_sources.keep_server",
+          "description": "Copy the plugin files that one MCP server runs, before its `spec` goes to `gateway.add` or `gateway.update`; it starts nothing",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name: lowercase letters, digits, and '-'"
+            },
+            {
+              "name": "plugin",
+              "ty": "string",
+              "required": true,
+              "description": "`plugin` of the server in `skill_sources.list`"
+            },
+            {
+              "name": "server",
+              "ty": "string",
+              "required": true,
+              "description": "`name` of the server in `skill_sources.list`"
+            },
+            {
+              "name": "files",
+              "ty": "string",
+              "required": false,
+              "description": "`files` of the server in `skill_sources.list`, if it has one; refused with `conflict` when the plugin has changed since"
+            }
+          ],
+          "returns": "SkillSourceList"
+        },
+        {
+          "name": "skill_sources.set_agent_access",
+          "description": "Turn one skill of a git skill source on or off; while it is off, Labby does not serve it",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "required": true,
+              "description": "Source name"
+            },
+            {
+              "name": "skill",
+              "ty": "string",
+              "required": true,
+              "description": "Skill folder name in that source"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "true turns the skill on, false turns it off"
+            }
+          ],
+          "returns": "SourceSkill"
         },
         {
           "name": "skill_sources.remove",
@@ -4211,7 +4539,7 @@
               "name": "filename",
               "ty": "string",
               "required": true,
-              "description": "Display filename; existing names in the same folder conflict"
+              "description": "Display filename; saving a name again in the same folder keeps what it held as an older version"
             },
             {
               "name": "content",
@@ -4232,6 +4560,24 @@
               "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
             },
             {
+              "name": "expires_in_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving"
+            },
+            {
+              "name": "saved_by",
+              "ty": "string",
+              "required": false,
+              "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
+            },
+            {
+              "name": "replace",
+              "ty": "boolean",
+              "required": false,
+              "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
+            },
+            {
               "name": "owner_kind",
               "ty": "personal|team",
               "required": false,
@@ -4245,6 +4591,276 @@
             }
           ],
           "returns": "StashFile"
+        },
+        {
+          "name": "stash.save_file",
+          "description": "Save a picture or any other file as it is, from a Code Mode artifact or base64",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "filename",
+              "ty": "string",
+              "required": false,
+              "description": "Display filename; required with data, defaults to the artifact's own name"
+            },
+            {
+              "name": "artifact",
+              "ty": "string",
+              "required": false,
+              "description": "ID of a Code Mode artifact to save byte for byte; only inside Code Mode"
+            },
+            {
+              "name": "data",
+              "ty": "string",
+              "required": false,
+              "description": "The file as base64, at most 8 MiB decoded; give this or artifact"
+            },
+            {
+              "name": "content_type",
+              "ty": "string",
+              "required": false,
+              "description": "Media type, such as image/png; taken from the filename when omitted"
+            },
+            {
+              "name": "folder",
+              "ty": "string",
+              "required": false,
+              "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+            },
+            {
+              "name": "expires_in_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving"
+            },
+            {
+              "name": "saved_by",
+              "ty": "string",
+              "required": false,
+              "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
+            },
+            {
+              "name": "replace",
+              "ty": "boolean",
+              "required": false,
+              "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashFile"
+        },
+        {
+          "name": "stash.upload_link",
+          "description": "Make a one-time address that stores one uploaded file without signing in",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "filename",
+              "ty": "string",
+              "required": true,
+              "description": "Display filename the upload is saved under"
+            },
+            {
+              "name": "folder",
+              "ty": "string",
+              "required": false,
+              "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+            },
+            {
+              "name": "content_type",
+              "ty": "string",
+              "required": false,
+              "description": "Media type, such as image/png; taken from the filename when omitted"
+            },
+            {
+              "name": "expires_in_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving"
+            },
+            {
+              "name": "saved_by",
+              "ty": "string",
+              "required": false,
+              "description": "The agent, chat, or task this file is from, so that its owner can tell files apart"
+            },
+            {
+              "name": "max_bytes",
+              "ty": "integer",
+              "required": false,
+              "description": "Largest upload the link takes; defaults to the largest file the stash takes"
+            },
+            {
+              "name": "valid_for_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "How long the link works if unused, from 60 to 3600; defaults to 600"
+            }
+          ],
+          "returns": "StashLink"
+        },
+        {
+          "name": "stash.download_link",
+          "description": "Make a one-time address that downloads one file without signing in",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Your own file to download"
+            },
+            {
+              "name": "valid_for_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "How long the link works if unused, from 60 to 3600; defaults to 600"
+            }
+          ],
+          "returns": "StashLink"
+        },
+        {
+          "name": "stash.public_links.create",
+          "description": "Make a link that opens one file for whoever has it, with optional end, password, email domains, number of uses, and address",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Your own file to open to the public"
+            },
+            {
+              "name": "slug",
+              "ty": "string",
+              "required": false,
+              "description": "Last part of the address, 3 to 64 lowercase letters, digits, and hyphens; a random one unless given"
+            },
+            {
+              "name": "expires_in_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "Turn the link off after this long, from 60 seconds to 365 days; it stays on unless given"
+            },
+            {
+              "name": "password",
+              "ty": "string",
+              "required": false,
+              "description": "Password a visitor must give, 6 to 256 bytes"
+            },
+            {
+              "name": "email_domains",
+              "ty": "string[]",
+              "required": false,
+              "description": "Only for visitors who sign in with an address at one of these domains, such as example.com"
+            },
+            {
+              "name": "max_uses",
+              "ty": "integer",
+              "required": false,
+              "description": "How many times the link can be opened, from 1 to 1000000"
+            },
+            {
+              "name": "show_name",
+              "ty": "boolean",
+              "required": false,
+              "description": "Name the file on the page that asks for the password or sign-in; without it that page says only what kind of file it is, its size, and when the link ends"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "PublicLink"
+        },
+        {
+          "name": "stash.public_links.list",
+          "description": "List your public links that still work, newest first",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": false,
+              "description": "Only the links of this file"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "PublicLinkList"
+        },
+        {
+          "name": "stash.public_links.revoke",
+          "description": "Turn a public link off for good; its address then opens nothing",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "link_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque link ID"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "Revoked"
         },
         {
           "name": "stash.read_text",
@@ -4281,6 +4897,102 @@
           "returns": "TextPage"
         },
         {
+          "name": "stash.view",
+          "description": "Look at a saved PNG, JPEG, GIF, or WebP picture; it arrives as a picture beside the result",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashPicture"
+        },
+        {
+          "name": "stash.compare",
+          "description": "Look at two saved pictures side by side, before and after; both arrive as pictures beside the result",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "The picture from before; shown first"
+            },
+            {
+              "name": "other_file_id",
+              "ty": "string",
+              "required": true,
+              "description": "The picture from after; shown second"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashComparison"
+        },
+        {
+          "name": "stash.watch",
+          "description": "Get a notice in your notification inbox when a file lands in a folder, instead of checking over and over",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "folder",
+              "ty": "string",
+              "required": true,
+              "description": "Folder to watch, with the folders inside it; an empty string watches files in no folder"
+            },
+            {
+              "name": "valid_for_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "How long the watch lasts, from 1 to 86400; defaults to 3600"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashWatch"
+        },
+        {
           "name": "stash.folders",
           "description": "List caller-visible virtual folders with file counts",
           "destructive": false,
@@ -4297,7 +5009,7 @@
               "name": "limit",
               "ty": "integer",
               "required": false,
-              "description": "Page size, at most 200"
+              "description": "Page size from 1 to the configured maximum, 50 unless changed"
             },
             {
               "name": "owner_kind",
@@ -4331,7 +5043,7 @@
               "name": "folder",
               "ty": "string",
               "required": true,
-              "description": "Destination virtual folder; empty moves to Unfiled"
+              "description": "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept"
             },
             {
               "name": "owner_kind",
@@ -4362,6 +5074,12 @@
               "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
             },
             {
+              "name": "artifact_id",
+              "ty": "string",
+              "required": false,
+              "description": "Only the caller's artifact with this ID, which its canvas has as `instanceId`"
+            },
+            {
               "name": "cursor",
               "ty": "string",
               "required": false,
@@ -4371,7 +5089,7 @@
               "name": "limit",
               "ty": "integer",
               "required": false,
-              "description": "Page size from 1 to the configured maximum"
+              "description": "Page size from 1 to the configured maximum, 50 unless changed"
             },
             {
               "name": "owner_kind",
@@ -4390,7 +5108,7 @@
         },
         {
           "name": "stash.search",
-          "description": "Search available files by display name",
+          "description": "Search every available file by display name, or inside documents with in=content",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -4405,7 +5123,13 @@
               "name": "query",
               "ty": "string",
               "required": true,
-              "description": "Case-insensitive display-name substring"
+              "description": "Case-insensitive display-name substring, or words to find with in=content"
+            },
+            {
+              "name": "in",
+              "ty": "name|content",
+              "required": false,
+              "description": "Where to look: name (default) matches part of the display name; content matches the text of stored documents, every word of the query as the start of a word, and adds a snippet to each file"
             },
             {
               "name": "cursor",
@@ -4417,7 +5141,7 @@
               "name": "limit",
               "ty": "integer",
               "required": false,
-              "description": "Page size from 1 to the configured maximum"
+              "description": "Page size from 1 to the configured maximum, 50 unless changed"
             },
             {
               "name": "owner_kind",
@@ -4519,9 +5243,9 @@
           "returns": "StashFile"
         },
         {
-          "name": "stash.delete",
-          "description": "Permanently delete an owned file",
-          "destructive": true,
+          "name": "stash.versions",
+          "description": "List the versions of an owned file, newest first; the first one is what the file holds now",
+          "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
           "params": [
@@ -4530,6 +5254,114 @@
               "ty": "string",
               "required": true,
               "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashVersion[]"
+        },
+        {
+          "name": "stash.restore_version",
+          "description": "Make an older version of an owned file the newest one again; what it holds now becomes an older version",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "version",
+              "ty": "integer",
+              "required": true,
+              "description": "Number of the older version, from stash.versions"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashFile"
+        },
+        {
+          "name": "stash.set_agent_access",
+          "description": "Turn an owned file on or off for agents; while it is off, they cannot find or read it",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "allowed",
+              "ty": "boolean",
+              "required": true,
+              "description": "Whether agents may find and read the file"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "StashFile"
+        },
+        {
+          "name": "stash.delete",
+          "description": "Permanently delete one owned file, several, or a whole folder of them",
+          "destructive": true,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": false,
+              "description": "One file to delete; give exactly one of file_id, file_ids and folder"
+            },
+            {
+              "name": "file_ids",
+              "ty": "string[]",
+              "required": false,
+              "description": "Files to delete together; all or nothing"
+            },
+            {
+              "name": "folder",
+              "ty": "string",
+              "required": false,
+              "description": "Delete every file you own in exactly this folder, not in folders below it"
             },
             {
               "name": "owner_kind",
@@ -4603,7 +5435,7 @@
               "name": "limit",
               "ty": "integer",
               "required": false,
-              "description": "Page size from 1 to the configured maximum"
+              "description": "Page size from 1 to the configured maximum, 50 unless changed"
             },
             {
               "name": "owner_kind",

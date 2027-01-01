@@ -1,7 +1,7 @@
 ---
 title: "Code Mode"
 created: "2026-07-30"
-updated: "2026-12-26"
+updated: "2026-12-29"
 ---
 
 # Code Mode
@@ -126,7 +126,9 @@ Inside the sandbox:
   in-execution capability catalog and includes compact intrinsic safety facts
   when the live descriptor supplies an unambiguous fact.
 - `await codemode.search({ query: "review", kinds: ["tool", "snippet"] })`
-  restricts lexical and semantic search to the requested catalog kinds.
+  restricts lexical and semantic search to the requested catalog kinds. A single
+  kind may be given as a string, or as `kind`. An unknown kind finds nothing and
+  the `hint` names the valid ones.
 - `await codemode.describe("github.list_pull_requests")` returns compact docs
   for an exact catalog target. Tool descriptions include `schema_status`:
   `complete` means the TypeScript parameter declaration is present; `unavailable`
@@ -141,6 +143,13 @@ Inside the sandbox:
 - `await callTool("github::list_pull_requests", params)` calls the raw bridge.
 - `await codemode.listResources("upstream-name")` lists that upstream's exposed
   MCP resources as `{ resources: [...] }`, including each exact read-ready `uri`.
+- `await codemode.readResource("stash://me/files/<id>")` reads a File Stash file as
+  the caller, wherever `labby::stash` can be called; see
+  [File Stash](../services/STASH.md#looking-at-a-picture-and-reading-any-file).
+  To pass the file to a tool, do not read it: put `{ stash: "<id>" }` where the
+  tool takes a file, or `{ stash: "<id>", as: "base64" | "text" }` where it takes
+  the contents as a string; see
+  [Stash files as tool arguments](../surfaces/MCP.md#stash-files-as-tool-arguments).
 - `await codemode.readResource("lab://upstream/<name>/<uri>")` reads an
   upstream MCP resource and returns its normal `ReadResourceResult` object.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
@@ -177,9 +186,17 @@ separate. In practice sharing applies to one stdio session of a standalone
 
 Separate runs do not remove the limits that protect upstreams. Each upstream
 serves at most 8 calls at once across all runs (`LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`,
-1 through 128); further calls queue within their request timeout. The number of
+1 through 128); further calls queue. The wait does not count against a call's
+request timeout: the run's own time limit ends it. A direct call, outside a run,
+queues within its request timeout. The number of
 live runner processes is bounded by `LABBY_CODE_MODE_POOL_SIZE` plus
 `LABBY_CODE_MODE_POOL_MAX_OVERFLOW`.
+
+While all runners are taken, a freed one goes to the waiting caller with the
+fewest running. Runs of a client named in `LABBY_CODE_MODE_PRIORITY_CLIENTS` (VML by
+default) go before all of these, and their calls before the others at each
+upstream: a person waits for VML's pages while other clients' long commands fill
+the line.
 
 ### Tool descriptions
 
@@ -260,6 +277,16 @@ still checked against the current `ToolScope` at dispatch time, and a
 Semantic embeddings are built over the rendered catalog generically, and
 semantic ranking applies the same visibility and kind filters as lexical
 search.
+
+Search orders results by the stronger of two signals, each between 0 and 1. The
+lexical one is the share of the query an entry contains, where a rare word counts
+for more than a common one and a name for more than a description. The semantic
+one is the entry's place between the last and the best of the 50 closest entries.
+It counts for less when the closest entries hardly differ or none is near.
+Agreement of both adds a little, and an entry whose name or path is the query
+comes first. `[code_mode.semantic_search]` `blend_weight` caps the semantic
+signal: `0` ignores it, the default `0.5` puts the best semantic match just under
+a complete lexical one, and from about `0.56` they count the same.
 
 Resource reads use the same route and caller scoping as Code Mode tool calls.
 Native `ui://` widget resources are also supported when the owning upstream is
@@ -550,7 +577,9 @@ fail closed. Binary content can be written with `writeArtifact(path, base64,
 { encoding: "base64" })`; `readArtifact` returns a base64 page (`encoding:
 "base64"`, byte offsets) for non-UTF-8 content or when asked with
 `{ encoding: "base64" }`. Artifact ids are also how a script passes files to tools
-that take them (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
+that take them, as `{ artifact: id }`, or as `{ artifact: id, as: "base64" | "text" }`
+where the tool takes the contents as a string; File Stash files go the same way
+as `{ stash: id }` (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
 
 Unscoped admin/trusted-local callers can also use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,
@@ -561,8 +590,9 @@ call, result, and artifact budgets. Server instructions include a nonblocking
 snapshot of current execution limits; read the resource to refresh that snapshot.
 
 Snippet execution is admin/trusted-local only. Route-scoped Code Mode catalogs do
-not expose user snippets, and host-side snippet resolution repeats the permission
-check because discovery is not a security boundary.
+not expose user snippets, except the ones the route's Loadout lists in
+[`snippets`](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items). Host-side snippet
+resolution repeats the permission check because discovery is not a security boundary.
 
 Successful Code Mode executions return an `execution_id`. Admin callers can
 promote the live process's retained source into a user snippet through the
@@ -607,6 +637,12 @@ Upstream tool IDs use:
 ```text
 <upstream-name>::<tool-name>
 ```
+
+When an upstream is itself a Labby, the tools behind it have ids of the same
+form under their own namespace, or under `<upstream>.<namespace>` when that name
+is taken here. The `upstreams` filter takes these names too, and naming the link
+includes everything behind it. See
+[Linked Labbys](../services/UPSTREAM.md#linked-labbys).
 
 `codemode` injects a runtime proxy generated from the live readable catalog, so
 `codemode.github.search_issues(params)` calls the same bridge as:
@@ -753,6 +789,8 @@ built-in helper or a sanitized key. An upstream named like a built-in `codemode`
 helper gets a trailing underscore: one named `search` is `codemode.search_`.
 Helpers and aliases are ordinary own properties, whatever the upstream or tool
 is called: one named `constructor` or `__proto__` is called like any other.
+When two tools of one upstream would share a sanitized helper, neither gets it,
+and their `helper` is the call by ID: `callTool("<id>", params)`.
 `codemode.search()` results include each tool's `helper`, and
 `codemode.describe()` accepts a returned `path`, `id`, or `helper` exactly.
 
@@ -1012,10 +1050,11 @@ is ever stringified-and-reparsed beyond the marker itself:
   `max_response_bytes`/`max_response_tokens`, the final `result` is replaced
   with an **object** marker carrying `truncated: true`, `original_size`,
   `original_tokens`, a bounded `preview`, `artifacts`, `next_action`, and, when the budget permits, an executable `resource_read_example`. Small budgets use concise recovery prose instead of the example and discard preview bytes first.
-  Optional traced call parameters are discarded first, before replacing a
-  useful result. Call identity/timing/error rows remain; logs are then trimmed
-  oldest-first if needed. This is best-effort shaping: retained call metadata
-  alone can exceed the configured envelope budget.
+  Optional traced call parameters are discarded first, then log lines, oldest
+  first. The marker replaces the result only when it still does not fit without
+  them. Call identity/timing/error rows always remain. This is best-effort
+  shaping: retained call metadata alone can exceed the configured envelope
+  budget, and then a result that is within the budget by itself is kept too.
 - **Shaping policy `truncate` (opt-in, non-`Off` policy only):** the final
   result becomes a single marker **string** prefixed
   `[code mode result truncated]` with a pretty-printed preview and a pointer
@@ -1360,7 +1399,7 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
   - `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` — executions before a runner is recycled
     (default `100`).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — cap on simultaneous ephemeral overflow
-    runners (default `8`).
+    runners (default `64`, which is also the maximum).
 
 ### Experimental disposable workloads
 
@@ -1456,7 +1495,9 @@ outcomes.
 Loose JavaScript snippets are normalized before execution. Already-formed
 function expressions pass through, while statement blocks such as
 `const x = await callTool(...); x.items` are wrapped as `async () => { ... }` and
-the trailing expression is returned.
+the trailing expression is returned. Semicolons are optional, as in JavaScript.
+A script that only defines its entry function (`main`, or the last function when
+there is nothing else) and never calls it has that function called.
 
 ### Artifact admission and publication
 

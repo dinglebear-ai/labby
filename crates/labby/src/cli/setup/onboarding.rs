@@ -763,7 +763,7 @@ fn collect_client_plan(
     let known_token = caller_environment("LABBY_MCP_HTTP_TOKEN")
         .or_else(|| saved.token_for(&server_url).map(ToOwned::to_owned));
 
-    let client_auth = match client_auth_for(&server, args.oauth)? {
+    let client_auth = match client_auth_for(&server, args.oauth) {
         Some(auth) => auth,
         None if interactive => match prompt::menu(|| {
             Select::with_theme(theme)
@@ -829,20 +829,13 @@ fn caller_environment(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// The authentication that `--oauth` or the server's address settles. Browser
-/// sign-in needs https, so plain HTTP to this computer leaves the bearer token.
-fn client_auth_for(
-    server: &url::Url,
-    requested: Option<SetupOauthArg>,
-) -> Result<Option<ClientAuth>> {
-    let https = server.scheme() == "https";
+/// The authentication that `--oauth` or the server's address settles. A Labby
+/// on this computer that answers on plain http mostly has only its token.
+fn client_auth_for(server: &url::Url, requested: Option<SetupOauthArg>) -> Option<ClientAuth> {
     match requested {
-        Some(SetupOauthArg::None) => Ok(Some(ClientAuth::Bearer)),
-        Some(_) if !https => bail!(
-            "browser sign-in needs an https server address; for a Labby on this computer use --oauth none with LABBY_MCP_HTTP_TOKEN"
-        ),
-        Some(_) => Ok(Some(ClientAuth::OAuth)),
-        None => Ok((!https).then_some(ClientAuth::Bearer)),
+        Some(SetupOauthArg::None) => Some(ClientAuth::Bearer),
+        Some(_) => Some(ClientAuth::OAuth),
+        None => (server.scheme() != "https").then_some(ClientAuth::Bearer),
     }
 }
 
@@ -1190,9 +1183,12 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
         let token = configure_server_env(env_path, plan)?;
         chown_tree(Path::new("/home/labby/.labby"), "labby")?;
         let executable = std::env::current_exe().context("resolve current Labby executable")?;
-        let outcome = crate::dispatch::setup::host_service::install_self_transaction(&executable)
-            .await
-            .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
+        let outcome = crate::dispatch::setup::host_service::install_self_transaction(
+            &executable,
+            crate::dispatch::setup::host_service::Wait::Not,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
         if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
             // Access stores enforce same-user ownership, including during health
             // inspection. Bootstrap with the installed executable as the service
@@ -1211,11 +1207,11 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
                 ],
                 "bootstrap native static bearer owner",
             )?;
-            crate::dispatch::setup::host_service::restart()
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("refresh native owner admission: {}", e.user_message())
-                })?;
+            crate::dispatch::setup::host_service::restart(
+                crate::dispatch::setup::host_service::Wait::Not,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("refresh native owner admission: {}", e.user_message()))?;
         }
         configure_local_client(plan, token.as_deref())?;
         return Ok(json!({
@@ -1576,8 +1572,8 @@ fn accepts_static_token(plan: &SetupPlan) -> bool {
     )
 }
 
-/// Configuration-only setup leaves `LABBY_SERVER_URL` alone, so it must not
-/// give this server's token to a file that connects to another server.
+/// Configuration-only setup leaves a `LABBY_SERVER_URL` of another server alone,
+/// so it must not give this server's token to a file that connects there.
 fn ensure_no_other_connection(path: &Path, plan: &SetupPlan) -> Result<()> {
     let saved = SavedToken::read(path)?;
     if let Some(url) = saved.other_server(&server_address(plan), accepts_static_token(plan)) {
@@ -1670,7 +1666,7 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
         EnvEntry::new("LABBY_MCP_HTTP_HOST", plan.host.clone()).force(),
         EnvEntry::new("LABBY_MCP_HTTP_PORT", plan.port.to_string()).force(),
     ];
-    if takes_over {
+    if takes_over || saved.connects_to_former_address(&server_address(plan)) {
         entries.push(EnvEntry::new("LABBY_SERVER_URL", advertised_url(plan)).force());
     }
     if let Some(public_url) = plan.public_url.as_deref() {
@@ -2328,7 +2324,7 @@ mod tests {
     }
 
     /// Every setting of each sign-in provider, as an operator can have it in `.env`.
-    const PROVIDER_ENV: [(&str, &[(&str, &str)]); 4] = [
+    const PROVIDER_ENV: [(&str, &[(&str, &str)]); 5] = [
         (
             "google",
             &[
@@ -2364,6 +2360,13 @@ mod tests {
                     "2a5332a8-b7a7-465e-aaae-fc59f8e65566",
                 ),
                 ("LABBY_LINEAR_MCP_UPSTREAM", "linear"),
+            ],
+        ),
+        (
+            "mcp_team",
+            &[
+                ("LABBY_MCP_TEAM_UPSTREAM", "team-worker"),
+                ("LABBY_MCP_TEAM_ISSUER_URL", "https://worker.example.com"),
             ],
         ),
         (

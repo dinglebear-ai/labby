@@ -152,7 +152,7 @@ async fn a_folder_without_a_repository_says_so() {
     let opened = open(&folder.join(".git")).await;
     assert_eq!(opened.unwrap_err(), Failure::NotARepository);
     let opened = open(&folder.join("gone")).await;
-    assert!(matches!(opened, Err(Failure::Git(_))));
+    assert!(matches!(opened, Err(Failure::NoGit)));
 }
 
 #[tokio::test]

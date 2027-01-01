@@ -36,6 +36,11 @@ pub(crate) async fn connections(host: &Host, report: &Report) {
                     format!("{agent} is not among the agents: {state}"),
                 )?;
             }
+            let triggers = hello.completion_trigger_characters;
+            ensure(
+                triggers == Some(vec!["/".to_owned(), "@".to_owned()]),
+                format!("completions are asked for at {triggers:?}"),
+            )?;
             peer.conforms().await
         })
         .await;
@@ -482,10 +487,13 @@ pub(crate) async fn talking(host: &Host, report: &Report) -> Check {
         })
         .await;
     turns(host, report, &peer, &session).await;
+    models(host, report, &peer, &session).await;
     chats(host, report, &peer, &session).await;
-    settings(host, report, &peer, &session).await;
     folders(host, report, &peer, &session).await;
     flags(report, &peer, &session).await;
+    // Folder changes reopen the agent. Keep settings replies out of the
+    // before-and-after snapshots that check rejected folder changes.
+    settings(host, report, &peer, &session).await;
     watcher.conforms().await?;
     peer.conforms().await
 }
@@ -625,6 +633,132 @@ fn queue(id: &str, text: &str) -> Value {
     json!({"type": "chat/pendingMessageSet", "kind": "queued", "id": id, "message": message(text)})
 }
 
+/// Messages that name a model. The agent has to have it before the message.
+async fn models(host: &Host, report: &Report, peer: &Peer, session: &Session) {
+    let Session { uri, chat, .. } = session;
+    let to = |action: Value, model: &str| {
+        let mut action = action;
+        action["message"]["model"] = json!({"id": model});
+        action
+    };
+    // The model the agent was last given when it got the message.
+    let sent_to = |text: &str| {
+        let mut model = Value::Null;
+        for message in host.transcript("talker") {
+            let params = &message["params"];
+            if message["method"] == "session/set_config_option" && params["configId"] == "model" {
+                model = params["value"].clone();
+            } else if message["method"] == "session/prompt" && params["prompt"][0]["text"] == text {
+                return model;
+            }
+        }
+        Value::Null
+    };
+    report
+        .check("action/chat/turnStarted/ok-model", async {
+            peer.act(chat, to(started("to the large one"), "large"))
+                .await?;
+            let end = peer.ended(chat, "to the large one").await?;
+            ensure(end["type"] == "chat/turnComplete", format!("{end}"))?;
+            let model = sent_to("to the large one");
+            ensure(model == "large", format!("it went to {model}"))?;
+            let state = peer.state(uri).await?;
+            let values = &state["config"]["values"];
+            ensure(values["model"] == "large", format!("{values}"))?;
+            let state = peer.state(chat).await?;
+            ensure(
+                has(&state["turns"], |turn| {
+                    turn["id"] == "to the large one" && turn["message"]["model"]["id"] == "large"
+                }),
+                format!("the turn does not say its model: {state}"),
+            )
+        })
+        .await;
+    report
+        .check("action/chat/turnStarted/refused-model", async {
+            peer.rejected(chat, to(started("to nobody"), "huge")).await
+        })
+        .await;
+    report
+        .check("action/chat/pendingMessageSet/ok-model", async {
+            let queued = to(queue("small", "to the small one"), "small");
+            peer.act(chat, queued).await?;
+            let is = |action: &Value| action["queuedMessageId"] == "small";
+            let start = peer.action(chat, "chat/turnStarted", is).await?;
+            let turn = start["turnId"].as_str().ok_or("no turn id")?;
+            peer.ended(chat, turn).await?;
+            let model = sent_to("to the small one");
+            ensure(model == "small", format!("it went to {model}"))
+        })
+        .await;
+}
+
+/// What a message can point to: files of the session, and another chat, whose
+/// messages the agent then gets.
+async fn mentions(host: &Host, report: &Report, peer: &Peer, chat: &str, other: &str) {
+    let with = |turn: &str, attached: Value| {
+        let mut action = started(turn);
+        action["message"]["attachments"] = json!([attached]);
+        action
+    };
+    report
+        .check("request/completions/ok-mention", async {
+            for (text, named) in [("read @note", "notes.txt"), ("as in @second", other)] {
+                let params = json!({"channel": chat, "kind": "userMessage",
+                    "text": text, "offset": text.len()});
+                let result: CompletionsResult = peer.call("completions", params).await?;
+                let items = serde_json::to_value(result.items).map_err(self::text)?;
+                ensure(
+                    has(&items, |item| {
+                        let attached = &item["attachment"];
+                        let to = attached["uri"].as_str().or(attached["resource"].as_str());
+                        to.is_some_and(|to| to.ends_with(named))
+                    }),
+                    format!("{named} is not offered: {items}"),
+                )?;
+            }
+            Ok(())
+        })
+        .await;
+    report
+        .check("action/chat/turnStarted/ok-chat-attached", async {
+            let attached = json!({"type": "chat", "label": "Second", "resource": other});
+            peer.act(chat, with("what was said there?", attached))
+                .await?;
+            peer.ended(chat, "what was said there?").await?;
+            let prompts = host.sent("talker", "session/prompt");
+            let told = prompts.iter().map(|prompt| prompt["prompt"].to_string());
+            ensure(
+                told.into_iter().any(|told| {
+                    told.contains("what was said there?") && told.contains("in the second chat")
+                }),
+                "the agent was not told what was said in the attached chat",
+            )?;
+            // Clients see up to where.
+            let state = peer.state(chat).await?;
+            let pinned = json!({"type": "chat", "label": "Second", "resource": other,
+                "endTurn": "in the second chat"});
+            ensure(
+                has(&state["turns"], |turn| {
+                    turn["message"]["attachments"] == json!([pinned])
+                }),
+                format!("{state}"),
+            )
+        })
+        .await;
+    report
+        .check("action/chat/turnStarted/refused-chat-attached", async {
+            for attached in [
+                json!({"type": "chat", "label": "None", "resource": "ahp-chat:/nowhere"}),
+                json!({"type": "chat", "label": "Second", "resource": other, "endTurn": "none"}),
+            ] {
+                peer.rejected(chat, with("to nobody", attached)).await?;
+            }
+            Ok(())
+        })
+        .await;
+}
+
 async fn chats(host: &Host, report: &Report, peer: &Peer, session: &Session) {
     let Session { uri, chat, .. } = session;
     let second = "ahp-chat:/a-second-chat";
@@ -644,6 +778,7 @@ async fn chats(host: &Host, report: &Report, peer: &Peer, session: &Session) {
             ensure(end["type"] == "chat/turnComplete", format!("{end}"))
         })
         .await;
+    mentions(host, report, peer, chat, second).await;
     report
         .check("request/createChat/refused", async {
             let params = json!({"channel": NOWHERE, "chat": "ahp-chat:/homeless"});
@@ -741,6 +876,26 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
         })
         .await;
     report
+        .check("request/resolveSessionConfig/ok-before-a-session", async {
+            let params = json!({"channel": ROOT, "provider": "planner"});
+            let mut last = Value::Null;
+            // Labby asks the agent in the background once a client is there.
+            for _ in 0..500 {
+                let result: ResolveSessionConfigResult =
+                    peer.call("resolveSessionConfig", params.clone()).await?;
+                last = serde_json::to_value(result).map_err(text)?;
+                if last["schema"]["properties"]["model"]["enum"] == json!(["deep", "quick"]) {
+                    return ensure(
+                        host.sent("planner", "session/new").is_empty(),
+                        "a session was started for it".to_owned(),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(format!("{last}"))
+        })
+        .await;
+    report
         .check("request/resolveSessionConfig/refused", async {
             let params = json!({"channel": ROOT, "provider": "nobody"});
             peer.refused(
@@ -834,6 +989,11 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
     report
         .check("action/root/configChanged/ok", async {
             let state = peer.state(ROOT).await?;
+            ensure(
+                state["config"]["schema"]["properties"]["acp_v2"]["default"] == true
+                    && state["config"]["values"]["acp_v2"] == true,
+                "the host should advertise and offer ACP v2 by default",
+            )?;
             let properties = state["config"]["schema"]["properties"].as_object();
             let key = properties
                 .into_iter()
@@ -866,6 +1026,29 @@ async fn settings(host: &Host, report: &Report, peer: &Peer, session: &Session) 
             ensure(
                 has(&state["agents"], |agent| agent["provider"] == "talker"),
                 format!("{state}"),
+            )
+        })
+        .await;
+    report
+        .check("channel/root/lists-models", async {
+            // Those of an agent with no session too, once it was asked.
+            let listed = |state: &Value, name: &str| {
+                let agents = state["agents"].as_array().into_iter().flatten();
+                let mut agents = agents.filter(|agent| agent["provider"] == name);
+                let models = agents.next().map(|agent| agent["models"].clone());
+                models.unwrap_or_default()
+            };
+            let state = peer.state(ROOT).await?;
+            ensure(
+                listed(&state, "planner")
+                    == json!([{"id": "deep", "provider": "planner", "name": "Deep"},
+                        {"id": "quick", "provider": "planner", "name": "Quick"}]),
+                format!("{state}"),
+            )?;
+            let models = listed(&state, "talker");
+            ensure(
+                has(&models, |model| model["id"] == "large"),
+                format!("the last session's models are not listed: {models}"),
             )
         })
         .await;
@@ -1428,7 +1611,8 @@ pub(crate) async fn recovering(host: &Host, report: &Report) -> Check {
                 let before = starts(agent, method);
                 peer.act(chat, json!({"type": "chat/truncated"})).await?;
                 peer.say(chat, "after").await?;
-                peer.ended(chat, "after").await?;
+                let end = peer.ended(chat, "after").await?;
+                ensure(end["type"] == "chat/turnComplete", format!("{end}"))?;
                 let started = starts(agent, method);
                 ensure(
                     started == before + 1,

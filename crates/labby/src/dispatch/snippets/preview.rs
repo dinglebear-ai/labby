@@ -1,10 +1,7 @@
 //! Metadata-only preview and optimistic execution guards. Never evaluates JavaScript.
 use super::dispatch::SnippetDispatchContext;
 use super::execution::{digest, receipt_owner, snippet_execution_scope, value_digest};
-use super::store::{
-    ResolvedSnippet, builtin_snippet_dir, load_code_for_snippet, merge_snippet_input,
-    resolve_snippet,
-};
+use super::store::{ResolvedSnippet, load_code_for_snippet, merge_snippet_input};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::gateway::manager::GatewayManager;
 use labby_codemode::{
@@ -156,9 +153,12 @@ pub(super) async fn prepare(
     // Running a snippet needs no admin authority: every tool call it makes is
     // checked against the caller's own scope and caller identity. Preview,
     // replay, and the fingerprint-guarded exec authorize at their entry points.
+    // A replay takes the name from its record, not from the request.
+    super::dispatch::require_listed(&context.execution_scope, name)?;
     let name = name.to_owned();
+    let agent = context.is_agent();
     let snippet = super::dispatch::store_operation(move |home| {
-        resolve_snippet(home, &builtin_snippet_dir(), &name)
+        super::dispatch::resolve_for(home, &name, agent)
     })
     .await?;
     prepare_resolved(manager, snippet, supplied, context, previous).await

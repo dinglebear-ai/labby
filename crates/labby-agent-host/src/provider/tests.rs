@@ -275,11 +275,63 @@ fn codex_options_select_the_process_and_keep_the_operators_config() {
         serde_json::from_str::<Value>(value).unwrap(),
         json!({"model": "own", "features": {"apps": false}})
     );
+    // Labby's subagents join the operator's own, which keep their names.
+    let own = json!({"agents": {"max_depth": 2, "reader": {"description": "own"}}});
+    let mut spec = LaunchSpec::new("codex-acp");
+    spec.env.insert("CODEX_CONFIG".to_owned(), own.to_string());
+    let config = ProviderConfig {
+        codex: spec,
+        ..ProviderConfig::default()
+    };
+    let runtime = AcpProviderRuntime::new(config, mpsc::channel(1).0);
+    let given = json!({"agents": {
+        "reader": {"description": "Labby's"}, "writer": {"description": "Labby's"}}});
+    let picked = runtime.session_process(ProviderKind::Codex, &account, &options(given));
+    let picked = picked.unwrap().0;
+    assert_eq!(
+        serde_json::from_str::<Value>(&picked.env[0].1).unwrap(),
+        json!({"agents": {"max_depth": 2, "reader": {"description": "own"},
+            "writer": {"description": "Labby's"}}})
+    );
     // They go to the process only.
     let mut request = with_extras(crate::SessionExtras::default());
     request.extras.agent_options = options(json!({"features": {"apps": false}}));
     let (params, _) = session_params(&request, &BTreeMap::new(), |_| true).unwrap();
     assert!(params.get("_meta").is_none());
+}
+
+#[test]
+fn codex_does_not_warn_of_unfinished_features() {
+    let started = |own: Option<&str>, picked: Option<&str>| {
+        let config = |text: &str| ("CODEX_CONFIG".to_owned(), text.to_owned());
+        let mut spec = LaunchSpec::new("codex-acp");
+        spec.env.extend(own.map(config));
+        let mut env = vec![("CODEX_HOME".to_owned(), "/home".to_owned())];
+        env.extend(picked.map(config));
+        hide_codex_feature_warning(&spec, &mut env);
+        assert_eq!(env[0].0, "CODEX_HOME");
+        env.get(1)
+            .map(|(_, text)| serde_json::from_str::<Value>(text).unwrap())
+    };
+    let quiet = json!({"suppress_unstable_features_warning": true});
+    assert_eq!(started(None, None), Some(quiet));
+    // The rest of the configuration stays, and what a session picked wins.
+    let own = r#"{"model": "own"}"#;
+    assert_eq!(
+        started(Some(own), None),
+        Some(json!({"model": "own", "suppress_unstable_features_warning": true}))
+    );
+    assert_eq!(
+        started(Some(own), Some(r#"{"model": "picked"}"#)),
+        Some(json!({"model": "picked", "suppress_unstable_features_warning": true}))
+    );
+    // So does an operator's wish to see the warning.
+    let shown = r#"{"suppress_unstable_features_warning": false}"#;
+    assert_eq!(
+        started(Some(shown), None),
+        Some(serde_json::from_str(shown).unwrap())
+    );
+    assert_eq!(started(Some("not JSON"), None), None);
 }
 
 #[test]
@@ -496,6 +548,8 @@ while IFS= read -r line; do
     test/huge)
       head -c 16777300 /dev/zero | tr '\0' a; echo
       ok "$id" '{}' ;;
+    test/missing_outcome) printf '{"jsonrpc":"2.0","id":%s}\n' "$id" ;;
+    test/null_result) ok "$id" 'null' ;;
     test/die) exit 3 ;;
     test/last) ok "$id" '{"last":true}'; exit 0 ;;
     test/detach) sleep 300 & echo $! > "${LABBY_FAKE_PIDFILE:-/dev/null}.detached"; exit 0 ;;
@@ -1014,7 +1068,10 @@ async fn a_codex_session_is_archived_in_the_process_its_options_select() {
     assert_ne!(pid_of(rt, "plain"), pid_of(rt, "own"));
     assert_eq!(pid_of(rt, "own"), pid_of(rt, "same"));
     let info = rt.agent_info(&SessionId::new("own")).unwrap();
-    assert_eq!(info["_meta"]["codexConfig"], own);
+    assert_eq!(
+        info["_meta"]["codexConfig"],
+        json!({"features": {"apps": false}, "suppress_unstable_features_warning": true})
+    );
 
     // Stopped, while its process goes on with the other session: Codex may
     // still hold it there.
@@ -1369,14 +1426,7 @@ async fn an_adapter_abandoned_during_initialize_is_stopped() {
                 .await
         })
     };
-    let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = text.trim().parse::<u32>()
-        {
-            break pid;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let pid = pid_in(&pid_file).await;
     starting.abort();
     let mut alive = true;
     for _ in 0..100 {
@@ -1559,6 +1609,31 @@ async fn an_adapter_exit_is_seen_while_a_tool_holds_its_output() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_adapter_reply_must_have_a_result_or_an_error() {
+    let h = harness();
+    h.runtime
+        .start(start_request("h1", ProviderKind::Codex, launch("x", &[])))
+        .await
+        .unwrap();
+    let session = SessionId::new("h1");
+    let missing = h
+        .runtime
+        .request(&session, "test/missing_outcome", json!({}))
+        .await;
+    let null = h
+        .runtime
+        .request(&session, "test/null_result", json!({}))
+        .await;
+    h.runtime.shutdown().await;
+    assert!(
+        matches!(missing, Err(AgentHostError::Provider(_))),
+        "{missing:?}"
+    );
+    assert_eq!(null.unwrap(), Value::Null);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn an_answer_written_just_before_exit_is_delivered() {
     let h = harness();
     h.runtime
@@ -1596,14 +1671,7 @@ async fn a_cancelled_listing_still_stops_its_adapter() {
                 .await
         })
     };
-    let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = text.trim().parse::<u32>()
-        {
-            break pid;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let pid = pid_in(&pid_file).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     listing.abort();
     let mut alive = true;
@@ -2088,6 +2156,8 @@ fn broken_agent() -> (Harness, PathBuf) {
     let config = ProviderConfig {
         claude: spec.clone(),
         codex: spec,
+        // Count one process per start. The v2 negotiation case is tested below.
+        acp_v2: false,
         shutdown_grace: Duration::from_millis(500),
         ..ProviderConfig::default()
     };
@@ -2205,6 +2275,7 @@ async fn an_agent_that_starts_again_has_all_its_tries_back() {
         tries.display()
     );
     let h = scripted(&dir, &script, Duration::from_secs(60));
+    h.offer_acp_v2(false);
     let start = || h.start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
     for works in [false, false, true, false, false, false] {
         assert_eq!(start().await.is_ok(), works);
@@ -2227,6 +2298,7 @@ async fn an_agent_that_writes_its_sign_in_and_fails_is_still_left_alone() {
         tries.display()
     );
     let h = scripted(&dir, &script, Duration::from_secs(60));
+    h.offer_acp_v2(false);
     let env = [("CODEX_HOME", dir.path().to_str().unwrap())];
     for _ in 0..6 {
         let request = start_request("h1", ProviderKind::Codex, launch("x", &env));
@@ -2261,14 +2333,14 @@ async fn an_agent_offered_acp_v2_is_left_alone_as_well() {
     let dir = tempfile::tempdir().unwrap();
     let tries = dir.path().join("tries");
     let script = format!("echo try >> {}; exit 7", tries.display());
-    let mut h = scripted(&dir, &script, Duration::from_secs(60));
-    h.config.acp_v2 = true;
+    let h = scripted(&dir, &script, Duration::from_secs(60));
     let tried = || std::fs::read_to_string(&tries).unwrap().lines().count();
     let start = || h.start(start_request("h1", ProviderKind::Codex, launch("x", &[])));
     for _ in 0..3 {
         start().await.unwrap_err();
     }
     let before = tried();
+    assert_eq!(before, 6, "each failed v2 offer also tried v1");
     let why = start().await.unwrap_err().to_string();
     assert!(why.contains("3 times"), "{why}");
     assert_eq!(tried(), before);
@@ -2438,17 +2510,21 @@ fn harness_with_session(dir: &std::path::Path, program: &str) -> (Harness, PathB
 }
 
 /// The process whose id `file` holds, once it does.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 async fn pid_in(file: &std::path::Path) -> u32 {
-    loop {
-        if let Some(pid) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-        {
-            return pid;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(pid) = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await
+    .expect("adapter did not write its PID within 10 seconds")
 }
 
 #[cfg(target_os = "linux")]

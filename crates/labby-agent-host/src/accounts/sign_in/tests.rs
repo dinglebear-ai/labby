@@ -22,6 +22,7 @@ fn new(provider: ProviderKind, label: &str) -> SignInFor {
     SignInFor::New {
         provider,
         label: label.into(),
+        chatgpt: false,
     }
 }
 

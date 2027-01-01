@@ -30,9 +30,37 @@ fn loads_a_well_formed_skill_and_digests_what_it_serves() {
     for resource in resources {
         let body = skill.files.get(&resource.uri).expect("served bytes");
         let digest = labby_runtime::skills::parse_digest(&resource.digest).expect("valid digest");
-        assert!(digest.matches(body.as_bytes()));
+        assert!(digest.matches(body));
     }
     assert!(resources.iter().any(|r| r.uri == skill.entry.uri));
+}
+
+#[test]
+fn a_binary_file_is_served_as_it_is_and_only_skill_md_has_to_be_text() {
+    let font = [0x77, 0x4f, 0x46, 0x32, 0x00, 0xff, 0xfe];
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("fonts");
+    write(&dir, "SKILL.md", &valid_skill_md("fonts"));
+    fs::create_dir_all(dir.join("assets")).expect("assets");
+    fs::write(dir.join("assets/inter.woff2"), font).expect("font");
+
+    let skill = load_test_skill("fonts", &dir).expect("loads");
+    let (uri, bytes) = skill
+        .files
+        .iter()
+        .find(|(uri, _)| uri.ends_with("/assets/inter.woff2"))
+        .expect("the font is served");
+    assert_eq!(bytes, &font);
+    let resources = skill.entry.resources.as_ref().expect("manifest");
+    let listed = resources.iter().find(|r| &r.uri == uri).expect("listed");
+    assert_eq!(listed.size, font.len() as u64);
+
+    fs::write(dir.join("SKILL.md"), font).expect("broken SKILL.md");
+    let error = load_test_skill("fonts", &dir).expect_err("SKILL.md must be text");
+    assert!(
+        matches!(&error, SkillLoadError::Invalid(reason) if reason.ends_with("SKILL.md is not valid UTF-8")),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -258,10 +286,7 @@ fn real_loader_accepts_caps_and_rejects_cap_plus_one_for_each_budget() {
 }
 
 fn source_root(path: PathBuf, name: &str) -> SkillRoot {
-    SkillRoot {
-        path,
-        source: Some(name.into()),
-    }
+    SkillRoot::checkout(path, name, ".")
 }
 
 fn unlimited() -> LocalLoadLimits {
@@ -346,4 +371,91 @@ fn a_git_source_over_a_limit_is_refused_whole_and_every_other_root_loads() {
             .kind,
         "aggregate_bytes"
     );
+}
+
+#[test]
+fn folders_and_files_that_tools_leave_behind_are_not_part_of_a_skill() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("tool");
+    write(&dir, "SKILL.md", &valid_skill_md("tool"));
+    for file in [".git/config", "scripts/__pycache__/notes.txt", ".DS_Store"] {
+        write(&dir, file, "left behind");
+    }
+    // Many of them do not use up the skill's file limit either.
+    for index in 0..=limits::MAX_RESOURCES_PER_SKILL {
+        write(&dir, &format!(".git/objects/{index}"), "x");
+    }
+
+    let skill = load_test_skill("tool", &dir).expect("loads");
+    let served: Vec<&str> = skill.files.keys().map(String::as_str).collect();
+    assert_eq!(served, ["skill://labby/tool/SKILL.md"]);
+}
+
+#[test]
+fn an_extra_folder_over_a_limit_is_left_out_by_itself() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let folder = |name: &str, skills: &[&str]| {
+        let path = temp.path().join(name);
+        for skill in skills {
+            write(&path.join(skill), "SKILL.md", &valid_skill_md(skill));
+        }
+        SkillRoot::checkout(path, "team", name)
+    };
+    let extra = |root| SkillRoot {
+        extra: true,
+        ..root
+    };
+    let roots = [
+        folder("skills", &["aaa"]),
+        extra(folder("large", &["aaa", "bbb", "ccc"])),
+        extra(folder("small", &["bbb"])),
+    ];
+    let limits = |active_skills| {
+        Some(LocalLoadLimits {
+            active_skills,
+            ..unlimited()
+        })
+    };
+    let loaded = load_skill_roots_bounded(&roots, limits(2)).expect("roots load");
+    assert_eq!(loaded.skills.keys().collect::<Vec<_>>(), ["aaa", "bbb"]);
+    assert_eq!(
+        loaded.skill_units["bbb"].folder.as_deref(),
+        Some("small"),
+        "the folder after the refused one provides the name"
+    );
+    assert_eq!(loaded.rejections.len(), 1, "{:?}", loaded.rejections);
+    assert_eq!(loaded.rejections[0].folder.as_deref(), Some("large"));
+    assert!(loaded.rejections[0].reason.contains("this folder's skills"));
+
+    // Without its main folder a source serves nothing.
+    let loaded = load_skill_roots_bounded(&roots, limits(0)).expect("roots load");
+    assert!(loaded.skills.is_empty());
+    assert_eq!(loaded.rejections.len(), 1);
+    assert_eq!(loaded.rejections[0].folder, None);
+}
+
+#[test]
+fn a_source_serves_one_name_from_its_first_valid_folder_without_a_rejection() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (first, second) = (temp.path().join("first"), temp.path().join("second"));
+    write(&first.join("both"), "SKILL.md", &valid_skill_md("both"));
+    write(&first.join("both"), "only-here.md", "x");
+    write(&first.join("broken"), "SKILL.md", "no frontmatter");
+    for name in ["both", "broken", "hidden"] {
+        write(&second.join(name), "SKILL.md", &valid_skill_md(name));
+    }
+    let roots = [
+        SkillRoot::checkout(first, "team", "first"),
+        SkillRoot {
+            only: Some(["both", "broken"].map(String::from).into()),
+            ..SkillRoot::checkout(second, "team", "second")
+        },
+    ];
+    let loaded = load_skill_roots_bounded(&roots, None).expect("roots load");
+    assert_eq!(loaded.skills.keys().collect::<Vec<_>>(), ["both", "broken"]);
+    assert_eq!(loaded.skills["both"].files.len(), 2);
+    // Only the broken copy is rejected, not the second copy of `both`.
+    assert_eq!(loaded.rejections.len(), 1, "{:?}", loaded.rejections);
+    assert_eq!(loaded.rejections[0].skill, "broken");
+    assert_eq!(loaded.rejections[0].folder.as_deref(), Some("first"));
 }

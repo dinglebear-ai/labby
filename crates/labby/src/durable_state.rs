@@ -22,8 +22,14 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
+const AGENT_LIBRARY: &str = "agent-library";
 /// Log files. The commands that export and restore write to them themselves.
 const LOGS: &str = "logs";
+/// The socket on which an update asks the running Labby, left by one that was
+/// killed.
+pub(crate) const UPDATE_SOCKET: &str = "update.sock";
+/// The state from before the last update. It is a copy, so no state itself.
+pub(crate) const UPDATE_COPY: &str = "update-copy";
 const AUTH_DATABASE_ENV: &str = "LABBY_AUTH_SQLITE_PATH";
 const AUTH_KEY_ENV: &str = "LABBY_AUTH_KEY_PATH";
 /// Present from before a restore's first change until its clean-up is done.
@@ -1277,6 +1283,9 @@ fn trusted_restore_destinations(
 fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(path).with_context(|| format!("read {}", path.display()))? {
         let path = entry?.path();
+        if path.strip_prefix(root)? == Path::new(UPDATE_SOCKET) {
+            continue;
+        }
         let metadata = fs::symlink_metadata(&path)?;
         ensure!(
             !metadata.file_type().is_symlink(),
@@ -1306,10 +1315,12 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
 /// Folders whose content is not durable state: agents' working files, logs, and
 /// caches that are built again. They can hold the links that durable state
 /// refuses, so export and restore leave them alone.
-fn is_recreated(relative: &Path) -> bool {
+pub(crate) fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(SKILL_SOURCES)
+        || relative == Path::new(AGENT_LIBRARY)
         || relative == Path::new(LOGS)
+        || relative == Path::new(UPDATE_COPY)
         // Each Codex account's home has a `tmp` with links to helper programs,
         // and a `.tmp` with a checkout of the plugins Codex offers.
         || relative

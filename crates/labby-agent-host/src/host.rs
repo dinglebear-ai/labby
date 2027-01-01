@@ -22,7 +22,11 @@ mod authenticate;
 pub(crate) mod automations;
 mod backlog;
 mod dispatchable;
+mod keeping;
+mod mentions;
+mod moving;
 mod owners;
+mod project;
 mod replay;
 #[cfg(unix)]
 mod resources;
@@ -41,9 +45,14 @@ use ahp_types::state::Turn;
 
 pub use automations::webhook::Signed as SignedWebhook;
 pub use automations::{Admission, OwnerGate};
+pub use keeping::{Keeper, MadeArtifact};
+pub use moving::PART_BYTES as MOVE_PART_BYTES;
 pub use owners::Limits;
 pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
-pub use server::{Connection, Connector, Dispatcher, Host, agent_info, default_agents};
+pub use server::{
+    ChatPage, Connection, Connector, Dispatcher, Host, ImportedChat, ListedChat, MAX_CHATS,
+    Skipped, agent_info, default_agents,
+};
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};
 pub use window::Outbound;
 
@@ -82,6 +91,12 @@ enum Job {
     },
     /// A client cut the session's history: have the agent go back with it.
     Rewind(Rewind),
+    /// The session is to move to another Labby: stop its agent, say in `held`
+    /// how that went, and run nothing else until `released`.
+    Hold {
+        held: tokio::sync::oneshot::Sender<Result<(), String>>,
+        released: tokio::sync::oneshot::Receiver<()>,
+    },
     /// Stop the agent and start it again, for a change that ACP lets it take
     /// only when it opens a session.
     Reopen(Reopen),
@@ -117,6 +132,17 @@ enum Job {
     Archive,
     /// Tell the agent the title a client gave the session.
     Rename,
+}
+
+/// Work beside the sessions' queues, done by `server/upkeep.rs`.
+#[derive(Debug)]
+enum Chore {
+    /// Show what a chat does now, a moment after its last such line.
+    Activity(String),
+    /// Look up which projects these folders of an owner belong to.
+    Projects(crate::OwnerId, Vec<String>),
+    /// Count what is changed in a folder of an owner.
+    Count(crate::OwnerId, String),
 }
 
 /// A client's change of a session's folders or MCP servers.
@@ -192,6 +218,8 @@ struct NotStarted {
     account: Option<AccountId>,
     /// It failed so often that it is left alone this long.
     set_aside: Option<std::time::Duration>,
+    /// The agent does not know the session, as Codex says of an archived one.
+    unknown: bool,
 }
 
 impl<T: Into<String>> From<T> for NotStarted {
@@ -204,6 +232,7 @@ impl<T: Into<String>> From<T> for NotStarted {
             held_elsewhere: false,
             account: None,
             set_aside: None,
+            unknown: false,
         }
     }
 }
@@ -220,6 +249,7 @@ impl From<crate::AgentHostError> for NotStarted {
         Self {
             reason: crate::usage::Reason::of(kind, &message),
             held_elsewhere,
+            unknown: crate::provider::says_unknown(&error),
             message,
             logged: error.to_string(),
             account: None,

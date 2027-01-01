@@ -1,8 +1,13 @@
 use super::store::{FileStashStoreError, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 pub(super) const APPLICATION_ID: i64 = 0x4c_46_53_31;
-pub(crate) const SCHEMA_VERSION: i64 = 3;
-pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
+pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v7-public-links";
+const V2_FINGERPRINT: &str = "labby-file-stash-v2-20260906-quota-counters";
+const V3_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
+const V4_FINGERPRINT: &str = "labby-file-stash-v4-expiry-links";
+const V5_FINGERPRINT: &str = "labby-file-stash-v5-artifacts";
+const V6_FINGERPRINT: &str = "labby-file-stash-v6-replace-text";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
     let found: i64 = connection
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -16,6 +21,10 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute_batch(SCHEMA)
             .map_err(FileStashStoreError::sqlite)?;
+        for step in [MIGRATE_V4_TO_V5, MIGRATE_V5_TO_V6, MIGRATE_V6_TO_V7] {
+            tx.execute_batch(step)
+                .map_err(FileStashStoreError::sqlite)?;
+        }
         tx.execute(
             "INSERT INTO stash_metadata VALUES(1,?1,?2,?3,unixepoch())",
             params![SCHEMA_VERSION, SCHEMA_FINGERPRINT, snapshot_id],
@@ -26,39 +35,38 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(FileStashStoreError::sqlite)?;
         tx.commit().map_err(FileStashStoreError::sqlite)?;
-    } else if found == 1 {
+    } else if found < SCHEMA_VERSION {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Exclusive)
             .map_err(FileStashStoreError::sqlite)?;
-        tx.execute_batch(MIGRATE_V1_TO_V2)
-            .map_err(FileStashStoreError::sqlite)?;
-        tx.execute_batch(MIGRATE_V2_TO_V3)
-            .map_err(FileStashStoreError::sqlite)?;
+        match found {
+            2 => validate_generation(&tx, snapshot_id, 2, V2_FINGERPRINT)?,
+            3 => validate_generation(&tx, snapshot_id, 3, V3_FINGERPRINT)?,
+            4 => validate_generation(&tx, snapshot_id, 4, V4_FINGERPRINT)?,
+            5 => validate_generation(&tx, snapshot_id, 5, V5_FINGERPRINT)?,
+            6 => validate_generation(&tx, snapshot_id, 6, V6_FINGERPRINT)?,
+            // v1 databases carry several fingerprints; the checks after the
+            // upgrade still reject a foreign or damaged one.
+            _ => {}
+        }
+        for (from, step) in [
+            (1, MIGRATE_V1_TO_V2),
+            (2, MIGRATE_V2_TO_V3),
+            (3, MIGRATE_V3_TO_V4),
+            (4, MIGRATE_V4_TO_V5),
+            (5, MIGRATE_V5_TO_V6),
+            (6, MIGRATE_V6_TO_V7),
+        ] {
+            if found <= from {
+                tx.execute_batch(step)
+                    .map_err(FileStashStoreError::sqlite)?;
+            }
+        }
         tx.execute(
             "UPDATE stash_metadata SET schema_version=?1,schema_fingerprint=?2,updated_at=unixepoch() WHERE singleton=1",
             params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
         )
         .map_err(FileStashStoreError::sqlite)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(FileStashStoreError::sqlite)?;
-        validate(&tx, snapshot_id)?;
-        tx.commit().map_err(FileStashStoreError::sqlite)?;
-    } else if found == 2 {
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(FileStashStoreError::sqlite)?;
-        validate_generation(
-            &tx,
-            snapshot_id,
-            2,
-            "labby-file-stash-v2-20260906-quota-counters",
-        )?;
-        tx.execute_batch(MIGRATE_V2_TO_V3)
-            .map_err(FileStashStoreError::sqlite)?;
-        tx.execute(
-            "UPDATE stash_metadata SET schema_version=?1,schema_fingerprint=?2,updated_at=unixepoch() WHERE singleton=1",
-            params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-        ).map_err(FileStashStoreError::sqlite)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(FileStashStoreError::sqlite)?;
         validate(&tx, snapshot_id)?;
@@ -100,14 +108,16 @@ fn validate_generation(
         Err(FileStashStoreError::Corrupt)
     }
 }
+/// Schema v3. A new database takes this and then the steps after it.
+/// Schema v4. A new database gets it and then the steps after it.
 const SCHEMA: &str = r"
-CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
 CREATE TABLE name_claims(owner_principal_id TEXT NOT NULL,collision_key TEXT NOT NULL,record_kind TEXT NOT NULL CHECK(record_kind IN('pending','file')),record_id TEXT NOT NULL,PRIMARY KEY(owner_principal_id,collision_key),UNIQUE(record_kind,record_id)) STRICT;
-CREATE TABLE pending_uploads(upload_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,reserved_bytes INTEGER NOT NULL CHECK(reserved_bytes>=0),state TEXT NOT NULL CHECK(state IN('pending','blob_published')),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream') STRICT;
+CREATE TABLE pending_uploads(upload_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,reserved_bytes INTEGER NOT NULL CHECK(reserved_bytes>=0),state TEXT NOT NULL CHECK(state IN('pending','blob_published')),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream',retain_seconds INTEGER CHECK(retain_seconds>0),saved_by TEXT) STRICT;
 CREATE UNIQUE INDEX stash_pending_owner_name ON pending_uploads(owner_principal_id,collision_key); CREATE INDEX stash_pending_janitor ON pending_uploads(expires_at,upload_id);
 CREATE TRIGGER stash_pending_claim_insert AFTER INSERT ON pending_uploads BEGIN INSERT INTO name_claims VALUES(NEW.owner_principal_id,NEW.collision_key,'pending',NEW.upload_id); END;
 CREATE TRIGGER stash_pending_claim_delete AFTER DELETE ON pending_uploads BEGIN DELETE FROM name_claims WHERE record_kind='pending' AND record_id=OLD.upload_id; END;
-CREATE TABLE files(file_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),blob_key TEXT NOT NULL UNIQUE,ready INTEGER NOT NULL CHECK(ready IN(0,1)),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream') STRICT;
+CREATE TABLE files(file_id TEXT PRIMARY KEY,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),display_name TEXT NOT NULL,collision_key TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),blob_key TEXT NOT NULL UNIQUE,ready INTEGER NOT NULL CHECK(ready IN(0,1)),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream',expires_at INTEGER,saved_by TEXT) STRICT;
 CREATE UNIQUE INDEX stash_files_owner_name ON files(owner_principal_id,collision_key); CREATE INDEX stash_files_owner_list ON files(owner_principal_id,ready,created_at DESC,file_id DESC);
 CREATE TRIGGER stash_file_claim_insert AFTER INSERT ON files BEGIN INSERT INTO name_claims VALUES(NEW.owner_principal_id,NEW.collision_key,'file',NEW.file_id); END;
 CREATE TRIGGER stash_file_claim_delete AFTER DELETE ON files BEGIN DELETE FROM name_claims WHERE record_kind='file' AND record_id=OLD.file_id; END;
@@ -116,6 +126,9 @@ CREATE TABLE grants(grant_id TEXT PRIMARY KEY,file_id TEXT NOT NULL REFERENCES f
 CREATE UNIQUE INDEX stash_grants_active_unique ON grants(file_id,grantee_principal_id) WHERE state='active'; CREATE INDEX stash_grants_file_grantee ON grants(file_id,grantee_principal_id,state);
 CREATE INDEX stash_grants_active_page ON grants(file_id,grant_id) WHERE state='active';
 CREATE INDEX stash_grants_grantee_files ON grants(grantee_principal_id,state,file_id);
+CREATE INDEX stash_files_expiry ON files(expires_at,file_id) WHERE expires_at IS NOT NULL;
+CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('upload','download')),owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),file_id TEXT REFERENCES files(file_id) ON DELETE CASCADE,display_name TEXT NOT NULL,folder TEXT NOT NULL,content_type TEXT,retain_seconds INTEGER CHECK(retain_seconds>0),max_bytes INTEGER CHECK(max_bytes>=0),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,saved_by TEXT,CHECK((kind='download')=(file_id IS NOT NULL))) STRICT;
+CREATE INDEX stash_links_owner ON links(owner_principal_id,expires_at); CREATE INDEX stash_links_expiry ON links(expires_at); CREATE INDEX stash_links_file ON links(file_id);
 CREATE TRIGGER stash_grant_not_owner BEFORE INSERT ON grants WHEN EXISTS(SELECT 1 FROM files WHERE file_id=NEW.file_id AND owner_principal_id=NEW.grantee_principal_id) BEGIN SELECT RAISE(ABORT,'owner cannot be grantee'); END;
 CREATE TRIGGER stash_grant_update_not_owner BEFORE UPDATE OF file_id,grantee_principal_id ON grants WHEN EXISTS(SELECT 1 FROM files WHERE file_id=NEW.file_id AND owner_principal_id=NEW.grantee_principal_id) BEGIN SELECT RAISE(ABORT,'owner cannot be grantee'); END;
 CREATE TABLE stash_usage(owner_principal_id TEXT PRIMARY KEY,committed_bytes INTEGER NOT NULL DEFAULT 0 CHECK(committed_bytes>=0),reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(reserved_bytes>=0),live_files INTEGER NOT NULL DEFAULT 0 CHECK(live_files>=0),pending_files INTEGER NOT NULL DEFAULT 0 CHECK(pending_files>=0)) STRICT;
@@ -160,8 +173,87 @@ ALTER TABLE pending_uploads ADD COLUMN folder TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_uploads ADD COLUMN content_type TEXT NOT NULL DEFAULT 'application/octet-stream';
 ";
 
+// Files can delete themselves (`files.expires_at`, set at commit from
+// `pending_uploads.retain_seconds`), say who saved them (`saved_by`), and move
+// through one-time links (`links`).
+const MIGRATE_V3_TO_V4: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v3;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v3;
+DROP TABLE stash_metadata_v3;
+ALTER TABLE pending_uploads ADD COLUMN retain_seconds INTEGER CHECK(retain_seconds>0);
+ALTER TABLE files ADD COLUMN expires_at INTEGER;
+ALTER TABLE pending_uploads ADD COLUMN saved_by TEXT;
+ALTER TABLE files ADD COLUMN saved_by TEXT;
+CREATE INDEX stash_files_expiry ON files(expires_at,file_id) WHERE expires_at IS NOT NULL;
+CREATE TABLE links(token_hash TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('upload','download')),owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),file_id TEXT REFERENCES files(file_id) ON DELETE CASCADE,display_name TEXT NOT NULL,folder TEXT NOT NULL,content_type TEXT,retain_seconds INTEGER CHECK(retain_seconds>0),max_bytes INTEGER CHECK(max_bytes>=0),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,saved_by TEXT,CHECK((kind='download')=(file_id IS NOT NULL))) STRICT;
+CREATE INDEX stash_links_owner ON links(owner_principal_id,expires_at); CREATE INDEX stash_links_expiry ON links(expires_at); CREATE INDEX stash_links_file ON links(file_id);
+";
+
+/// Artifacts that Labby saves by itself. `artifact_id` names one artifact of a
+/// chat across its versions; `files` holds the newest version and
+/// `file_versions` the ones before it, which count toward the owner's bytes but
+/// are no files of their own. `agent_access` says whether agents may use a file:
+/// everything that was there before stays as it was.
+const MIGRATE_V4_TO_V5: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v4;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v4;
+DROP TABLE stash_metadata_v4;
+ALTER TABLE files ADD COLUMN agent_access INTEGER NOT NULL DEFAULT 1 CHECK(agent_access IN(0,1));
+CREATE TABLE artifacts(file_id TEXT PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL,artifact_id TEXT NOT NULL CHECK(length(artifact_id)>0),title TEXT NOT NULL,agent TEXT NOT NULL,session TEXT NOT NULL,chat TEXT NOT NULL,digest TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),saved_at INTEGER NOT NULL,UNIQUE(owner_principal_id,artifact_id)) STRICT;
+CREATE TABLE pending_artifacts(upload_id TEXT PRIMARY KEY REFERENCES pending_uploads(upload_id) ON DELETE CASCADE,artifact_id TEXT NOT NULL CHECK(length(artifact_id)>0),title TEXT NOT NULL,agent TEXT NOT NULL,session TEXT NOT NULL,chat TEXT NOT NULL,digest TEXT NOT NULL) STRICT;
+CREATE TABLE file_versions(blob_key TEXT PRIMARY KEY,file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),content_type TEXT NOT NULL,created_at INTEGER NOT NULL,UNIQUE(file_id,version)) STRICT;
+CREATE INDEX stash_versions_owner ON file_versions(owner_principal_id);
+CREATE TRIGGER stash_version_usage_insert AFTER INSERT ON file_versions BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes WHERE singleton=1; END;
+CREATE TRIGGER stash_version_usage_delete AFTER DELETE ON file_versions BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes-OLD.size_bytes WHERE owner_principal_id=OLD.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes-OLD.size_bytes WHERE singleton=1; END;
+CREATE TRIGGER stash_file_usage_resize AFTER UPDATE OF size_bytes ON files WHEN NEW.ready=1 BEGIN UPDATE stash_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE owner_principal_id=NEW.owner_principal_id; UPDATE stash_instance_usage SET committed_bytes=committed_bytes+NEW.size_bytes-OLD.size_bytes WHERE singleton=1; END;
+";
+
+/// Saving over a file, and searching inside files. An upload remembers the file
+/// it replaces (`pending_uploads.replaces`). An older version keeps what the
+/// file's row said while it was the newest one (`saved_by`, `file_updated_at`,
+/// `file_expires_at`), so that a refused save can be undone exactly, and
+/// `files.content_saved_at` is when the newest one was saved, unset for a file
+/// that was saved once. `file_text` indexes the text of small documents, and
+/// `file_text_state` says from which blob of which file each indexed row is; a
+/// row without `text_rowid` is a file that was looked at and holds no text.
+const MIGRATE_V5_TO_V6: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v5;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5,6)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v5;
+DROP TABLE stash_metadata_v5;
+ALTER TABLE pending_uploads ADD COLUMN replaces TEXT;
+ALTER TABLE files ADD COLUMN content_saved_at INTEGER;
+ALTER TABLE file_versions ADD COLUMN saved_by TEXT;
+ALTER TABLE file_versions ADD COLUMN file_updated_at INTEGER;
+ALTER TABLE file_versions ADD COLUMN file_expires_at INTEGER;
+CREATE VIRTUAL TABLE file_text USING fts5(body,tokenize='unicode61');
+CREATE TABLE file_text_state(file_id TEXT PRIMARY KEY REFERENCES files(file_id) ON DELETE CASCADE,text_rowid INTEGER UNIQUE,blob_key TEXT NOT NULL) STRICT;
+CREATE TRIGGER stash_text_state_delete AFTER DELETE ON file_text_state WHEN OLD.text_rowid IS NOT NULL BEGIN DELETE FROM file_text WHERE rowid=OLD.text_rowid; END;
+";
+
+/// Links that open a file for anyone who has the address, until they are turned
+/// off. The slug is kept as it is, so that the owner can copy the address again;
+/// whoever can read this database can read the files next to it anyway.
+/// `email_domains` is a JSON list, empty for no limit.
+const MIGRATE_V6_TO_V7: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v6;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5,6,7)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v6;
+DROP TABLE stash_metadata_v6;
+CREATE TABLE public_links(link_id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE CHECK(length(slug)>0),file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),password_hash TEXT,email_domains TEXT NOT NULL DEFAULT '[]',max_uses INTEGER CHECK(max_uses>0),uses INTEGER NOT NULL DEFAULT 0 CHECK(uses>=0),show_name INTEGER NOT NULL DEFAULT 0 CHECK(show_name IN(0,1)),expires_at INTEGER,created_at INTEGER NOT NULL) STRICT;
+CREATE INDEX stash_public_links_owner ON public_links(owner_principal_id,created_at); CREATE INDEX stash_public_links_file ON public_links(file_id); CREATE INDEX stash_public_links_expiry ON public_links(expires_at) WHERE expires_at IS NOT NULL;
+";
+
 #[cfg(test)]
+#[path = "schema"]
 mod tests {
+    mod v3;
+    mod v5;
+    mod v6;
+    mod v7;
+
     use super::*;
 
     // Literal legacy contract, including the constraint observed in deployed
@@ -185,7 +277,7 @@ PRAGMA user_version=1;
 
     fn legacy_v2() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
-        let schema = SCHEMA
+        let schema = v3::schema_v3()
             .replace(",folder TEXT NOT NULL DEFAULT '',content_type TEXT NOT NULL DEFAULT 'application/octet-stream'", "")
             .replace("IN(1,2,3)", "IN(1,2)");
         connection.execute_batch(&schema).unwrap();

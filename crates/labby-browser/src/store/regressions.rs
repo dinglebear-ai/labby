@@ -62,3 +62,42 @@ fn accepts_everything_the_extension_is_allowed_to_send() {
         );
     }
 }
+
+#[test]
+fn version_four_recovery_indexes_only_pending_audits() {
+    let store = BlockingStore::memory().unwrap();
+    for id in ["pending", "done"] {
+        store
+            .begin_invocation(id, "browser", 1, "doc", "tool", 1)
+            .unwrap();
+    }
+    store
+        .finish_invocation_parts("done", "succeeded", None, 2)
+        .unwrap();
+    let connection = store.lock().unwrap();
+    connection
+        .execute_batch(
+            "DROP INDEX IF EXISTS invocation_audits_started;
+             UPDATE browser_meta SET value='4' WHERE key='schema_version';",
+        )
+        .unwrap();
+    migrate(&connection).unwrap();
+    let plan: String = connection
+        .query_row(
+            &format!("EXPLAIN QUERY PLAN {RECOVER_INVOCATIONS}"),
+            [],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("invocation_audits_started"), "{plan}");
+    for (id, expected) in [("pending", "abandoned"), ("done", "succeeded")] {
+        let outcome: String = connection
+            .query_row(
+                "SELECT outcome FROM invocation_audits WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(outcome, expected);
+    }
+}

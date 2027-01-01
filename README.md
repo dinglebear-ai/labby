@@ -66,7 +66,7 @@ Download the reviewed installer snapshot over canonical HTTPS, then run it local
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fSLo labby-install.sh \
-  https://raw.githubusercontent.com/dinglebear-ai/labby/96c961476ad8295182409d39d88ebcdfa7cd46c9/scripts/install.sh
+  https://raw.githubusercontent.com/dinglebear-ai/labby/2441e48a29bcaa09c66bc62ad5e5c86620a81870/scripts/install.sh
 sh labby-install.sh
 ```
 
@@ -104,7 +104,7 @@ apm install -g dinglebear-ai/labby
 ```
 
 That deploys `install-labby`, `using-labby`, `using-codemode`, `using-snippets`,
-and `implement-in-microsandbox` into
+`making-pages`, and `implement-in-microsandbox` into
 `~/.claude/skills` and `~/.agents/skills` and registers the `labby` stdio MCP
 server (`npx -y @dinglebear/labby mcp`) for Claude Code and Codex; `apm.yml` at
 the repository root is the manifest and `apm outdated -g` reports new

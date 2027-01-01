@@ -633,4 +633,50 @@ mod tests {
         .expect("released permit becomes available")
         .unwrap();
     }
+
+    #[tokio::test]
+    async fn a_client_that_goes_first_passes_the_calls_that_wait_at_an_upstream() {
+        let pool = UpstreamPool::new().with_upstream_call_concurrency(8);
+        let first = || labby_codemode::going_first(true, pool.acquire_upstream_call_permit("busy"));
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            held.push(pool.acquire_upstream_call_permit("busy").await.unwrap());
+        }
+        let mut waiting: Vec<_> = (0..20)
+            .map(|_| Box::pin(pool.acquire_upstream_call_permit("busy")))
+            .collect();
+        for wait in &mut waiting {
+            assert!(futures::poll!(wait).is_pending());
+        }
+        let mut page = Box::pin(first());
+        assert!(futures::poll!(&mut page).is_pending());
+        held.pop();
+        let page = page.await.unwrap();
+        for wait in &mut waiting {
+            assert!(futures::poll!(wait).is_pending());
+        }
+
+        drop(page);
+        drop((waiting, held));
+
+        // Once those that waited are through, the others leave it a slot.
+        tokio::task::yield_now().await;
+        let mut held = Vec::new();
+        for _ in 0..7 {
+            held.push(pool.acquire_upstream_call_permit("busy").await.unwrap());
+        }
+        let mut next = Box::pin(pool.acquire_upstream_call_permit("busy"));
+        assert!(futures::poll!(&mut next).is_pending());
+        assert!(futures::poll!(Box::pin(first())).is_ready());
+        drop(held.pop());
+        assert!(futures::poll!(&mut next).is_ready());
+        // Upstreams it never calls keep every slot for the others.
+        let mut other = Vec::new();
+        for _ in 0..8 {
+            other.push(futures::poll!(Box::pin(
+                pool.acquire_upstream_call_permit("other")
+            )));
+        }
+        assert!(other.iter().all(std::task::Poll::is_ready));
+    }
 }

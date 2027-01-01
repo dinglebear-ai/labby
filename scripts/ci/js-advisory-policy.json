@@ -31,6 +31,171 @@
       "manifest": "tools/verification/conformance/extensions/events-fixture/package.json",
       "lockfile": "tools/verification/conformance/extensions/events-fixture/package-lock.json",
       "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/.apm/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/.apm/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/agent-skills/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/agent-skills/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/agent-skills/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/agent-skills/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/antigravity/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/antigravity/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/antigravity/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/antigravity/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/claude/.claude/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/claude/.claude/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/claude/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/claude/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/codex/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/codex/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/codex/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/codex/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/copilot-app/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/copilot-app/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/copilot-cowork/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/copilot-cowork/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/copilot/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/copilot/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/copilot/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/copilot/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/cursor/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/cursor/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/cursor/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/cursor/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/gemini/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/gemini/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/gemini/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/gemini/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/grok-build/.grok/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/grok-build/.grok/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/grok-build/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/grok-build/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/grok-cloud/.grok/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/grok-cloud/.grok/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/grok-cloud/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/grok-cloud/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/hermes/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/hermes/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/hermes/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/hermes/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/intellij/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/intellij/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/intellij/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/intellij/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/kiro/.kiro/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/kiro/.kiro/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/kiro/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/kiro/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/openclaw/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/openclaw/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/openclaw/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/openclaw/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/opencode/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/opencode/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/opencode/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/opencode/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/windsurf/.agents/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/windsurf/.agents/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
+    },
+    {
+      "manifest": "plugins/labby/windsurf/skills/making-pages/scripts/package.json",
+      "lockfile": "plugins/labby/windsurf/skills/making-pages/scripts/package-lock.json",
+      "manager": "npm"
     }
   ],
   "ignored_advisories": []

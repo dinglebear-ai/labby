@@ -100,7 +100,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; gives webhook triggers their keys; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; gives webhook triggers their keys; lists the chats of the machine's own Claude and Codex and adds them as the caller's sessions; installs or removes Labby on the caller's devices over SSH",
             ),
         RouteDescriptor::new(
             "GET",
@@ -124,7 +124,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         .private_no_store()
         .when("mounted only when API authentication is configured on a standalone host")
         .side_effects(
-            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device, or reads how its sessions went",
+            "adds, signs in, removes or checks Claude and Codex accounts on the caller's device, reads how its sessions went, or lists and adds the chats it has",
         ),
     ]
 }
@@ -233,6 +233,25 @@ async fn people(state: &AppState) -> BTreeMap<String, String> {
     }
 }
 
+/// The installation's agent host, started if it does not run yet.
+async fn host(
+    state: &AppState,
+) -> Result<
+    (
+        accounts::LabbyHost,
+        Option<Arc<accounts::mcp_tokens::AgentMcpTokens>>,
+    ),
+    ToolError,
+> {
+    let gate = accounts::automations::AdministratorGate::new(
+        Arc::clone(&state.access_runtime),
+        state.oauth_state.clone(),
+        state.bearer_token.is_some(),
+    )
+    .with_stash(Arc::clone(&state.file_stash_runtime));
+    accounts::installation_host(&state.config.agent_host, state.agent_tokens(), gate).await
+}
+
 async fn handle_action(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -290,6 +309,7 @@ async fn handle_action(
     }
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
+    let actor = auth.actor_key.clone();
     let public_url = state.auth_config.as_ref();
     let public_url = public_url.and_then(|config| config.public_url.clone());
     handle_action_with_meta(
@@ -299,7 +319,13 @@ async fn handle_action(
         request,
         accounts::ACTIONS,
         |action, params| async move {
+            let host = if accounts::needs_host(&action) {
+                Some(host(&state).await?.0)
+            } else {
+                None
+            };
             let context = AgentHostDispatchContext {
+                actor,
                 owner,
                 accounts: accounts::installation_accounts(&state.config.agent_host).await?,
                 made_by,
@@ -307,6 +333,7 @@ async fn handle_action(
                 links,
                 caller,
                 devices: accounts::devices::installation_devices().await,
+                host,
             };
             let mut result = accounts::dispatch(&context, &action, params).await?;
             if action == "agent_host.webhooks.open"
@@ -563,21 +590,13 @@ async fn upgrade(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     signed_in.admit().await?;
-    let gate = accounts::automations::AdministratorGate::new(
-        Arc::clone(&state.access_runtime),
-        state.oauth_state.clone(),
-        state.bearer_token.is_some(),
-    );
-    let (connector, tokens) =
-        accounts::installation_host(&state.config.agent_host, state.oauth_state.as_ref(), gate)
-            .await
-            .map_err(ApiError::new)?;
+    let (host, tokens) = host(&state).await.map_err(ApiError::new)?;
     if let Some(tokens) = tokens {
         // A Labby OAuth token is the one sign-in an agent's token can stand in
         // for; the agent's own token never gets here, having no `lab:admin`.
         tokens.connected(&owner, &auth.sub, client.is_some(), &auth.scopes);
     }
-    let connection = connector(owner, auth.actor_key.clone());
+    let connection = host.connector()(owner, auth.actor_key.clone());
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
@@ -666,9 +685,14 @@ async fn peer_upgrade(
         Ok(links) => links.has(&upstream).await,
         Err(_) => false,
     };
-    if !linked && let Some(relay) = accounts::relay::installation_relay() {
-        let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
-        if let Some(connection) = opened {
+    if let Some(relay) = accounts::relay::installation_relay() {
+        let opened = if linked {
+            let refused = relay.refuse_twice(&owner, &upstream).await;
+            refused.map(|()| None)
+        } else {
+            relay.open(&owner, &upstream).await
+        };
+        if let Some(connection) = opened.map_err(ApiError::new)? {
             return Ok(upgrade.on_upgrade(move |socket| async move {
                 pump(socket, connection, signed_in.ended()).await;
             }));
@@ -728,6 +752,17 @@ async fn device_action(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     let answer = async {
+        if crate::dispatch::helpers::optional_bool(&request.params, "relay")?.unwrap_or(false) {
+            let relay = accounts::relay::installation_relay().ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "service_unavailable".into(),
+                message: "account relay is unavailable".into(),
+            })?;
+            let answer = relay
+                .hub
+                .codex(&owner, &name, &request.action, &request.params)
+                .await?;
+            return Ok((axum::http::StatusCode::OK, answer));
+        }
         accounts::devices::installation_devices()
             .await?
             .call(&owner, &name, &request.action, &request.params)

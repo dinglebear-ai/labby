@@ -105,3 +105,20 @@ fn explicitly_trusted_local_and_admin_callers_keep_shared_oauth() {
         }
     }
 }
+
+/// The host marks such a caller; without the mark its subject is its own.
+#[test]
+fn a_caller_that_works_for_the_operator_uses_the_shared_oauth_without_being_admin() {
+    for mut caller in scoped_callers(Some("static-bearer"), false) {
+        let mut inner = &mut caller;
+        while let CodeModeCaller::WithAuthority { caller, .. } = inner {
+            inner = caller;
+        }
+        if let CodeModeCaller::Scoped { host_context, .. } = inner {
+            host_context.installation_sign_ins = true;
+        }
+        assert_eq!(oauth_subject(&caller), Some(SHARED_GATEWAY_OAUTH_SUBJECT));
+        assert!(!caller.is_admin());
+        assert_eq!(caller.subject(), Some("static-bearer"));
+    }
+}

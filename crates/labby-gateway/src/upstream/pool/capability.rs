@@ -41,8 +41,13 @@ pub(super) async fn discover_capability_counts(
         && peer_declares_resources(peer)
     {
         tracing::info!(upstream = %name, capability = "resources", "starting upstream capability discovery");
-        match catalog_pagination::list_resources(peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_RESOURCES)
-            .await
+        match catalog_pagination::list_resources(
+            peer,
+            DISCOVERY_TIMEOUT,
+            MAX_UPSTREAM_RESOURCES,
+            &[],
+        )
+        .await
         {
             Ok(result) => (result.len(), None, UpstreamHealth::Healthy),
             Err(catalog_pagination::CatalogPaginationError::Service(ref error))
@@ -73,7 +78,8 @@ pub(super) async fn discover_capability_counts(
         && peer_declares_prompts(peer)
     {
         tracing::info!(upstream = %name, capability = "prompts", "starting upstream capability discovery");
-        match catalog_pagination::list_prompts(peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_PROMPTS).await
+        match catalog_pagination::list_prompts(peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_PROMPTS, &[])
+            .await
         {
             Ok(result) => (result.len(), None, UpstreamHealth::Healthy),
             Err(catalog_pagination::CatalogPaginationError::Service(ref error))

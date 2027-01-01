@@ -168,6 +168,26 @@ pub struct StashFileDoc {
     /// Same code on every file of one owner, as this caller sees them. It
     /// never says who the owner is.
     pub owner_ref: String,
+    /// Whether agents may find and read it.
+    pub agent_access: bool,
+    /// Set for an artifact that Labby saved for the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<StashArtifactDoc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct StashArtifactDoc {
+    /// The `instanceId` of its canvas, the same for each version.
+    pub artifact_id: String,
+    pub title: String,
+    pub agent: String,
+    /// The `ahp-session:` URI of its session.
+    pub session: String,
+    /// The `ahp-chat:` URI of its chat.
+    pub chat: String,
+    /// The newest version, from 1.
+    pub version: i64,
+    pub saved_at: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -1127,7 +1147,18 @@ pub fn build_stash_paths() -> Vec<(String, PathItem)> {
                 "200",
                 "Raw file bytes",
                 None,
-                file_path(),
+                vec![
+                    path_parameter("file_id"),
+                    ParameterBuilder::new()
+                        .name("version")
+                        .parameter_in(ParameterIn::Query)
+                        .required(Required::False)
+                        .description(Some(
+                            "One of the owner's saved versions; omission gives the newest",
+                        ))
+                        .schema(Some(param_type_to_schema("integer")))
+                        .build(),
+                ],
                 None,
             );
             if let Some(get) = item.get.as_mut() {
@@ -1491,7 +1522,7 @@ pub fn build_auth_admin_paths() -> Vec<(String, PathItem)> {
         .tag("auth")
         .summary(Some("Allow an email to sign in with a first-sign-in role"))
         .description(Some(
-            "Adds an allowlist entry. The email is trimmed and lowercased; `role` is `member` (default) or `admin` and is validated once by the auth store. On the identity's first session read the server provisions the matching Initial Team, default-Project, and platform-administration grants.",
+            "Adds an allowlist entry. The email is trimmed and lowercased; `role` is `member` (default) or `admin` and is validated once by the auth store. On the identity's first session read the server provisions the configured admission grants. The default is Initial Team, default Project and, for admin, platform administration; optional host-only MCP Team onboarding for new members adds only the chosen Team Member grant.",
         ))
         .description(Some(GATES))
         .parameter(csrf())
@@ -1530,7 +1561,7 @@ pub fn build_auth_admin_paths() -> Vec<(String, PathItem)> {
         .tag("auth")
         .summary(Some("Remove an allowlisted email and revoke what it granted"))
         .description(Some(
-            "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. The Principal row is kept; Team owner authority is never touched.",
+            "Idempotent. Revokes, in the access store, the Initial Team membership, default-Project membership, and platform administrator grant that allowlist admission created for every verified identity of the email (audited as `access.allowlist.revoke`), then removes the entry and revokes the identity's browser sessions and renewable credentials. For optional MCP Team onboarding, the original automatic Member grant is revoked too (audited as access.mcp_team_onboarding.revoke); other Teams and manually changed Team roles remain. The Principal row is kept; Team owner authority is never touched.",
         ))
         .parameter(
             ParameterBuilder::new()
@@ -1866,6 +1897,7 @@ fn server_logs_query_parameters() -> Vec<utoipa::openapi::path::Parameter> {
         MutationMetadataResponseDoc,
         LocalSessionResponseDoc,
         StashFileDoc,
+        StashArtifactDoc,
         StashPageDoc,
         StashFolderDoc,
         StashFolderPageDoc,

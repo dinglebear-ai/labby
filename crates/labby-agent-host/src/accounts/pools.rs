@@ -19,7 +19,7 @@ const FIRST_WAIT: Duration = Duration::from_mins(15);
 const LONGEST_WAIT: Duration = Duration::from_hours(4);
 
 /// An account that is left alone for a while.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Refused {
     pub(super) until: Timestamp,
     /// How often it refused before, each time after its wait.
@@ -271,6 +271,9 @@ impl Accounts {
         };
         let labels = self.list(owner, Some(pool.provider)).await?;
         let label = |id: &AccountId| label_in(&labels, id);
+        // Codex keeps a chat with the kind of login it began under.
+        let by_labby = |id: &AccountId| labels.iter().any(|one| one.id == *id && one.chatgpt);
+        let same_kind = |id: &AccountId| by_labby(id) == by_labby(account);
         let itself = || LimitReached {
             account: label(account),
             next: Some((account.clone(), label(account))),
@@ -311,11 +314,12 @@ impl Accounts {
             refused.clone()
         };
         let mut can = pool.accounts.clone();
+        can.retain(same_kind);
         if let Some(from) = &from {
             can.retain(|id| from.usable.contains(id));
         }
         if pool.borrowed_from.is_some() {
-            can = self.usable_here(&pool.accounts).await?;
+            can = self.usable_here(&can).await?;
             if let Some(lender) = self.lender.get() {
                 match lender.at_limit(owner, account, can.clone()).await {
                     Ok(None) => return Ok(None),
@@ -397,7 +401,16 @@ impl Accounts {
             };
             if usage.limit_reached {
                 passed(id, "it is at its limit");
-                let at = resets(&usage).or_else(|| waits(id, Some(&usage)));
+                let shown = resets(&usage);
+                // A provider reset supersedes the earlier estimate, but not a
+                // newer refusal recorded while this lookup was in progress.
+                if shown.is_some() && refused.contains_key(id) {
+                    let mut live = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+                    if live.get(id) == refused.get(id) {
+                        live.remove(id);
+                    }
+                }
+                let at = shown.or_else(|| waits(id, Some(&usage)));
                 free.extend(at.map(|at| (at, id)));
                 continue;
             }
@@ -409,7 +422,7 @@ impl Accounts {
             let used_up = usage.windows.iter().any(|window| window.limit_reached);
             // A message says what is not known, or that it is from earlier.
             let known = usage.message.is_none();
-            if !used_up && (known || current == Some(id)) {
+            if !used_up && known {
                 next = Some(id);
                 break;
             }

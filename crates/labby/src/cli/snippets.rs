@@ -34,6 +34,10 @@ pub enum SnippetsCommand {
     Create(SnippetCreateArgs),
     /// Validate a snippet without saving or executing it.
     Validate(SnippetValidateArgs),
+    /// Let agents find and run a snippet again.
+    Enable(SnippetNameArgs),
+    /// Hide a snippet from agents without removing it.
+    Disable(SnippetNameArgs),
     /// Remove a user snippet.
     Remove(SnippetRemoveArgs),
     /// Test with deterministic fixtures; use --live to contact upstreams.
@@ -175,7 +179,8 @@ pub async fn run(
         crate::cli::gateway::build_manager(config, true).await?;
     }
 
-    let (action, params, yes, dry_run) = snippet_action(args.command)?;
+    let inputs = command_inputs(&args.command, None).await;
+    let (action, params, yes, dry_run) = snippet_action(args.command, &inputs)?;
 
     if dry_run {
         print_dry_run("snippets", &action, &params, format)?;
@@ -230,9 +235,45 @@ pub async fn run(
     })
 }
 
+/// The inputs that snippet `name` declares, so that `--param` values can take
+/// their types. The store is asked only when there are values. Null when it does
+/// not answer: the action itself then says why.
+async fn declared_inputs(
+    name: &str,
+    params: &[String],
+    live: Option<&crate::live_gateway::LiveGateway>,
+) -> Value {
+    if params.is_empty() {
+        return Value::Null;
+    }
+    let request = json!({ "name": name });
+    let snippet = match live {
+        Some(live) => live.dispatch_snippets_action("snippets.get", request).await,
+        None => crate::dispatch::snippets::dispatch("snippets.get", request).await,
+    };
+    snippet.map_or(Value::Null, |mut snippet| snippet["inputs"].take())
+}
+
+/// [`declared_inputs`] of the one snippet that `command` runs or tests.
+async fn command_inputs(
+    command: &SnippetsCommand,
+    live: Option<&crate::live_gateway::LiveGateway>,
+) -> Value {
+    match command {
+        SnippetsCommand::Exec(args) => declared_inputs(&args.name, &args.params, live).await,
+        SnippetsCommand::Test(SnippetTestArgs {
+            name: Some(name),
+            params,
+            ..
+        }) => declared_inputs(name, params, live).await,
+        _ => Value::Null,
+    }
+}
+
 /// Maps a snippet subcommand to its action, params, confirmation and dry-run
-/// flags. Shared by the local store and a configured remote.
-fn snippet_action(command: SnippetsCommand) -> Result<(String, Value, bool, bool)> {
+/// flags. Shared by the local store and a configured remote. `inputs` are the
+/// declared inputs of the snippet that it runs or tests.
+fn snippet_action(command: SnippetsCommand, inputs: &Value) -> Result<(String, Value, bool, bool)> {
     Ok(match command {
         SnippetsCommand::Fixture(_) => {
             anyhow::bail!("fixture generation is handled before store dispatch")
@@ -244,11 +285,23 @@ fn snippet_action(command: SnippetsCommand) -> Result<(String, Value, bool, bool
             true,
             false,
         ),
+        SnippetsCommand::Enable(args) => (
+            "snippets.set_agent_access".to_string(),
+            json!({ "name": args.name, "allowed": true }),
+            true,
+            false,
+        ),
+        SnippetsCommand::Disable(args) => (
+            "snippets.set_agent_access".to_string(),
+            json!({ "name": args.name, "allowed": false }),
+            true,
+            false,
+        ),
         SnippetsCommand::Exec(args) => (
             "snippets.exec".to_string(),
             json!({
                 "name": args.name,
-                "params": crate::cli::params::parse_kv_params(args.params)?,
+                "params": crate::cli::params::parse_kv_params_as(args.params, inputs)?,
             }),
             true,
             false,
@@ -295,7 +348,7 @@ fn snippet_action(command: SnippetsCommand) -> Result<(String, Value, bool, bool
                 "all": args.all,
                 "live": args.live,
                 "fixture": read_fixture(args.fixture)?,
-                "params": crate::cli::params::parse_kv_params(args.params)?,
+                "params": crate::cli::params::parse_kv_params_as(args.params, inputs)?,
             }),
             true,
             false,
@@ -336,7 +389,8 @@ async fn run_on_remote_store(
         }
         other => other,
     };
-    let (action, params, yes, dry_run) = snippet_action(command)?;
+    let inputs = command_inputs(&command, Some(&live)).await;
+    let (action, params, yes, dry_run) = snippet_action(command, &inputs)?;
     let server = labby_runtime::redact::redact_url(live.server_url());
     let server = server.as_str();
     if dry_run {
@@ -451,15 +505,21 @@ async fn generate_fixture(
     let saved = args.schemas.is_some();
     let schemas = read_fixture(args.schemas)?;
     let results = read_fixture(args.results)?.unwrap_or_else(|| json!({}));
-    let params = json!({"name":args.name,"params":crate::cli::params::parse_kv_params(args.params)?,
-        "schemas":schemas,"results":results,"variant":args.variant,
-        "tools":if args.tools.is_empty() {None} else {Some(args.tools)}, "check":read_fixture(args.check)?});
     // A configured remote owns the snippet store, so it resolves the snippet
     // and builds the fixture; only the output file is written here.
-    let report = if remote_target_configured(config)
-        && let Some(live) = crate::live_gateway::detect(config, "cli").await?
-        && !live.allows_local_fallback()
-    {
+    let owner = if remote_target_configured(config) {
+        crate::live_gateway::detect(config, "cli")
+            .await?
+            .filter(|live| !live.allows_local_fallback())
+    } else {
+        None
+    };
+    let inputs = declared_inputs(&args.name, &args.params, owner.as_ref()).await;
+    let params = json!({"name":args.name,
+        "params":crate::cli::params::parse_kv_params_as(args.params, &inputs)?,
+        "schemas":schemas,"results":results,"variant":args.variant,
+        "tools":if args.tools.is_empty() {None} else {Some(args.tools)}, "check":read_fixture(args.check)?});
+    let report = if let Some(live) = owner {
         validate_remote_team_selection(team_id)?;
         answered_by(
             &labby_runtime::redact::redact_url(live.server_url()),
@@ -504,15 +564,17 @@ async fn run_on_selected_daemon(
     live: crate::live_gateway::LiveGateway,
     format: OutputFormat,
 ) -> Result<ExitCode> {
+    // The daemon runs this machine's source, so its declarations count.
+    let inputs = command_inputs(&command, None).await;
     match command {
         SnippetsCommand::Exec(args) => {
-            let params = crate::cli::params::parse_kv_params(args.params)?;
+            let params = crate::cli::params::parse_kv_params_as(args.params, &inputs)?;
             let response = execute_remote_snippet(&live, &args.name, params).await?;
             crate::output::print(&response, format)?;
             Ok(ExitCode::SUCCESS)
         }
         SnippetsCommand::Test(args) => {
-            let params = crate::cli::params::parse_kv_params(args.params)?;
+            let params = crate::cli::params::parse_kv_params_as(args.params, &inputs)?;
             if args.all {
                 let names = remote_bulk_snippet_names(
                     &crate::dispatch::helpers::lab_home(),

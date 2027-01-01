@@ -52,6 +52,14 @@ pub(crate) struct FileStashRuntime {
     janitor_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     page_limit: usize,
     max_query_bytes: usize,
+    max_file_bytes: u64,
+    principal_quota_bytes: u64,
+    /// Labby's public address without a trailing slash, for one-time links.
+    public_url: Option<String>,
+    visits: super::LinkVisits,
+    /// Who waits for a file to land. In memory only: a restart forgets them.
+    #[cfg(feature = "gateway")]
+    watches: super::watches::StashWatches,
 }
 impl FileStashRuntime {
     pub(crate) fn blocked() -> Self {
@@ -67,6 +75,12 @@ impl FileStashRuntime {
             janitor_task: Mutex::new(None),
             page_limit: usize::from(FileStashPreferences::default().page_size),
             max_query_bytes: FileStashPreferences::default().max_query_bytes,
+            max_file_bytes: FileStashPreferences::default().max_file_bytes,
+            principal_quota_bytes: FileStashPreferences::default().principal_quota_bytes,
+            public_url: None,
+            visits: super::LinkVisits::default(),
+            #[cfg(feature = "gateway")]
+            watches: super::watches::StashWatches::default(),
         }
     }
     pub(crate) async fn initialize(root: PathBuf) -> Self {
@@ -89,6 +103,8 @@ impl FileStashRuntime {
     ) -> Self {
         let page_limit = usize::from(preferences.page_size);
         let max_query_bytes = preferences.max_query_bytes;
+        let max_file_bytes = preferences.max_file_bytes;
+        let principal_quota_bytes = preferences.principal_quota_bytes;
         #[cfg(not(target_os = "linux"))]
         {
             drop(preferences);
@@ -105,6 +121,12 @@ impl FileStashRuntime {
                 janitor_task: Mutex::new(None),
                 page_limit,
                 max_query_bytes,
+                max_file_bytes,
+                principal_quota_bytes,
+                public_url: None,
+                visits: super::LinkVisits::default(),
+                #[cfg(feature = "gateway")]
+                watches: super::watches::StashWatches::default(),
             }
         }
         #[cfg(target_os = "linux")]
@@ -147,14 +169,49 @@ impl FileStashRuntime {
                 janitor_task: Mutex::new(janitor_task),
                 page_limit,
                 max_query_bytes,
+                max_file_bytes,
+                principal_quota_bytes,
+                public_url: None,
+                visits: super::LinkVisits::default(),
+                #[cfg(feature = "gateway")]
+                watches: super::watches::StashWatches::default(),
             }
         }
+    }
+    /// Say where this Labby is reached from outside, for one-time links.
+    pub(crate) fn with_public_url(mut self, public_url: Option<&str>) -> Self {
+        self.public_url = public_url
+            .map(|url| url.trim_end_matches('/').to_owned())
+            .filter(|url| !url.is_empty());
+        self
+    }
+    pub(crate) fn public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
+    }
+    /// People who are opening public links right now.
+    pub(crate) const fn visits(&self) -> &super::LinkVisits {
+        &self.visits
+    }
+    #[cfg(feature = "gateway")]
+    pub(crate) const fn watches(&self) -> &super::watches::StashWatches {
+        &self.watches
+    }
+    pub(crate) fn max_file_bytes(&self) -> u64 {
+        self.max_file_bytes
+    }
+    pub(crate) fn principal_quota_bytes(&self) -> u64 {
+        self.principal_quota_bytes
     }
     pub(crate) fn page_limit(&self) -> usize {
         self.page_limit
     }
     pub(crate) fn max_query_bytes(&self) -> usize {
         self.max_query_bytes
+    }
+    /// Whether this Labby has a Stash at all, also one that is blocked by what is
+    /// on its disk.
+    pub(crate) fn is_served(&self) -> bool {
+        cfg!(target_os = "linux") && !self.root.as_os_str().is_empty()
     }
     pub(crate) async fn status(&self) -> FileStashStatus {
         match &*self.state.lock().await {
@@ -287,6 +344,7 @@ fn spawn_recovery_and_janitor(
         if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
             tracing::warn!(?error, "file stash background integrity scrub failed");
         }
+        index_text(&blobs, &cancel).await;
         let mut delay = interval;
         loop {
             tokio::select! {
@@ -303,10 +361,19 @@ fn spawn_recovery_and_janitor(
                     if let Err(error) = blobs.scrub_integrity(cancel.clone()).await {
                         tracing::warn!(?error, "file stash background hygiene pass failed");
                     }
+                    index_text(&blobs, &cancel).await;
                 }
             }
         }
     })
+}
+
+/// Fill the text index for files that arrived without it: those stored
+/// before the index existed, and any whose indexing at save time failed.
+async fn index_text(blobs: &BlobStore, cancel: &tokio_util::sync::CancellationToken) {
+    if let Err(error) = blobs.index_missing_text(cancel).await {
+        tracing::debug!(?error, "file stash text indexing deferred");
+    }
 }
 
 /// Non-blocking state resolution shared by the production `store()` path.
@@ -385,6 +452,7 @@ fn map_store_error(error: FileStashStoreError) -> FileStashBlockedReason {
         FileStashStoreError::Busy
         | FileStashStoreError::Unavailable
         | FileStashStoreError::QuotaExceeded
+        | FileStashStoreError::DiskLow
         | FileStashStoreError::Conflict
         | FileStashStoreError::NotFound => FileStashBlockedReason::Unavailable,
     }

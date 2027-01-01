@@ -245,7 +245,8 @@ async fn metadata_that_lists_a_missing_blob_never_costs_an_unlisted_one() {
         .unwrap()
         .delete_file("owner".into(), old)
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     runtime
         .blob_store()
         .await
@@ -370,6 +371,29 @@ async fn metadata_without_its_marker_is_a_mismatch_and_gets_no_new_marker() {
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn a_populated_stash_from_an_older_schema_keeps_its_blobs() {
+    const TO_V6: &str = "
+DROP TABLE public_links;
+UPDATE stash_metadata SET schema_version=6,schema_fingerprint='labby-file-stash-v6-replace-text';
+PRAGMA user_version=6;";
+    const TO_V5: &str = "
+DROP TRIGGER stash_text_state_delete; DROP TABLE file_text_state; DROP TABLE file_text;
+ALTER TABLE file_versions DROP COLUMN file_expires_at; ALTER TABLE file_versions DROP COLUMN file_updated_at;
+ALTER TABLE file_versions DROP COLUMN saved_by; ALTER TABLE files DROP COLUMN content_saved_at;
+ALTER TABLE pending_uploads DROP COLUMN replaces;
+UPDATE stash_metadata SET schema_version=5,schema_fingerprint='labby-file-stash-v5-artifacts';
+PRAGMA user_version=5;";
+    const TO_V4: &str = "
+DROP TABLE file_versions; DROP TABLE pending_artifacts; DROP TABLE artifacts;
+DROP TRIGGER stash_file_usage_resize; ALTER TABLE files DROP COLUMN agent_access;
+UPDATE stash_metadata SET schema_version=4,schema_fingerprint='labby-file-stash-v4-expiry-links';
+PRAGMA user_version=4;";
+    const TO_V3: &str = "
+DROP TABLE links; DROP INDEX stash_files_expiry; ALTER TABLE files DROP COLUMN expires_at;
+ALTER TABLE pending_uploads DROP COLUMN retain_seconds;
+ALTER TABLE pending_uploads DROP COLUMN saved_by;
+ALTER TABLE files DROP COLUMN saved_by;
+UPDATE stash_metadata SET schema_version=3,schema_fingerprint='labby-file-stash-v3-context-folders';
+PRAGMA user_version=3;";
     const TO_V2: &str = "
 ALTER TABLE files DROP COLUMN folder; ALTER TABLE files DROP COLUMN content_type;
 ALTER TABLE pending_uploads DROP COLUMN folder; ALTER TABLE pending_uploads DROP COLUMN content_type;
@@ -381,7 +405,14 @@ DROP TRIGGER stash_file_usage_insert; DROP TRIGGER stash_file_usage_delete;
 DROP TABLE stash_usage; DROP TABLE stash_instance_usage; DROP TABLE stash_recovery;
 UPDATE stash_metadata SET schema_version=1,schema_fingerprint='labby-file-stash-v1-20260905-service-3';
 PRAGMA user_version=1;";
-    for downgrade in [TO_V2.to_owned(), format!("{TO_V2}{TO_V1}")] {
+    for downgrade in [
+        TO_V6.to_owned(),
+        format!("{TO_V6}{TO_V5}"),
+        format!("{TO_V6}{TO_V5}{TO_V4}"),
+        format!("{TO_V6}{TO_V5}{TO_V4}{TO_V3}"),
+        format!("{TO_V6}{TO_V5}{TO_V4}{TO_V3}{TO_V2}"),
+        format!("{TO_V6}{TO_V5}{TO_V4}{TO_V3}{TO_V2}{TO_V1}"),
+    ] {
         let temp = tempfile::TempDir::new().unwrap();
         let root = root(&temp, "stash");
         let id = populated(&root).await;

@@ -84,7 +84,7 @@ async fn synthetic_gateway_authority(
     action: &str,
 ) -> Result<Option<crate::access::GatewayActionAuthorization>, ToolError> {
     let denied = || ToolError::Forbidden {
-        message: "Gateway operation is not authorized".into(),
+        message: crate::access::gateway_denial_message(action).into(),
         required_scopes: Vec::new(),
     };
     // The stdio owner has no access-store principal; it holds the CLI's
@@ -808,7 +808,7 @@ impl LabMcpServer {
         let atomic_target = self.registry.resolve_atomic_action(&wire_name);
         // An atomic tool's arguments are the action's own, not an envelope.
         let has_envelope = atomic_target.is_none();
-        let (service, action, params) = match atomic_target {
+        let (service, action, mut params) = match atomic_target {
             Some((service, action)) => (
                 service.name.to_string(),
                 action.name.to_string(),
@@ -1233,6 +1233,16 @@ impl LabMcpServer {
                         &serde_json::json!({ "required_scopes": ["lab:admin"] }),
                     );
                     return Ok(error_result_from_envelope(envelope).into());
+                }
+
+                if desired.is_some() {
+                    // `codemode` stays each Labby's own, and `all` covers the others.
+                    let shared = if target == "all" { "manager" } else { target };
+                    let shared = format!("mcp_apps.{shared}");
+                    if let Err(error) = crate::config::followed::may_change(&[&shared]) {
+                        let envelope = tool_error_envelope(&service, synthetic_action, &error);
+                        return Ok(error_result_from_envelope(envelope).into());
+                    }
                 }
 
                 let previous_config = match self.gateway_manager.as_ref() {
@@ -1884,8 +1894,28 @@ impl LabMcpServer {
         let mut resolved_upstream_tool = None;
         #[cfg(feature = "gateway")]
         let raw_tool_visibility = self.code_mode_visibility().await;
+        // A Labby that links to this one calls what it was listed by that name.
+        #[cfg(feature = "gateway")]
+        if svc.is_none()
+            && raw_tool_visibility.hides_raw_tools()
+            && let Some(hops) = labby_gateway::upstream::pool::linked_wire::marked_hops(
+                upstream_request.meta.as_ref(),
+            )
+        {
+            let read_only = labby_gateway::upstream::pool::linked_wire::marked_read_only(
+                upstream_request.meta.as_ref(),
+            );
+            match Box::pin(self.resolve_marked_call(&service, hops, read_only, &context)).await {
+                Ok(resolved) => resolved_upstream_tool = Some(resolved),
+                Err(err) => {
+                    let envelope = tool_error_envelope(&service, "call_tool", &err);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
+            }
+        }
         #[cfg(feature = "gateway")]
         if raw_tool_visibility.hides_raw_tools()
+            && resolved_upstream_tool.is_none()
             && !(svc.is_some()
                 && (crate::mcp::peer_contract::native_router_callable(
                     raw_tool_visibility,
@@ -2081,7 +2111,26 @@ impl LabMcpServer {
 
         // Try built-in dispatch first.
         if let Some(entry) = svc {
-            if let Some(response) =
+            // The stash says which files it is about to delete or share.
+            if service == "stash" {
+                match Box::pin(self.file_stash_question(&action, &params, &context)).await {
+                    Ok(None) => {}
+                    Ok(Some(question)) => {
+                        if let Some(response) =
+                            self.confirm_with_person(&upstream_request, &context, Some(&question))
+                        {
+                            return Ok(response);
+                        }
+                        params = question.params;
+                    }
+                    Err(error) => {
+                        return Ok(error_result_from_envelope(tool_error_envelope(
+                            &service, &action, &error,
+                        ))
+                        .into());
+                    }
+                }
+            } else if let Some(response) =
                 Box::pin(self.destructive_confirmation_response(&upstream_request, &context)).await
             {
                 return Ok(response);
@@ -2106,12 +2155,11 @@ impl LabMcpServer {
                 }
             } {
                 #[cfg(feature = "gateway")]
-                return self
-                    .call_snippets_contextual_impl(
-                        &action, params, &args, start, &subject, actor_key, &context,
-                    )
-                    .await
-                    .map(Into::into);
+                return Box::pin(self.call_snippets_contextual_impl(
+                    &action, params, &args, start, &subject, actor_key, &context,
+                ))
+                .await
+                .map(Into::into);
                 #[cfg(not(feature = "gateway"))]
                 unreachable!("snippet promotion is gateway-only")
             } else if matches!(action.as_str(), "help" | "schema") {
@@ -2428,13 +2476,35 @@ impl LabMcpServer {
                 {
                     (entry.dispatch)(action.clone(), params).await
                 }
+            } else if service == "skill_sources" {
+                #[cfg(feature = "skills")]
+                {
+                    Box::pin(crate::dispatch::skill_sources::dispatch_for_agent(
+                        &action, params,
+                    ))
+                    .await
+                }
+                #[cfg(not(feature = "skills"))]
+                {
+                    (entry.dispatch)(action.clone(), params).await
+                }
             } else {
                 (entry.dispatch)(action.clone(), params).await
             };
-            let result = result.map_err(anyhow::Error::from);
+            let mut result = result.map_err(anyhow::Error::from);
+            // Pictures go out as pictures, not as text inside the envelope.
+            let pictures =
+                if service == "stash" && crate::dispatch::file_stash::shows_pictures(&action) {
+                    result
+                        .as_mut()
+                        .map(crate::dispatch::file_stash::take_pictures)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
             let elapsed_ms = start.elapsed().as_millis();
             let input_tokens = estimate_tokens_args(&args);
-            let (result, outcome) = format_dispatch_result(
+            let (mut result, outcome) = format_dispatch_result(
                 result,
                 &service,
                 &action,
@@ -2443,6 +2513,9 @@ impl LabMcpServer {
                 actor_key,
                 input_tokens,
             );
+            for (mime_type, data) in pictures {
+                result.content.push(ContentBlock::image(data, mime_type));
+            }
             self.trace_dispatch_outcome(&context, &service, &action, elapsed_ms, outcome);
             return Ok(result.into());
         }
@@ -2503,13 +2576,17 @@ impl LabMcpServer {
             return None;
         }
 
-        self.confirm_destructive_request(request, context)
+        self.confirm_with_person(request, context, None)
     }
 
-    pub(super) fn confirm_destructive_request(
+    /// Ask the person behind the client before `request` runs. `None` means
+    /// they said yes. An answer counts only for the question it was given to:
+    /// what `question` says and covers must still be the same.
+    fn confirm_with_person(
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
+        question: Option<&crate::dispatch::file_stash::Question>,
     ) -> Option<CallToolResponse> {
         let service = request.name.as_ref();
         let action = request
@@ -2544,6 +2621,7 @@ impl LabMcpServer {
             // would reject the protocol-mandated input_required retry.
             "mcp_session": (self.transport_label != "http").then_some(self.relay_session_id),
             "route": format!("{:?}", self.route_scope), "catalog": catalog,
+            "question": question.map(|question| (&question.text, &question.params)),
         });
         let binding = labby_runtime::artifacts::canonical_json::digest(&material)
             .unwrap_or_else(|_| "invalid-confirmation-binding".to_string());
@@ -2557,9 +2635,11 @@ impl LabMcpServer {
         });
         let owner = labby_runtime::artifacts::canonical_json::digest(&owner_material)
             .unwrap_or_else(|_| "invalid-confirmation-owner".to_string());
-        match crate::mcp::elicitation::destructive_confirmation(
-            request, service, action, &binding, &owner,
-        ) {
+        let text = question.map_or_else(
+            || crate::mcp::elicitation::default_question(service, action),
+            |question| question.text.clone(),
+        );
+        match crate::mcp::elicitation::destructive_confirmation(request, &text, &binding, &owner) {
             crate::mcp::elicitation::DestructiveConfirmation::Proceed => None,
             crate::mcp::elicitation::DestructiveConfirmation::InputRequired(result) => {
                 Some(CallToolResponse::InputRequired(result))
@@ -2578,7 +2658,13 @@ impl LabMcpServer {
                     service,
                     action,
                     "confirmation_required",
-                    &format!("action `{action}` is destructive — confirm to proceed"),
+                    &if question.is_some() {
+                        format!(
+                            "`{action}` needs a yes from the person, and either did not get one or what it covers has changed since it asked; nothing was done"
+                        )
+                    } else {
+                        format!("action `{action}` is destructive — confirm to proceed")
+                    },
                 );
                 Some(error_result_from_envelope(envelope).into())
             }
@@ -2966,7 +3052,8 @@ fn classify_widget_callback_candidates(
 /// (see `GatewayManager::sole_trusted_app_upstream`). Labby aggregates every
 /// widget under one connection, so with several trusted UI upstreams the
 /// "the human is the caller" argument below no longer identifies *which*
-/// upstream's widget the human is driving.
+/// upstream's widget the human is driving. The same goes for a linked Labby: it
+/// is one upstream with the widgets of many servers behind it.
 ///
 /// This is authorization only. Labby does not confirm proxied upstream tools
 /// on any path; an upstream that wants confirmation asks for it through MRTR.
@@ -2976,7 +3063,9 @@ fn app_only_destructive_callback_exempt(
     tool: &rmcp::model::Tool,
     sole_trusted_app_upstream: Option<&str>,
 ) -> bool {
-    sole_trusted_app_upstream == Some(upstream) && upstream_tool_is_app_only(tool)
+    sole_trusted_app_upstream == Some(upstream)
+        && upstream_tool_is_app_only(tool)
+        && !labby_gateway::upstream::pool::linked_wire::is_linked_tool(tool)
 }
 
 /// True when an upstream tool declares itself callable only by its MCP App

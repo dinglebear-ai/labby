@@ -6,8 +6,12 @@
 //! name = "team"
 //! url = "https://github.com/acme/agent-skills.git"
 //! ref = "main"          # optional; default is the remote's default branch
-//! path = "skills"       # optional; default is `skills/` when present, else the repo root
+//! root = "plugins/kit"  # optional; use only this folder of the repository
+//! path = "skills"       # optional; default is every folder that commonly holds skills
 //! interval_secs = 300   # optional; how often to fetch
+//! expose_skills = ["review-*"]     # optional; default is every skill
+//! expose_agents = ["review-kit:*"] # optional; default is no subagent
+//! disabled_skills = ["old-notes"]   # optional; skills in it that agents never see
 //! ```
 
 use std::collections::BTreeSet;
@@ -19,7 +23,11 @@ pub const DEFAULT_SKILL_SOURCE_INTERVAL_SECS: u64 = 300;
 /// Smallest accepted fetch interval, so a typo cannot hammer a git host.
 pub const MIN_SKILL_SOURCE_INTERVAL_SECS: u64 = 30;
 /// Most git skill sources one Labby keeps in sync.
-pub const MAX_SKILL_SOURCES: usize = 32;
+pub const MAX_SKILL_SOURCES: usize = 128;
+/// Most entries in one `expose_` list.
+const MAX_EXPOSED: usize = 1024;
+/// Most skills of one source that can be turned off.
+pub const MAX_DISABLED_SKILLS: usize = 1024;
 
 /// The `[skills]` table.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,12 +51,32 @@ pub struct GitSkillSourceConfig {
     /// Branch, tag, or commit to follow. Omit to follow the remote's default branch.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
-    /// Directory inside the repository that holds one folder per skill.
+    /// The folder of the repository to use, such as one plugin of many. Omit for
+    /// the whole repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Directory inside the repository, or its `root`, that holds one folder per
+    /// skill, and
+    /// the only one served. Omit to find the repository's skill folders; empty
+    /// for its top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Seconds between fetches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_secs: Option<u64>,
+    /// Skills that clients list, each a name or `plugin:name`, in which `*` stands
+    /// for any text. Omit to list every skill. Only Code Mode finds the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_skills: Option<Vec<String>>,
+    /// Subagents to give to the chats that Labby starts, in the same form. Omit
+    /// to give none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose_agents: Option<Vec<String>>,
+    /// Skill folder names that are turned off: the source keeps syncing them,
+    /// but Labby serves none of them. A name stays here when the repository
+    /// drops the skill, so it is still off if the skill comes back.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_skills: BTreeSet<String>,
 }
 
 impl GitSkillSourceConfig {
@@ -57,6 +85,29 @@ impl GitSkillSourceConfig {
         self.interval_secs
             .unwrap_or(DEFAULT_SKILL_SOURCE_INTERVAL_SECS)
     }
+
+    /// Whether `other` differs from this source in nothing but its switches and
+    /// what it exposes,
+    /// so changing one into the other needs no fetch.
+    pub fn same_except_switches(&self, other: &Self) -> bool {
+        Self {
+            disabled_skills: other.disabled_skills.clone(),
+            expose_skills: other.expose_skills.clone(),
+            expose_agents: other.expose_agents.clone(),
+            ..self.clone()
+        } == *other
+    }
+}
+
+/// A name or `plugin:name`, with `*` for any text.
+fn is_pattern(text: &str) -> bool {
+    let plain =
+        |part: &str| !part.is_empty() && part.trim() == part && !part.chars().any(char::is_control);
+    text.len() <= 256
+        && match text.split_once(':') {
+            Some((plugin, name)) => plain(plugin) && plain(name) && !name.contains(':'),
+            None => plain(text),
+        }
 }
 
 impl SkillsPreferences {
@@ -110,7 +161,8 @@ impl SkillsPreferences {
             {
                 return Err(format!("source {name:?} has an invalid ref"));
             }
-            if let Some(path) = &source.path {
+            for (key, path) in [("root", &source.root), ("path", &source.path)] {
+                let Some(path) = path else { continue };
                 let trimmed = path.trim_matches('/');
                 if path.starts_with('/')
                     || path.contains('\\')
@@ -122,7 +174,7 @@ impl SkillsPreferences {
                         .any(|part| part == ".." || part == "." || part.starts_with('-'))
                 {
                     return Err(format!(
-                        "source {name:?} path must be a relative directory inside the repository"
+                        "source {name:?} {key} must be a relative directory inside the repository"
                     ));
                 }
             }
@@ -131,9 +183,43 @@ impl SkillsPreferences {
                     "source {name:?} interval_secs must be at least {MIN_SKILL_SOURCE_INTERVAL_SECS}"
                 ));
             }
+            for (key, patterns) in [
+                ("expose_skills", &source.expose_skills),
+                ("expose_agents", &source.expose_agents),
+            ] {
+                let patterns = patterns.as_deref().unwrap_or_default();
+                if patterns.len() > MAX_EXPOSED || !patterns.iter().all(|one| is_pattern(one)) {
+                    return Err(format!(
+                        "source {name:?} {key} must hold at most {MAX_EXPOSED} entries, each a name or plugin:name"
+                    ));
+                }
+            }
+            if source.disabled_skills.len() > MAX_DISABLED_SKILLS {
+                return Err(format!(
+                    "source {name:?} can turn off at most {MAX_DISABLED_SKILLS} skills"
+                ));
+            }
+            if !source
+                .disabled_skills
+                .iter()
+                .all(|skill| is_skill_folder_name(skill))
+            {
+                return Err(format!(
+                    "source {name:?} disabled_skills must be plain skill folder names"
+                ));
+            }
         }
         Ok(())
     }
+}
+
+/// Whether `name` can be the folder of a skill directly under a source's root.
+fn is_skill_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -145,8 +231,12 @@ mod tests {
             name: name.into(),
             url: url.into(),
             git_ref: None,
+            root: None,
             path: None,
             interval_secs: None,
+            expose_skills: None,
+            expose_agents: None,
+            disabled_skills: BTreeSet::new(),
         }
     }
 
@@ -201,8 +291,25 @@ mod tests {
         let mut drive = source("a", "https://x/y");
         drive.path = Some("C:private-skills".into());
         assert!(check(vec![drive]).is_err());
+        let mut bad_root = source("a", "https://x/y");
+        bad_root.root = Some("plugins/../..".into());
+        assert!(check(vec![bad_root]).is_err());
         let mut fast = source("a", "https://x/y");
         fast.interval_secs = Some(1);
         assert!(check(vec![fast]).is_err());
+        for (pattern, good) in [
+            ("*", true),
+            ("review-kit:*", true),
+            ("", false),
+            (":x", false),
+            ("a:b:c", false),
+            ("a\nb", false),
+        ] {
+            let mut exposed = source("a", "https://x/y");
+            exposed.expose_agents = Some(vec![pattern.into()]);
+            assert_eq!(check(vec![exposed.clone()]).is_ok(), good, "{pattern:?}");
+            exposed.expose_skills = exposed.expose_agents.take();
+            assert_eq!(check(vec![exposed]).is_ok(), good, "{pattern:?}");
+        }
     }
 }

@@ -2,15 +2,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use tokio::net::TcpStream;
 
 use crate::dispatch::doctor::{Finding, Report, Severity};
 use crate::oauth::public_relay::{
-    MAX_REGISTRY_BACKUPS, MachineId, PublicRelayRegistryManager, PublicRelayRegistryStore,
-    PublicRelaySnapshot, RelayTarget,
+    MAX_REGISTRY_BACKUPS, MachineId, ProbeOutcome, PublicRelayRegistryManager,
+    PublicRelayRegistryStore, PublicRelaySnapshot, RelayTarget,
 };
 
 const TARGET_PROBE_CONCURRENCY: usize = 8;
+/// Bound on one target probe.
+const TARGET_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const SERVICE: &str = "oauth_relay";
 /// Check name when no relay registry exists.
 pub(super) const REGISTRY_MISSING: &str = "registry:missing";
@@ -27,7 +28,8 @@ pub async fn check_public_relay(
     probe_targets: bool,
 ) -> Report {
     let mut findings = Vec::new();
-    match manager {
+    // The server keeps a manager even when the relay was never set up.
+    match manager.filter(|manager| manager.is_configured()) {
         Some(manager) => {
             let machines = manager.count().await;
             findings.push(Finding {
@@ -206,26 +208,20 @@ async fn probe_target(target: &RelayTarget) -> Finding {
             message: "target port missing".into(),
         };
     };
-    let addr = format!("{host}:{port}");
-    match tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(&addr)).await {
-        Ok(Ok(_)) => Finding {
-            service: SERVICE.into(),
-            check,
-            severity: Severity::Ok,
-            message: format!("{} reachable", target.redacted_label()),
-        },
-        Ok(Err(error)) => Finding {
-            service: SERVICE.into(),
-            check,
-            severity: Severity::Fail,
-            message: format!("{} unreachable: {error}", target.redacted_label()),
-        },
-        Err(_) => Finding {
-            service: SERVICE.into(),
-            check,
-            severity: Severity::Fail,
-            message: format!("{} probe timed out", target.redacted_label()),
-        },
+    let label = target.redacted_label();
+    let outcome = crate::oauth::public_relay::probe_target(host, port, TARGET_PROBE_TIMEOUT).await;
+    let (severity, message) = match outcome {
+        ProbeOutcome::Answering => (Severity::Ok, format!("{label} reachable")),
+        ProbeOutcome::NotListening(error) | ProbeOutcome::Unreachable(error) => {
+            (Severity::Fail, format!("{label} unreachable: {error}"))
+        }
+        ProbeOutcome::TimedOut => (Severity::Fail, format!("{label} probe timed out")),
+    };
+    Finding {
+        service: SERVICE.into(),
+        check,
+        severity,
+        message,
     }
 }
 
@@ -240,6 +236,7 @@ mod tests {
     async fn relay_health_reports_loaded_empty_registry_without_target_probe() {
         let dir = tempfile::tempdir().unwrap();
         let store = PublicRelayRegistryStore::new(dir.path().join("registry.json"));
+        store.save_entries(Vec::new()).await.unwrap();
         let manager = PublicRelayRegistryManager::load(store).await.unwrap();
 
         let report = check_public_relay(Some(Arc::new(manager)), false).await;
@@ -428,6 +425,7 @@ mod tests {
     async fn relay_health_does_not_warn_when_backup_count_is_within_the_cap() {
         let dir = tempfile::tempdir().unwrap();
         let store = PublicRelayRegistryStore::new(dir.path().join("registry.json"));
+        store.save_entries(Vec::new()).await.unwrap();
         let manager = PublicRelayRegistryManager::load(store).await.unwrap();
 
         let report = check_public_relay(Some(Arc::new(manager)), false).await;

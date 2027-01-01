@@ -146,7 +146,8 @@ export function PrimitiveExposureTable({
       setSelectedRows(sortUnique([...selectedRows, ...filteredNames]))
       return
     }
-    setSelectedRows(selectedRows.filter((name) => !filteredNames.includes(name)))
+    const visible = new Set(filteredNames)
+    setSelectedRows(selectedRows.filter((name) => !visible.has(name)))
   }
 
   const updateRowSelected = (name: string, checked: boolean) => {
@@ -172,12 +173,8 @@ export function PrimitiveExposureTable({
   const saveDraft = async () => {
     setIsSaving(true)
     try {
-      const nextSelection =
-        items.length > 0 && items.every((item) => selectedNames.includes(selectionId(item)))
-          ? null
-          : selectedNames
       try {
-        await onSaveSelection(nextSelection)
+        await onSaveSelection(allExposed ? null : selectedNames)
         setManageMode(false)
       } catch {
         return

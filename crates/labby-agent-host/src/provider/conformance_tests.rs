@@ -864,12 +864,29 @@ impl CustomAgent {
 
     /// The params of every message with this method, in order.
     pub(super) fn sent(&self, method: &str) -> Vec<Value> {
-        recorded(&self.transcript)
-            .iter()
-            .map(|line| serde_json::from_str::<Value>(line).expect("the host writes JSON"))
+        let messages = self.messages().into_iter();
+        messages
             .filter(|message| message["method"] == method)
             .map(|message| message["params"].clone())
             .collect()
+    }
+
+    /// Every message the agent was sent, in order.
+    pub(super) fn messages(&self) -> Vec<Value> {
+        recorded(&self.transcript)
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("the host writes JSON"))
+            .collect()
+    }
+
+    /// The next action the client is sent.
+    pub(super) async fn next_action(&mut self) -> Value {
+        loop {
+            let message = self.receive().await;
+            if message["method"] == "action" {
+                return message["params"]["action"].clone();
+            }
+        }
     }
 }
 
@@ -1117,7 +1134,7 @@ async fn an_answer_whose_asker_is_gone_does_not_stop_the_reader() {
 
 /// A client of a new host over `store`, with session folders under `dir`. A
 /// `store` used before is a Labby restart.
-async fn connect_over(
+pub(super) async fn connect_over(
     dir: &std::path::Path,
     store: SqliteSessionStore,
     custom: BTreeMap<String, LaunchSpec>,
@@ -1195,7 +1212,7 @@ pub(super) async fn open_chat(agent: &mut CustomAgent) -> Value {
 }
 
 /// Create a session that names no folder, and wait until it is ready.
-async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
+pub(super) async fn create_folderless(agent: &mut CustomAgent, meta: Value) {
     let created = agent
         .call(
             "createSession",
@@ -1237,8 +1254,11 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
     let before = listed(&mut agent).await;
     let stored = rows(&store).await;
-    open_chat(&mut agent).await;
+    // Until then a client can tell it from a chat without messages.
+    let state = open_chat(&mut agent).await;
+    assert_eq!(state["_meta"]["historyUnread"], true);
     let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let unread = || is_unread(&dispatcher);
     let turns = || dispatcher.chat_state(&chat).unwrap().turns;
     eventually(|| !turns().is_empty()).await;
     let shown = serde_json::to_string(&turns()).unwrap();
@@ -1246,6 +1266,7 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
         shown.contains("what is up") && shown.contains("the sky"),
         "{shown}"
     );
+    eventually(|| !unread()).await;
     let asked = |method: &str| {
         let method = format!("\"{method}\"");
         recorded(&transcript)
@@ -1281,6 +1302,194 @@ async fn opening_a_stored_chat_shows_its_messages_and_lets_the_agent_go() {
     eventually(|| turns().last().is_some_and(|turn| turn.id == "t1")).await;
     assert_eq!(turns().len(), 2);
     assert_eq!((asked("session/load"), asked("session/prompt")), (2, 1));
+    agent.runtime.shutdown().await;
+}
+
+/// A chat in its agent's archive shows its messages all the same.
+#[tokio::test]
+async fn opening_a_chat_the_agent_does_not_open_shows_its_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+        "_meta": {"sessionRead": {"supported": true}}});
+    let (spec, _) = mock_agent(dir.path(), &json!({"initialize": initialize}));
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let profile = json!({"initialize": initialize, "on": {
+        "session/load": {"error": {"code": -32002, "message": "Session not found"}},
+        "_session/read": {"result": {}, "updates": [
+            said("user_message_chunk", "what is up"),
+            said("agent_message_chunk", "the sky"),
+        ]},
+    }});
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let turns = || dispatcher.chat_state(&chat).unwrap().turns;
+    eventually(|| !turns().is_empty()).await;
+    let shown = serde_json::to_string(&turns()).unwrap();
+    assert!(
+        shown.contains("what is up") && shown.contains("the sky"),
+        "{shown}"
+    );
+    // Once: what was read stays.
+    agent.call("subscribe", json!({"channel": chat})).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let lines = recorded(&transcript);
+    let reads = lines.iter().filter(|line| line.contains("_session/read\""));
+    assert_eq!(reads.count(), 1);
+    agent.runtime.shutdown().await;
+}
+
+/// Codex can answer that a chat it has not opened yet has no messages. That is
+/// not taken for its history, and the first message brings what there is.
+#[tokio::test]
+async fn a_chat_that_reads_as_empty_is_not_taken_for_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+        "_meta": {"sessionRead": {"supported": true}}});
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let profile = json!({"initialize": initialize, "on": {
+        "_session/read": {"result": {}},
+        "session/load": {"result": {}, "updates": [
+            said("user_message_chunk", "what is up"),
+            said("agent_message_chunk", "the sky"),
+        ]},
+    }});
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+    let id = rows(&store).await[0].id.clone();
+    let extras = crate::SessionExtras {
+        unopened: true,
+        ..crate::SessionExtras::default()
+    };
+    let store = store.with_sealer(Arc::new(FlakySealer(Arc::default())));
+    store.put_extras(&id, &extras).await.unwrap();
+
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let dispatcher = agent.dispatcher.clone();
+    let why = || {
+        let state = dispatcher.session_state(CustomAgent::SESSION).unwrap();
+        serde_json::to_string(&state.meta).unwrap()
+    };
+    eventually(|| why().contains("no earlier messages")).await;
+    assert!(is_unread(&agent.dispatcher), "{}", why());
+    let loads = || {
+        recorded(&transcript)
+            .iter()
+            .filter(|l| l.contains("\"session/load\""))
+            .count()
+    };
+    assert_eq!(loads(), 0);
+
+    let shown = one_turn(&mut agent).await;
+    assert!(shown.contains("what is up"), "{shown}");
+    assert!(!is_unread(&agent.dispatcher));
+    agent.runtime.shutdown().await;
+}
+
+/// Reading a chat can tell less than it has, as Codex does of a file that has
+/// grown since it last looked. The first message shows all of it, and what was
+/// sent here stays.
+#[tokio::test]
+async fn the_first_message_shows_what_reading_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true},
+        "_meta": {"sessionRead": {"supported": true}}});
+    let said = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    let older = [
+        said("user_message_chunk", "older"),
+        said("agent_message_chunk", "reply"),
+    ];
+    let newer = [
+        said("user_message_chunk", "what is up"),
+        said("agent_message_chunk", "the sky"),
+    ];
+    let all = [older.clone(), newer].concat();
+    let profile = json!({"initialize": initialize, "on": {
+        "_session/read": {"result": {}, "updates": older},
+        "session/load": {"result": {}, "updates": all},
+    }});
+    let (spec, transcript) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom.clone(), "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    agent.runtime.shutdown().await;
+    let id = rows(&store).await[0].id.clone();
+    let extras = crate::SessionExtras {
+        unopened: true,
+        ..crate::SessionExtras::default()
+    };
+    let store = store.with_sealer(Arc::new(FlakySealer(Arc::default())));
+    store.put_extras(&id, &extras).await.unwrap();
+
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let (dispatcher, chat) = (agent.dispatcher.clone(), agent.chat.clone());
+    let asked = || {
+        let state = dispatcher.chat_state(&chat).unwrap();
+        let turns = state.turns.into_iter();
+        turns.map(|turn| turn.message.text).collect::<Vec<_>>()
+    };
+    eventually(|| !asked().is_empty()).await;
+    assert_eq!(asked(), ["older"]);
+    let lines = recorded(&transcript);
+    assert!(!lines.iter().any(|line| line.contains("\"session/load\"")));
+
+    one_turn(&mut agent).await;
+    eventually(|| asked().last().is_some_and(|last| last == "hi")).await;
+    assert_eq!(asked(), ["older", "what is up", "hi"]);
+    let shown = serde_json::to_string(&dispatcher.chat_state(&chat).unwrap()).unwrap();
+    assert!(shown.contains("the sky"), "{shown}");
+    agent.runtime.shutdown().await;
+}
+
+/// Whether the one session says that its chat lacks messages.
+fn is_unread(dispatcher: &crate::host::Dispatcher) -> bool {
+    let state = dispatcher.session_state(CustomAgent::SESSION).unwrap();
+    state
+        .meta
+        .is_some_and(|meta| meta.contains_key("historyUnread"))
+}
+
+/// A chat that cannot be read and whose message fails still says that it lacks
+/// messages: the failed turn is not all of it. A chat without any does not.
+#[tokio::test]
+async fn a_chat_that_cannot_be_read_goes_on_saying_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::memory().unwrap();
+    let initialize = json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}});
+    let (spec, _) = mock_agent(dir.path(), &json!({"initialize": initialize}));
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store.clone(), custom, "helper").await;
+    create_folderless(&mut agent, json!({})).await;
+    open_chat(&mut agent).await;
+    assert!(!is_unread(&agent.dispatcher));
+    one_turn(&mut agent).await;
+    assert!(!is_unread(&agent.dispatcher));
+    agent.runtime.shutdown().await;
+
+    let profile = json!({"initialize": initialize, "on": {
+        "session/load": {"error": {"code": -32000, "message": "not now"}}}});
+    let (spec, _) = mock_agent(dir.path(), &profile);
+    let custom = BTreeMap::from([("helper".to_owned(), spec)]);
+    let mut agent = connect_over(dir.path(), store, custom, "helper").await;
+    open_chat(&mut agent).await;
+    let failed = one_turn(&mut agent).await;
+    assert!(failed.contains("not now"), "{failed}");
+    assert!(is_unread(&agent.dispatcher));
     agent.runtime.shutdown().await;
 }
 
@@ -1514,7 +1723,7 @@ async fn a_session_of_a_removed_agent_says_why_it_cannot_run() {
 }
 
 /// Opens nothing while its flag is set, as with the wrong key.
-struct FlakySealer(Arc<AtomicBool>);
+pub(super) struct FlakySealer(pub(super) Arc<AtomicBool>);
 
 impl SecretSealer for FlakySealer {
     fn seal(&self, _: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
@@ -1815,10 +2024,17 @@ async fn a_message_that_was_not_sent_is_not_the_first() {
 
 #[tokio::test]
 async fn a_message_s_model_is_checked_once_the_agent_runs_after_a_host_restart() {
-    for (model, says) in [("small", "All done."), ("large", "modelChanged")] {
+    for (model, says) in [
+        ("small", "All done."),
+        ("large", "All done."),
+        ("huge", "does not offer the model"),
+    ] {
         let (_dir, mut agent, _) = restarted_before_the_first_message(Value::Null).await;
         let turn = said_to(&mut agent, "t1", Some(model)).await;
         assert!(turn.contains(says), "{model}: {turn}");
+        assert_eq!(turn.contains("modelChanged"), model == "huge", "{turn}");
+        let set = agent.sent("session/set_config_option");
+        assert_eq!(set.len(), usize::from(model == "large"), "{set:?}");
     }
 }
 
@@ -1849,9 +2065,10 @@ for line in sys.stdin:
 /// given up on and then answered with the session id `late`.
 async fn sent_after_an_abandoned_start(late: &str) -> String {
     const LATE_ANSWER: &str = r#"
-import json, os, sys, time
+import json, os, sys
 seen = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "seen"), "a")
 n = 0
+pending = None
 for line in sys.stdin:
     m = json.loads(line); method = m.get("method")
     print(method, m.get("params", {}).get("sessionId", ""), file=seen, flush=True)
@@ -1860,8 +2077,13 @@ for line in sys.stdin:
     if method == "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}
     elif method == "session/new":
         n += 1
-        if n == 2: time.sleep(0.5)
-        result = {"sessionId": "main" if n == 1 else "LATE"}
+        if n == 2:
+            pending = m["id"]
+            continue
+        result = {"sessionId": "main"}
+    elif method == "session/prompt" and pending is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": pending, "result": {"sessionId": "LATE"}}), flush=True)
+        pending = None
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
 "#;
     let dir = tempfile::tempdir().unwrap();
@@ -1876,11 +2098,7 @@ for line in sys.stdin:
     // Given up on once the agent has it, however slow the host is.
     tokio::select! {
         second = runtime.start(start_for("bob-1", "bob", helper)) => panic!("{second:?}"),
-        () = async {
-            while seen().matches("session/new").count() < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        } => {}
+        () = eventually(|| seen().matches("session/new").count() >= 2) => {}
     }
     // Two answers after the abandoned one, so a close is written before them.
     for _ in 0..2 {
@@ -1972,4 +2190,163 @@ async fn a_sign_in_is_taken_out_of_answers_and_fields_too() {
         }
     }
     assert!(leaks.is_empty(), "{leaks:?}");
+}
+
+/// What an adapter that lists archived chats answers to `initialize`.
+fn lists_archived() -> Value {
+    json!({"protocolVersion": 1, "agentCapabilities": {}, "_meta": {"jetbrains": {"air":
+        {"version": 1, "capabilities": ["sessionIndex", "sessionBatchGet"]}}}})
+}
+
+/// Stored chats are read by a process that only does that and stays for the next
+/// page. One that runs chats is not told of the extension.
+#[tokio::test]
+async fn stored_chats_have_a_process_of_their_own() {
+    use crate::provider::{StoredChat, StoredChatQuery};
+    let row = |id: &str, archived: bool| {
+        json!({"sessionId": id, "cwd": "/work", "title": "A", "updatedAt": "2026-03-01T10:00:00Z",
+            "_meta": {"jetbrains": {"air": {"archived": archived}}}})
+    };
+    let bare = json!({"sessionId": "c", "cwd": "/work", "updatedAt": "9000-01-01T00:00:00Z"});
+    let mock = Mock::new(json!({
+        "initialize": lists_archived(),
+        "on": {
+            "session/list": {"result": {"nextCursor": "p2",
+                "sessions": [row("a", false), row("b", true), {"sessionId": "no-folder"}, {"cwd": "/no-id"}, bare]}},
+            "_session/batch_get": {"result": {"sessions": [row("b", true)]}},
+        },
+    }));
+    mock.start("h1", None).await.unwrap();
+    let account = AccountLaunch {
+        account_id: AccountId::new("machine-1"),
+        env: BTreeMap::new(),
+    };
+    let ask = |query| {
+        mock.runtime
+            .read_stored_chats(ProviderKind::Claude, &account, query)
+    };
+    let page = StoredChatQuery::Page {
+        cursor: Some("p1"),
+        limit: 50,
+    };
+    let page = ask(page).await.unwrap();
+    assert_eq!(page.next_cursor.as_deref(), Some("p2"));
+    let chat = |id: &str, archived| StoredChat {
+        id: id.into(),
+        folder: "/work".into(),
+        title: Some("A".into()),
+        updated_at: Some("2026-03-01T10:00:00Z".parse().unwrap()),
+        archived,
+    };
+    let undated = StoredChat {
+        title: None,
+        updated_at: None,
+        ..chat("c", false)
+    };
+    let folderless = StoredChat {
+        id: "no-folder".into(),
+        folder: "".into(),
+        ..undated.clone()
+    };
+    assert_eq!(
+        page.chats,
+        [chat("a", false), chat("b", true), folderless, undated]
+    );
+    let ids = ["b".to_owned(), "gone".to_owned()];
+    let known = ask(StoredChatQuery::Ids(&ids)).await.unwrap();
+    assert_eq!(known.chats, [chat("b", true)]);
+
+    let declared: Vec<bool> = mock
+        .sent("initialize")
+        .iter()
+        .map(|init| !init["params"]["clientCapabilities"]["_meta"]["jetbrains"].is_null())
+        .collect();
+    assert_eq!(declared, [false, true], "one process for both questions");
+    assert_eq!(
+        mock.sent("session/list")[0]["params"],
+        json!({"cursor": "p1", "_meta": {"jetbrains": {"air": {"list":
+            {"limit": 50, "archived": "all"}}}}})
+    );
+    assert_eq!(
+        mock.sent("_session/batch_get")[0]["params"],
+        json!({"sessionIds": ids})
+    );
+}
+
+/// An adapter from before the extension would leave archived chats out without
+/// a word.
+#[tokio::test]
+async fn an_adapter_that_cannot_list_archived_chats_is_to_be_updated() {
+    use crate::provider::StoredChatQuery;
+    let mock = Mock::new(capabilities(
+        json!({ "sessionCapabilities": { "list": {} } }),
+    ));
+    let account = AccountLaunch {
+        account_id: AccountId::new("machine-1"),
+        env: BTreeMap::new(),
+    };
+    let page = StoredChatQuery::Page {
+        cursor: None,
+        limit: 50,
+    };
+    let asked = mock
+        .runtime
+        .read_stored_chats(ProviderKind::Codex, &account, page);
+    let error = asked.await.unwrap_err().to_string();
+    assert!(error.contains("update it"), "{error}");
+    mock.assert_never_sent("session/list");
+}
+
+/// The history of a session that is not opened comes like one that is, and
+/// leaves nothing open.
+#[tokio::test]
+async fn a_history_is_read_without_opening_its_session() {
+    let account = AccountLaunch {
+        account_id: AccountId::new("machine-1"),
+        env: BTreeMap::new(),
+    };
+    let stored = StoredSession {
+        provider: ProviderKind::Codex,
+        account: &account,
+        options: &Map::new(),
+        id: "filed",
+    };
+    let (id, owner) = (SessionId::new("h1"), OwnerId::new("owner"));
+    let mut mock = Mock::new(json!({
+        "initialize": {"protocolVersion": 1, "agentCapabilities": {},
+            "_meta": {"sessionRead": {"supported": true}}},
+        "on": {"_session/read": {"result": {}, "updates": [
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "the sky"}},
+        ]}},
+    }));
+    assert!(mock.runtime.replay(stored, &id, &owner).await.unwrap());
+    let sent = mock.sent("_session/read");
+    assert_eq!(sent[0]["params"], json!({"sessionId": "filed"}));
+    for expected in [
+        HISTORY_STARTED_METHOD,
+        "session/update",
+        HISTORY_LOADED_METHOD,
+    ] {
+        let Some(ProviderEvent::Notification {
+            session_id,
+            method,
+            params,
+            ..
+        }) = mock.events.recv().await
+        else {
+            unreachable!("no {expected}");
+        };
+        assert_eq!((method.as_str(), &session_id), (expected, &id));
+        assert_eq!(
+            params["update"]["content"]["text"] == "the sky",
+            method == "session/update"
+        );
+    }
+    // Nothing is left that would keep the chat from being opened or read again.
+    assert!(mock.runtime.replay(stored, &id, &owner).await.unwrap());
+    mock.assert_never_sent("session/load");
+
+    let old = Mock::new(capabilities(json!({})));
+    assert!(!old.runtime.replay(stored, &id, &owner).await.unwrap());
+    old.assert_never_sent("_session/read");
 }

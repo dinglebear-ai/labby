@@ -1213,7 +1213,8 @@ Manage the public OAuth callback relay sidecar registry
 Usage: labby auth relay registry [OPTIONS] <COMMAND>
 
 Commands:
-  list      List registered public callback relay machines
+  list      List public callback relay machines and the ones set in config.toml
+  check     Check whether a callback relay machine's target answers
   import    Import a standalone callback-relay registry JSON file
   register  Register or update a public callback relay machine
   remove    Remove a public callback relay machine
@@ -1255,7 +1256,7 @@ Options:
 ## `labby auth relay registry list`
 
 ```text
-List registered public callback relay machines
+List public callback relay machines and the ones set in config.toml
 
 Usage: labby auth relay registry list [OPTIONS]
 
@@ -1289,6 +1290,53 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `labby auth relay registry check`
+
+```text
+Check whether a callback relay machine's target answers.
+
+Only opens a connection; no callback is sent. A target listens while a sign-in is waiting there, so one that does not is often fine.
+
+Usage: labby auth relay registry check [OPTIONS] --machine <MACHINE>
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --machine <MACHINE>
+
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --config
+          Check a machine from `[oauth.machines]` in config.toml
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby auth relay registry import`
@@ -1639,6 +1687,9 @@ Options:
 
       --no-browser
           Skip the browser sign-in. Claude: give a token from `claude setup-token` or an op://vault/item/field reference, typed into a hidden prompt or piped to standard input. Codex: prints the command to run on the server
+
+      --chatgpt
+          Codex only: sign in with ChatGPT once for every machine the account is shared with. Labby then keeps and renews the login
 
       --color <COLOR>
           Control human-readable CLI styling
@@ -2297,14 +2348,15 @@ Use the accounts of one Labby on your other machines
 Usage: labby auth account relay [OPTIONS] <COMMAND>
 
 Commands:
-  status   Show the machines that joined this server, and the Labby it joined
-  invite   On the main Labby: make a one-time code for another machine to join with
-  share    On the main Labby: let your joined machines use an account or pool
-  unshare  On the main Labby: stop sharing an account or pool
-  remove   On the main Labby: remove a machine. Its key stops working at once
-  join     On the other machine: join the main Labby with a code from `invite`
-  leave    On the other machine: leave the main Labby
-  retry    On the other machine: try the connection again at once
+  status    Show the machines that joined this server, and the Labby it joined
+  invite    On the main Labby: make a one-time code for another machine to join with
+  share     On the main Labby: let your joined machines use an account or pool
+  unshare   On the main Labby: stop sharing an account or pool
+  remove    On the main Labby: remove a machine. Its key stops working at once
+  join      On the other machine: join the main Labby with a code from `invite`
+  settings  On the other machine: choose whose settings it uses
+  leave     On the other machine: leave the main Labby
+  retry     On the other machine: try the connection again at once
 
 Options:
       --json
@@ -2586,8 +2638,8 @@ Options:
       --json
           Emit machine-readable JSON. Diagnostics never enter stdout
 
-      --url <URL>
-          The main Labby's address, when the code does not hold it
+      --main-upstream <NAME>
+          Also add the main Labby as a trusted MCP upstream, including skills. Requires LABBY_PUBLIC_URL and LABBY_OAUTH_ENCRYPTION_KEY on this server. Restart and run `labby server auth login NAME` here after joining. Leaving the relay does not remove this separate OAuth connection
 
       --color <COLOR>
           Control human-readable CLI styling
@@ -2595,8 +2647,59 @@ Options:
           [default: auto]
           [possible values: auto, plain, color]
 
+      --url <URL>
+          The main Labby's address, when the code does not hold it
+
       --open-chats
           Also let the main Labby, and the machines it lets do so, open chats on this machine. A chat can run any command here
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --follow-settings
+          Also take this server's shared settings from the main Labby from now on, as `relay settings main` does. They replace the ones here
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `labby auth account relay settings`
+
+```text
+On the other machine: choose whose settings it uses
+
+Usage: labby auth account relay settings [OPTIONS] <FROM>
+
+Arguments:
+  <FROM>
+          Possible values:
+          - main: Those of the main Labby, also when they change there: offering ACP v2, when idle agents stop, Code Mode limits, MCP Apps, and upstream timeouts and reconnecting. Paths, ports, sign-ins, servers and schedules stay this machine's own
+          - own:  Its own again, beginning with what they are now
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
@@ -5035,20 +5138,35 @@ Options:
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
 
-      --no-tools
-          Hide direct MCP Tools on this Loadout
-
   -q, --quiet
           Suppress console logs, but always report command errors
+
+      --skill <SKILLS>
+          Hold only this skill, by `skill://` URI. Repeat or comma-separate
 
       --no-input
           Never prompt for missing input or confirmation
 
-      --no-resources
-          Hide MCP Resources on this Loadout. Skills require Resources
+      --snippet <SNIPPETS>
+          Hold only this snippet, by name. Repeat or comma-separate
 
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --file <FILES>
+          Hold only this File Stash file, by ID. Repeat or comma-separate
+
+      --no-tools
+          Hide direct MCP Tools on this Loadout
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --no-resources
+          Hide MCP Resources on this Loadout. Skills require Resources
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
       --no-prompts
           Hide MCP Prompts on this Loadout
@@ -5056,14 +5174,8 @@ Options:
       --no-skills
           Hide Agent Skills on this Loadout
 
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
       --code-mode
           Expose Code Mode on this Loadout
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
   -h, --help
           Print help
@@ -5126,11 +5238,29 @@ Options:
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
 
-      --expose-tools <EXPOSE_TOOLS>
-          [possible values: true, false]
+      --skill <SKILLS>
+          Replace the skills this Loadout holds. Repeat or comma-separate
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+      --clear-skill-list
+          Drop the skill list: every skill of the selection is held again
+
+      --snippet <SNIPPETS>
+          Replace the snippets this Loadout holds. Repeat or comma-separate
+
+      --clear-snippet-list
+          Drop the snippet list: no saved snippet is held
+
+      --file <FILES>
+          Replace the File Stash files this Loadout holds. Repeat or comma-separate
+
+      --clear-file-list
+          Drop the file list: no Stash file is held, unless the `stash` service is selected
+
+      --expose-tools <EXPOSE_TOOLS>
+          [possible values: true, false]
 
       --expose-resources <EXPOSE_RESOURCES>
           [possible values: true, false]
@@ -6125,6 +6255,8 @@ Commands:
   run       Execute a snippet through gateway Code Mode
   add       Add a user snippet. Existing snippets require explicit --force replacement
   validate  Validate a snippet without saving or executing it
+  enable    Let agents find and run a snippet again
+  disable   Hide a snippet from agents without removing it
   remove    Remove a user snippet
   test      Test with deterministic fixtures; use --live to contact upstreams
   fixture   Generate an editable fixture from tool schemas without executing tools
@@ -6367,6 +6499,92 @@ Options:
 
       --code <CODE>
           Validate inline snippet body instead of an existing snippet
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby snippet enable`
+
+```text
+Let agents find and run a snippet again
+
+Usage: labby snippet enable [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help
+```
+
+## `labby snippet disable`
+
+```text
+Hide a snippet from agents without removing it
+
+Usage: labby snippet disable [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
 
       --color <COLOR>
           Control human-readable CLI styling
@@ -8393,6 +8611,14 @@ Options:
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
 
+      --wait <MINUTES>
+          Wait up to this many minutes until Labby has nothing to do, and change nothing if it still has
+
+          [default: 30]
+
+      --now
+          Restart at once, and cut off what is running
+
   -q, --quiet
           Suppress console logs, but always report command errors
 
@@ -8476,6 +8702,14 @@ Options:
 
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
+
+      --wait <MINUTES>
+          Wait up to this many minutes until Labby has nothing to do, and change nothing if it still has
+
+          [default: 30]
+
+      --now
+          Restart at once, and cut off what is running
 
   -q, --quiet
           Suppress console logs, but always report command errors

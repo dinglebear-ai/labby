@@ -611,27 +611,25 @@ pub(super) fn bare_upstream_prompt_name<'a>(upstream_name: &str, prompt_name: &'
         .unwrap_or(prompt_name)
 }
 
-/// Bound a merged multi-upstream catalog to `max_items` entries and
-/// `max_bytes` of serialized payload in one pass. Groups are walked in
+/// Bound a merged multi-upstream catalog to `max_bytes` of serialized payload
+/// in one pass. Each upstream's item count was capped when it was listed, so a
+/// full catalog does not hide other upstreams. Groups are walked in
 /// upstream-name order so the result does not depend on which upstream
 /// answered first, and `measure` runs exactly once per item. An item that
 /// does not fit is dropped; later, smaller items may still be kept.
 pub(super) fn bound_merged_catalog<T>(
     groups: &mut [(String, Vec<T>)],
-    max_items: usize,
     max_bytes: usize,
     mut measure: impl FnMut(&T) -> usize,
 ) {
     groups.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut items_left = max_items;
     let mut bytes_left = max_bytes;
     for (_, candidates) in groups.iter_mut() {
         candidates.retain(|item| {
             let bytes = measure(item);
-            if items_left == 0 || bytes > bytes_left {
+            if bytes > bytes_left {
                 return false;
             }
-            items_left -= 1;
             bytes_left -= bytes;
             true
         });
@@ -743,6 +741,10 @@ pub(crate) fn cached_upstream_tool(
     // chokepoint. Keyword-scoped: schema-semantic values (enum/const/default/
     // examples, pattern, $ref, property names) relay byte-identically.
     crate::gateway::projection::sanitize_upstream_tool_metadata(&mut tool);
+    // Only Labby itself says that a tool is behind a linked Labby.
+    if let Some(meta) = tool.meta.as_mut() {
+        meta.0.remove(super::linked_wire::LINKED_EXTENSION_KEY);
+    }
     let name = tool.name.to_string();
     // Fail closed for gateway-side safety gates: an upstream must explicitly
     // mark a tool read-only or non-destructive before widget callbacks may

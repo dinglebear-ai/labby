@@ -619,6 +619,46 @@ test('a connection that opens and drops over and over is not opened without end'
   assert.equal(chat.opened(), 4)
 })
 
+test('a late reopen read cannot unsubscribe a closed panel’s pending send', async (t) => {
+  const chat = await openChat(t)
+  const mine = await sendMine(chat)
+  Object.assign(chat.knownChat, running(mine))
+  await chat.toggle()
+  await chat.when(() => chat.log.filter((line) => line === `subscribe ${CHAT}`).length === 2)
+  const read = chat.phoenix.read.bind(chat.phoenix)
+  let finish!: () => void
+  const held = new Promise<void>((resolve) => { finish = resolve })
+  let delayed = false
+  t.mock.method(chat.phoenix, 'read', async (id: string, following?: boolean) => {
+    const session = await read(id, following)
+    if (!following && !delayed) { delayed = true; await held }
+    return session
+  })
+  await chat.toggle()
+  await chat.when(() => delayed)
+  await chat.toggle()
+  await chat.when(() => chat.log.filter((line) => line === `subscribe ${CHAT}`).length === 3)
+  chat.log.length = 0
+  finish()
+  await chat.settle()
+  assert.deepEqual(chat.log, [])
+  chat.tell({ type: 'chat/turnComplete', turnId: mine.turnId, duration: 5 })
+  await chat.when(() => chat.log.includes(`unsubscribe ${SESSION}`))
+})
+
+test('closing during reconnect leaves recovery in charge of a pending send', async (t) => {
+  const chat = await openChat(t, { retries: [200, 200] })
+  const mine = await sendMine(chat)
+  chat.drop()
+  await chat.settle(20)
+  chat.log.length = 0
+  await chat.toggle()
+  chat.turns.push(finished(String(mine.turnId), 'Mine'))
+  await chat.when(() => chat.log.includes(`unsubscribe ${SESSION}`))
+  await chat.toggle()
+  await chat.when(() => chat.messages().at(-1) === 'Mine is done' && !chat.working())
+})
+
 test('a closed panel follows its own turn over a dropped connection, and then lets the chat go', async (t) => {
   const chat = await openChat(t, { retries: [20, 20, 20] })
   const mine = await sendMine(chat)

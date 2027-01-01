@@ -2548,3 +2548,122 @@ fn environment_header_patch_replaces_preserves_and_clears() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_patch_replaces_the_launch_environment_and_headers() {
+    let mut cfg = sample_config();
+    let at = cfg.upstream.iter().position(|u| u.name == "b").unwrap();
+    let map = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+        let pairs = pairs.iter();
+        pairs.map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    };
+    cfg.upstream[at].env = map(&[("LEVEL", "1"), ("OLD", "x")]);
+    cfg.upstream[at].secret_env = map(&[
+        ("KEY", "LABBY_GW_B_ENV_KEY"),
+        ("REGION", "LABBY_GW_B_ENV_REGION"),
+    ]);
+    let mut patch = |patch: serde_json::Value| {
+        update_upstream(&mut cfg, "b", serde_json::from_value(patch).unwrap()).unwrap();
+        cfg.upstream[at].clone()
+    };
+
+    // One that names neither leaves both.
+    let kept = patch(serde_json::json!({"enabled": true}));
+    assert_eq!((kept.env.len(), kept.secret_env.len()), (2, 2));
+    // A name that becomes plain is no stored secret any more.
+    let updated = patch(serde_json::json!({"env": {"LEVEL": "2", "REGION": "eu"}}));
+    assert_eq!(updated.env, map(&[("LEVEL", "2"), ("REGION", "eu")]));
+    assert_eq!(updated.secret_env, map(&[("KEY", "LABBY_GW_B_ENV_KEY")]));
+
+    // A launched server that becomes a remote one keeps nothing of its launch.
+    let remote = patch(serde_json::json!({
+        "command": null, "args": [], "url": "https://b.example/mcp",
+        "env": {}, "headers": {"X-Team": "red"},
+    }));
+    assert!(remote.env.is_empty() && remote.secret_env.is_empty());
+    assert_eq!(remote.headers, map(&[("X-Team", "red")]));
+    let cleared = patch(serde_json::json!({"headers": {}}));
+    assert!(cleared.headers.is_empty());
+}
+
+#[test]
+fn loadout_items_are_trimmed_checked_and_cleared_by_null() {
+    let loadout = |edit: &dyn Fn(&mut GatewayLoadoutConfig)| {
+        let mut loadout = GatewayLoadoutConfig {
+            name: "one".to_string(),
+            expose_code_mode: true,
+            ..GatewayLoadoutConfig::default()
+        };
+        edit(&mut loadout);
+        insert_loadout(&mut sample_config(), loadout)
+    };
+    let list = |items: &[&str]| Some(items.iter().map(|item| (*item).to_string()).collect());
+    let saved = loadout(&|loadout| {
+        loadout.skills = list(&[
+            " skill://labby/using-labby/SKILL.md ",
+            "skill://gone/x/SKILL.md",
+        ]);
+        loadout.snippets = list(&["daily", "daily"]);
+        loadout.files = list(&["01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+    })
+    .unwrap();
+    // An item of a server that is not selected, or not there, is no mistake.
+    assert_eq!(
+        saved.skills,
+        list(&[
+            "skill://labby/using-labby/SKILL.md",
+            "skill://gone/x/SKILL.md"
+        ])
+    );
+    assert_eq!(saved.snippets, list(&["daily"]));
+    let empty = loadout(&|loadout| loadout.files = Some(Vec::new())).unwrap();
+    assert_eq!(empty.files, Some(Vec::new()), "no file is not every file");
+
+    let refused = |edit: &dyn Fn(&mut GatewayLoadoutConfig), param: &str| {
+        let error = loadout(edit).unwrap_err();
+        assert_eq!(error.to_agent_value()["param"], param, "{error}");
+    };
+    refused(
+        &|it| it.skills = list(&["skill://labby/a/notes.md"]),
+        "skills",
+    );
+    refused(&|it| it.skills = list(&["using-labby"]), "skills");
+    refused(&|it| it.snippets = list(&["../daily"]), "snippets");
+    refused(&|it| it.files = list(&["report.md"]), "files");
+    refused(
+        &|it| {
+            it.skills = list(&["skill://labby/using-labby/SKILL.md"]);
+            it.expose_skills = false;
+        },
+        "skills",
+    );
+
+    refused(
+        &|it| {
+            it.snippets = list(&["daily"]);
+            it.expose_code_mode = false;
+        },
+        "snippets",
+    );
+    refused(
+        &|it| {
+            it.files = list(&["01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+            (it.expose_tools, it.expose_resources, it.expose_skills) = (false, false, false);
+        },
+        "files",
+    );
+
+    let patch = |value: serde_json::Value| {
+        serde_json::from_value::<crate::gateway::params::GatewayLoadoutPatch>(value).unwrap()
+    };
+    assert_eq!(patch(serde_json::json!({})).skills, None);
+    assert_eq!(
+        patch(serde_json::json!({"skills": null})).skills,
+        Some(None)
+    );
+    let toml = toml::to_string(&saved).unwrap();
+    assert_eq!(
+        toml::from_str::<GatewayLoadoutConfig>(&toml).unwrap(),
+        saved
+    );
+}

@@ -33,6 +33,7 @@ use super::helpers::{
     bare_upstream_prompt_name, estimate_prompt_result_size, merge_upstream_prompts,
     prefixed_upstream_prompt_name, upstream_transport,
 };
+use super::linked::{linked_instance, may_ask};
 use super::logging::{
     UpstreamRequestLog, log_upstream_capability_skipped, log_upstream_request_error,
     log_upstream_request_start,
@@ -222,17 +223,19 @@ impl UpstreamPool {
         builtin_names: &[&str],
     ) -> Vec<Prompt> {
         let deadline_at = tokio::time::Instant::now() + self.request_timeout;
-        self.subject_scoped_prompts_until(configs, subject, builtin_names, deadline_at)
+        self.subject_scoped_prompts_until(configs, subject, builtin_names, deadline_at, &[])
             .await
     }
 
-    /// Discover OAuth prompts within a caller-owned absolute deadline.
+    /// Discover OAuth prompts within a caller-owned absolute deadline. VIA are
+    /// the linked Labbys this is an answer for, none of which is asked.
     pub async fn subject_scoped_prompts_until(
         &self,
         configs: &[UpstreamConfig],
         subject: &str,
         builtin_names: &[&str],
         deadline_at: tokio::time::Instant,
+        via: &[String],
     ) -> Vec<Prompt> {
         let futures = FuturesUnordered::new();
         for config in configs
@@ -246,10 +249,7 @@ impl UpstreamPool {
                 // No catalog entry backs a subject-scoped prompt list, so the
                 // policy comes from the live config — the same fail-closed
                 // resolver the catalog path compiles into the entry.
-                let policy = resolve_request_prompt_exposure_policy(
-                    &config.name,
-                    config.expose_prompts.clone(),
-                );
+                let policy = resolve_request_prompt_exposure_policy(&config);
                 let _fanout_permit = match tokio::time::timeout_at(
                     deadline_at,
                     pool.acquire_catalog_fanout_permit(),
@@ -322,6 +322,9 @@ impl UpstreamPool {
                 log_upstream_capability_skipped(UpstreamRequestLog::prompts_list(&name, true));
                 continue;
             }
+            if !may_ask(&peer, via) {
+                continue;
+            }
             let remaining = deadline_at.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 tracing::warn!(
@@ -337,23 +340,26 @@ impl UpstreamPool {
                 &peer,
                 remaining,
                 super::tools::MAX_UPSTREAM_PROMPTS,
+                via,
             )
             .await
             {
                 Ok(prompts) => {
-                    self.record_subject_optional_catalog(
-                        &name,
-                        subject,
-                        &peer,
-                        None,
-                        Some(
-                            prompts
-                                .iter()
-                                .map(|prompt| prompt.name.to_string())
-                                .collect(),
-                        ),
-                    )
-                    .await;
+                    if via.is_empty() || linked_instance(&peer).is_none() {
+                        self.record_subject_optional_catalog(
+                            &name,
+                            subject,
+                            &peer,
+                            None,
+                            Some(
+                                prompts
+                                    .iter()
+                                    .map(|prompt| prompt.name.to_string())
+                                    .collect(),
+                            ),
+                        )
+                        .await;
+                    }
                     let discovered_count = prompts.len();
                     let exposed: Vec<Prompt> = prompts
                         .into_iter()
@@ -430,10 +436,7 @@ impl UpstreamPool {
             let pool = self.clone();
             let target_prompt = prompt_name.to_string();
             futures.push(async move {
-                let policy = resolve_request_prompt_exposure_policy(
-                    &config.name,
-                    config.expose_prompts.clone(),
-                );
+                let policy = resolve_request_prompt_exposure_policy(&config);
                 let _fanout_permit = match tokio::time::timeout_at(
                     deadline_at,
                     pool.acquire_catalog_fanout_permit(),
@@ -475,6 +478,7 @@ impl UpstreamPool {
                 &peer,
                 self.request_timeout,
                 super::tools::MAX_UPSTREAM_PROMPTS,
+                &[],
             )
             .await
             {
@@ -617,7 +621,7 @@ impl UpstreamPool {
         params.name = bare_upstream_prompt_name(&config.name, &params.name).to_string();
         let prompt_name = params.name.to_string();
         if !prompt_exposed(
-            &resolve_request_prompt_exposure_policy(&config.name, config.expose_prompts.clone()),
+            &resolve_request_prompt_exposure_policy(config),
             &config.name,
             &prompt_name,
         ) {

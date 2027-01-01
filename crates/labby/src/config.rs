@@ -17,6 +17,8 @@
 pub mod cli;
 pub mod env_merge;
 mod env_writer;
+#[cfg(feature = "gateway")]
+pub mod followed;
 pub mod host_write;
 #[cfg(test)]
 mod host_write_tests;
@@ -1200,6 +1202,31 @@ pub struct PublicUrlsConfig {
 
 // `ResolvedPublicUrls` moved to `labby_runtime::gateway_config`; re-exported above.
 
+/// Host-only opt-in admission for new, individually allowlisted MCP Team members.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpTeamOnboarding {
+    pub team_id: String,
+    pub role: String,
+}
+
+impl McpTeamOnboarding {
+    pub(crate) fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.role == "member",
+            "auth.mcp_team_onboarding.role must be member"
+        );
+        anyhow::ensure!(
+            !self.team_id.is_empty()
+                && self.team_id.len() <= 128
+                && self.team_id.trim() == self.team_id
+                && !self.team_id.chars().any(char::is_control),
+            "auth.mcp_team_onboarding.team_id must be an exact local Team ID"
+        );
+        Ok(())
+    }
+}
+
 /// File-backed auth preferences merged with environment variables at startup.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1241,8 +1268,8 @@ pub struct AuthFileConfig {
     /// Host-selected project for domain Viewers; never selected by a request.
     #[serde(default)]
     pub viewer_project_id: Option<String>,
-    /// Active inbound human identity provider (google, authelia, linear, or
-    /// oidc). Only an explicit value selects oidc.
+    /// Active inbound human identity provider (google, authelia, linear,
+    /// oidc, or mcp_team). Only an explicit value selects oidc or mcp_team.
     #[serde(default)]
     pub provider: Option<String>,
     /// Linear OAuth application client ID for an S256 PKCE login.
@@ -1255,6 +1282,16 @@ pub struct AuthFileConfig {
     /// keep its grant. Its URL comes from that upstream's own config.
     #[serde(default)]
     pub linear_mcp_upstream: Option<String>,
+    /// Named HTTP OAuth upstream for verified Verified team MCP sign-in.
+    #[serde(default)]
+    pub mcp_team_upstream: Option<String>,
+    /// Exact trusted HTTPS worker OAuth issuer; independent of the MCP endpoint.
+    #[serde(default)]
+    pub mcp_team_issuer_url: Option<String>,
+    /// Explicit host-selected local Team for new allowlisted MCP Team members.
+    /// Absent preserves ordinary admission. No environment or request override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_team_onboarding: Option<McpTeamOnboarding>,
     /// Issuer URL of an OpenID Connect login that takes public clients.
     #[serde(default)]
     pub oidc_issuer_url: Option<String>,
@@ -1348,6 +1385,13 @@ const DEFAULT_CLIENT_REDIRECT_URI_PATTERNS: &[&str] = &[
 /// When `[auth].public_url` is absent, `[public_urls].app` is promoted into the
 /// auth config so downstream code resolves a consistent effective URL.
 pub fn resolve_auth_for_config(cfg: &LabConfig) -> Result<auth_config::AuthConfig> {
+    resolve_auth_for_config_with_env(cfg, std::env::vars())
+}
+
+pub(crate) fn resolve_auth_for_config_with_env(
+    cfg: &LabConfig,
+    env_vars: impl IntoIterator<Item = (String, String)>,
+) -> Result<auth_config::AuthConfig> {
     // Compute the effective public URL: [auth].public_url > [public_urls].app.
     // The env var LABBY_PUBLIC_URL is handled downstream by resolve_auth().
     let effective_public_url = cfg
@@ -1361,15 +1405,24 @@ pub fn resolve_auth_for_config(cfg: &LabConfig) -> Result<auth_config::AuthConfi
     if auth.public_url.is_none() {
         auth.public_url = effective_public_url;
     }
-    let mut env: Vec<(String, String)> = std::env::vars()
-        .filter(|(key, _)| key != "LABBY_LINEAR_MCP_URL")
+    let mut env: Vec<(String, String)> = env_vars
+        .into_iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "LABBY_LINEAR_MCP_URL" | "LABBY_MCP_TEAM_URL"))
         .collect();
+    let provider = env
+        .iter()
+        .find(|(key, _)| key == "LABBY_AUTH_PROVIDER")
+        .map(|(_, value)| value.as_str())
+        .or(auth.provider.as_deref())
+        .and_then(auth_config::InboundProviderKind::parse);
     let linear_upstream = env
         .iter()
         .find(|(key, _)| key == "LABBY_LINEAR_MCP_UPSTREAM")
         .map(|(_, value)| value.clone())
         .or_else(|| auth.linear_mcp_upstream.clone());
-    if let Some(name) = linear_upstream.filter(|name| !name.trim().is_empty()) {
+    if provider != Some(auth_config::InboundProviderKind::McpTeam)
+        && let Some(name) = linear_upstream.filter(|name| !name.trim().is_empty())
+    {
         let url = cfg
             .upstream
             .iter()
@@ -1380,6 +1433,40 @@ pub fn resolve_auth_for_config(cfg: &LabConfig) -> Result<auth_config::AuthConfi
             })?;
         env.push(("LABBY_LINEAR_MCP_URL".into(), url));
     }
+    // The Verified team MCP endpoint is derived only from the named configured OAuth
+    // upstream. A URL supplied through the environment must never override it.
+    if provider == Some(auth_config::InboundProviderKind::McpTeam) {
+        let upstream = env
+            .iter()
+            .find(|(key, _)| key == "LABBY_MCP_TEAM_UPSTREAM")
+            .map(|(_, value)| value.as_str())
+            .or(auth.mcp_team_upstream.as_deref());
+        if let Some(name) = upstream.filter(|name| !name.trim().is_empty()) {
+            let configured = cfg
+                .upstream
+                .iter()
+                .find(|upstream| upstream.name == name)
+                .filter(|upstream| {
+                    upstream.effective_transport()
+                        == Some(labby_runtime::gateway_config::UpstreamTransport::Http)
+                })
+                .context("mcp_team_upstream must name an HTTP upstream")?;
+            let oauth = configured.oauth.as_ref().context(
+                "mcp_team_upstream must use authorization-code PKCE, dynamic registration and a dedicated user credential",
+            )?;
+            anyhow::ensure!(
+                oauth.mode == UpstreamOauthMode::AuthorizationCodePkce
+                    && oauth.credential == UpstreamOauthCredentialSource::Dedicated
+                    && oauth.registration == UpstreamOauthRegistration::Dynamic,
+                "mcp_team_upstream must use authorization-code PKCE, dynamic registration and a dedicated user credential"
+            );
+            let url = configured
+                .url
+                .clone()
+                .context("mcp_team_upstream must have an HTTP endpoint")?;
+            env.push(("LABBY_MCP_TEAM_URL".into(), url));
+        }
+    }
     resolve_auth_with_env(Some(&auth), env)
 }
 
@@ -1389,7 +1476,10 @@ pub fn resolve_auth_for_config(cfg: &LabConfig) -> Result<auth_config::AuthConfi
 /// Prefer [`resolve_auth_for_config`] when a full `LabConfig` is available,
 /// so that `[public_urls].app` is used as a fallback for `LABBY_PUBLIC_URL`.
 pub fn resolve_auth(config: Option<&AuthFileConfig>) -> Result<auth_config::AuthConfig> {
-    resolve_auth_with_env(config, std::env::vars())
+    resolve_auth_with_env(
+        config,
+        std::env::vars().filter(|(key, _)| key != "LABBY_MCP_TEAM_URL"),
+    )
 }
 
 /// Name the variable an installation root was resolved from, so a root error
@@ -1536,6 +1626,11 @@ pub(crate) const fn provider_settings(
             "LABBY_LINEAR_MCP_URL",
         ],
         Kind::Oidc => &["LABBY_OIDC_ISSUER_URL", "LABBY_OIDC_CLIENT_ID"],
+        Kind::McpTeam => &[
+            "LABBY_MCP_TEAM_UPSTREAM",
+            "LABBY_MCP_TEAM_ISSUER_URL",
+            "LABBY_MCP_TEAM_URL",
+        ],
     }
 }
 
@@ -1620,6 +1715,16 @@ pub(crate) fn resolve_auth_with_env(
             &mut merged,
             "LABBY_LINEAR_MCP_UPSTREAM",
             config.linear_mcp_upstream.clone(),
+        );
+        insert_if_some(
+            &mut merged,
+            "LABBY_MCP_TEAM_UPSTREAM",
+            config.mcp_team_upstream.clone(),
+        );
+        insert_if_some(
+            &mut merged,
+            "LABBY_MCP_TEAM_ISSUER_URL",
+            config.mcp_team_issuer_url.clone(),
         );
         insert_if_some(
             &mut merged,
@@ -1752,6 +1857,7 @@ pub(crate) fn resolve_auth_with_env(
             || key.starts_with("LABBY_GOOGLE_")
             || key.starts_with("LABBY_AUTHELIA_")
             || key.starts_with("LABBY_LINEAR_")
+            || key.starts_with("LABBY_MCP_TEAM_")
             || key.starts_with("LABBY_OIDC_")
             || key == "LABBY_TOKEN_ENCRYPTION_KEY"
         {
@@ -1813,6 +1919,13 @@ pub(crate) fn resolve_auth_with_env(
     let resolved = builder
         .build_from_sources(merged)
         .map_err(anyhow::Error::from)?;
+    if let Some(onboarding) = config.and_then(|file| file.mcp_team_onboarding.as_ref()) {
+        onboarding.validate()?;
+        anyhow::ensure!(
+            resolved.inbound_provider == Some(labby_auth::config::InboundProviderKind::McpTeam),
+            "auth.mcp_team_onboarding requires the effective mcp_team provider"
+        );
+    }
     if !resolved.viewer_email_domains.is_empty()
         && config
             .and_then(|config| config.viewer_project_id.as_deref())
@@ -1961,15 +2074,15 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
 /// The ACP adapters the agent host starts. Claude and Codex left out run
 /// the official adapter (`claude-agent-acp`, `codex-acp`) from `PATH`; any
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHostPreferences {
     /// What the owner's other machines call this Labby once they join it. The
     /// host's name when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Offer agents the draft ACP v2, and use version 1 with those that do
-    /// not speak it. Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// not speak it. Set to false to start with version 1.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub acp_v2: bool,
     /// Who may run agents on the Claude and Codex logins of the user Labby
     /// runs as, by the owner id their accounts are filed under. Nobody by
@@ -1986,6 +2099,12 @@ pub struct AgentHostPreferences {
     /// no client is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<NonZeroU32>,
+    /// How Claude's chats find the skills that Labby serves.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub claude_skills: ChatSkills,
+    /// How Codex's chats find them.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub codex_skills: ChatSkills,
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<labby_agent_host::provider::LaunchSpec>,
@@ -1995,6 +2114,34 @@ pub struct AgentHostPreferences {
     /// Other ACP agents, by provider name. They bring their own login.
     #[serde(flatten)]
     pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+/// How the chats that Labby starts find the skills it serves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatSkills {
+    /// None is listed, and the agent is told to search them through Code Mode
+    /// before anything else. This takes the same room however many there are.
+    #[default]
+    Search,
+    /// The agent lists each one, as it does its own.
+    List,
+    /// None is listed and the agent is told nothing of them.
+    Off,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+impl Default for AgentHostPreferences {
+    fn default() -> Self {
+        toml::from_str("").expect("the empty agent host configuration must deserialize")
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl AgentHostPreferences {
@@ -2058,10 +2205,17 @@ pub struct FileStashPreferences {
     pub principal_quota_bytes: u64,
     #[serde(default = "default_stash_instance_bytes")]
     pub instance_quota_bytes: u64,
-    #[serde(default = "default_stash_live_files")]
-    pub max_live_files_per_principal: u32,
-    #[serde(default = "default_stash_instance_live_files")]
-    pub max_live_files_per_instance: u32,
+    /// Optional caps on how many files may be stored. Unset, the default,
+    /// means only the byte quotas limit a Stash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_files_per_principal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_files_per_instance: Option<u32>,
+    /// Free space a save must leave on the Stash's volume, whatever the quotas
+    /// still allow. Unset means 5 GiB or a tenth of the volume, whichever is
+    /// smaller; 0 turns the check off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_bytes: Option<u64>,
     #[serde(default = "default_stash_page_size")]
     pub page_size: u16,
     #[serde(default = "default_stash_query_bytes")]
@@ -2109,8 +2263,9 @@ impl Default for FileStashPreferences {
             max_file_bytes: default_stash_file_bytes(),
             principal_quota_bytes: default_stash_principal_bytes(),
             instance_quota_bytes: default_stash_instance_bytes(),
-            max_live_files_per_principal: default_stash_live_files(),
-            max_live_files_per_instance: default_stash_instance_live_files(),
+            max_live_files_per_principal: None,
+            max_live_files_per_instance: None,
+            min_free_disk_bytes: None,
             page_size: default_stash_page_size(),
             max_query_bytes: default_stash_query_bytes(),
             max_header_bytes: default_stash_header_bytes(),
@@ -2142,12 +2297,6 @@ fn default_stash_principal_bytes() -> u64 {
 }
 fn default_stash_instance_bytes() -> u64 {
     10_737_418_240
-}
-fn default_stash_live_files() -> u32 {
-    1_000
-}
-fn default_stash_instance_live_files() -> u32 {
-    100_000
 }
 fn default_stash_page_size() -> u16 {
     50
@@ -2208,9 +2357,10 @@ impl FileStashPreferences {
             && (self.max_file_bytes..=107_374_182_400).contains(&self.principal_quota_bytes)
             && (self.principal_quota_bytes..=1_099_511_627_776)
                 .contains(&self.instance_quota_bytes)
-            && (1..=100_000).contains(&self.max_live_files_per_principal)
-            && (self.max_live_files_per_principal..=1_000_000)
-                .contains(&self.max_live_files_per_instance)
+            && self.max_live_files_per_principal != Some(0)
+            && self.max_live_files_per_instance.is_none_or(|instance| {
+                instance >= self.max_live_files_per_principal.unwrap_or(1).max(1)
+            })
             && (1..=200).contains(&self.page_size)
             && (1..=1_024).contains(&self.max_query_bytes)
             && (1..=65_536).contains(&self.max_header_bytes)
@@ -2862,6 +3012,20 @@ pub fn patch_config_scalars_checked(
     entries: &[ConfigScalarPatch],
     expected: &[ExpectedConfigScalar],
 ) -> Result<ConfigPatchOutcome> {
+    patch_config_scalars_accepted(path, entries, expected, &|_, _| Ok(()))
+}
+
+/// Refuses a change by returning an error, given the settings before and after.
+pub type ConfigPatchCheck<'a> = dyn Fn(&LabConfig, &LabConfig) -> Result<()> + 'a;
+
+/// As [`patch_config_scalars_checked`], and nothing is written unless `accept`
+/// takes the result.
+pub fn patch_config_scalars_accepted(
+    path: &Path,
+    entries: &[ConfigScalarPatch],
+    expected: &[ExpectedConfigScalar],
+    accept: &ConfigPatchCheck<'_>,
+) -> Result<ConfigPatchOutcome> {
     // A gateway mutation reads the file, works, and then writes back every
     // section it owns. Take its lease for those keys, or it would undo this
     // write. Other keys are re-read under the file lock on every such write.
@@ -2871,10 +3035,10 @@ pub fn patch_config_scalars_checked(
         .any(|entry| is_gateway_owned_key(&entry.path))
     {
         return labby_gateway::gateway::manager::with_config_mutation_lease(path, || {
-            patch_config_scalars_locked(path, entries, expected)
+            patch_config_scalars_locked(path, entries, expected, accept)
         })?;
     }
-    patch_config_scalars_locked(path, entries, expected)
+    patch_config_scalars_locked(path, entries, expected, accept)
 }
 
 /// Whether `dotted_path` lies in a section `LabConfig::apply_gateway_config`
@@ -2889,6 +3053,7 @@ fn patch_config_scalars_locked(
     path: &Path,
     entries: &[ConfigScalarPatch],
     expected: &[ExpectedConfigScalar],
+    accept: &ConfigPatchCheck<'_>,
 ) -> Result<ConfigPatchOutcome> {
     let host_lock = host_write::HostConfigLock::acquire(path)?;
     let raw = host_lock.read_raw()?;
@@ -2938,6 +3103,10 @@ fn patch_config_scalars_locked(
             backup_path: None,
             maintenance_warning: None,
         });
+    }
+    // Settings that do not load now cannot be made worse.
+    if let Ok(before) = toml::from_str::<LabConfig>(&raw) {
+        accept(&before, &cfg)?;
     }
 
     let backup_path = if path.exists() {
@@ -3968,15 +4137,19 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
     }
 
     #[test]
-    fn agent_host_offers_acp_v2_only_when_told_to() {
-        assert!(!parse_normalized_config("").agent_host.acp_v2);
+    fn agent_host_offers_acp_v2_unless_disabled() {
+        assert!(parse_normalized_config("").agent_host.acp_v2);
+        assert!(parse_normalized_config("[agent_host]").agent_host.acp_v2);
         let cfg = parse_normalized_config(
             "[agent_host]\nacp_v2 = true\n[agent_host.happier]\ncommand = \"happier\"\n",
         );
         assert!(cfg.agent_host.acp_v2);
         assert_eq!(cfg.agent_host.agents.len(), 1);
         assert!(toml::from_str::<LabConfig>("[agent_host]\nacp_v2 = \"yes\"\n").is_err());
-        // Left off, it is not written out.
+        let disabled = parse_normalized_config("[agent_host]\nacp_v2 = false\n");
+        let written = toml::to_string(&disabled).expect("serialize");
+        assert!(!parse_normalized_config(&written).agent_host.acp_v2);
+        // The default need not be written out.
         let written = toml::to_string(&AgentHostPreferences::default()).expect("serialize");
         assert!(!written.contains("acp_v2"), "{written}");
     }
@@ -4745,6 +4918,9 @@ future = "keep"
             linear_client_id: None,
             linear_workspace_id: None,
             linear_mcp_upstream: None,
+            mcp_team_upstream: None,
+            mcp_team_issuer_url: None,
+            mcp_team_onboarding: None,
             oidc_issuer_url: None,
             oidc_client_id: None,
             authelia_issuer_url: None,
@@ -5245,7 +5421,10 @@ assets_dir = "/tmp/labby"
         assert_eq!(config.file_stash.max_file_bytes, 104_857_600);
         assert_eq!(config.file_stash.principal_quota_bytes, 1_073_741_824);
         assert_eq!(config.file_stash.instance_quota_bytes, 10_737_418_240);
-        assert_eq!(config.file_stash.max_live_files_per_instance, 100_000);
+        // Bytes bound a Stash; a count does only when someone asks for one.
+        assert_eq!(config.file_stash.max_live_files_per_principal, None);
+        assert_eq!(config.file_stash.max_live_files_per_instance, None);
+        assert_eq!(config.file_stash.min_free_disk_bytes, None);
         assert_eq!(config.file_stash.queue_capacity, 64);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_principal, 2);
         assert_eq!(config.file_stash.max_concurrent_uploads_per_instance, 8);
@@ -5276,8 +5455,16 @@ assets_dir = "/tmp/labby"
         invalid!(max_file_bytes, 0);
         invalid!(principal_quota_bytes, 0);
         invalid!(instance_quota_bytes, 0);
-        invalid!(max_live_files_per_principal, 0);
-        invalid!(max_live_files_per_instance, 1);
+        invalid!(max_live_files_per_principal, Some(0));
+        invalid!(max_live_files_per_instance, Some(0));
+        let mut counted: LabConfig = toml::from_str(
+            "[file_stash]\nmax_live_files_per_principal = 1000\nmax_live_files_per_instance = 100000\n",
+        )
+        .expect("a config that sets the old defaults still loads");
+        assert_eq!(counted.file_stash.max_live_files_per_principal, Some(1_000));
+        assert!(counted.validate().is_ok());
+        counted.file_stash.max_live_files_per_instance = Some(999);
+        assert!(counted.validate().is_err());
         invalid!(page_size, 0);
         invalid!(max_query_bytes, 0);
         invalid!(max_header_bytes, 0);
@@ -5301,8 +5488,6 @@ assets_dir = "/tmp/labby"
         invalid!(max_file_bytes, 1_073_741_825);
         invalid!(principal_quota_bytes, 107_374_182_401);
         invalid!(instance_quota_bytes, 1_099_511_627_777);
-        invalid!(max_live_files_per_principal, 100_001);
-        invalid!(max_live_files_per_instance, 1_000_001);
         invalid!(page_size, 201);
         invalid!(max_query_bytes, 1_025);
         invalid!(max_header_bytes, 65_537);
@@ -6741,3 +6926,7 @@ mod gateway_bearer_reload_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "config/mcp_team_onboarding_tests.rs"]
+mod mcp_team_onboarding_tests;

@@ -63,7 +63,7 @@ pub(super) fn sign_in_again(account: &Account) -> String {
         );
     }
     if let Some(from) = &account.borrowed
-        && account.provider == ProviderKind::Claude
+        && (account.provider == ProviderKind::Claude || account.chatgpt)
     {
         return format!(
             "sign in to it again on {}, which holds it and sends its login here",

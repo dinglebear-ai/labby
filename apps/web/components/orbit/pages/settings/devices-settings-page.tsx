@@ -14,13 +14,14 @@ import {
   DEVICE_STEPS,
   addAgentDevice,
   checkSshHost,
-  listAgentDevices,
+  listNewDeviceHosts,
+  loadAgentDevices,
   removeAgentDevice,
   shareWithDevice,
   type AgentDevice,
+  type DeviceDownloads,
   type SshCheck,
 } from '@/lib/api/agent-devices-client'
-import { gatewayAction } from '@/lib/api/gateway-client'
 import { isAbortError } from '@/lib/api/service-action-client'
 import { forgetKeptDraft, mayKeepText, readKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
 import { getErrorMessage } from '@/lib/utils'
@@ -39,6 +40,8 @@ const IDLE_POLL_MS = 30_000
 
 const STEP_NAMES: Record<string, string> = {
   checking: 'Checking the device',
+  downloads: 'Downloading Node.js, Claude and Codex to this Labby',
+  sending: 'Sending them to the device',
   labby: 'Installing Labby',
   node: 'Installing Node.js',
   adapters: 'Installing the Claude and Codex adapters',
@@ -62,6 +65,17 @@ export function suggestedName(ssh: string): string {
   const host = ssh.trim().replace(/^.*@/, '')
   const short = /^[\d.]+$/.test(host) ? host : host.split('.')[0]
   return short.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+}
+
+/** `405 MB`, or `1.2 GB`. */
+const size = (bytes: number): string => bytes < 1e9 ? `${Math.ceil(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`
+
+/** Why a machine needs no adding, or nothing when it is a new one. */
+export function alreadyHere(ssh: string, already: SshCheck['already']): string | undefined {
+  if (already?.as === 'this') return `${ssh} is the machine this Labby runs on. It needs no adding.`
+  if (already?.as === 'linked') return `${ssh} is already linked to this Labby, as ${already.name}. It needs no adding.`
+  if (already?.as === 'device') return `${ssh} is already a device of yours, as ${already.name}.`
+  return undefined
 }
 
 /** Where the device's setup is in the steps, or -1. */
@@ -104,6 +118,7 @@ function Problem({ children }: { children: React.ReactNode }): React.ReactElemen
 /** Settings › Agent devices: other machines whose agent sessions open through this Labby. */
 export function DevicesSettingsPage(): React.ReactElement {
   const [devices, setDevices] = useState<AgentDevice[]>()
+  const [downloads, setDownloads] = useState<DeviceDownloads>()
   const [loadError, setLoadError] = useState<string>()
   const [hosts, setHosts] = useState<string[]>([])
   const [restored] = useState(() => readKeptDraft<DeviceDraft>(DRAFT_KEY))
@@ -140,8 +155,9 @@ export function DevicesSettingsPage(): React.ReactElement {
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     const turn = ++latestLoad.current
     try {
-      const listed = await listAgentDevices(signal)
+      const { devices: listed, downloads: kept } = await loadAgentDevices(signal)
       if (signal?.aborted || turn !== latestLoad.current) return
+      setDownloads(kept)
       setDevices(listed)
       setLoadError(undefined)
       const ready = listed.find((device) => device.state === 'ready' && device.online && added.current.has(device.name))
@@ -188,10 +204,19 @@ export function DevicesSettingsPage(): React.ReactElement {
   useEffect(() => {
     const controller = new AbortController()
     void load(controller.signal)
-    // Only a help while typing, so nothing is said when it fails.
-    gatewayAction<string[]>('gateway.ssh_hosts.list', {}, controller.signal).then((listed) => { if (!controller.signal.aborted) setHosts(listed) }, () => undefined)
     return () => controller.abort()
   }, [load])
+
+  // A host that becomes a device leaves the suggestions, and one that is removed
+  // is back. A failed one is set up again from its own row.
+  const known = devices?.map((device) => `${device.name} ${device.ssh}`).sort().join('\n')
+  useEffect(() => {
+    if (known === undefined) return
+    const controller = new AbortController()
+    // Only a help while typing, so nothing is said when it fails.
+    listNewDeviceHosts(controller.signal).then((listed) => { if (!controller.signal.aborted) setHosts(listed) }, () => undefined)
+    return () => controller.abort()
+  }, [known])
 
   // The key can open below what was clicked.
   useEffect(() => { if (newKey) fingerprint.current?.focus() }, [newKey])
@@ -239,12 +264,14 @@ export function DevicesSettingsPage(): React.ReactElement {
     return attempt(async () => {
       setNewKey(undefined)
       if (!retried && devices?.some((device) => device.name === as && device.state === 'ready')) throw new Error(`You already have a device named ${as}. Give this one another name.`)
-      const { host_key: key, signed_in: signedIn } = await checkSshHost(ssh)
+      const { host_key: key, signed_in: signedIn, already } = await checkSshHost(ssh)
       if (!key.known) {
         if (!key.fingerprint) throw new Error(`${ssh} did not show its SSH host key. Try again.`)
         return setNewKey({ ssh, name: as, key, retried })
       }
       if (!signedIn) throw new Error(`This Labby’s SSH key cannot sign in to ${ssh}. On the machine this Labby runs on, as its user, run: ssh-copy-id ${ssh}. Then try again.`)
+      const known = retried ? undefined : alreadyHere(ssh, already)
+      if (known) throw new Error(known)
       await install(ssh, as, retried)
     }, retried ? as : undefined)
   }
@@ -308,6 +335,7 @@ export function DevicesSettingsPage(): React.ReactElement {
                   <div className="grid gap-2">
                     {isWorking(device) && stepOf(device) < 0 ? <p className="flex items-center gap-2 text-xs text-aurora-text-muted"><Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />{progress(device)}</p> : null}
                     {stepOf(device) >= 0 ? <Steps device={device} /> : null}
+                    {device.note ? <p className="text-xs text-aurora-text-muted [overflow-wrap:anywhere]">{device.note}</p> : null}
                     {!isWorking(device) && problem ? <p role="alert" className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{problem}</p> : null}
                     {canInstallAgain(device) ? <p className="text-xs text-aurora-text-muted">Setting up again keeps what is already installed there.</p> : null}
                   </div>
@@ -330,6 +358,7 @@ export function DevicesSettingsPage(): React.ReactElement {
               />
             )
           })}
+          {downloads?.bytes ? <p className="hs-card-desc" style={{ paddingBlock: 14 }}>This Labby keeps {size(downloads.bytes)} of downloads to set up devices with, and never more than {size(downloads.limit_bytes)}.</p> : null}
         </SettingsCard>
       </div>
 

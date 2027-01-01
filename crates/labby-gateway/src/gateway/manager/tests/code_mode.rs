@@ -707,14 +707,14 @@ async fn raw_tool_lookup_does_not_probe_ambiguous_cold_upstreams() {
 
     let allowed = std::collections::BTreeSet::from(["alpha".to_owned()]);
     let (owner, _) = manager
-        .resolve_raw_upstream_tool_scoped("ping", Some(&allowed), None, None)
+        .resolve_raw_upstream_tool_scoped("ping", Some(&allowed), None, None, |_| true)
         .await
         .expect("one eligible cold owner can serve the first call");
     assert_eq!(owner, "alpha");
     let requests = alpha_server.received_requests().await.unwrap().len();
     assert!(requests > 0);
     let error = manager
-        .resolve_raw_upstream_tool_scoped("unknown", Some(&allowed), None, None)
+        .resolve_raw_upstream_tool_scoped("unknown", Some(&allowed), None, None, |_| true)
         .await
         .expect_err("a warm catalog miss needs no network probe");
     assert_eq!(error.kind(), "unknown_tool");
@@ -756,7 +756,7 @@ async fn resolve_raw_upstream_tool_scoped_hides_priority_zero_upstreams() {
     let allowed = std::collections::BTreeSet::from(["suppressed".to_string()]);
 
     let err = manager
-        .resolve_raw_upstream_tool_scoped("suppressed::ping", Some(&allowed), None, None)
+        .resolve_raw_upstream_tool_scoped("suppressed::ping", Some(&allowed), None, None, |_| true)
         .await
         .expect_err("priority=0 upstream tools must not be invokable through scoped raw proxy");
 
@@ -1390,7 +1390,72 @@ async fn warm_public_catalog_bounds_cold_oauth_subject_enumeration() {
             .expect("warm public catalog remains available");
         assert_eq!(tool_ids(&tools), vec!["public::ping"]);
     }
+
+    // Startup can republish an unchanged config before subject discovery begins.
+    let allowed = names(&["public"]);
+    let writer = pool.hold_catalog_writer_for_tests().await;
+    let catalog =
+        manager.code_mode_catalog_tools_allowed(true, None, Some("alice"), Some(&allowed));
+    tokio::pin!(catalog);
+    assert!(futures::poll!(&mut catalog).is_pending());
+    {
+        let _publication = manager.publication_barrier.write().await;
+        let cfg = manager.config.read().await.clone();
+        manager.publish_runtime_config(cfg).await;
+    }
+    drop(writer);
+    assert_eq!(
+        tool_ids(&catalog.await.expect("public catalog")),
+        vec!["public::ping"]
+    );
+
+    for replace_pool in [false, true] {
+        let catalog = manager.code_mode_catalog_tools(true, None, Some("alice"));
+        tokio::pin!(catalog);
+        assert!(futures::poll!(&mut catalog).is_pending());
+        if replace_pool {
+            manager.runtime.swap(None).await;
+        } else {
+            let cfg = manager.config.read().await.clone();
+            manager.seed_config_unchecked_for_tests(cfg).await;
+        }
+        assert!(
+            catalog
+                .await
+                .expect("discard superseded catalog")
+                .is_empty()
+        );
+    }
     drop(guard);
+}
+
+#[tokio::test]
+async fn full_warm_up_allowance_skips_later_public_catalog_read() {
+    let private = fixture_oauth_upstream("private", "http://127.0.0.1:9/mcp");
+    let (manager, pool) =
+        code_mode_manager_with_upstreams(vec![private.clone(), fixture_http_upstream("public")])
+            .await;
+    manager
+        .config
+        .write()
+        .await
+        .gateway
+        .upstream_discovery_concurrency = Some(1);
+    pool.register_upstream_config_for_tests(&private);
+    let _writer = pool.hold_catalog_writer_for_tests().await;
+    tokio::time::timeout(
+        Duration::from_millis(300),
+        manager.ensure_search_runtime_ready(false, None, Some("alice")),
+    )
+    .await
+    .expect("a full request must not await the next public cache check")
+    .expect("warm-up scheduled");
+    assert_eq!(
+        manager
+            .code_mode_warm_up_task_spawns
+            .load(Ordering::Relaxed),
+        1
+    );
 }
 
 #[tokio::test]
@@ -4580,6 +4645,7 @@ async fn native_services_stay_listed_when_every_upstream_is_down() {
             _: &'a str,
             _: CallToolRequestParams,
             _: bool,
+            _: Option<labby_codemode::file_handles::RunArtifacts>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async { unreachable!("discovery only") })

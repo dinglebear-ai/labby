@@ -74,12 +74,14 @@ async fn fixture(is_admin: bool) -> Fixture {
     let people = [("bob-subject".to_owned(), "bob@example.com".to_owned())];
     Fixture {
         context: AgentHostDispatchContext {
+            actor: None,
             owner: ann,
             accounts: Arc::new(accounts),
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "ann-subject", None),
             devices: Ok(Devices::open(folder.path(), "no-ssh-here".into()).unwrap()),
+            host: None,
             caller: UsageCaller {
                 is_admin,
                 people: people.into(),

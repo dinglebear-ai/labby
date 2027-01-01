@@ -36,6 +36,16 @@ fn invalid(message: impl Into<String>) -> RpcError {
 }
 
 impl NewChat {
+    /// Keep what was said in the chats that its first message attaches.
+    pub(in crate::host) fn attach(&mut self, chats: Vec<crate::AttachedChat>) {
+        self.extras.waiting.attached = chats;
+    }
+
+    /// Whether its agent only reads.
+    pub(in crate::host) fn only_reads(&self) -> bool {
+        self.extras.read_only
+    }
+
     /// Whose chat it copies, if it does.
     pub(in crate::host) fn copies(&self) -> Option<ProviderKind> {
         self.fork.as_ref().map(|_| self.provider)
@@ -77,7 +87,7 @@ impl Core {
     }
 
     /// The entries that run a session's other chats.
-    pub(super) fn children(&self, uri: &str) -> Vec<String> {
+    pub(in crate::host) fn children(&self, uri: &str) -> Vec<String> {
         self.sessions
             .iter()
             .filter(|(_, entry)| entry.parent.as_deref() == Some(uri))
@@ -222,6 +232,7 @@ impl Core {
         if provider == agent.provider {
             // They are one agent's, and can be what it must not do.
             extras.agent_options = agent.extras.agent_options.clone();
+            extras.own_names = agent.extras.own_names.clone();
         }
         if provider.as_str() == session.state.provider {
             // What a client asked for this session, not for the one that a
@@ -357,7 +368,7 @@ impl Core {
         p: CreateChatParams,
         chat: NewChat,
         opened: oneshot::Sender<Result<(), String>>,
-    ) -> (String, mpsc::UnboundedReceiver<Job>) {
+    ) -> (String, mpsc::UnboundedReceiver<Box<Job>>) {
         let uri = dispatchable::session_uri(&uuid::Uuid::new_v4().to_string());
         let at = now();
         let mut state = session_state(

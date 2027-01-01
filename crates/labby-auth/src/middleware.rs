@@ -97,6 +97,24 @@ pub trait ProductAccessGrantResolver: Send + Sync {
     ) -> ProductAccessGrantResolutionFuture<'a>;
 }
 
+/// Knows the tokens a product gave to agents that the owner of the static token
+/// started, on a server without OAuth, which signs no tokens. Asked on every
+/// request, so a token ends the moment the product forgets it.
+pub trait AgentTokenVerifier: Send + Sync {
+    /// What the agent that holds `token` may do, or `None` when no agent does.
+    fn verify(&self, token: &str) -> Option<AgentGrant>;
+}
+
+/// What an agent's token stands for. Its subject is always the static token's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentGrant {
+    /// Names the token without being it.
+    pub token_id: Arc<str>,
+    /// The client the token belongs to.
+    pub client: Arc<str>,
+    pub scopes: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequiredScopes(Vec<String>);
 
@@ -159,8 +177,11 @@ struct AuthLayerInner {
     project_session_revalidator: Option<Arc<dyn ProjectSessionRevalidator>>,
     product_credential_verifier: Option<Arc<dyn ProductCredentialVerifier>>,
     product_access_grant_resolver: Option<Arc<dyn ProductAccessGrantResolver>>,
+    /// Accept a product credential only for the resource it is bound to.
+    product_credential_resource_required: bool,
     project_session_state: Option<Arc<ProjectSessionState>>,
     static_browser_session_state: Option<Arc<crate::static_session::StaticBrowserSessionState>>,
+    agent_tokens: Option<Arc<dyn AgentTokenVerifier>>,
 }
 
 impl AuthLayer {
@@ -186,8 +207,10 @@ impl AuthLayer {
                 project_session_revalidator: None,
                 product_credential_verifier: None,
                 product_access_grant_resolver: None,
+                product_credential_resource_required: false,
                 project_session_state: None,
                 static_browser_session_state: None,
+                agent_tokens: None,
             }),
         }
     }
@@ -218,8 +241,10 @@ impl AuthLayer {
                 project_session_revalidator: None,
                 product_credential_verifier: None,
                 product_access_grant_resolver: None,
+                product_credential_resource_required: false,
                 project_session_state: None,
                 static_browser_session_state: None,
+                agent_tokens: None,
             }),
         }
     }
@@ -233,6 +258,14 @@ impl AuthLayer {
     #[must_use]
     pub fn with_static_token(self, token: Option<Arc<str>>) -> Self {
         self.with(|inner| inner.static_token = token)
+    }
+
+    /// Also take the tokens of agents that the static token's owner started.
+    /// They stand beside the static token, so without one, or while OAuth
+    /// replaces it, none is taken.
+    #[must_use]
+    pub fn with_agent_tokens(self, tokens: Option<Arc<dyn AgentTokenVerifier>>) -> Self {
+        self.with(|inner| inner.agent_tokens = tokens)
     }
 
     #[must_use]
@@ -326,6 +359,14 @@ impl AuthLayer {
         resolver: Arc<dyn ProductAccessGrantResolver>,
     ) -> Self {
         self.with(|inner| inner.product_access_grant_resolver = Some(resolver))
+    }
+
+    /// Accept a product credential only when it is bound to this layer's
+    /// resource URL, as an OAuth token has to be. A layer without a resource
+    /// URL then accepts none.
+    #[must_use]
+    pub fn with_product_credential_resource_required(self, required: bool) -> Self {
+        self.with(|inner| inner.product_credential_resource_required = required)
     }
 
     #[must_use]
@@ -524,6 +565,17 @@ async fn authenticate(
                 if !source_grant_matches_bound(&source_grant, &bound_grant) {
                     return Err(product_credential_denied_response(layer));
                 }
+                if layer.product_credential_resource_required
+                    && layer.resource_url.as_deref().is_none_or(|resource| {
+                        canonical_resource(resource) != canonical_resource(&bound_grant.resource)
+                    })
+                {
+                    tracing::warn!(
+                        route = %bound_grant.route_id,
+                        "product credential refused: it is bound to another resource"
+                    );
+                    return Err(product_credential_denied_response(layer));
+                }
                 let identity = VerifiedIdentity::local_credential_with_issuer(
                     Authenticator::ProductCredential,
                     bound_grant.issuer.clone(),
@@ -565,11 +617,7 @@ async fn authenticate(
             && tokens_equal(&token, expected.as_ref())
         {
             let sub = "static-bearer".to_string();
-            let identity = VerifiedIdentity::local_credential(
-                Authenticator::StaticBearer,
-                "static-bearer:primary",
-            )
-            .expect("the configured static bearer slot has a stable non-empty identity");
+            let identity = crate::static_bearer_identity();
             let actor_key = derive_actor_key(layer.actor_key_deriver.as_deref(), &sub);
             let auth = AuthContext {
                 sub,
@@ -584,6 +632,36 @@ async fn authenticate(
                 return Err(response);
             }
             request.extensions_mut().insert(identity);
+            request.extensions_mut().insert(auth);
+            return Ok(request);
+        }
+
+        // 1b. The token of an agent that the static token's owner started. It
+        //     names no verified identity, as an agent is not its owner.
+        if !static_token_blocked
+            && layer.static_token.is_some()
+            && let Some(agents) = &layer.agent_tokens
+            && let Some(grant) = agents.verify(&token)
+        {
+            let sub = crate::static_session::STATIC_BEARER_SUBJECT.to_string();
+            let auth = AuthContext {
+                actor_key: derive_actor_key(layer.actor_key_deriver.as_deref(), &sub),
+                sub,
+                scopes: grant.scopes,
+                issuer: crate::auth_context::STATIC_TOKEN_AGENT_ISSUER.to_string(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            };
+            if let Some(response) = insufficient_scope_response(layer, &auth.scopes) {
+                return Err(response);
+            }
+            request
+                .extensions_mut()
+                .insert(AuthorizedClientId(grant.client));
+            request
+                .extensions_mut()
+                .insert(AccessTokenId(grant.token_id));
             request.extensions_mut().insert(auth);
             return Ok(request);
         }
@@ -608,9 +686,7 @@ async fn authenticate(
                 .resource_url
                 .as_deref()
                 .map_or_else(|| canonical_resource_url(auth_state), str::to_string);
-            let expected_aud = url::Url::parse(&configured_aud).map_or(configured_aud, |url| {
-                url.as_str().trim_end_matches('/').to_string()
-            });
+            let expected_aud = canonical_resource(&configured_aud);
             match auth_state.signing_keys.validate_access_token_with_issuer(
                 &token,
                 &expected_aud,
@@ -728,11 +804,7 @@ async fn authenticate(
         if !session_csrf_valid(&request, &session) {
             return Err(csrf_error_response("missing or invalid csrf token"));
         }
-        let identity = VerifiedIdentity::local_credential(
-            Authenticator::StaticBearer,
-            "static-bearer:primary",
-        )
-        .expect("the configured static bearer slot has a stable non-empty identity");
+        let identity = crate::static_bearer_identity();
         let auth = crate::static_session::browser_session_auth_context(
             layer.actor_key_deriver.as_deref(),
             &layer.static_token_scopes,
@@ -1043,6 +1115,14 @@ fn project_session_unavailable_response(layer: &AuthLayerInner) -> Response {
     } else {
         error.into_response()
     }
+}
+
+/// The form in which resource URLs are compared.
+fn canonical_resource(resource: &str) -> String {
+    url::Url::parse(resource).map_or_else(
+        |_| resource.to_owned(),
+        |url| url.as_str().trim_end_matches('/').to_owned(),
+    )
 }
 
 /// Constant-time byte comparison for static-bearer matching (prevents

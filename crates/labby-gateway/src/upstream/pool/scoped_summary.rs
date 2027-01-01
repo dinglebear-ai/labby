@@ -204,8 +204,7 @@ impl UpstreamPool {
             resolve_request_exposure_policy(&config.name, config.expose_tools.clone());
         let resource_policy =
             resolve_request_resource_exposure_policy(&config.name, config.expose_resources.clone());
-        let prompt_policy =
-            resolve_request_prompt_exposure_policy(&config.name, config.expose_prompts.clone());
+        let prompt_policy = resolve_request_prompt_exposure_policy(config);
         let skills_observation = match skills {
             Some(skills) => {
                 use crate::gateway::view_models::{

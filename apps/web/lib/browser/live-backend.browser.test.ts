@@ -49,6 +49,7 @@ async function action(page: Page, csrfToken: string, service: string, name: stri
       sessionAuthenticated: sessionBody.authenticated === true,
       csrfLength: typeof sessionBody.csrf_token === 'string' ? sessionBody.csrf_token.length : 0,
       sessionProjectId: typeof sessionBody.project_id === 'string' ? sessionBody.project_id : null,
+      sessionProjects: Array.isArray(sessionBody.projects) ? sessionBody.projects : [],
       sessionTeams: Array.isArray(sessionBody.teams) ? sessionBody.teams : [],
     }
   }, { csrfToken, service, name, params, teamId })
@@ -158,12 +159,12 @@ async function addGatewayThroughUi(page: Page, name: string) {
   return id
 }
 
-async function selectWorkspaceThroughUi(page: Page, teamId?: string) {
+async function selectWorkspaceThroughUi(page: Page, label: string) {
   await page.getByRole('button', { name: 'Switch workspace', exact: true }).click()
   const menu = page.locator('[data-scopemenu] [data-anim="menu"]')
-  await menu.getByRole('menuitem').filter({ has: page.getByText(teamId ?? 'Personal', { exact: true }) }).click()
+  await menu.getByRole('menuitem').filter({ has: page.getByText(label, { exact: true }) }).click()
   await menu.waitFor({ state: 'hidden', timeout: 10_000 })
-  await page.getByRole('button', { name: 'Switch workspace', exact: true }).filter({ hasText: teamId ?? 'Personal' }).waitFor({ state: 'visible', timeout: 10_000 })
+  await page.getByRole('button', { name: 'Switch workspace', exact: true }).filter({ hasText: label }).waitFor({ state: 'visible', timeout: 10_000 })
 }
 
 async function stageProtectedRouteThroughUi(page: Page, name: string, loadout: string) {
@@ -611,11 +612,16 @@ test('embedded Gateway Admin completes a real backend journey', {
       await removeProtectedRouteThroughUi(page, ownedRoute)
       ownedRouteRemoved = true
       progress('protected-route-removed-through-ui')
-      await selectWorkspaceThroughUi(page)
+      await selectWorkspaceThroughUi(page, 'Personal')
 
       const libraryProbe = await action(page, csrfToken, 'artifacts', 'artifacts.list', { limit: 10 })
       progress(`artifact-library-probe:${libraryProbe.status}:project=${libraryProbe.sessionProjectId}:${JSON.stringify(libraryProbe.body).slice(0, 500)}`)
       assert.equal(libraryProbe.status, 200, `Artifact Library probe failed: ${JSON.stringify(libraryProbe.body)}`)
+      // Reloads preserve Personal. Open the same project the API probe used.
+      assert.ok(libraryProbe.sessionProjectId, 'the Artifact Library needs a session project')
+      const project = libraryProbe.sessionProjects?.find((item: { id: string }) => item.id === libraryProbe.sessionProjectId)
+      assert.ok(project, 'the session project must be available in the workspace menu')
+      await selectWorkspaceThroughUi(page, project.name ?? project.id)
       await exerciseArtifactLibraryThroughUi(page, csrfToken, `${ownedName}-skill`)
       progress('artifact-lifecycle-through-ui')
       await exerciseActionableImportFailure(page)
@@ -623,6 +629,8 @@ test('embedded Gateway Admin completes a real backend journey', {
       await exerciseSnippetReplayThroughUi(page, csrfToken, `${ownedName}-replay`)
 
       if (descriptor.stash_supported) {
+        // Reloads keep the project selected for Skills. The stash under test belongs to Personal.
+        await selectWorkspaceThroughUi(page, 'Personal')
         await exerciseStashThroughUi(page, descriptor)
         progress('stash-lifecycle-reload-restart-through-ui')
       }

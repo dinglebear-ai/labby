@@ -89,12 +89,19 @@ pub(crate) struct LoadoutUpdateParams {
 pub(crate) struct GatewayLoadoutPatch {
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub description: Option<Option<String>>,
     #[serde(default)]
     pub upstreams: Option<Vec<String>>,
     #[serde(default)]
     pub services: Option<Vec<String>>,
+    /// Absent leaves the list alone; `null` holds every skill again.
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub skills: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub snippets: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub files: Option<Option<Vec<String>>>,
     #[serde(default)]
     pub expose_code_mode: Option<bool>,
     #[serde(default)]
@@ -358,6 +365,12 @@ pub(crate) struct GatewayUpdatePatch {
     pub command: Option<Option<String>>,
     #[serde(default)]
     pub args: Option<Vec<String>>,
+    /// Replace the plain launch environment; an empty map clears it.
+    #[serde(default)]
+    pub env: Option<BTreeMap<String, String>>,
+    /// Replace the plain HTTP headers; an empty map clears them.
+    #[serde(default)]
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
     pub bearer_token_env: Option<Option<String>>,
     /// Replace environment-backed HTTP headers; an empty map clears them.

@@ -69,7 +69,7 @@ pub(super) const V4: &str = "
 
 /// The event a run was made of, until the run starts, the address and sealed
 /// key of each webhook trigger that has them, and whether a session only reads.
-const V5: &str = "
+pub(super) const V5: &str = "
     ALTER TABLE agent_automation_runs ADD COLUMN event TEXT;
     ALTER TABLE agent_sessions ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE agent_webhooks (
@@ -97,6 +97,34 @@ const READ_ONLY: &str = "
             SELECT 1 FROM agent_read_only_sessions AS known
             WHERE known.provider_session_id
                 = agent_sessions.provider_session_id COLLATE NOCASE);
+";
+
+/// Finds the session of an agent's own session id. No version of its own: an
+/// older Labby works with the file as before.
+const AGENT_SESSION_INDEX: &str = "
+    CREATE INDEX IF NOT EXISTS agent_sessions_agent
+        ON agent_sessions(provider_session_id, provider);
+";
+
+/// Whose an agent session was that no session here has any more. No version of
+/// its own either.
+const FORMER_OWNERS: &str = "
+    CREATE TABLE IF NOT EXISTS agent_session_owners (
+        provider_session_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        PRIMARY KEY (provider_session_id, provider)) WITHOUT ROWID;
+";
+
+/// What agents said of new sessions, sealed with the installation's key. No
+/// version of its own: an older Labby works with the file as before.
+const LOOKS: &str = "
+    CREATE TABLE IF NOT EXISTS agent_looks (
+        owner TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        PRIMARY KEY(owner, provider, account));
 ";
 
 /// Create the schema in an empty file, bring an older file forward,
@@ -132,6 +160,13 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         }
         tx.execute_batch(V5)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if application == APPLICATION_ID && version > SCHEMA_VERSION {
+        return Err(AgentHostError::Conflict(format!(
+            "a newer Labby has upgraded the session index (`agent-host/sessions.sqlite3` in \
+             Labby's data folder) to version {version}, and this one reads up to version \
+             {SCHEMA_VERSION}; install the newer Labby again, or move the file aside, which \
+             empties the list of chats and keeps the chats with their agents"
+        )));
     } else if application != APPLICATION_ID || version != SCHEMA_VERSION {
         return Err(AgentHostError::Conflict(format!(
             "session index has application_id {application} and schema version {version}, \
@@ -139,6 +174,9 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
         )));
     }
     tx.execute_batch(READ_ONLY)?;
+    tx.execute_batch(AGENT_SESSION_INDEX)?;
+    tx.execute_batch(FORMER_OWNERS)?;
+    tx.execute_batch(LOOKS)?;
     tx.commit()?;
     Ok(())
 }

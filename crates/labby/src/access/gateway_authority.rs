@@ -152,6 +152,16 @@ pub(crate) async fn prepare_gateway_action_params(
         )
         .await?;
     }
+    if action == "gateway.code_mode.set"
+        && let Some(fields) = params.as_object()
+    {
+        let names: Vec<_> = fields
+            .keys()
+            .map(|name| format!("code_mode.{name}"))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        crate::config::followed::may_change(&names)?;
+    }
     qualify_team_gateway_params(action, team_id, params)
 }
 
@@ -362,9 +372,21 @@ pub(crate) async fn authorize_gateway_action(
             capability,
         )],
     );
-    let lease = authorize_action(&store, request.clone())
-        .await
-        .map_err(|error| map_authority_error(action, error))?;
+    let lease = match authorize_action(&store, request.clone()).await {
+        Ok(lease) => lease,
+        Err(error) => {
+            let error = map_authority_error(action, error);
+            if matches!(error, ToolError::Forbidden { .. })
+                && token_without_owner(&store, &identity).await
+            {
+                return Err(ToolError::Forbidden {
+                    message: TOKEN_WITHOUT_OWNER.into(),
+                    required_scopes: Vec::new(),
+                });
+            }
+            return Err(error);
+        }
+    };
     Ok(Some(GatewayActionAuthorization {
         store,
         identity,
@@ -374,6 +396,19 @@ pub(crate) async fn authorize_gateway_action(
         lease,
         action: action.to_owned(),
     }))
+}
+
+/// Why LABBY_MCP_HTTP_TOKEN is refused on a gateway whose owner signs in.
+const TOKEN_WITHOUT_OWNER: &str = "Gateway operation is not authorized. The shared token (LABBY_MCP_HTTP_TOKEN) lets a program in, but it has no owner behind it on this Labby, so it has nobody's rights. Sign in as the owner instead.";
+
+/// Whether `identity` is the shared token and no account is linked to it.
+async fn token_without_owner(store: &AccessStore, identity: &VerifiedIdentity) -> bool {
+    identity.authenticator() == labby_auth::Authenticator::StaticBearer
+        && matches!(
+            super::resolve_personal_owner(store, identity.clone()).await,
+            Err(crate::access::AccessStoreError::IdentityUnavailable
+                | crate::access::AccessStoreError::NotAuthorized)
+        )
 }
 
 fn now_millis() -> Result<u64, ToolError> {
@@ -391,7 +426,7 @@ fn map_authority_error(action: &str, error: crate::access::AccessStoreError) -> 
         crate::access::AccessStoreError::NotAuthorized
         | crate::access::AccessStoreError::IdentityUnavailable
         | crate::access::AccessStoreError::ProjectAccessUnavailable
-        | crate::access::AccessStoreError::TeamUnavailable => denied(),
+        | crate::access::AccessStoreError::TeamUnavailable => denied_for_action(action),
         other => {
             tracing::warn!(
                 service = "gateway",
@@ -405,11 +440,23 @@ fn map_authority_error(action: &str, error: crate::access::AccessStoreError) -> 
     }
 }
 
-fn denied() -> ToolError {
+pub(crate) fn gateway_denial_message(action: &str) -> &'static str {
+    if matches!(action, "gateway.oauth.start" | "gateway.oauth.wait") {
+        "Gateway operation is not authorized. Shared upstream sign-in requires an admitted platform administrator on the selected Labby gateway. Check the selected server and saved Labby sign-in with labby auth status (an offline check, not proof of authority). Upstream consent and local OS ownership do not grant this authority. If the owner cannot sign in, use the documented owner recovery workflow rather than resetting access."
+    } else {
+        "Gateway operation is not authorized"
+    }
+}
+
+fn denied_for_action(action: &str) -> ToolError {
     ToolError::Forbidden {
-        message: "Gateway operation is not authorized".into(),
+        message: gateway_denial_message(action).into(),
         required_scopes: Vec::new(),
     }
+}
+
+fn denied() -> ToolError {
+    denied_for_action("")
 }
 
 /// A store outage is not a denial: the caller retries, and the log carries

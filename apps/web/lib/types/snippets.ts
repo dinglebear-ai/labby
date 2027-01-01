@@ -25,6 +25,8 @@ export interface SnippetInfo {
   source: SnippetSource
   path: string
   shadowed: boolean
+  /** False while the snippet is turned off for agents. Absent from older servers. */
+  agent_access?: boolean
   content_digest?: string | null
 }
 
@@ -35,7 +37,7 @@ export interface ResolvedSnippet extends SnippetInfo {
 export interface SnippetListResponse {
   snippets: SnippetInfo[]
   diagnostics_omitted?: number
-  diagnostics?: Array<{ name: string; path: string; message: string; source: SnippetSource }>
+  diagnostics?: Array<{ name: string; path: string; message: string; source: SnippetSource; agent_access?: boolean }>
 }
 
 export interface CreateSnippetInput {

@@ -224,6 +224,15 @@ fn materialize_skill_bytes(
         }
         by_path.insert(path, bytes);
     }
+    for path in by_path.keys() {
+        let folded_path = path.to_lowercase();
+        if folded_path
+            .match_indices('/')
+            .any(|(end, _)| folded.contains(&folded_path[..end]))
+        {
+            return Err(logical_error(path, "file_and_folder_collision"));
+        }
+    }
     let skill_md = by_path
         .get("SKILL.md")
         .ok_or_else(|| logical_error("SKILL.md", "missing"))?;

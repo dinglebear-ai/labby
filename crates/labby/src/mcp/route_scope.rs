@@ -35,6 +35,33 @@ impl McpRouteCapabilityGates {
     }
 }
 
+/// The single items a Loadout holds. `None` leaves a kind to the route's
+/// servers and services, as a Loadout without the list does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct McpRouteItems {
+    /// `skill://` URIs.
+    skills: Option<BTreeSet<String>>,
+    /// Snippet names.
+    snippets: Option<BTreeSet<String>>,
+    /// File Stash file IDs.
+    files: Option<BTreeSet<String>>,
+}
+
+impl McpRouteItems {
+    fn from_loadout(loadout: &GatewayLoadoutConfig) -> Self {
+        let set = |items: &Option<Vec<String>>| {
+            items
+                .as_ref()
+                .map(|items| items.iter().cloned().collect::<BTreeSet<_>>())
+        };
+        Self {
+            skills: set(&loadout.skills),
+            snippets: set(&loadout.snippets),
+            files: set(&loadout.files),
+        }
+    }
+}
+
 /// Upstream name that marks a protected route as the Team's own: a first OAuth
 /// call there admits the caller as a Team member.
 pub(crate) const TEAM_UPSTREAM: &str = "team-depot";
@@ -62,6 +89,7 @@ pub(crate) enum McpRouteScope {
         expose_prompts: bool,
         expose_skills: bool,
         expose_code_mode: bool,
+        items: Box<McpRouteItems>,
         authority_partition: String,
         notification_loadout: Option<String>,
         team_id: Option<String>,
@@ -117,6 +145,7 @@ impl McpRouteScope {
             expose_prompts: capabilities.expose_prompts,
             expose_skills: capabilities.expose_skills,
             expose_code_mode: capabilities.expose_code_mode,
+            items: Box::default(),
             authority_partition: "unbound".to_owned(),
             notification_loadout: None,
             team_id: None,
@@ -199,12 +228,13 @@ impl McpRouteScope {
             expose_prompts,
             expose_skills,
             expose_code_mode,
+            items,
             ..
         } = self
         else {
             return self.label();
         };
-        let binding = serde_json::json!([
+        let mut binding = serde_json::json!([
             "labby.notice.route.v1",
             route_name,
             team_id,
@@ -218,6 +248,16 @@ impl McpRouteScope {
             expose_skills,
             expose_code_mode
         ]);
+        // Without lists the key stays what it was, so stored inboxes keep theirs.
+        if **items != McpRouteItems::default()
+            && let Some(parts) = binding.as_array_mut()
+        {
+            parts.push(serde_json::json!([
+                items.skills,
+                items.snippets,
+                items.files
+            ]));
+        }
         hex::encode(Sha256::digest(binding.to_string().as_bytes()))
     }
 
@@ -227,11 +267,13 @@ impl McpRouteScope {
             team_id,
             credential_bindings,
             notification_loadout,
+            items,
             ..
         } = self
         else {
             return;
         };
+        **items = McpRouteItems::from_loadout(loadout);
         let mut digest = Sha256::new();
         *notification_loadout = Some(loadout.name.clone());
         *team_id = loadout
@@ -256,10 +298,17 @@ impl McpRouteScope {
         *authority_partition = hex::encode(digest.finalize());
     }
 
+    /// A listed file brings `stash` along, where only the listed files exist.
     pub(crate) fn allows_service(&self, service: &str) -> bool {
         match self {
             Self::Root | Self::MemberRoot { .. } => true,
-            Self::ProtectedSubset { services, .. } => services.contains(service),
+            Self::ProtectedSubset {
+                services, items, ..
+            } => {
+                services.contains(service)
+                    || (service == "stash"
+                        && items.files.as_ref().is_some_and(|files| !files.is_empty()))
+            }
         }
     }
 
@@ -269,6 +318,40 @@ impl McpRouteScope {
             Self::MemberRoot { upstreams, .. } | Self::ProtectedSubset { upstreams, .. } => {
                 upstreams.contains(upstream)
             }
+        }
+    }
+
+    fn items(&self) -> Option<&McpRouteItems> {
+        match self {
+            Self::Root | Self::MemberRoot { .. } => None,
+            Self::ProtectedSubset { items, .. } => Some(items),
+        }
+    }
+
+    /// The only skills this route holds, by `skill://` URI, if it lists them.
+    pub(crate) fn only_skills(&self) -> Option<&BTreeSet<String>> {
+        self.items()?.skills.as_ref()
+    }
+
+    /// The only snippets this route holds, if it lists them.
+    pub(crate) fn only_snippets(&self) -> Option<&BTreeSet<String>> {
+        self.items()?.snippets.as_ref()
+    }
+
+    /// The only File Stash files this route holds, if it lists them.
+    pub(crate) fn only_files(&self) -> Option<&BTreeSet<String>> {
+        self.items()?.files.as_ref()
+    }
+
+    /// Whether skills of this MCP server can be reached. A listed skill brings
+    /// its server along for skills alone, so tools ask [`Self::allows_upstream`].
+    pub(crate) fn allows_skills_of(&self, upstream: &str) -> bool {
+        match self.only_skills() {
+            Some(skills) => skills.iter().any(|uri| {
+                labby_runtime::skills::parse_skill_uri(uri)
+                    .is_ok_and(|uri| uri.origin() == upstream)
+            }),
+            None => self.allows_upstream(upstream),
         }
     }
 
@@ -329,8 +412,7 @@ impl McpRouteScope {
         }
     }
 
-    /// Carry the caller's reach on the root route into a Code Mode or snippet
-    /// run. The gateway applies it to discovery and to every call.
+    /// Carry the caller's reach on this route into a Code Mode or snippet run. The gateway applies it to discovery and to every call.
     #[cfg(feature = "gateway")]
     pub(crate) fn limit_tool_scope(
         &self,
@@ -339,7 +421,7 @@ impl McpRouteScope {
         if matches!(self, Self::MemberRoot { .. }) {
             scope.omit_admin_namespaces()
         } else {
-            scope
+            scope.with_only_snippets(self.only_snippets().cloned())
         }
     }
 
@@ -411,6 +493,8 @@ impl McpRouteScope {
     }
 }
 
+#[cfg(test)]
+mod items_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

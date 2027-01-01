@@ -17,7 +17,7 @@ const ROW_CHARACTERS = 30
 const HIDDEN = /(?![ \n\t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu
 
 /** An agent's text with what could hide or reorder a part of it written as its code. */
-const visible = (text: string) => text.replace(HIDDEN, (mark) => `[U+${mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`)
+export const visible = (text: string) => text.replace(HIDDEN, (mark) => `[U+${mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`)
 
 /** The rows a text can take on a narrow screen. Letters outside Latin count as wide ones, such as Chinese. */
 const rowsOf = (text: string) => text.split('\n').reduce((rows, line) => rows + Math.max(1, Math.ceil((line.length + (line.match(/\t/g)?.length ?? 0) * 7 + (line.match(/[^\0-\u02ff]/g)?.length ?? 0)) / ROW_CHARACTERS)), 0)

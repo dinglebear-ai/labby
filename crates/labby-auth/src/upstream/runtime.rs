@@ -21,10 +21,7 @@ async fn initialize_runtime_parts(
     upstreams: &[UpstreamConfig],
     auth_config: &AuthConfig,
     encryption_key_raw: Option<&str>,
-) -> Result<Option<(SqliteStore, EncryptionKey)>> {
-    if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) {
-        return Ok(None);
-    }
+) -> Result<(SqliteStore, EncryptionKey)> {
     let encryption_key_raw = encryption_key_raw
         .and_then(|value| (!value.trim().is_empty()).then_some(value))
         .context("LABBY_OAUTH_ENCRYPTION_KEY is required when upstream OAuth is configured")?;
@@ -47,11 +44,15 @@ async fn initialize_runtime_parts(
     )
     .await
     .context("open sqlite store for upstream oauth")?;
-    Ok(Some((sqlite, key)))
+    Ok((sqlite, key))
 }
 
 /// Build the upstream OAuth runtime for the upstreams that declare an `oauth`
 /// block.
+///
+/// Without any such upstream the runtime is still built when its settings
+/// allow it, so the first one added later can be signed in to without a
+/// restart. Settings that nothing needs yet never stop the start.
 ///
 /// Takes the upstream slice directly rather than a whole `LabConfig` so this
 /// runtime stays decoupled from the product binary's config type: `labby-auth`
@@ -61,9 +62,25 @@ pub async fn build_upstream_oauth_runtime(
     auth_config: &AuthConfig,
     encryption_key_raw: Option<&str>,
 ) -> Result<Option<UpstreamOauthRuntime>> {
-    if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) {
-        return Ok(None);
+    match build_public_runtime(upstreams, auth_config, encryption_key_raw).await {
+        Err(error) if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) => {
+            tracing::debug!(
+                subsystem = "gateway_client",
+                phase = "oauth.runtime.unavailable",
+                reason = %format!("{error:#}"),
+                "upstream oauth is not set up; adding a server that needs a sign-in takes a restart"
+            );
+            Ok(None)
+        }
+        built => built.map(Some),
     }
+}
+
+async fn build_public_runtime(
+    upstreams: &[UpstreamConfig],
+    auth_config: &AuthConfig,
+    encryption_key_raw: Option<&str>,
+) -> Result<UpstreamOauthRuntime> {
     let Some(public_url) = auth_config.public_url.as_ref() else {
         anyhow::bail!(
             "LABBY_PUBLIC_URL is required when upstream OAuth is configured; it must be the explicit public callback base"
@@ -73,19 +90,16 @@ pub async fn build_upstream_oauth_runtime(
         public_url.scheme() == "https" || crate::config::is_loopback_http_url(public_url),
         "public_url must be absolute https://, or a loopback http:// origin, when upstream oauth is configured"
     );
-    let Some((sqlite, key)) =
-        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?
-    else {
-        return Ok(None);
-    };
+    let (sqlite, key) =
+        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?;
     let redirect_uri = build_upstream_oauth_callback_uri(public_url)?;
 
-    Ok(Some(build_upstream_oauth_runtime_from_parts(
+    Ok(build_upstream_oauth_runtime_from_parts(
         upstreams,
         sqlite,
         key,
         redirect_uri,
-    )))
+    ))
 }
 
 /// Build the outbound OAuth runtime with a host-provided callback URI.
@@ -111,11 +125,8 @@ pub async fn build_upstream_oauth_runtime_with_redirect(
         "upstream OAuth redirect URI must use http:// or https://"
     );
 
-    let Some((sqlite, key)) =
-        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?
-    else {
-        return Ok(None);
-    };
+    let (sqlite, key) =
+        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?;
 
     Ok(Some(build_upstream_oauth_runtime_from_parts(
         upstreams,
@@ -176,6 +187,10 @@ pub fn build_upstream_oauth_callback_uri(public_url: &url::Url) -> Result<String
     redirect_uri.set_fragment(None);
     Ok(redirect_uri.to_string())
 }
+
+#[cfg(test)]
+#[path = "runtime_first_server_tests.rs"]
+mod first_server_tests;
 
 #[cfg(test)]
 mod tests {

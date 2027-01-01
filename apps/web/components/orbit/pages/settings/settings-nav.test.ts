@@ -27,6 +27,7 @@ test('settings offers People and admins only to a configured admin', () => {
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent accounts'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent devices'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('OAuth relay'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.
   const platformAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: false }))
   assert.equal(platformAdmin.includes('People and admins'), false)

@@ -118,7 +118,9 @@ pub(super) async fn handle_snippet_resolve_event<H: CodeModeHost>(
 }
 
 fn snippet_resolution_scope_allowed(caller: &CodeModeCaller, scope: &ToolScope) -> bool {
-    !scope.is_scoped() || matches!(caller, CodeModeCaller::TrustedLocal)
+    !scope.is_scoped()
+        || matches!(caller, CodeModeCaller::TrustedLocal)
+        || (scope.lists_snippets() && !scope.is_read_only())
 }
 
 async fn resolve_snippet_for_runner<H: CodeModeHost>(
@@ -140,6 +142,15 @@ async fn resolve_snippet_for_runner<H: CodeModeHost>(
             required_scopes: vec!["lab:admin".to_string()],
         });
     }
+    if !cfg.capability_filter.allows_snippet(name) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: format!(
+                "snippet `{}` is not one this connection holds",
+                crate::display_name(name)
+            ),
+        });
+    }
     let Some(host) = broker.host else {
         return Err(ToolError::Sdk {
             sdk_kind: "tool_source_unavailable".to_string(),
@@ -154,7 +165,15 @@ async fn resolve_snippet_for_runner<H: CodeModeHost>(
     }
     state.snippet_resolves = state.snippet_resolves.saturating_add(1);
     let started = std::time::Instant::now();
-    let resolved = host.resolve_snippet(name, input).await;
+    let resolved = host
+        .resolve_snippet_for(
+            name,
+            input,
+            &cfg.caller,
+            cfg.surface,
+            &cfg.capability_filter,
+        )
+        .await;
     // Count the call once its outcome is final, budget refusal included, and
     // name it only when it resolved: the requested name is caller input.
     let resolved_name = resolved.as_ref().ok().map(|resolved| resolved.name.clone());

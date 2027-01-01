@@ -21,6 +21,9 @@ export function portableLoadoutManifest(loadout: GatewayLoadout, target: Loadout
         skills: loadout.expose_skills,
         codeMode: loadout.expose_code_mode,
       },
+      ...(loadout.skills || loadout.snippets || loadout.files
+        ? { items: { skills: loadout.skills, snippets: loadout.snippets, files: loadout.files } }
+        : {}),
     },
   }
 }

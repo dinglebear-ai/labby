@@ -67,6 +67,50 @@ const LIVE_NESTED_KEYS: &[(&str, &str)] = &[
     ("services", "built_in_upstream_apis_enabled"),
 ];
 
+/// `.env` names that a daemon reads only when it starts. One that ends in `_`
+/// stands for every name that begins with it. Listed in `docs/runtime/CONFIG.md`.
+const STARTUP_ENV_NAMES: &[&str] = &[
+    // Sign-in and the public address.
+    "LABBY_ADMIN_ENABLED",
+    "LABBY_AUTHELIA_",
+    "LABBY_AUTH_",
+    "LABBY_GOOGLE_",
+    "LABBY_LINEAR_CLIENT_ID",
+    "LABBY_LINEAR_MCP_UPSTREAM",
+    "LABBY_LINEAR_MCP_URL",
+    "LABBY_LINEAR_WORKSPACE_ID",
+    "LABBY_MCP_TEAM_",
+    "LABBY_OAUTH_ENCRYPTION_KEY",
+    "LABBY_OIDC_",
+    "LABBY_PUBLIC_URL",
+    "LABBY_TOKEN_ENCRYPTION_KEY",
+    // Listener, hosts and web UI.
+    "LABBY_CORS_ORIGINS",
+    "LABBY_HOST_VALIDATION_DISABLED",
+    "LABBY_MCP_ALLOWED_HOSTS",
+    "LABBY_MCP_GATEWAY_URL",
+    "LABBY_MCP_HTTP_",
+    "LABBY_MCP_NO_BUNDLED_SKILLS",
+    "LABBY_MCP_TRANSPORT",
+    "LABBY_MCP_UNIX_",
+    "LABBY_WEB_",
+    // Limits, logs and Code Mode.
+    "LABBY_CODE_MODE_",
+    "LABBY_CONFIG_WATCH",
+    "LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS",
+    "LABBY_GATEWAY_USAGE_DISABLED",
+    "LABBY_GW_UPSTREAM_MAX_IN_FLIGHT",
+    "LABBY_GW_UPSTREAM_STDERR",
+    "LABBY_LOG",
+    "LABBY_LOG_",
+    "LABBY_MCP_CATALOG_",
+    "LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS",
+    "LABBY_STDIO_OAUTH_CALLBACK_PORT",
+    "LABBY_STDIO_SANDBOX_",
+    "LABBY_UPSTREAM_DISCOVERY_CONCURRENCY",
+    "LABBY_UPSTREAM_MAX_RESPONSE_BYTES",
+];
+
 /// Whether `LABBY_CONFIG_WATCH` leaves the watcher on (default: on).
 fn watch_enabled() -> bool {
     std::env::var("LABBY_CONFIG_WATCH").map_or(true, |value| {
@@ -157,6 +201,10 @@ struct WatchState {
     startup: toml::Table,
     /// Restart-bound sections reported by the previous change.
     reported: BTreeSet<String>,
+    /// The startup `.env`, whose restart-bound values stay in force until restart.
+    startup_env: BTreeMap<String, String>,
+    /// Restart-bound `.env` names reported by the previous change.
+    reported_env: BTreeSet<String>,
     /// Upstreams whose `secret_env` value changed and that no reload has
     /// reconnected yet, kept across refused or failed reloads.
     pending_credentials: BTreeSet<String>,
@@ -170,16 +218,16 @@ impl WatchState {
             .and_then(|raw| std::str::from_utf8(raw).ok())
             .and_then(|raw| raw.parse::<toml::Table>().ok())
             .unwrap_or_default();
+        let env = std::fs::read(env_path).ok();
         Self {
             // An empty placeholder until the first reconcile, so the startup
             // pass always validates and reconciles the file on disk.
-            last_seen: (
-                config.as_ref().map(|_| Vec::new()),
-                std::fs::read(env_path).ok(),
-            ),
+            last_seen: (config.as_ref().map(|_| Vec::new()), env.clone()),
             config_seen: config.is_some(),
             startup,
             reported: BTreeSet::new(),
+            startup_env: dotenv_values(env.as_deref()),
+            reported_env: BTreeSet::new(),
             pending_credentials: BTreeSet::new(),
         }
     }
@@ -209,6 +257,7 @@ async fn run(
             changed_dotenv_keys(state.last_seen.1.as_deref(), current.1.as_deref());
         changed_env_keys.retain(|key| !managed_keys.contains(key));
         state.config_seen |= current.0.is_some();
+        report_restart_bound_env(&mut state, current.1.as_deref());
         state.last_seen = current;
         // Resolve against the running config now, so a rotation saved while
         // config.toml is invalid is still applied once the file is fixed.
@@ -236,6 +285,9 @@ async fn run(
         if let Some(applied) = reload_gateway(&manager, credentials_changed).await {
             state.pending_credentials.clear();
             apply_host_sections(&applied, &mut state);
+            if let Some(relay) = crate::dispatch::agent_host::relay::installation_relay() {
+                relay.settings_changed().await;
+            }
         }
     }
 }
@@ -314,6 +366,10 @@ fn validation_failure_message(error: &anyhow::Error) -> &'static str {
 #[path = "watch_validation_test.rs"]
 mod validation_tests;
 
+#[cfg(test)]
+#[path = "watch_env_test.rs"]
+mod env_tests;
+
 /// Whether the files can be reloaded. `config.toml` is optional, so one that
 /// never existed counts as empty, as at startup. One that has gone is refused:
 /// reloading it as empty would remove every configured server.
@@ -359,7 +415,7 @@ fn apply_host_sections(
     }
 
     #[cfg(feature = "skills")]
-    crate::skills::git_sources::reconfigure(&config.skills);
+    drop(crate::skills::git_sources::reconfigure(&config.skills));
 
     let pending = restart_bound_changes(&state.startup, table);
     if !pending.is_empty() && pending != state.reported {
@@ -372,6 +428,41 @@ fn apply_host_sections(
         );
     }
     state.reported = pending;
+}
+
+/// Name the `.env` settings that differ from the ones in force and that a reload
+/// cannot apply. Values never reach the log.
+fn report_restart_bound_env(state: &mut WatchState, env: Option<&[u8]>) {
+    // The reload refuses and reports a file that does not parse.
+    if dotenvy::from_read_iter(env.unwrap_or_default()).any(|entry| entry.is_err()) {
+        return;
+    }
+    let current = dotenv_values(env);
+    let pending: BTreeSet<String> = state
+        .startup_env
+        .keys()
+        .chain(current.keys())
+        .filter(|name| state.startup_env.get(*name) != current.get(*name))
+        .filter(|name| read_only_at_startup(name))
+        // The process environment decides these, before and after a restart.
+        .filter(|name| !labby_gateway::upstream::auth::environment_key_overrides_dotenv(name))
+        .cloned()
+        .collect();
+    if !pending.is_empty() && pending != state.reported_env {
+        tracing::warn!(
+            surface = "cli",
+            action = "config.watch",
+            names = ?pending,
+            ".env changed settings that apply only after Labby restarts"
+        );
+    }
+    state.reported_env = pending;
+}
+
+fn read_only_at_startup(name: &str) -> bool {
+    STARTUP_ENV_NAMES
+        .iter()
+        .any(|known| name == *known || (known.ends_with('_') && name.starts_with(known)))
 }
 
 /// `.env` keys added, removed or given a new value between two file versions.

@@ -179,6 +179,42 @@ async fn finds_the_host_session_running_an_agent_session_of_any_owner() {
     );
 }
 
+/// Removed from the index, or left behind for another one, an agent session is
+/// still its owner's: only they can add it again.
+#[tokio::test]
+async fn an_agent_session_let_go_of_stays_its_owners() {
+    let store = SqliteSessionStore::memory().unwrap();
+    let former = async |id: &str| {
+        let former = store.former_owner(ProviderKind::Codex, id).await;
+        former.unwrap().map(|owner| owner.as_str().to_owned())
+    };
+    let mut session = record("s1", "owner-a", 0);
+    store.put_session(&session).await.unwrap();
+    store.put_session(&session).await.unwrap();
+    assert_eq!(former("adapter-1").await, None);
+    session.provider_session_id = Some("adapter-2".into());
+    store.put_session(&session).await.unwrap();
+    assert_eq!(former("adapter-1").await.as_deref(), Some("owner-a"));
+    assert_eq!(former("adapter-2").await, None);
+    store.delete_session(&session.id).await.unwrap();
+    assert_eq!(former("adapter-2").await.as_deref(), Some("owner-a"));
+
+    for (id, owner, added) in [("s2", "owner-b", 0), ("s3", "owner-a", 1)] {
+        let mut again = record(id, owner, 0);
+        again.provider_session_id = Some("adapter-2".into());
+        let rows = vec![(again, SessionExtras::default())];
+        assert_eq!(store.add_sessions(rows).await.unwrap().len(), added);
+    }
+
+    // A different provider can use the same agent session ID.
+    let mut moved = record("s4", "owner-a", 0);
+    moved.provider_session_id = Some("shared-id".into());
+    store.put_session(&moved).await.unwrap();
+    moved.provider = ProviderKind::Claude;
+    store.put_session(&moved).await.unwrap();
+    assert_eq!(former("shared-id").await.as_deref(), Some("owner-a"));
+}
+
 /// Seals by tagging the AAD, so a row opened under another session fails.
 pub(crate) struct TagSealer;
 
@@ -223,6 +259,9 @@ fn extras() -> SessionExtras {
         instructions_delivered: true,
         settings: serde_json::Map::from_iter([("mode".to_owned(), serde_json::json!("plan"))]),
         archived: true,
+        own_names: serde_json::from_value(serde_json::json!({"model": {"choices": ["large"],
+            "names": {"large": {"value": "large-2026", "stale": false}}}}))
+        .unwrap(),
         agent_archived: true,
         replaced_title: Some("Its own".into()),
         conversation: Some("c".into()),
@@ -231,6 +270,7 @@ fn extras() -> SessionExtras {
             run: "ahp-automation-run:/r".into(),
         }),
         unprompted: true,
+        unopened: true,
         annotations: vec![
             serde_json::from_value(serde_json::json!({
                 "id": "n1",
@@ -438,10 +478,14 @@ fn old_index(path: &Path, version: i64) {
             schema::V4,
             "INSERT INTO agent_automation_runs (resource, owner, automation, over, state)
                 VALUES ('x', 'o', 'r', 1, NULL);",
+            schema::V5,
+            "INSERT INTO agent_webhooks (address, owner, automation, trigger_id, sealed)
+                VALUES ('w', 'o', 'r', 't', x'01');",
         ][..match version {
             1 => 0,
             2 => 1,
-            _ => 3,
+            4 => 3,
+            _ => 5,
         }]
             .concat(),
     ))
@@ -450,7 +494,7 @@ fn old_index(path: &Path, version: i64) {
 
 #[tokio::test]
 async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
-    for version in [1, 2, 4] {
+    for version in [1, 2, 4, 5] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.sqlite3");
         old_index(&path, version);
@@ -467,6 +511,17 @@ async fn an_older_index_keeps_its_sessions_and_takes_any_configured_agent() {
         session.provider = ProviderKind::from_name("happier").unwrap();
         store.put_session(&session).await.unwrap();
         assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+
+        // What agents offer has its table, and webhooks keep theirs.
+        let store = store.with_sealer(Arc::new(TagSealer));
+        let look = look("alice", "a", "opus");
+        store.put_look(&look).await.unwrap();
+        assert_eq!(store.looks().await.unwrap(), [look], "version {version}");
+        let webhooks = store.run(|db| {
+            let count = "SELECT count(*) FROM agent_webhooks";
+            Ok(db.query_row(count, [], |row| row.get::<_, i64>(0))?)
+        });
+        assert_eq!(webhooks.await.unwrap(), i64::from(version == 5));
     }
 }
 
@@ -524,21 +579,24 @@ async fn one_damaged_row_does_not_hide_the_other_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sessions.sqlite3");
     let store = SqliteSessionStore::open_at(&path).unwrap();
-    for id in ["good", "bad"] {
+    for id in ["good", "bad", "invalid-time"] {
         store.put_session(&record(id, "jake", 0)).await.unwrap();
     }
-    Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad'",
-            [],
-        )
-        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE agent_sessions SET working_directories = '[' WHERE id = 'bad';
+         UPDATE agent_sessions SET updated_at = 'unknown' WHERE id = 'invalid-time';",
+    )
+    .unwrap();
     let owner = OwnerId::new("jake");
     let listed = store.list_sessions(&owner).await.unwrap();
     let ids: Vec<&str> = listed.iter().map(|record| record.id.as_str()).collect();
     assert_eq!(ids, ["good"]);
     log.line(&["WARN", "session=bad", "damaged"]);
+    log.line(&["WARN", "session=invalid-time", "damaged"]);
+    assert_eq!(store.list_everyones().await.unwrap(), listed);
+    db.execute("DROP TABLE agent_sessions", []).unwrap();
+    assert!(store.list_sessions(&owner).await.is_err());
 }
 
 /// serde_json's own text quotes the value, and these are secrets.
@@ -595,4 +653,174 @@ async fn a_damaged_automation_does_not_take_the_others_with_it() {
     log.line(&["ERROR", "resource=r", "create it again"]);
     log.line(&["ERROR", "resource=x", "run its automation again"]);
     assert!(!log.text().contains("secret"), "{}", log.text());
+}
+
+/// Chats added in one go: those the index has already are left out, whoever has
+/// them, and what a session keeps comes with it.
+#[tokio::test]
+async fn adds_many_sessions_once() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    store.put_session(&record("s1", "bob", 0)).await.unwrap();
+    let of = |id: &str, agent: &str| SessionRecord {
+        provider_session_id: Some(agent.into()),
+        ..record(id, "alice", 0)
+    };
+    let archived = SessionExtras {
+        archived: true,
+        ..SessionExtras::default()
+    };
+    let added = store
+        .add_sessions(vec![
+            (of("s2", "adapter-1"), SessionExtras::default()),
+            (of("s3", "adapter-3"), archived.clone()),
+            (of("s4", "adapter-3"), SessionExtras::default()),
+            (
+                SessionRecord {
+                    read_only: true,
+                    ..of("s5", "adapter-5")
+                },
+                SessionExtras::default(),
+            ),
+        ])
+        .await
+        .unwrap();
+    let wanted = ["s3", "s5"].map(SessionId::new);
+    assert_eq!(added, wanted.iter().cloned().collect());
+    let mut all = store.get_all_extras(wanted.to_vec()).await.into_iter();
+    assert_eq!(all.next().unwrap().unwrap(), archived);
+    assert_eq!(all.next().unwrap().unwrap(), SessionExtras::default());
+    store.delete_session(&SessionId::new("s5")).await.unwrap();
+    assert!(store.only_reads("adapter-5").await.unwrap());
+}
+
+/// Looking an agent's session up does not read the whole index, also in a file
+/// that an older Labby made.
+#[test]
+fn an_agent_session_is_found_through_an_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP INDEX agent_sessions_agent").unwrap();
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    // A plan is made from the schema that the connection read last.
+    let db = Connection::open(&path).unwrap();
+    let plan: String = db
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM agent_sessions \
+             WHERE provider = ?1 AND provider_session_id = ?2",
+            ["claude", "a"],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("agent_sessions_agent"), "{plan}");
+}
+
+#[tokio::test]
+async fn failed_session_deletion_preserves_extras_and_owner_history() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let session = record("s1", "a", 0);
+    store.put_session(&session).await.unwrap();
+    store.put_extras(&session.id, &extras()).await.unwrap();
+    store
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON agent_sessions
+         BEGIN SELECT RAISE(ABORT, 'cannot delete'); END;",
+        )
+        .unwrap();
+
+    assert!(store.delete_session(&session.id).await.is_err());
+    assert_eq!(store.get_extras(&session.id).await.unwrap(), extras());
+    assert_eq!(
+        store
+            .former_owner(ProviderKind::Codex, "adapter-1")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.get_session(&session.id).await.unwrap(), Some(session));
+}
+
+fn look(owner: &str, account: &str, model: &str) -> KeptLook {
+    KeptLook {
+        owner: OwnerId::new(owner),
+        provider: ProviderKind::Claude,
+        account: AccountId::new(account),
+        looked: crate::Looked {
+            offers: Some(serde_json::json!({"configOptions": [{"id": model}]})),
+            agent: serde_json::json!({"version": "1"}),
+        },
+        at: "2026-12-25T12:00:00Z".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn looks_are_kept_sealed_for_their_owner_and_account() {
+    let store = SqliteSessionStore::memory()
+        .unwrap()
+        .with_sealer(Arc::new(TagSealer));
+    let (alice, bob) = (look("alice", "a", "opus"), look("bob", "a", "haiku"));
+    for one in [&look("alice", "a", "older"), &alice, &bob] {
+        store.put_look(one).await.unwrap();
+    }
+    let mut kept = store.looks().await.unwrap();
+    kept.sort_by_key(|one| one.owner.to_string());
+    assert_eq!(kept, [alice, bob.clone()]);
+
+    // A row that was given to someone else does not open.
+    let moved = "UPDATE agent_looks SET owner = 'eve' WHERE owner = 'alice'";
+    let done = store.run(move |db| Ok(db.execute(moved, [])?)).await;
+    assert_eq!(done.unwrap(), 1);
+    assert_eq!(store.looks().await.unwrap(), [bob.clone()]);
+    // Nor does it stay, so that it is told of once.
+    let rows = store.run(|db| {
+        Ok(db.query_row("SELECT count(*) FROM agent_looks", [], |row| {
+            row.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(rows.await.unwrap(), 1);
+    store
+        .delete_look(&bob.owner, bob.provider, &bob.account)
+        .await
+        .unwrap();
+    assert_eq!(store.looks().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_store_without_a_sealer_keeps_no_looks() {
+    let store = SqliteSessionStore::memory().unwrap();
+    store.put_look(&look("alice", "a", "opus")).await.unwrap();
+    let rows = store.run(|db| {
+        Ok(db.query_row("SELECT count(*) FROM agent_looks", [], |row| {
+            row.get::<_, i64>(0)
+        })?)
+    });
+    assert_eq!(rows.await.unwrap(), 0);
+}
+
+#[test]
+fn an_index_of_a_newer_labby_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite3");
+    drop(SqliteSessionStore::open_at(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    drop(db);
+    let error = SqliteSessionStore::open_at(&path).err().unwrap();
+    let error = error.to_string();
+    for part in [
+        "agent-host/sessions.sqlite3",
+        "version 99",
+        "install the newer Labby",
+        "move the file aside",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
 }

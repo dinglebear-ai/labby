@@ -504,10 +504,13 @@ impl CatalogState {
     ) -> bool {
         self.published.as_ref().is_ok_and(|snapshot| {
             snapshot.generation() == generation
-                && snapshot.routes().iter().any(|route| {
-                    route.upstream_name.as_ref() == upstream
-                        && route.tool_name.as_ref() == native_name
-                })
+                && snapshot
+                    .routes()
+                    .binary_search_by(|route| {
+                        (route.upstream_name.as_ref(), route.tool_name.as_ref())
+                            .cmp(&(upstream, native_name))
+                    })
+                    .is_ok()
         })
     }
 
@@ -809,6 +812,18 @@ impl CatalogState {
         }
     }
 
+    /// Every prompt UPSTREAM listed on its current connection.
+    pub(super) fn cached_prompts(&self, upstream: &str) -> Option<Vec<Prompt>> {
+        match self.prompt_sources.get(upstream)? {
+            PromptSourceState::Ready(source)
+                if self.incarnation(upstream) == Some(source.incarnation) =>
+            {
+                Some(source.prompts.to_vec())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn set_prompt_source(
         &mut self,
         upstream: &str,
@@ -895,9 +910,7 @@ impl CatalogState {
             prompts.sort_unstable_by_key(|prompt| prompt.name.as_str());
             for prompt in prompts {
                 let bytes = serde_json::to_vec(prompt).map_or(usize::MAX, |body| body.len());
-                if routes.len() == super::tools::MAX_UPSTREAM_PROMPTS
-                    || published_bytes.saturating_add(bytes) > MAX_RESOURCE_CATALOG_BYTES
-                {
+                if published_bytes.saturating_add(bytes) > MAX_RESOURCE_CATALOG_BYTES {
                     skipped.push(upstream.clone());
                     return (routes, skipped);
                 }
@@ -1266,7 +1279,10 @@ impl CatalogState {
                 .iter()
                 .filter(|resource| {
                     !is_ui_resource_uri(&resource.uri)
-                        && entry.resource_exposure_policy.matches(&resource.uri)
+                        && super::entries::resource_exposed(
+                            &entry.resource_exposure_policy,
+                            &resource.uri,
+                        )
                 })
                 .collect::<Vec<_>>();
             resources.sort_unstable_by_key(|resource| resource.uri.as_str());
@@ -1763,8 +1779,8 @@ impl UpstreamPool {
     /// Return already-discovered upstream resources without peer I/O, including
     /// MCP Apps `ui://` rows. Discovery surfaces use this cache-only projection
     /// so resources/list cannot fan out into a fleet-wide refresh. Rows are
-    /// exposure-filtered and capped at `MAX_UPSTREAM_RESOURCES`; the caller
-    /// applies the merged byte envelope.
+    /// exposure-filtered and capped at `MAX_UPSTREAM_RESOURCES` per upstream;
+    /// the caller applies the merged byte envelope.
     pub async fn cached_upstream_resources_allowed(
         &self,
         allowed: Option<&BTreeSet<String>>,
@@ -1774,10 +1790,6 @@ impl UpstreamPool {
         upstreams.sort_unstable_by_key(|(name, _)| name.as_str());
         let mut resources = Vec::new();
         for (name, entry) in upstreams {
-            let remaining = super::tools::MAX_UPSTREAM_RESOURCES.saturating_sub(resources.len());
-            if remaining == 0 {
-                break;
-            }
             if allowed.is_some_and(|allowed| !allowed.contains(name)) {
                 continue;
             }
@@ -1797,7 +1809,7 @@ impl UpstreamPool {
             rows.sort_unstable_by(|left, right| left.uri.cmp(&right.uri));
             resources.extend(
                 rows.into_iter()
-                    .take(remaining)
+                    .take(super::tools::MAX_UPSTREAM_RESOURCES)
                     .map(|resource| (name.clone(), resource.clone())),
             );
         }

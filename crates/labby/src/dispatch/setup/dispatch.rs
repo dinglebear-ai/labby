@@ -130,6 +130,12 @@ async fn dispatch_inner(
             .await
         }
         "settings.config.update" => {
+            #[cfg(feature = "gateway")]
+            {
+                let entries = parse_update_entries(params)?;
+                let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+                crate::config::followed::may_change(&keys)?;
+            }
             blocking_params(
                 "settings.config.update",
                 params,
@@ -316,6 +322,8 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
     let env = env_path();
     let expected_mtime = snapshot_mtime(&env);
     super::settings::validate_env_previous(&entries, &env)?;
+    let param = entries.first().map_or("entries", |entry| &entry.key);
+    ensure_env_still_starts(&env, &env_entries, param)?;
     let outcome = env_merge::merge(
         &env,
         MergeRequest {
@@ -338,6 +346,24 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
     settings_state_action(params)
 }
 
+/// Refuse `.env` values with which the next start would refuse the sign-in.
+fn ensure_env_still_starts(
+    env: &std::path::Path,
+    entries: &[DraftEntry],
+    param: &str,
+) -> Result<(), ToolError> {
+    let config = config_toml_path()
+        .ok()
+        .and_then(|path| load_settings_config(&path).ok())
+        .unwrap_or_default();
+    super::settings::ensure_sign_in_still_starts((&config, &config), env, entries).map_err(
+        |error| ToolError::InvalidParam {
+            message: format!("{error:#}"),
+            param: param.to_owned(),
+        },
+    )
+}
+
 fn settings_config_update_action(params: &Value) -> Result<Value, ToolError> {
     let entries = parse_update_entries(params)?;
     let patches = super::settings::config_patches_from_entries(&entries)?;
@@ -346,7 +372,10 @@ fn settings_config_update_action(params: &Value) -> Result<Value, ToolError> {
         message: format!("cannot resolve config.toml path: {error}"),
     })?;
     let expected = super::settings::expected_config_scalars(&entries)?;
-    let outcome = crate::config::patch_config_scalars_checked(&path, &patches, &expected)
+    let outcome =
+        crate::config::patch_config_scalars_accepted(&path, &patches, &expected, &|old, new| {
+            super::settings::ensure_sign_in_still_starts((old, new), &env_path(), &[])
+        })
         .map_err(config_io_error)?;
     if patches
         .iter()
@@ -771,6 +800,13 @@ async fn draft_commit_with_audit(
     for entry in &draft_snapshot.entries {
         super::settings::validate_env_entry_value(&entry.key, &entry.value)?;
     }
+    // Without `force`, the merge keeps the values that the file has.
+    let saved: std::collections::BTreeSet<_> = labby_runtime::dotenv::valid_assignments(&env)
+        .map(|(key, _)| key)
+        .collect();
+    let mut changes = draft_snapshot.entries.clone();
+    changes.retain(|entry| force || !saved.contains(&entry.key));
+    ensure_env_still_starts(&env, &changes, "draft")?;
 
     // Snapshot mtime before the audit so an interleaved writer is detected.
     let snapshot_path = env.clone();
@@ -966,6 +1002,10 @@ fn assert_action_count_const() {
     // handles, including help + schema.
     let _: &[ActionSpec] = ACTIONS;
 }
+
+#[cfg(test)]
+#[path = "settings_env_startup_tests.rs"]
+mod settings_env_startup_tests;
 
 #[cfg(test)]
 mod tests {

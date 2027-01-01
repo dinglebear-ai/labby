@@ -1,12 +1,12 @@
 ---
 title: "GitHub Actions Hosted Runner Guide"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-27"
 ---
 
 # GitHub Actions Hosted Runner Guide
 
-Last updated: 2026-12-25
+Last updated: 2026-12-27
 
 ## Runner selection
 
@@ -33,7 +33,10 @@ the pinned Rust toolchain and Linux build dependencies, then selects the cache
 path for the current hosted runner:
 
 - Repository workflows deliberately clear shared MinIO credentials and use
-  the GitHub Actions Cargo cache on Linux, with no compiler wrapper.
+  the GitHub Actions Cargo cache on Linux. The five Linux test archive builds
+  and the macOS updater and recovery jobs on same-repository PRs also use
+  [anonymous Kache reads](CICD.md) from the dedicated Labby MinIO bucket.
+  Fork PRs use GitHub storage only.
 - The composite retains a conditional Kache path requiring credentials,
   writable tool cache, and `KACHE_S3_PREFIX_ENFORCED=true`; repository secrets
   must not enable that path for branch-controlled PR jobs.
@@ -56,7 +59,7 @@ execution use the same location.
 Run the same checks that CI runs before changing runner configuration:
 
 ```bash
-go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 python3 -m unittest scripts/ci/test_ci_platform_policy.py scripts/ci/test_workflow_policy.py
 cargo test -p labby --test ci_changed_paths --locked
 git diff --check

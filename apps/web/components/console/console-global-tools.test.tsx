@@ -393,7 +393,7 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     assert.ok(panel.querySelector('[aria-label^="Context usage"]') === null, 'no meter before the session reports usage')
     assert.match(panel.textContent ?? '', /Connected to this Labby's agent host/)
     assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent host/)
-    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands, @ for a server')
+    assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands', 'nothing completes “@” before there is a chat')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
     assert.ok(panel.querySelector('button[aria-label="Phoenix settings"]'))
@@ -602,7 +602,7 @@ test('Phoenix ignores a completed old turn after starting a new thread', async (
 })
 
 for (const transition of ['close', 'identity', 'unmount'] as const) {
-  test(`Phoenix preserves request ownership across ${transition} transitions`, async () => {
+  test(`Phoenix preserves request ownership across ${transition} transitions`, async (t) => {
     __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
     const originalFetch = globalThis.fetch
     const actions: string[] = []
@@ -625,6 +625,8 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
     const { PhoenixAvailability } = await import('./console-global-tools.tsx')
     const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
     const view = await renderClient(<PhoenixAvailability />)
+    const intervals = t.mock.method(window, 'setInterval')
+    const cleared = t.mock.method(window, 'clearInterval')
     let unmounted = false
     try {
       await act(async () => openPhoenix())
@@ -639,6 +641,9 @@ for (const transition of ['close', 'identity', 'unmount'] as const) {
       if (transition === 'close') {
         await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close Phoenix panel"]')!.click())
         assert.ok(document.querySelector('[aria-label="Phoenix session"]') === null)
+        const polls = intervals.mock.calls.filter(call => call.arguments[1] === 400)
+        assert.ok(polls.length > 0)
+        assert.ok(polls.every(poll => cleared.mock.calls.some(call => call.arguments[0] === poll.result)))
       } else if (transition === 'identity') {
         __setBrowserSessionStateForTests({ status: 'unauthenticated' })
         await view.rerender(<PhoenixAvailability />)
@@ -924,6 +929,8 @@ for (const transition of ['logout', 'account status failure', 'workspace list fa
       const { action } = JSON.parse(String(init?.body)) as { action: string }
       if (action === 'phoenix.status') return replaced && transition === 'account status failure' ? response({ message: 'Status unavailable for B' }, 503) : response({ available: true })
       if (action === 'phoenix.models.list') return response({ models: [] })
+      if (action === 'agent_host.devices.list') return response({ devices: [] })
+      if (action === 'gateway.status') return response([])
       if (action === 'phoenix.session.list') return replaced ? response({ message: 'History unavailable for B' }, 503) : response({ sessions: [{ session_id: 'private-A', title: 'Private conversation A' }] })
       return response({ session_id: 'private-A', messages: [] })
     }) as typeof fetch

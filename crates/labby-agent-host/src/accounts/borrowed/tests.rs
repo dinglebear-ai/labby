@@ -13,6 +13,7 @@ struct Fake {
     token: Mutex<Option<&'static str>>,
     next: Mutex<Option<Option<NextAccount>>>,
     asked: Mutex<Vec<String>>,
+    answers: Mutex<bool>,
 }
 
 fn away() -> AgentHostError {
@@ -20,8 +21,16 @@ fn away() -> AgentHostError {
 }
 
 impl Lender for Fake {
-    fn borrow<'a>(&'a self, _: &'a OwnerId, account: &'a Account) -> Asking<'a, SecretValue> {
-        self.asked.lock().unwrap().push(account.label.clone());
+    fn borrow<'a>(
+        &'a self,
+        _: &'a OwnerId,
+        account: &'a Account,
+        purpose: Purpose,
+    ) -> Asking<'a, SecretValue> {
+        self.asked.lock().unwrap().push(match purpose {
+            Purpose::Chat => account.label.clone(),
+            Purpose::Look => format!("{} for a look", account.label),
+        });
         let token = self.token.lock().unwrap().map(SecretValue::new);
         Box::pin(async move { token.ok_or_else(away) })
     }
@@ -31,6 +40,14 @@ impl Lender for Fake {
             .lock()
             .unwrap()
             .push(format!("using {}", account.label));
+    }
+
+    fn look_over(&self, _: &OwnerId, account: &AccountId) {
+        self.asked.lock().unwrap().push(format!("over {account}"));
+    }
+
+    fn answers(&self, _: &OwnerId) -> bool {
+        *self.answers.lock().unwrap()
     }
 
     fn at_limit<'a>(
@@ -50,6 +67,7 @@ fn id() -> AccountId {
 
 fn account(id: &AccountId, provider: ProviderKind, label: &str) -> SharedAccount {
     SharedAccount {
+        is_default: false,
         id: id.clone(),
         provider,
         label: label.into(),
@@ -120,6 +138,27 @@ fn sign_in(dir: &tempfile::TempDir, account: &AccountId, user: &str) -> String {
 
 const CLAUDE: ProviderKind = ProviderKind::Claude;
 const CODEX: ProviderKind = ProviderKind::Codex;
+
+#[tokio::test]
+async fn shared_defaults_follow_the_main_labby_until_a_local_account_is_chosen() {
+    let (_dir, accounts, _) = joined().await;
+    let jake = owner("jake");
+    let mut list = [account(&id(), CLAUDE, "a"), account(&id(), CLAUDE, "b")];
+    list[1].is_default = true;
+    mirror(&accounts, &list, &[]).await;
+    assert_eq!(accounts.list(&jake, None).await.unwrap()[0].id, list[1].id);
+    list[1].is_default = false;
+    list[0].is_default = true;
+    mirror(&accounts, &list, &[]).await;
+    assert_eq!(accounts.list(&jake, None).await.unwrap()[0].id, list[0].id);
+    let local = accounts
+        .add_claude(&jake, "local", SecretValue::new("example"))
+        .await
+        .unwrap();
+    accounts.set_default(&jake, &local.id).await.unwrap();
+    mirror(&accounts, &list, &[]).await;
+    assert_eq!(accounts.list(&jake, None).await.unwrap()[0].id, local.id);
+}
 
 #[tokio::test]
 async fn a_borrowed_claude_account_starts_with_the_login_the_lender_gives() {
@@ -299,7 +338,7 @@ async fn looking_for_copies_of_a_codex_session_asks_the_lender_for_nothing() {
     sign_in(&dir, &one, "jake");
     let session = "0199b6f0-0000-7000-8000-000000000001";
     let copies = accounts
-        .copies(&owner("jake"), CODEX, &one, session)
+        .copies(&owner("jake"), CODEX, &one, session, &[])
         .await
         .unwrap();
     assert!(copies.is_empty());
@@ -544,4 +583,68 @@ async fn an_account_shared_again_after_it_was_removed_keeps_its_new_login() {
     sign_in(&dir, &work, "me");
     start_again(&dir, &accounts);
     assert!(!home.exists());
+}
+
+/// Its agent is asked what it offers like that of an account of this machine.
+#[tokio::test]
+async fn a_borrowed_account_is_usable_until_it_is_withdrawn() {
+    let (dir, accounts, _) = joined().await;
+    let (claude, codex) = (id(), id());
+    let mut both = [
+        account(&claude, CLAUDE, "work"),
+        account(&codex, CODEX, "plus"),
+    ];
+    mirror(&accounts, &both, &[]).await;
+    let usable = async || {
+        let all = accounts.usable().await.unwrap().into_iter();
+        all.map(|one| (one.account, one.login)).collect::<Vec<_>>()
+    };
+    // Nobody signed in to the Codex one here.
+    let first = usable().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    sign_in(&dir, &codex, "u");
+    assert_eq!(usable().await.len(), 2);
+
+    // Signed in to again at its own Labby.
+    both[0].version = "2".into();
+    mirror(&accounts, &both[..1], &[]).await;
+    let now = usable().await;
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0].0, claude);
+    assert_ne!(now, first);
+
+    mirror(&accounts, &[], &[]).await;
+    assert_eq!(usable().await, []);
+    let jake = owner("jake");
+    assert_eq!(accounts.runs_under(&jake, CLAUDE, None).await, None);
+}
+
+/// Asking an agent what it offers is no use of the account that others see.
+#[tokio::test]
+async fn a_look_borrows_a_login_for_itself_and_none_that_is_here() {
+    let (dir, accounts, fake) = joined().await;
+    let jake = owner("jake");
+    let (claude, codex) = (id(), id());
+    let both = [
+        account(&claude, CLAUDE, "work"),
+        account(&codex, CODEX, "plus"),
+    ];
+    mirror(&accounts, &both, &[]).await;
+    sign_in(&dir, &codex, "u");
+    *fake.token.lock().unwrap() = Some("made-up-token");
+    for (provider, account) in [(CLAUDE, &claude), (CODEX, &codex)] {
+        let look = accounts.resolve_to_look(&jake, provider, account).await;
+        assert_eq!(look.unwrap().account_id, *account);
+    }
+    accounts.look_over(&jake, &claude);
+    let asked = std::mem::take(&mut *fake.asked.lock().unwrap());
+    assert_eq!(asked, ["work for a look", &format!("over {claude}")]);
+
+    // Only what is lent anew each time needs its Labby.
+    for answers in [false, true] {
+        *fake.answers.lock().unwrap() = answers;
+        for one in accounts.usable().await.unwrap() {
+            assert_eq!(one.reachable, answers || one.provider == CODEX, "{one:?}");
+        }
+    }
 }

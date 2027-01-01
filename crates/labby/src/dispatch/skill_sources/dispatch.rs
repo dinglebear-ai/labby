@@ -4,10 +4,11 @@ use serde_json::Value;
 use crate::config::skill_sources::GitSkillSourceConfig;
 use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, require_str, to_json};
-use crate::skills::git_sources::{self, SourceStatus, SyncRequestError};
+use crate::plugin_servers::KeepError;
+use crate::skills::git_sources::{self, SourceSkill, SourceStatus, SyncRequestError};
 
 use super::catalog::ACTIONS;
-use super::config_write::{self, EditError};
+use super::config_write::{self, EditError, Exposure};
 
 /// Every list-shaped result.
 #[derive(Debug, Serialize)]
@@ -30,9 +31,50 @@ struct AddParams {
     #[serde(default, rename = "ref")]
     git_ref: Option<String>,
     #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
     path: Option<String>,
     #[serde(default)]
     interval_secs: Option<u64>,
+    #[serde(default)]
+    expose_skills: Option<Vec<String>>,
+    #[serde(default)]
+    expose_agents: Option<Vec<String>>,
+    #[serde(default)]
+    create: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepServerParams {
+    name: String,
+    plugin: String,
+    server: String,
+    #[serde(default)]
+    files: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExposeParams {
+    name: String,
+    #[serde(default, deserialize_with = "given")]
+    skills: Exposure,
+    #[serde(default, deserialize_with = "given")]
+    agents: Exposure,
+}
+
+/// Tell a `null`, which goes back to the default, from a field left out.
+fn given<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Exposure, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessParams {
+    name: String,
+    skill: String,
+    allowed: bool,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ToolError> {
@@ -53,10 +95,66 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn list() -> Result<Value, ToolError> {
-    to_json(SourceList {
-        sources: git_sources::statuses(),
-    })
+async fn list() -> Result<Value, ToolError> {
+    listed(git_sources::statuses().await).await
+}
+
+async fn listed(sources: Vec<SourceStatus>) -> Result<Value, ToolError> {
+    #[cfg(feature = "gateway")]
+    let sources = with_upstreams(sources).await?;
+    to_json(SourceList { sources })
+}
+
+#[cfg(feature = "gateway")]
+async fn with_upstreams(mut sources: Vec<SourceStatus>) -> Result<Vec<SourceStatus>, ToolError> {
+    if sources.iter().any(|source| !source.servers.is_empty())
+        && let Some(manager) = labby_gateway::gateway::current_gateway_manager()
+    {
+        let config = manager.current_config().await;
+        // The file also names what is no upstream's, such as an artifact source's.
+        let file = tokio::fs::read_to_string(manager.config_path()).await;
+        let file = file
+            .ok()
+            .and_then(|text| toml::from_str::<Value>(&text).ok());
+        let mut configs = vec![to_json(&config)?];
+        configs.extend(file);
+        for source in &mut sources {
+            crate::plugin_servers::find_upstreams(
+                &source.name,
+                &mut source.servers,
+                &config.upstream,
+                &configs,
+            );
+        }
+    }
+    Ok(sources)
+}
+
+/// Remove copies of plugin files that no upstream runs any more.
+async fn prune_files() {
+    #[cfg(feature = "gateway")]
+    if let Some(manager) = labby_gateway::gateway::current_gateway_manager() {
+        let upstreams = manager.current_config().await.upstream;
+        let prune = move || crate::plugin_servers::prune(&labby_runtime::lab_home(), &upstreams);
+        let _done = tokio::task::spawn_blocking(prune).await;
+    }
+}
+
+fn keep_error(error: KeepError) -> ToolError {
+    match error {
+        KeepError::NotFound => ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: "no plugin of that source has that server".to_string(),
+        },
+        KeepError::Changed => ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: "the plugin has changed since it was listed; look at it again".to_string(),
+        },
+        KeepError::Failed(reason) => ToolError::Sdk {
+            sdk_kind: "internal_error".to_string(),
+            message: format!("Labby cannot run it: {reason}"),
+        },
+    }
 }
 
 fn sync_error(error: SyncRequestError) -> ToolError {
@@ -81,6 +179,10 @@ fn edit_error(error: EditError) -> ToolError {
         EditError::Invalid(message) => ToolError::InvalidParam {
             message,
             param: "params".to_string(),
+        },
+        EditError::Exists(name) => ToolError::Conflict {
+            message: format!("a git skill source is already named `{name}`"),
+            existing_id: name,
         },
         EditError::NotFound => ToolError::Sdk {
             sdk_kind: "not_found".to_string(),
@@ -115,7 +217,8 @@ async fn edit(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let prefs = apply(&path)?;
-        git_sources::reconfigure(&prefs);
+        // The list says what is served meanwhile; nothing here waits for it.
+        drop(git_sources::reconfigure(&prefs));
         Ok::<_, EditError>(())
     })
     .await
@@ -126,6 +229,65 @@ async fn edit(
     .map_err(edit_error)
 }
 
+async fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, ToolError> {
+    let (source, skill) = (source.to_string(), skill.to_string());
+    tokio::task::spawn_blocking(move || git_sources::find_skill(&source, &skill))
+        .await
+        .map_err(|error| ToolError::Sdk {
+            sdk_kind: "internal_error".to_string(),
+            message: format!("skill lookup worker failed: {error}"),
+        })?
+        .map_err(sync_error)
+}
+
+/// Turn one skill on or off, and answer once clients can or cannot load it.
+async fn set_agent_access(params: AccessParams) -> Result<SourceSkill, ToolError> {
+    let (source, skill) = (params.name.trim(), params.skill.trim());
+    find_skill(source, skill).await?;
+    let edited = (source.to_string(), skill.to_string());
+    edit(move |path| config_write::switch_skill(path, &edited.0, &edited.1, params.allowed))
+        .await?;
+    git_sources::publish_switches()
+        .await
+        .map_err(|reason| ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: format!(
+                "the switch was saved, but Labby still serves the skills it had before: {reason}"
+            ),
+        })?;
+    find_skill(source, skill).await
+}
+
+/// [`dispatch`] for MCP callers, which are agents: a skill that is turned off
+/// does not exist for them, so they can neither read it nor turn it back on.
+pub async fn dispatch_for_agent(action: &str, params: Value) -> Result<Value, ToolError> {
+    if matches!(
+        action,
+        "skill_sources.read" | "skill_sources.set_agent_access"
+    ) {
+        let source = require_str(&params, "name")?.trim();
+        let skill = require_str(&params, "skill")?.trim();
+        if !find_skill(source, skill).await?.agent_access {
+            return Err(sync_error(SyncRequestError::UnknownSkill(
+                skill.to_string(),
+            )));
+        }
+    }
+    let mut result = dispatch(action, params).await?;
+    hide_skills_that_are_off(&mut result);
+    Ok(result)
+}
+
+/// Drop the skills that are turned off from a list of sources.
+fn hide_skills_that_are_off(result: &mut Value) {
+    let sources = result.get_mut("sources").and_then(Value::as_array_mut);
+    for source in sources.into_iter().flatten() {
+        if let Some(skills) = source.get_mut("skills").and_then(Value::as_array_mut) {
+            skills.retain(|skill| skill["agent_access"] != Value::Bool(false));
+        }
+    }
+}
+
 pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
     match action {
         "help" => Ok(help_payload("skill_sources", ACTIONS)),
@@ -133,14 +295,14 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
             let action = require_str(&params, "action")?;
             action_schema(ACTIONS, action)
         }
-        "skill_sources.list" => list(),
+        "skill_sources.list" => list().await,
         "skill_sources.sync" => {
             let params: SyncParams = parse(params)?;
             let name = blank_to_none(params.name);
             let sources = git_sources::sync_now(name.as_deref())
                 .await
                 .map_err(sync_error)?;
-            to_json(SourceList { sources })
+            listed(sources).await
         }
         "skill_sources.read" => {
             let source = require_str(&params, "name")?.trim().to_string();
@@ -157,22 +319,68 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
         }
         "skill_sources.add" => {
             let params: AddParams = parse(params)?;
+            let create = params.create;
             let source = GitSkillSourceConfig {
                 name: params.name.trim().to_string(),
                 url: params.url.trim().to_string(),
                 git_ref: blank_to_none(params.git_ref),
+                root: blank_to_none(params.root),
                 // An explicit empty path selects the repository root; only an
-                // omitted path means "skills/ when present".
+                // omitted path searches for skill folders.
                 path: params.path.map(|path| path.trim().to_string()),
                 interval_secs: params.interval_secs,
+                expose_skills: params.expose_skills,
+                expose_agents: params.expose_agents,
+                // `upsert` keeps the switches of a source that exists.
+                disabled_skills: Default::default(),
             };
-            edit(move |path| config_write::upsert(path, &source)).await?;
-            list()
+            edit(move |path| config_write::upsert(path, &source, create)).await?;
+            list().await
+        }
+        "skill_sources.expose" => {
+            let ExposeParams {
+                name,
+                skills,
+                agents,
+            } = parse(params)?;
+            if skills.is_none() && agents.is_none() {
+                return Err(ToolError::MissingParam {
+                    message: "give `skills`, `agents`, or both".to_string(),
+                    param: "skills".to_string(),
+                });
+            }
+            edit(move |path| config_write::expose(path, name.trim(), skills, agents)).await?;
+            list().await
+        }
+        "skill_sources.keep_server" => {
+            let KeepServerParams {
+                name,
+                plugin,
+                server,
+                files,
+            } = parse(params)?;
+            // Before the copy, which no upstream runs yet.
+            prune_files().await;
+            let keep =
+                move || git_sources::keep_server(name.trim(), &plugin, &server, files.as_deref());
+            tokio::task::spawn_blocking(keep)
+                .await
+                .map_err(|error| ToolError::Sdk {
+                    sdk_kind: "internal_error".to_string(),
+                    message: format!("copy worker failed: {error}"),
+                })?
+                .map_err(keep_error)?;
+            list().await
+        }
+        "skill_sources.set_agent_access" => {
+            let params: AccessParams = parse(params)?;
+            to_json(set_agent_access(params).await?)
         }
         "skill_sources.remove" => {
             let name = require_str(&params, "name")?.trim().to_string();
             edit(move |path| config_write::remove(path, &name)).await?;
-            list()
+            prune_files().await;
+            list().await
         }
         unknown => Err(ToolError::UnknownAction {
             message: format!("unknown action `{unknown}` for service `skill_sources`"),
@@ -184,3 +392,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;

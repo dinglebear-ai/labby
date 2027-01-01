@@ -1,7 +1,7 @@
 ---
 title: "Agent Notifications"
 created: "2026-10-02"
-updated: "2026-12-19"
+updated: "2026-12-31"
 ---
 
 # Agent Notifications
@@ -40,6 +40,19 @@ After considering a notice, the agent sends its ID in ack_notifications on its
 next ordinary write-capable call. It deduplicates retries and verifies consequential
 claims against live state. Receipt does not imply human reading, task completion,
 or authorization. Foreign/unknown/expired/never-offered IDs cannot be acknowledged.
+
+Labby's own services publish too, from inside the server and with no public
+route. Their `source` says which one:
+
+- `labby.messages`: a private session message is waiting (see below).
+- `labby.stash`: a file landed in a File Stash folder that the consumer asked to
+  watch with `stash.watch`. The watch registers the caller's inbox like
+  `notification_inbox: true` does and remembers its address in memory, for a day
+  at most. Each landed file is one notice with a dedupe key from the file's ID
+  and its last change, a TTL of at most an hour, and a message that names the
+  folder, the cleaned filename, the size, and the file ID. Publishing is best
+  effort: a full or busy inbox drops the notice and never fails the save. See
+  [Watching a folder](../services/STASH.md#watching-a-folder).
 
 ## Push delivery
 
@@ -123,8 +136,8 @@ stdio bridge.
 Subscribe through `events/subscribe` with webhook `delivery` (`mode`, `url`,
 `secret`). The signed HTTPS challenge must succeed before activation. OAuth
 requires a current refresh grant for the same client, identity, scope, and
-resource. Product credentials must still match live access policy. Browser
-cookies do not enroll subscriptions.
+resource. Product credentials must be bound to Labby's main address and still
+match live access policy. Browser cookies do not enroll subscriptions.
 
 Use a secret in Standard Webhooks format. Prefix the standard Base64 encoding
 of 24–64 random bytes with `whsec_`. Verify `webhook-signature` against the
@@ -256,6 +269,12 @@ same idempotency key and payload if the inbox is busy or a send times out. Labby
 original recipient list on replay. A changed payload with the same key is a
 conflict.
 
+An owner can have 32 open sessions and 64 messages that someone still has to
+acknowledge, 32 of them for one session. Acknowledge messages after handling them
+to make room. Closed sessions and acknowledged messages are kept for up to 24
+hours without counting there; at most 512 sessions and 256 messages are kept per
+owner. Beyond a limit, `register` or `send` answers `rate_limited`.
+
 Only the addressed session can read or acknowledge a message. Bearer and OAuth
 sessions use their verified owner identity and the private session key. A
 bridged stdio connection requires a daemon at a literal loopback address,
@@ -368,6 +387,10 @@ The MCP schema and description builders own discoverability. Skills are authored
 under plugins/labby/.apm/skills and embedded through crates/labby/src/skills.rs.
 See [plugin primitives](../../plugins/labby/AGENTS.md#primitive-ownership) for
 source paths, aliases, generated clients, and regeneration checks.
+
+The stash producer lives in
+[`dispatch/file_stash/watch.rs`](../../crates/labby/src/dispatch/file_stash/watch.rs);
+its watch list is in [`file_stash/watches.rs`](../../crates/labby/src/file_stash/watches.rs).
 
 ## Qualification and release
 
