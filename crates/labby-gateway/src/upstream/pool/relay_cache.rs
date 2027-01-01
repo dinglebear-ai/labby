@@ -31,6 +31,8 @@ pub fn relay_client_capabilities(mut capabilities: ClientCapabilities) -> Client
         let mut passthrough = std::collections::BTreeMap::new();
         for (name, mut settings) in extensions {
             match name.as_str() {
+                // An optional extension that Labby serves itself.
+                key if labby_runtime::mcp_extensions::withholds_client_key(key) => {}
                 rmcp::model::TASKS_EXTENSION_ID => {
                     settings.clear();
                     owned.insert(name, settings);
