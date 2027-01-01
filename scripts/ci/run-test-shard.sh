@@ -93,7 +93,7 @@ if [ "$suite" = archive ]; then
       run_archive -E 'not package(labby) & (kind(bin) | kind(test))'
       ;;
     migrations)
-      run_archive -E 'package(labby) & kind(lib) & test(access::migrations::)'
+      run_archive -E 'package(labby-access) & kind(lib) & test(migrations::)'
       ;;
     route-tools)
       run_archive -E 'package(labby) & kind(lib) & test(mcp::handlers_tools::tests)'

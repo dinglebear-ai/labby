@@ -69,6 +69,15 @@ group, and Windows Job Object ownership without routing through the aggregate
 gateway catalog. It does not own product config rendering or `.env` writes;
 those are injected by the host through `GatewayConfigStore`.
 
+### `crates/labby-access`
+
+`labby-access` owns accounts, Teams, roles, Product credentials, and the SQLite
+AccessStore with its migrations. Its dependencies are `labby-auth`,
+`labby-runtime`, and `labby-primitives`, never the gateway or a surface. What
+needs more stays in `crates/labby/src/access`, next to the re-exports that the
+product uses: the gateway's action rules, project loadout
+contexts, and the offline migration command.
+
 ### `crates/labby-browser`
 
 `labby-browser` owns the surface-neutral browser bridge runtime and persistence. Product registration and HTTP/MCP adapters remain in `labby`.

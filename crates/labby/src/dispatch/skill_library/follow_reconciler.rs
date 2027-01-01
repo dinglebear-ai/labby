@@ -341,6 +341,8 @@ fn reconcile_error_kind(error: &FollowReconcileError) -> &'static str {
 }
 
 #[cfg(test)]
+mod mirror_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

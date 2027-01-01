@@ -9,6 +9,7 @@ failed=0
 forbidden_paths=(
   crates/labby-apis
   crates/labby/src/access/dev_container.rs
+  crates/labby-access/src/dev_container.rs
   crates/labby/src/dispatch/dev_containers.rs
   crates/labby/src/dispatch/dev_containers
   crates/labby-runtime/src/dev_container_runtime.rs
@@ -52,6 +53,7 @@ forbidden_paths=(
   crates/labby-primitives/src/canonical_json.rs
   crates/labby-runtime/src/phabby_delivery.rs
   crates/labby/src/access/outbox.rs
+  crates/labby-access/src/outbox.rs
   crates/labby/src/api/services/depot.rs
   crates/labby/src/api/services/depot_publish.rs
   crates/labby/src/api/services/depot_read_access.rs

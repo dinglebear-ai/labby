@@ -969,7 +969,7 @@ jobs:
       }}
     env:
       RUSTFLAGS: ""
-    # Check the ten independent slices sequentially to keep this job within
+    # Check the independent slices sequentially to keep this job within
     # the hosted runner resource budget.
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -989,6 +989,8 @@ jobs:
         run: cargo check -p labby-codemode --all-targets --locked
       - name: labby-gateway
         run: cargo check -p labby-gateway --all-targets --locked
+      - name: labby-access
+        run: cargo check -p labby-access --all-targets --locked
       - name: labby-runtime
         run: cargo check -p labby-runtime --no-default-features --all-targets --locked
       - name: labby-web
@@ -1594,7 +1596,7 @@ jobs:
       - name: Qualify production-shaped access migration, rollback, and approval gate
         # The whole migrations module: v4/v5 rehearsals, every legacy version
         # refusing without evidence, and the end-to-end approval gate.
-        if: matrix.shard == 'unit-1'
+        if: matrix.shard == 'crates-unit-1'
         env:
           NEXTEST_ARCHIVE: ${{ runner.temp }}/nextest-archive/nextest-archive.tar.zst
         run: scripts/ci/run-test-shard.sh migrations archive

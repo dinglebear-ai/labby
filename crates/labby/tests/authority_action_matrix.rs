@@ -16,7 +16,7 @@
 //! What is and is not live-dispatched here:
 //!
 //! * NOT live-dispatched. In-process dispatch is not reachable from an
-//!   integration test: `labby::access` is a private module and
+//!   integration test: `labby::access` is a private facade and
 //!   `labby::dispatch::access::dispatch`
 //!   are `pub(crate)`; the only exported entrypoints are the `dispatch_unbound`
 //!   registry fallbacks, which deny every non-probe action without an identity.
