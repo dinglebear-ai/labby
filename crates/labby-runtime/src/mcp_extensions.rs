@@ -267,7 +267,8 @@ fn apply(bits: u32, labels: Arc<LabelsPreferences>) -> PreviousSwitches {
         labels,
     };
     let switched = (previous.bits ^ bits) & McpExtension::Labels.bit() != 0;
-    if switched || *previous.labels != *new {
+    let on = bits & McpExtension::Labels.bit() != 0;
+    if switched || (on && *previous.labels != *new) {
         LISTING_CHANGED.store(true, Ordering::Release);
     }
     previous

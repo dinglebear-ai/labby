@@ -9,7 +9,7 @@
 use labby_codemode::labels::{BASIC_SCHEME, DATA_CLASS_SCHEME, DATA_LABELS_KEY, FIDES_SCHEME};
 use labby_gateway::labels::{EFFECT_SCHEME, LABELS_KEY, PRIMITIVE_ANNOTATIONS_KEY};
 use labby_runtime::mcp_extensions::{McpExtension, enabled};
-use rmcp::model::{CallToolResponse, CallToolResult, JsonObject, MetaObject, Tool};
+use rmcp::model::{CallToolResult, JsonObject, MetaObject, Tool};
 use serde_json::{Map, Value, json};
 
 /// What Labby announces: the schemes of its own tools and answers, and those it
@@ -48,12 +48,11 @@ pub(crate) fn label_own_tool(mut tool: Tool) -> Tool {
     tool
 }
 
-/// Take an entry made in Labby's name off a connected server's own answer.
-pub(crate) fn drop_forged_account(response: &mut CallToolResponse) {
+/// Take an entry made in Labby's name off the META of what a connected server
+/// answered.
+pub(crate) fn drop_forged_account(meta: &mut Option<MetaObject>) {
     if enabled(McpExtension::Labels)
-        && let CallToolResponse::Complete(CallToolResult {
-            meta: Some(meta), ..
-        }) = response
+        && let Some(meta) = meta
     {
         meta.0.remove(LABELS_KEY);
     }

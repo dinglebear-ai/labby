@@ -670,7 +670,7 @@ prove which server sent it. A missing label never means safe, public or undoable
 | Where | What happens while it is on |
 |---|---|
 | Labby as a server | Announces `io.modelcontextprotocol/data-labels` and `io.modelcontextprotocol/primitive-annotations` with the schemes it may write. Its own tools carry `webmcp.tool-annotations.v1` (`effectHint`), set by the furthest-reaching action. Answers of `stash`, `artifacts` and `access` are `basic.v1` `sensitive`, those of `server_logs` and `messages` also `untrusted`, and those of `discover` `untrusted` |
-| Labby as a gateway | Labels of connected servers pass through unchanged, known scheme or not. A listed tool also gets `_meta["ai.dinglebear.labby/labels"]`: whether its calls can be undone and your `sensitive` label, each with its source. A server cannot write that entry itself. A linked Labby passes its entries on, and here they count as that Labby's claims. Labby asks nothing on a direct call: the app sees the labels and decides |
+| Labby as a gateway | Labels of connected servers pass through unchanged, known scheme or not. A listed tool also gets `_meta["ai.dinglebear.labby/labels"]`: whether its calls can be undone and your `sensitive` label, each with its source. A server cannot write that entry on a listed tool or an answer itself; one inside a single content block is not Labby's. A linked Labby passes its entries on, and here they count as that Labby's claims. Labby asks nothing on a direct call: the app sees the labels and decides |
 | Code Mode | Asks before a call marked as impossible to undo, and puts the labels of everything the run touched on the final answer, failed runs included |
 
 **Impossible to undo.** These count: `outcome: "irreversible"` under
@@ -695,8 +695,8 @@ refresh of its tools.
 
 **The final answer's `_meta`** holds the combined labels in
 `io.modelcontextprotocol/data-labels`, where flags only ever turn on and the
-strictest data class wins, and nothing is called public, internal or trusted once
-the run also read unlabelled data, and the full list in `ai.dinglebear.labby/labels`:
+strictest data class wins. Nothing is called public, internal or trusted once the
+run also read data with no label or an unknown class. Beside it is the full list in `ai.dinglebear.labby/labels`:
 
 ```json
 {"labels": [{"about": "tool", "on": "mail::send", "scheme": "io.modelcontextprotocol/action-metadata",
@@ -704,14 +704,15 @@ the run also read unlabelled data, and the full list in `ai.dinglebear.labby/lab
 ```
 
 `omitted` counts labels left out, because the list is long or the answer is near
-`max_response_bytes`. Labels may take up to 4 KiB beyond that limit. CLI and HTTP answers show the same `_meta` as a field.
+`code_mode.max_response_bytes`; the combined labels, a few KiB at most, always stay.
+CLI and HTTP answers show the same `_meta` as a field.
 
 Where it cannot work:
 
 - The draft keeps labels out of text and `structuredContent`, so a person or
   model sees them only when the app shows `_meta`. Many do not yet.
 - The local `state`, `git`, `openapi` and `sandbox` providers have no labels, and
-  your lists do not reach them. Data that one run saves and a later one reads has
+  your lists do not reach them. Using one counts as reading unlabelled data. Data that one run saves and a later one reads has
   lost its labels.
 - A label on the definition of a resource or prompt is passed on but is not part of
   a run's list. Labels on what the resource or prompt returns are.

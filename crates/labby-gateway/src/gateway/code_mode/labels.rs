@@ -65,36 +65,51 @@ pub(super) fn note_answer(run: &RunLabels, id: &str, answer: &CallToolResult, se
     if let Ok(value) = serde_json::to_value(answer) {
         run.note_result(id, &value, &source);
     }
-    for label in account(answer)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if label.get("about").and_then(Value::as_str) == Some("tool")
-            && let Some(on) = label.get("on").and_then(Value::as_str)
+    let Some(account) = account(answer) else {
+        return;
+    };
+    let combined = schemes(answer);
+    for label in account["labels"].as_array().into_iter().flatten() {
+        if let Some(on) = label.get("on").and_then(Value::as_str)
             && let Some(scheme) = label.get("scheme").and_then(Value::as_str)
             && labby_codemode::labels::is_scheme_id(scheme)
             && let Some(value) = label.get("value")
         {
-            run.note_tool(on, scheme, value.clone(), source.clone());
+            // Answer labels that its combined ones cover are noted above.
+            match label.get("about").and_then(Value::as_str) {
+                Some("tool") => run.note_tool(on, scheme, value.clone(), source.clone()),
+                Some("answer") if combined.get(scheme).is_none() => {
+                    run.note_answer(on, scheme, value.clone(), source.clone());
+                }
+                _ => {}
+            }
         }
     }
+    run.note_omitted(omitted(account));
 }
 
 /// Note the labels on an answer of one of Labby's own services. A nested run's
 /// account keeps the sources it names, since this Labby wrote it.
 pub(super) fn note_own_answer(run: &RunLabels, id: &str, answer: &CallToolResult) {
-    if let Some(records) = account(answer) {
-        let schemes = answer
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.0.get(DATA_LABELS_KEY)?.get("schemes"));
-        run.absorb(schemes.unwrap_or(&Value::Null), records);
+    if let Some(account) = account(answer) {
+        run.absorb(schemes(answer), &account["labels"], omitted(account));
     } else if let Ok(value) = serde_json::to_value(answer) {
         run.note_result(id, &value, &LabelSource::Labby);
     }
 }
 
 fn account(answer: &CallToolResult) -> Option<&Value> {
-    answer.meta.as_ref()?.0.get(LABELS_KEY)?.get("labels")
+    answer.meta.as_ref()?.0.get(LABELS_KEY)
+}
+
+fn omitted(account: &Value) -> u64 {
+    account.get("omitted").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn schemes(answer: &CallToolResult) -> &Value {
+    answer
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.0.get(DATA_LABELS_KEY)?.get("schemes"))
+        .unwrap_or(&Value::Null)
 }

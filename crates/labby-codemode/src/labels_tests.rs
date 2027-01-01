@@ -97,7 +97,7 @@ fn the_strictest_data_class_wins_and_an_unknown_one_is_not_guessed() {
     );
     assert_eq!(
         labels.report().unwrap().schemes[DATA_CLASS_SCHEME],
-        json!({"regulatory": ["gdpr", "hipaa"]})
+        json!({"class": "restricted", "regulatory": ["gdpr", "hipaa"]})
     );
 }
 
@@ -218,8 +218,34 @@ fn a_nested_run_keeps_its_sources() {
     outer.absorb(
         &Value::Object(report.schemes.clone()),
         &serde_json::to_value(&report.records).unwrap(),
+        3,
     );
     let outer = outer.report().unwrap();
     assert_eq!(outer.records, report.records);
     assert_eq!(outer.schemes, report.schemes);
+    assert_eq!(outer.omitted, 3);
+}
+
+#[test]
+fn a_data_class_label_without_a_known_class_is_a_gap_but_hides_no_strict_one() {
+    for vague in [json!({"regulatory": ["hipaa"]}), json!({"class": "x"})] {
+        let run = RunLabels::default();
+        let note = |value: Value| {
+            run.note_result(
+                "a::b",
+                &labelled(json!({ DATA_CLASS_SCHEME: value })),
+                &server("a"),
+            );
+            let schemes = run.report().unwrap().schemes;
+            schemes
+                .get(DATA_CLASS_SCHEME)
+                .and_then(|class| class.get("class").cloned())
+        };
+        note(vague);
+        assert_eq!(note(json!({"class": "public"})), None);
+        assert_eq!(
+            note(json!({"class": "restricted"})),
+            Some(json!("restricted"))
+        );
+    }
 }

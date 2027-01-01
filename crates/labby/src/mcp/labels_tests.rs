@@ -192,22 +192,14 @@ fn a_full_answer_keeps_the_combined_labels_and_counts_what_it_drops() {
 
 #[test]
 fn a_server_cannot_answer_in_labbys_name() {
-    let answer = || {
-        let mut result = CallToolResult::success(Vec::new());
-        result.meta = serde_json::from_value(json!({
-            LABELS_KEY: {"labels": []},
-            DATA_LABELS_KEY: {"schemes": {"vendor/x.v1": [1]}},
-        }))
-        .unwrap();
-        CallToolResponse::Complete(result)
-    };
+    let mut meta = serde_json::from_value(json!({
+        LABELS_KEY: {"labels": []},
+        DATA_LABELS_KEY: {"schemes": {"vendor/x.v1": [1]}},
+    }))
+    .unwrap();
     let _on = Labels::on(&[], &[]);
-    let mut response = answer();
-    drop_forged_account(&mut response);
-    let CallToolResponse::Complete(result) = response else {
-        unreachable!()
-    };
-    let meta = result.meta.unwrap().0;
+    drop_forged_account(&mut meta);
+    let meta = meta.unwrap().0;
     assert!(!meta.contains_key(LABELS_KEY));
     assert_eq!(
         meta[DATA_LABELS_KEY],

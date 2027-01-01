@@ -39,6 +39,7 @@ const MAX_SCHEME_ID_BYTES: usize = 128;
 const MAX_BLOCKS: usize = 1024;
 /// Most values kept in one combined list.
 const MAX_LIST: usize = 16;
+const MAX_LIST_ITEM_BYTES: usize = 64;
 /// Longest tool id, URI or prompt name kept in a record.
 const MAX_ON_CHARS: usize = 256;
 
@@ -122,6 +123,12 @@ impl RunLabels {
         }
     }
 
+    /// A nested or linked run left OMITTED labels out of its own account.
+    pub fn note_omitted(&self, omitted: u64) {
+        let mut state = self.lock();
+        state.omitted = state.omitted.saturating_add(omitted);
+    }
+
     /// The call of this handle answered. Data that nobody looked at for labels
     /// counts as unlabelled.
     pub fn settle(&self) {
@@ -140,10 +147,11 @@ impl RunLabels {
 
     /// Take over the account of a nested run of this same Labby, sources
     /// included. Never use it for what a connected server sent.
-    pub fn absorb(&self, schemes: &Value, records: &Value) {
+    pub fn absorb(&self, schemes: &Value, records: &Value, omitted: u64) {
         self.noted.store(true, Ordering::Release);
         let records = Vec::<LabelRecord>::deserialize(records).unwrap_or_default();
         let mut state = self.lock();
+        state.omitted = state.omitted.saturating_add(omitted);
         for (scheme, value) in schemes.as_object().into_iter().flatten() {
             state.combined.add(scheme, value);
         }
@@ -349,13 +357,11 @@ struct Combined {
     sensitive: bool,
     untrusted: bool,
     class: Option<usize>,
-    /// A class this module cannot rank, so no combined class is stated.
-    unknown_class: bool,
     regulatory: BTreeSet<String>,
     labels: BTreeSet<String>,
     data_class: bool,
     fides: Option<Fides>,
-    /// Some data carried no label of the scheme, so no lenient value holds for
+    /// Some data carried no label of the scheme, or none this module can rank, so no lenient value holds for
     /// the whole run.
     fides_gap: bool,
     class_gap: bool,
@@ -390,8 +396,10 @@ impl Combined {
                 if let Some(class) = text("class") {
                     match CLASSES.iter().position(|known| *known == class) {
                         Some(rank) => self.class = self.class.max(Some(rank)),
-                        None => self.unknown_class = true,
+                        None => self.class_gap = true,
                     }
+                } else {
+                    self.class_gap = true;
                 }
                 extend(&mut self.regulatory, value.get("regulatory"));
                 extend(&mut self.labels, value.get("labels"));
@@ -424,10 +432,7 @@ impl Combined {
             let mut class = Map::new();
             // Beside unlabelled data, a low class would be a promise about it.
             let floor = if self.class_gap { CONFIDENTIAL } else { 0 };
-            if let Some(rank) = self
-                .class
-                .filter(|rank| !self.unknown_class && *rank >= floor)
-            {
+            if let Some(rank) = self.class.filter(|rank| *rank >= floor) {
                 class.insert("class".into(), json!(CLASSES[rank]));
             }
             if !self.regulatory.is_empty() {
@@ -458,7 +463,8 @@ impl Combined {
 fn extend(into: &mut BTreeSet<String>, values: Option<&Value>) {
     for value in values.and_then(Value::as_array).into_iter().flatten() {
         if let Some(value) = value.as_str()
-            && value.len() <= MAX_SCHEME_ID_BYTES
+            && value.len() <= MAX_LIST_ITEM_BYTES
+            && !value.contains(|c: char| c.is_control() || matches!(c, '"' | '\\'))
             && into.len() < MAX_LIST
         {
             into.insert(value.to_owned());

@@ -626,9 +626,9 @@ impl LabMcpServer {
                     elapsed_ms,
                     DispatchLogOutcome::Success,
                 );
-                let mut response = CallToolResponse::Complete(result);
-                super::labels::drop_forged_account(&mut response);
-                Ok(response)
+                let mut result = result;
+                super::labels::drop_forged_account(&mut result.meta);
+                Ok(CallToolResponse::Complete(result))
             }
             Err(error) => {
                 use crate::mcp::tool_execution::ToolExecutionResolutionError as E;
@@ -2572,7 +2572,9 @@ impl LabMcpServer {
             )
             .await
             .map(|mut response| {
-                super::labels::drop_forged_account(&mut response);
+                if let CallToolResponse::Complete(result) = &mut response {
+                    super::labels::drop_forged_account(&mut result.meta);
+                }
                 response
             })
         }

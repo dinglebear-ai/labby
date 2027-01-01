@@ -238,6 +238,8 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
             } else {
                 dispatch_local_provider_stub(local, params, &caller).await
             };
+            // These providers carry no labels, so what the run read stays unknown.
+            broker.labels.note_unlabelled();
             // Record applied (marker; ephemeral re-executes on replay). A record
             // failure fails the run closed inside the host hook.
             if let (Some(host), Ok(value)) = (broker.host, &dispatched)
