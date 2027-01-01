@@ -3,7 +3,7 @@
 
 # Labby
 
-Rust MCP gateway with Code Mode, authentication, setup, logs, CLI, HTTP API, and operator web UI.
+One gateway to your MCP servers: find and call tools, load skills, run scripts, and save files.
 
 Canonical remote: `git@github.com:dinglebear-ai/labby.git`.
 

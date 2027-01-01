@@ -2,7 +2,7 @@
   "name": "@dinglebear/labby",
   "version": "2.11.0",
   "license": "AGPL-3.0-only",
-  "description": "Rust MCP gateway with Code Mode, authentication, setup, logs, CLI, HTTP API, and operator web UI.",
+  "description": "One gateway to your MCP servers: find and call tools, load skills, run scripts, and save files.",
   "homepage": "https://github.com/dinglebear-ai/labby#readme",
   "repository": {
     "type": "git",
