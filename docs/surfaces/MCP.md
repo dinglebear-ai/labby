@@ -329,6 +329,11 @@ single-use, and server-bound to the canonical action, normalized params,
 authenticated caller, transport/session, route, and catalog security metadata;
 mismatched, expired, or replayed confirmations fail closed.
 
+A Stash delete or grant that the client cannot ask about, or whose question it
+closes with `cancel`, returns `confirmation_required` with an `approval_url` where
+the person signs in and answers. See
+[Operations and metadata](../services/STASH.md#operations-and-metadata).
+
 When the client does **not** support form elicitation, destructive dispatch
 fails closed before the action or any upstream transport runs. An action-specific field such as `gateway.oauth.google_revoke`’s `confirm=true` remains required by shared dispatch and cannot satisfy MCP elicitation. The caller must use an elicitation-capable MCP
 client or an operator surface with its own explicit confirmation contract.
@@ -564,9 +569,14 @@ enabled = true
 `interceptors` is implemented: Labby calls the interceptors of connected servers
 and has more settings for it, see [Interceptors](../services/INTERCEPTORS.md). It
 announces nothing and adds no method. The other four only have their switch so
-far, so turning one on does neither.
+far, so turning one on does neither. Leave those off: an enabled one also hides a
+connected server's own version of the same extension.
 
-Saving `config.toml` applies a switch without a restart. A disabled extension
+Saving `config.toml` applies a switch without a restart. With
+`LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
+`labby gateway reload` only reload the gateway. Legacy clients read capabilities
+once, at `initialize`, so they see a change after they reconnect, and a
+`labby mcp` bridge keeps the switches it started with. A disabled extension
 changes nothing on the wire. While one is on, its server keys belong to Labby
 like those of Tasks or Skills: a connected server's declaration of them is not
 passed on, and its methods are not routed there generically.

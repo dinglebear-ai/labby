@@ -70,7 +70,7 @@ fn declared_extensions(
     connection: &UpstreamConnection,
 ) -> Option<super::extensions::UpstreamExtensionDeclaration> {
     let info = connection.peer.peer_info()?;
-    super::extensions::declaration_from_capabilities(upstream, &info.capabilities)
+    super::extensions::lasting_declaration(upstream, &info.capabilities)
 }
 
 impl UpstreamPool {

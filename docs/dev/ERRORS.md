@@ -65,7 +65,8 @@ Consumers must treat unknown kinds as opaque and fall back on `recovery` and
 - `unknown_instance`: named instance is not configured.
 - `ambiguous_tool`: an upstream tool name requires qualification.
 - `confirmation_required`: one of Labby's own destructive actions lacks
-  explicit confirmation (for example a client without form elicitation), or an
+  explicit confirmation (for example a client without form elicitation; a Stash
+  delete or grant then carries `approval_url` and `expires_in_seconds`), or an
   upstream kept returning `input_required` past Labby's input-round cap
   (including the 10-round cap when Labby answers `input_required` on a legacy
   session's behalf). Labby
