@@ -636,9 +636,11 @@ async fn chats_go_both_ways_and_end_with_the_device() {
                 Ok(answer)
             };
             if let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, look).await {
-                while let Some(Ok(message)) = socket.next().await {
-                    drop(socket.send(message).await);
-                }
+                tokio::spawn(async move {
+                    while let Some(Ok(message)) = socket.next().await {
+                        drop(socket.send(message).await);
+                    }
+                });
             }
         }
     });
