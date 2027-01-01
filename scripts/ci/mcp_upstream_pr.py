@@ -84,8 +84,11 @@ def move_pins(updates: dict[str, dict[str, str]]) -> tuple[bool, list[str]]:
 
 
 def has_other_work(number: int) -> bool:
+    """Whether people pushed commits, not counting merges that bring in main."""
     commits = api("GET", f"pulls/{number}/commits?per_page=100")
-    return any(commit["commit"]["author"]["name"] != BOT for commit in commits)
+    return any(
+        commit["commit"]["author"]["name"] != BOT and len(commit["parents"]) == 1 for commit in commits
+    )
 
 
 def describe(body: str, told: dict[str, str], report: str) -> str:
@@ -126,33 +129,39 @@ def main() -> int:
             api("PATCH", f"pulls/{number}", state="closed")
         return 0
 
+    if pull:
+        branch = pull["head"]["ref"]
+        run("git", "fetch", "--depth=1", "origin", branch)
+        run("git", "checkout", "--detach", "FETCH_HEAD")
+    else:
+        attempt = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+        branch = f"{PREFIX}{date.today().isoformat()}-{attempt}"
+    # What did not change gets main's values, so that nothing stays moved that
+    # upstream took back. A pin that could not be compared is left alone.
+    moved, missing = move_pins(
+        {name: pin for name, pin in pins.items() if name not in changes}
+        | {name: pins[name] | updates[name] for name in fresh}
+    )
     notes = []
-    if fresh or gone:
-        if pull:
-            if pull["auto_merge"]:
-                # What was approved to merge is not what this is about to add.
-                run("gh", "pr", "merge", str(number), "--disable-auto", "--repo", os.environ["GITHUB_REPOSITORY"])
-                notes.append("I turned auto-merge off, because this pull request now covers something else.")
-            branch = pull["head"]["ref"]
-            run("git", "fetch", "--depth=1", "origin", branch)
-            run("git", "checkout", "--detach", "FETCH_HEAD")
-        else:
-            attempt = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
-            branch = f"{PREFIX}{date.today().isoformat()}-{attempt}"
-        # Start from main's values, so that nothing stays moved that upstream took back.
-        moved, missing = move_pins(
-            {name: pins.get(name, {}) | updates.get(name, {}) for name in [*gone, *fresh]}
-        )
-        if moved:
-            run("git", "commit", "-m", TITLE, "--", BASELINE, drift.REGISTRY)
-            run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
-        missing = [name for name in missing if name in fresh]
+    if moved:
+        if pull and pull["auto_merge"]:
+            # What was approved to merge is not what this is about to add.
+            run("gh", "pr", "merge", str(number), "--disable-auto", "--repo", os.environ["GITHUB_REPOSITORY"])
+            notes.append("I turned auto-merge off, because this pull request now covers something else.")
+        run("git", "commit", "-m", TITLE, "--", BASELINE, drift.REGISTRY)
+        run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
+        if not fresh and not gone:
+            notes.append("I put back pins that no longer differ from upstream.")
+    missing = [name for name in missing if name in fresh]
+    if fresh or gone or notes:
         if missing:
             notes.append(
                 f"This branch has no pin for {', '.join(f'`{name}`' for name in missing)}. Update it from main."
             )
         if gone:
             notes.append(f"No longer changed: {', '.join(f'`{name}`' for name in gone)}.")
+        if not changes and not errors:
+            notes.append("Every pin is current on main, so nothing is left to review here.")
         news = [f"- {changes[name]['summary']}" for name in fresh]
         if not pull:
             # Not marked as told yet, in case the comment below fails.
@@ -162,8 +171,6 @@ def main() -> int:
         elif news:
             news = ["New since the last check:", "", *news]
         notify(number, "\n".join([*news, *([""] if news and notes else []), *notes]))
-    else:
-        missing = []
 
     now = {name: told[name] for name in errors if name in told}
     now |= {name: change["fingerprint"] for name, change in changes.items() if name not in missing}

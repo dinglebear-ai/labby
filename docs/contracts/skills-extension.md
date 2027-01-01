@@ -20,8 +20,9 @@ updated: 2027-01-01
 | History | [SEP-2640](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640), final. It no longer receives changes |
 | Not normative | The same repository's `docs/`: decision log, rationale and archived findings |
 
-The specification keeps the behavior that the SEP defined. Quotes below that say
-"SEP" were taken from the SEP's text.
+Two requirements are newer than the SEP: `ttlMs` and `cacheScope` are required on
+`skills/get` results, and clients must honor the Agent Skills format's own
+compatibility rules. Sections below that say "SEP" were written from its text.
 
 ## Resolved questions
 
@@ -75,11 +76,13 @@ policy governs independently.
 
 **Yes, narrowly.** Verbatim:
 
-> `resources` MAY be omitted only when a skill's content is generated
-> dynamically, such that stable digests cannot be published. A skill without
-> `resources` offers no content integrity and cannot be content-bound. **Hosts
-> MAY decline to load such skills**, and server authors SHOULD expect that some
-> hosts will.
+> When a skill's content is generated dynamically, such that stable digests
+> cannot be published, the server **MUST** set `resources` to the string
+> `"dynamic"` instead of an array. An entry with no `resources` at all, or with
+> any value other than an array or `"dynamic"`, is invalid, and hosts **MUST
+> NOT** load it.
+
+Hosts may decline to load a `"dynamic"` skill.
 
 **Labby declines them.** This is an explicitly spec-sanctioned host choice, not
 a deviation. `SkillEntry::is_unverifiable` identifies them; ingest rejects them
@@ -442,8 +445,8 @@ tools, prompts, and resources — none of which is the method a caller needs.
 
 ## Budgets
 
-Host-chosen, not spec-mandated; SEP-2640 defines no limits and its threat model
-(T6) puts the responsibility on the host. Defined in
+The specification requires hosts to support skills of up to 512 resources and
+16 MiB. The other budgets are Labby's own choice. All are defined in
 `crates/labby-runtime/src/skills/limits.rs`.
 
 | Budget | Value |

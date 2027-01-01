@@ -72,10 +72,12 @@ class ExtensionTest(unittest.TestCase):
         self.assertEqual(item.current, "new")
 
     def test_changed_added_and_removed_files_are_named(self):
-        item = self.inspect({"specification/a.md": "2", "specification/b.md": "1"})
+        before = {**self.BEFORE, "specification/old.md": "1"}
+        with patch.object(self, "BEFORE", before):
+            item = self.inspect({"specification/a.md": "2", "specification/b.md": "1", "schema.json": "1"})
         self.assertEqual(
             item.files,
-            ["schema.json (removed)", "specification/a.md (changed)", "specification/b.md (added)"],
+            ["specification/a.md (changed)", "specification/b.md (added)", "specification/old.md (removed)"],
         )
         self.assertEqual(item.link, "https://github.com/o/x/compare/old...new")
 
@@ -100,6 +102,8 @@ class ExtensionTest(unittest.TestCase):
             self.inspect(self.BEFORE, {**self.PIN, "watched_paths": ["moved/"]})
         with self.assertRaisesRegex(ValueError, "moved or was removed"):
             self.inspect({"elsewhere/a.md": "1"})
+        with self.assertRaisesRegex(ValueError, "schema.json.* moved or was removed"):
+            self.inspect({"specification/a.md": "1"})
         with Github({
             "o/x/commits/main": {"sha": "new"},
             "o/x/git/trees/old?recursive=1": tree(self.BEFORE, truncated=True),

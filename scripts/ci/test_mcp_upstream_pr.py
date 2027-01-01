@@ -49,14 +49,16 @@ class PullRequestTest(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD:main")
         self.pull = self.failing = None
         self.calls = []
-        self.authors = [pr.BOT]
+        self.authors = [(pr.BOT, 1), ("Jacob", 2)]  # "Update branch" makes a merge commit
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
     def api(self, method, path, token=None, **fields):
         if path.endswith("/commits?per_page=100"):
-            return [{"commit": {"author": {"name": name}}} for name in self.authors]
+            return [{"commit": {"author": {"name": name}}, "parents": [{}] * parents}
+                for name, parents in self.authors
+            ]
         if method == "GET":
             other = {"number": 1, "body": None, "head": {"ref": "x", "repo": None}}
             return [other] + ([self.pull] if self.pull else [])
@@ -79,10 +81,13 @@ class PullRequestTest(unittest.TestCase):
         self.git("checkout", "-q", "--detach", "origin/main")
         Path("target").mkdir(exist_ok=True)
         Path("target/mcp-upstream-drift.md").write_text("report")
-        Path("target/mcp-upstream-drift.json").write_text(json.dumps({
-            "changes": changes, "errors": errors,
-            "pins": {"core": {"commit": "main-core"}, "skills": {"commit": "main-skills"}},
-        }))
+        # Main's pin of everything that could be compared.
+        pins = {"core": {"commit": "main-core"}, "skills": {"commit": "main-skills"}}
+        pins |= {name: {"commit": "main"} for name in changes if name not in pins}
+        pins |= {name: {} for name in errors}
+        Path("target/mcp-upstream-drift.json").write_text(
+            json.dumps({"changes": changes, "errors": errors, "pins": pins})
+        )
         self.calls = []
         with (
             patch.object(pr, "api", self.api),
@@ -169,12 +174,12 @@ class PullRequestTest(unittest.TestCase):
         real, seen = pr.run, []
 
         def run(*command, **options):
-            seen.append(command[:3])
+            seen.append(command[1])
             return "" if command[0] == "gh" else real(*command, **options)
 
         with patch.object(pr, "run", run):
             self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
-        self.assertEqual(seen[0], ("gh", "pr", "merge"))
+        self.assertLess(seen.index("pr"), seen.index("push"))
         self.assertIn("auto-merge off", self.comment)
 
     def test_a_pin_the_branch_does_not_have_holds_up_nothing_else(self):
@@ -191,6 +196,18 @@ class PullRequestTest(unittest.TestCase):
         self.assertEqual(self.pins()["mcp_spec"]["commit"], "main-core")
         self.assertEqual(self.comment, "No longer changed: `core`.")
 
+    def test_a_pin_is_put_back_even_when_nobody_was_told_about_it(self):
+        self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
+        self.pull["body"] = "rewritten"
+        self.run_script(skills=change("1", commit="s"))
+        pins = self.pins()
+        self.assertEqual((pins["mcp_spec"]["commit"], pins["skills_extension"]["commit"]), ("main-core", "s"))
+
+    def test_an_extension_that_main_dropped_does_not_stop_the_rest(self):
+        self.run_script(**{"extension:labels": change("1", commit="l")})
+        self.assertEqual(self.run_script(core=change("1", commit="new")), self.ADDED)
+        self.assertEqual(self.pins()["mcp_spec"]["commit"], "new")
+
     def test_part_of_a_change_that_was_taken_back_is_taken_off_the_branch(self):
         self.run_script(core=change("1", commit="new", reviewed_release="2027-03-01"))
         self.assertEqual(self.run_script(core=change("2", reviewed_release="2027-03-01")), self.ADDED)
@@ -199,7 +216,7 @@ class PullRequestTest(unittest.TestCase):
 
     def test_a_pull_request_with_other_work_stays_open(self):
         self.run_script(core=change("1", commit="new"))
-        self.authors.append("Jacob")
+        self.authors.append(("Jacob", 1))
         self.assertEqual(self.run_script(), self.ADDED)
         self.assertIsNotNone(self.pull)
         self.assertEqual(self.run_script(), [("PATCH", "pulls/7")])

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -123,13 +124,13 @@ def watched_blobs(
         entry["path"]: entry["sha"]
         for entry in tree["tree"]
         if entry["type"] == "blob"
-        and any(
-            entry["path"].startswith(path.rstrip("*"))
-            if path.endswith(("/", "*"))
-            else entry["path"] == path
-            for path in watched
-        )
+        and any(covers(path, entry["path"]) for path in watched)
     }
+
+
+def covers(watched: str, path: str) -> bool:
+    """Whether `watched`, a file, a `directory/` or a `prefix*`, includes `path`."""
+    return path.startswith(watched.rstrip("*")) if watched.endswith(("/", "*")) else path == watched
 
 
 def inspect_document(pin: dict[str, Any], head: str, token: str | None) -> Item:
@@ -148,8 +149,15 @@ def inspect_document(pin: dict[str, Any], head: str, token: str | None) -> Item:
     if not before:
         raise ValueError(f"{pin['name']}: none of {watched} exists at the pinned commit")
     after = before if head == pin["commit"] else watched_blobs(repository, head, watched, token)
-    if not after:
-        raise ValueError(f"{pin['name']}: {watched} moved or was removed; update `watched_paths`")
+    # Accepting a pin without one of its paths would stop following that path for
+    # good. A proposal's file is renamed when it gets its number.
+    gone = [
+        path
+        for path in watched
+        if any(covers(path, name) for name in before) and not any(covers(path, name) for name in after)
+    ]
+    if gone if "pull_request" not in pin else not after:
+        raise ValueError(f"{pin['name']}: {gone} moved or was removed; update what is watched")
     differing = [path for path in sorted(before.keys() | after.keys()) if before.get(path) != after.get(path)]
     for path in differing:
         verb = "added" if path not in before else "removed" if path not in after else "changed"
@@ -165,8 +173,8 @@ def inspect_document(pin: dict[str, Any], head: str, token: str | None) -> Item:
 
 
 def printable(text: str) -> str:
-    """Keep upstream text inside the code span that the report puts it in."""
-    return re.sub(r"[`\x00-\x1f]", "?", text)
+    """Keep upstream text inside the code span, and the comment markers, around it."""
+    return re.sub(r"[`<>\x00-\x1f]", "?", text)
 
 
 def digest(value: Any) -> str:
@@ -298,6 +306,8 @@ def advance(
     }
     missing = []
     for identity, update in updates.items():
+        if not update:
+            continue
         if identity in homes:
             homes[identity].update(update)
             continue
@@ -355,7 +365,7 @@ def inspect_all(
                 key: pin[key] for key in ("commit", "status", "reviewed_release") if key in pin
             }
             items.append(item)
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
             items.append(
                 Item(id=pin["id"], name=name, pinned=pinned, current="?", error=printable(f"{type(error).__name__}: {error}"))
             )
