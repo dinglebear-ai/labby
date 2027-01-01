@@ -50,6 +50,7 @@ use super::replay::{DedupeWindow, ReplayRing};
 use super::terminal::Login;
 use super::window::{Incoming, Out, Windows};
 use super::{Chore, GoBack, Job, Limits, Reopen, Rewind, Unset};
+use crate::summary::notices;
 use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
@@ -1456,9 +1457,13 @@ impl Core {
             return;
         };
         let state = &self.sessions[&uri].state;
-        let marked = |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD);
+        let marked =
+            |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD) || notices::unread(meta);
         if state.default_chat.as_deref() == Some(chat) && state.meta.as_ref().is_some_and(marked) {
-            let told = self.update_meta(&uri, |meta| drop(meta.remove(HISTORY_UNREAD)));
+            let told = self.update_meta(&uri, |meta| {
+                meta.remove(HISTORY_UNREAD);
+                notices::reading(meta);
+            });
             if let Err(error) = told {
                 tracing::debug!(surface = "agent_host", error, "session metadata skipped");
             }

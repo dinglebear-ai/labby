@@ -223,23 +223,30 @@ pub(crate) fn signed_in(meta: &mut Map<String, Value>) {
     take_back(meta, SIGNED_OUT);
 }
 
-/// Take back that the history could not be read, as it is read again.
+/// Whether the history is said to be unreadable.
+pub(crate) fn unread(meta: &Map<String, Value>) -> bool {
+    list(meta).iter().any(|one| starts(one, UNREAD))
+}
+
+/// Take back that the history could not be read, as it is read again or shows.
 pub(crate) fn reading(meta: &mut Map<String, Value>) {
     take_back(meta, UNREAD);
 }
 
 fn take_back(meta: &mut Map<String, Value>, start: &str) {
     let mut kept = list(meta);
-    kept.retain(|one| {
-        !one["text"]
-            .as_str()
-            .is_some_and(|text| text.starts_with(start))
-    });
+    kept.retain(|one| !starts(one, start));
     super::set(
         meta,
         "notices",
         (!kept.is_empty()).then_some(Value::Array(kept)),
     );
+}
+
+fn starts(notice: &Value, start: &str) -> bool {
+    notice["text"]
+        .as_str()
+        .is_some_and(|text| text.starts_with(start))
 }
 
 fn list(meta: &Map<String, Value>) -> Vec<Value> {

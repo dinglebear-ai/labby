@@ -90,6 +90,15 @@ impl Core {
         if state.default_chat.as_deref() != Some(chat) {
             return;
         }
+        // What the session said of its context counts the turns that are gone.
+        let key = crate::map::CONTEXT_KEY;
+        let stale = |meta: &Map<String, Value>| meta.contains_key(key);
+        if matches!(action, StateAction::ChatTruncated(_)) && state.meta.as_ref().is_some_and(stale)
+        {
+            // This adds up the usage too.
+            drop(self.update_meta(&uri, |meta| drop(meta.remove(key))));
+            return;
+        }
         let empty = Map::new();
         let meta = state.meta.as_ref().unwrap_or(&empty);
         let usage = self.usage_of(&uri, meta);

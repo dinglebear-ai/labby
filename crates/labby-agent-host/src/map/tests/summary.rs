@@ -141,3 +141,44 @@ async fn what_the_chat_shows_or_a_history_repeats_is_no_notice() {
         ["The agent sent a picture that this chat cannot show."]
     );
 }
+
+/// A chat cut back has the context of the turn it ends with.
+#[tokio::test]
+async fn a_chat_cut_back_forgets_the_context_of_what_is_gone() {
+    let mut f = Fixture::new().await;
+    for (turn, used) in [("t1", 20), ("t2", 60)] {
+        f.adapter.answer("session/prompt", answer());
+        f.start_turn(turn).await;
+        f.update(json!({"sessionUpdate": "usage_update", "used": used, "size": 100}))
+            .await;
+        f.feed_answer(PROMPT_RESULT_METHOD).await;
+    }
+    f.update(json!({"sessionUpdate": "usage_update", "used": 70, "size": 100}))
+        .await;
+    assert_eq!(f.summary()["usage"]["context"]["used"], 70);
+    let cut = json!({"type": "chat/truncated", "turnId": "t1"});
+    f.host
+        .dispatcher()
+        .dispatch(&f.chat, serde_json::from_value(cut).unwrap())
+        .unwrap();
+    assert_eq!(f.chat_state().turns.len(), 1);
+    let usage = f.summary()["usage"].clone();
+    assert_eq!(usage["context"]["used"], 20, "{usage}");
+    assert_eq!(usage["input"], 130, "{usage}");
+}
+
+/// Whatever the agent said since, a history that shows was read.
+#[tokio::test]
+async fn a_history_that_shows_takes_back_that_it_could_not_be_read() {
+    let f = Fixture::new().await;
+    let failed = json!({"method": "session/load", "error": "busy"});
+    crate::map::pass_through(&f.host.dispatcher(), &f.session, failed);
+    f.notify("made/up", json!({"message": "Words"})).await;
+    assert_eq!(f.notices().len(), 2);
+    f.notify(HISTORY_STARTED_METHOD, json!({})).await;
+    f.update(text_chunk("user_message_chunk", "hi")).await;
+    f.update(text_chunk("agent_message_chunk", "hello")).await;
+    f.notify(HISTORY_LOADED_METHOD, json!({})).await;
+    assert_eq!(f.chat_state().turns.len(), 1);
+    assert_eq!(f.notices(), ["made/up: Words"]);
+}

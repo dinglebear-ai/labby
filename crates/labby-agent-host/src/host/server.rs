@@ -40,6 +40,7 @@ use super::{
 };
 use crate::library::{Library, LibraryOffer, LibraryUser};
 use crate::mcp_token::McpTokens;
+use crate::summary::notices;
 use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -367,7 +368,7 @@ impl Dispatcher {
     }
 
     /// Show a notice that no chat has a place for.
-    pub(crate) fn notify(&self, uri: &str, notice: &crate::summary::notices::Notice) {
+    pub(crate) fn notify(&self, uri: &str, notice: &notices::Notice) {
         self.lock().notify(uri, notice);
     }
 
@@ -2871,11 +2872,17 @@ async fn read_history<S, P, A, M>(
         entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
         let read = (entry.record.clone(), entry.extras.unopened);
         // Why the last read failed says nothing of this one.
-        let acp = entry.state.meta.as_ref().and_then(|meta| meta.get("acp"));
-        if acp.is_some_and(|acp| acp["method"] == "session/load") {
+        let failed = |meta: &serde_json::Map<String, Value>| {
+            meta.get("acp")
+                .is_some_and(|acp| acp["method"] == "session/load")
+        };
+        let meta = entry.state.meta.as_ref();
+        if meta.is_some_and(|meta| failed(meta) || notices::unread(meta)) {
             drop(core.update_meta(uri, |meta| {
-                meta.remove("acp");
-                crate::summary::notices::reading(meta);
+                if failed(meta) {
+                    meta.remove("acp");
+                }
+                notices::reading(meta);
             }));
         }
         read
