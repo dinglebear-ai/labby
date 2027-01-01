@@ -473,11 +473,11 @@ impl LabMcpServer {
             if !via.is_empty()
                 && let Some(pool) = self.current_upstream_pool().await
             {
-                let (mut names, links) = pool
-                    .split_links(self.route_scope.allowed_upstreams(), &via)
-                    .await;
+                // The registry keeps to the route: a listed skill can be of a
+                // server whose tools the route does not have.
+                let (mut names, links) = pool.split_links(None, &via).await;
                 names.extend(links);
-                registry = registry.narrowed_to_upstreams(Some(&names));
+                registry = registry.asking_only(&names);
             }
         }
         tracing::debug!(

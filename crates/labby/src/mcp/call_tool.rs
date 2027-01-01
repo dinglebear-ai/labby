@@ -49,7 +49,7 @@ use crate::mcp::context::{
     propagated_caller_auth, resolve_caller_authorization, tool_execute_builtin_action_allowed,
     tool_execute_scope_allowed,
 };
-use crate::mcp::envelope::{build_error, build_error_extra};
+use crate::mcp::envelope::{build_error, build_error_extra, build_error_with_context};
 #[cfg(feature = "gateway")]
 use crate::mcp::handlers_resources::admin_app_resources_visible;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
@@ -2115,10 +2115,12 @@ impl LabMcpServer {
             if service == "stash" {
                 match Box::pin(self.file_stash_question(&action, &params, &context)).await {
                     Ok(None) => {}
-                    Ok(Some(question)) => {
-                        if let Some(response) =
-                            self.confirm_with_person(&upstream_request, &context, Some(&question))
-                        {
+                    Ok(Some((question, person))) => {
+                        if let Some(response) = self.confirm_with_person(
+                            &upstream_request,
+                            &context,
+                            Some((&question, &person)),
+                        ) {
                             return Ok(response);
                         }
                         params = question.params;
@@ -2607,12 +2609,16 @@ impl LabMcpServer {
 
     /// Ask the person behind the client before `request` runs. `None` means
     /// they said yes. An answer counts only for the question it was given to:
-    /// what `question` says and covers must still be the same.
+    /// what `question` says and covers must still be the same. Where the client
+    /// cannot ask, the person in `question` answers on Labby's own page instead.
     fn confirm_with_person(
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
-        question: Option<&crate::dispatch::file_stash::Question>,
+        question: Option<(
+            &crate::dispatch::file_stash::Question,
+            &crate::file_stash::PrincipalId,
+        )>,
     ) -> Option<CallToolResponse> {
         let service = request.name.as_ref();
         let action = request
@@ -2647,7 +2653,7 @@ impl LabMcpServer {
             // would reject the protocol-mandated input_required retry.
             "mcp_session": (self.transport_label != "http").then_some(self.relay_session_id),
             "route": format!("{:?}", self.route_scope), "catalog": catalog,
-            "question": question.map(|question| (&question.text, &question.params)),
+            "question": question.map(|(question, _)| (&question.text, &question.params)),
         });
         let binding = labby_runtime::artifacts::canonical_json::digest(&material)
             .unwrap_or_else(|_| "invalid-confirmation-binding".to_string());
@@ -2663,8 +2669,18 @@ impl LabMcpServer {
             .unwrap_or_else(|_| "invalid-confirmation-owner".to_string());
         let text = question.map_or_else(
             || crate::mcp::elicitation::default_question(service, action),
-            |question| question.text.clone(),
+            |(question, _)| question.text.clone(),
         );
+        // Someone who answered on Labby's page is not asked again here.
+        if let Some((question, person)) = question
+            && let Some(base) = self.file_stash_runtime.public_url()
+            && self
+                .file_stash_runtime
+                .approvals()
+                .answered(person.as_str(), &binding)
+        {
+            return self.approval_by_address(service, action, &binding, question, person, base);
+        }
         match crate::mcp::elicitation::destructive_confirmation(request, &text, &binding, &owner) {
             crate::mcp::elicitation::DestructiveConfirmation::Proceed => None,
             crate::mcp::elicitation::DestructiveConfirmation::InputRequired(result) => {
@@ -2679,7 +2695,14 @@ impl LabMcpServer {
                 );
                 Some(error_result_from_envelope(envelope).into())
             }
-            crate::mcp::elicitation::DestructiveConfirmation::Refused => {
+            crate::mcp::elicitation::DestructiveConfirmation::NotAsked
+                if let Some((question, person)) = question
+                    && let Some(base) = self.file_stash_runtime.public_url() =>
+            {
+                self.approval_by_address(service, action, &binding, question, person, base)
+            }
+            crate::mcp::elicitation::DestructiveConfirmation::Refused
+            | crate::mcp::elicitation::DestructiveConfirmation::NotAsked => {
                 let envelope = build_error(
                     service,
                     action,
@@ -2695,6 +2718,64 @@ impl LabMcpServer {
                 Some(error_result_from_envelope(envelope).into())
             }
         }
+    }
+
+    /// Hand out the address where `person` answers, or go by their answer.
+    fn approval_by_address(
+        &self,
+        service: &str,
+        action: &str,
+        binding: &str,
+        question: &crate::dispatch::file_stash::Question,
+        person: &crate::file_stash::PrincipalId,
+        base: &str,
+    ) -> Option<CallToolResponse> {
+        use crate::file_stash::Asked;
+        let approvals = self.file_stash_runtime.approvals();
+        let envelope = match approvals.ask(person.as_str(), binding, &question.text) {
+            Asked::Approved => return None,
+            Asked::Declined => build_error(
+                service,
+                action,
+                "confirmation_required",
+                &format!("the person said no to `{action}`; nothing was done"),
+            ),
+            Asked::Full => build_error(
+                service,
+                action,
+                "rate_limited",
+                "Too many approvals are waiting. Ask the person to answer one, or retry after it expires.",
+            ),
+            Asked::Waiting { id, seconds } => {
+                use labby_runtime::agent_error::{
+                    AgentErrorContext, AgentRecoveryAction, AgentRecoveryAdvice,
+                    AgentSameArgumentsRetry,
+                };
+                let address = format!("{base}/approve/?id={id}");
+                // Unlike other refused confirmations, the very same call works later.
+                let mut context = AgentErrorContext::for_service_action(service, action);
+                context.recovery = Some(AgentRecoveryAdvice {
+                    action: AgentRecoveryAction::Confirm,
+                    same_arguments: AgentSameArgumentsRetry::Conditional,
+                    guidance: "Give the person `approval_url`. After they approve there, make the same call again.".into(),
+                    retry_after_ms: None,
+                });
+                build_error_with_context(
+                    service,
+                    action,
+                    "confirmation_required",
+                    &format!(
+                        "`{action}` needs a yes from the person, and this app did not show them the question; nothing was done yet. Give them this address to sign in and approve: {address} . Once they say they did, make the same call again with the same arguments."
+                    ),
+                    Some(&serde_json::json!({
+                        "approval_url": address,
+                        "expires_in_seconds": seconds,
+                    })),
+                    &context,
+                )
+            }
+        };
+        Some(error_result_from_envelope(envelope).into())
     }
 
     /// Complete-only test/internal adapter. Protocol callers use

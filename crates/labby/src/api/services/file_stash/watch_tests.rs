@@ -59,7 +59,7 @@ async fn watched() -> Watched {
     };
     let inbox = store.register(waiter.clone()).await.unwrap();
     crate::dispatch::file_stash::dispatch_with_final_check(
-        &service(&state).with_inbox(inbox.id),
+        &service(&state).with_inbox(inbox.id, Arc::new(|| Box::pin(async { true }))),
         &principal,
         "mcp",
         "stash.watch",
