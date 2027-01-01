@@ -39,6 +39,15 @@ async fn a_web_failure_is_told_without_the_address() {
     );
 }
 
+#[tokio::test]
+async fn a_load_that_panics_is_told_to_who_waits_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let model = Arc::new(Model::new(root.path(), Source::Broken));
+    let waiting = tokio::time::timeout(std::time::Duration::from_secs(10), model.loaded());
+    assert!(waiting.await.expect("the wait ends").is_none());
+    assert!(model.problem().unwrap().contains("broke off"));
+}
+
 #[test]
 fn the_model_comes_over_https_or_from_this_machine() {
     let allowed = |url: &str| is_allowed(&url::Url::parse(url).unwrap());

@@ -47,6 +47,9 @@ pub(crate) enum Source {
     Web(String),
     /// `LABBY_MEMORY_OFFLINE` is on.
     Nowhere,
+    /// Panics, as a fault in a library would.
+    #[cfg(test)]
+    Broken,
 }
 
 impl Source {
@@ -117,7 +120,12 @@ impl Model {
         let model = Arc::clone(self);
         tokio::spawn(async move {
             let started = Instant::now();
-            let loaded = model.load().await;
+            // In a task of its own: a load that panics has failed too, and who
+            // waits for it must hear so.
+            let loading = Arc::clone(&model);
+            let loaded = tokio::spawn(async move { loading.load().await })
+                .await
+                .unwrap_or_else(|_| Err("loading the model broke off".to_owned()));
             *model.state() = match loaded {
                 Ok(embed) => {
                     tracing::info!(
@@ -192,8 +200,13 @@ impl Model {
         if let Some(bytes) = kept {
             return Ok(bytes);
         }
-        let Source::Web(base) = &self.source else {
-            return Err("LABBY_MEMORY_OFFLINE keeps Labby from getting the model".to_owned());
+        let base = match &self.source {
+            Source::Web(base) => base,
+            Source::Nowhere => {
+                return Err("LABBY_MEMORY_OFFLINE keeps Labby from getting the model".to_owned());
+            }
+            #[cfg(test)]
+            Source::Broken => std::panic::resume_unwind(Box::new("broken")),
         };
         let bytes = tokio::time::timeout(FETCH_TIMEOUT, fetch(base, name))
             .await
@@ -245,6 +258,9 @@ async fn fetch(base: &str, name: &str) -> Result<Vec<u8>, String> {
         .ok_or_else(|| {
             "LABBY_MEMORY_MODEL_URL is not an https address or one on this machine".to_owned()
         })?;
+    // Without a provider the builder panics. The program sets one as it starts,
+    // and a second one is refused, so this matters only to who did not.
+    drop(rustls::crypto::ring::default_provider().install_default());
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < 5 && is_allowed(attempt.url()) {
