@@ -4,6 +4,7 @@ use super::*;
 /// the process.
 #[test]
 fn the_configuration_decides_which_extensions_are_on() {
+    let _switches = SWITCHES_TEST_LOCK.lock().unwrap();
     assert!(enabled(McpExtension::OpenAi));
     for extension in [
         McpExtension::Interceptors,

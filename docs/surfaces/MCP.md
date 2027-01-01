@@ -636,7 +636,7 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   upstreams do not contribute. A discover result that includes upstream keys
   has `ttlMs: 0` and private cache scope.
 - **Client capabilities.** The client's own extension and `experimental` keys
-  (Labby-owned ones excepted) reach the upstream: per request in `_meta`
+  (Labby-owned ones excepted, but label keys included) reach the upstream: per request in `_meta`
   `clientCapabilities` on 2026-07-28 upstreams, and in the relay connection's
   `initialize` for legacy upstreams. A legacy client's keys come from its
   `initialize`. At most 32 keys per map, keys up to 256 bytes and settings up
