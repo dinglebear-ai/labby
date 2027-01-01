@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { hasEnvOverrideWarning, invalidFieldInput, isInvalidFieldInput, parseFieldInput, valueAsInputString } from '@/lib/settings/schema'
+import { defaultInWords, hasEnvOverrideWarning, invalidFieldInput, isInvalidFieldInput, parseFieldInput, settingRowId, unitInWords, valueAsInputString } from '@/lib/settings/schema'
+import { SettingsExplanation } from './SettingsExplanation'
 import {
   SettingsMetaPill,
   SettingsRow,
@@ -27,12 +29,15 @@ export function SettingsScalarField({
   value,
   state,
   error,
+  related,
   onChange,
 }: {
   field: SettingsFieldSpec
   value: unknown
   state: SettingsState
   error?: string
+  /** The setting to look at next, and where it is. */
+  related?: { label: string; href: string }
   onChange: (key: string, value: unknown) => void
 }): React.ReactElement {
   // A parsed list has no place for a line just started, so the typed text is
@@ -68,6 +73,13 @@ export function SettingsScalarField({
   const describedBy = error ? `${descriptionId} ${errorId}` : descriptionId
   const logFilter = ['LABBY_LOG', 'log.filter'].includes(field.key)
   const logLevels = ['off', 'error', 'warn', 'info', 'debug', 'trace']
+  // Any other value works too, so these are offered and not enforced.
+  const suggestions: { value: string | number; label: string }[] = disabled ? []
+    : field.control === 'number' ? field.presets ?? []
+    : field.control === 'text' ? field.options
+    : []
+  const unit = unitInWords(field)
+  const defaultLabel = defaultInWords(field)
   const controlProps = {
     id,
     name: field.key,
@@ -168,6 +180,7 @@ export function SettingsScalarField({
               ? invalidFieldInput('', 'Must be an integer.')
               : parseFieldInput(field, event.target.value))}
           />
+          {field.control === 'number' && unit ? <span aria-hidden="true" className="text-aurora-text-muted" style={{ fontSize: 12 }}>{unit}</span> : null}
           {logFilter ? <datalist id={`${id}-levels`}>{logLevels.map((level) => <option key={level} value={level} />)}</datalist> : null}
           </>
         )
@@ -175,9 +188,28 @@ export function SettingsScalarField({
   }
 
   const meta = (
+    <>
+    {suggestions.length > 0 ? (
+      <div role="group" aria-label={`Suggested values for ${field.label}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+        {suggestions.map((it) => (
+          <Button
+            key={it.value}
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-pressed={value === it.value}
+            data-selected={value === it.value}
+            onClick={() => onChange(field.key, it.value)}
+          >
+            {it.label}
+          </Button>
+        ))}
+      </div>
+    ) : null}
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
       <SettingsMetaPill>{applyLabel}</SettingsMetaPill>
       <SettingsMetaPill>Current value: {sourceLabel}</SettingsMetaPill>
+      {defaultLabel ? <SettingsMetaPill>Default: {defaultLabel}</SettingsMetaPill> : null}
       {field.write_policy === 'editable' ? <SettingsMetaPill>Saves to {field.backend === 'env' ? '.env' : 'config.toml'}</SettingsMetaPill> : null}
       {field.secret && secretConfigured ? <SettingsMetaPill>configured</SettingsMetaPill> : null}
       {field.write_policy !== 'editable' ? (
@@ -189,15 +221,18 @@ export function SettingsScalarField({
         {field.env_override ? <span> · Environment override: {field.env_override}</span> : null}
       </details>
     </div>
+    </>
   )
 
   const description = (
+    <>
+    {/* Only this part is read out with the control; the rest would make each focus long. */}
     <span id={descriptionId}>
       {field.description}
       {logFilter ? <span style={{ display: 'block', marginTop: 4 }}>Levels: {logLevels.join(', ')}. Set one level for everything, or use component=level entries separated by commas.</span> : null}
       {field.control === 'number' && (field.min !== null || field.max !== null) ? (
         <span style={{ display: 'block', marginTop: 4 }}>
-          Valid range: {field.min ?? 'any'} to {field.max ?? 'any'}.
+          Valid range: {field.min ?? 'any'} to {field.max ?? 'any'}{unit ? ` ${unit}` : ''}.
         </span>
       ) : null}
       {field.control === 'enum' ? (
@@ -222,10 +257,13 @@ export function SettingsScalarField({
         </span>
       ) : null}
     </span>
+    <SettingsExplanation field={field} related={related} />
+    </>
   )
 
   return (
     <SettingsRow
+      id={settingRowId(field.key)}
       layout={stacked ? 'stacked' : 'inline'}
       htmlFor={field.control === 'bool' || field.control === 'read_only' ? undefined : id}
       label={field.label}

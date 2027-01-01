@@ -391,3 +391,57 @@ async fn a_kept_declaration_of_an_oauth_or_disabled_upstream_stays_hidden() {
         .collect();
     assert_eq!(shown, ["plain"]);
 }
+
+/// An upstream that is away keeps the declaration it made while it was
+/// connected, so a switch changed meanwhile has to apply when it is read.
+#[test]
+fn a_switch_applies_to_a_declaration_kept_from_before() {
+    use labby_runtime::mcp_extensions::{
+        ExtensionSwitch, McpExtension, McpExtensionsPreferences, SWITCHES_TEST_LOCK, install,
+        restore,
+    };
+    let _switches = SWITCHES_TEST_LOCK.lock().unwrap();
+    let key = McpExtension::Interceptors.spec().server_keys[0];
+    let capabilities = rmcp::model::ServerCapabilities::builder()
+        .enable_extensions_with(BTreeMap::from([(key.to_owned(), JsonObject::new())]))
+        .build();
+    let on = McpExtensionsPreferences {
+        interceptors: ExtensionSwitch {
+            enabled: Some(true),
+        },
+        ..Default::default()
+    };
+    let before = install(&on);
+    let kept = lasting_declaration("alpha", &capabilities).unwrap();
+    assert!(passed_through(kept.clone()).is_none());
+    assert!(declaration_from_capabilities("alpha", &capabilities).is_none());
+
+    let crowded = rmcp::model::ServerCapabilities::builder()
+        .enable_extensions_with(
+            (0..MAX_PASSTHROUGH_ENTRIES)
+                .map(|index| format!("z.example/{index}"))
+                .chain([key.to_owned()])
+                .map(|key| (key, JsonObject::new()))
+                .collect(),
+        )
+        .build();
+    let declared = declaration_from_capabilities("alpha", &crowded).unwrap();
+    assert_eq!(
+        declared.extensions.len(),
+        MAX_PASSTHROUGH_ENTRIES,
+        "a key Labby owns takes no other key's place"
+    );
+
+    let mut client = ClientCapabilities::default();
+    client.extensions = Some(BTreeMap::from([(key.to_owned(), JsonObject::new())]));
+    let forwarded = super::super::relay_client_capabilities(client.clone());
+    assert!(
+        forwarded
+            .extensions
+            .is_none_or(|map| !map.contains_key(key))
+    );
+    restore(before);
+    let forwarded = super::super::relay_client_capabilities(client);
+    assert!(forwarded.extensions.unwrap().contains_key(key));
+    assert!(passed_through(kept).is_some());
+}

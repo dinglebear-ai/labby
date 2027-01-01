@@ -1,4 +1,4 @@
-import type { SettingsFieldSpec, SettingsState, SettingsUpdateEntry } from '@/lib/api/setup-client'
+import type { SettingsFieldSpec, SettingsGroupSpec, SettingsState, SettingsUpdateEntry } from '@/lib/api/setup-client'
 
 const INVALID_FIELD_INPUT = '__lab_invalid_settings_input__'
 
@@ -22,6 +22,54 @@ export function fieldsForSection(schemaFields: SettingsFieldSpec[], section: str
   return schemaFields
     .filter((field) => field.section === section)
     .sort((a, b) => a.label.localeCompare(b.label))
+}
+
+export interface SettingsFieldGroup {
+  name: string | null
+  description: string | null
+  fields: SettingsFieldSpec[]
+}
+
+/** The fields under their groups, in Labby's order, with those few people need last in each. */
+export function groupFields(fields: SettingsFieldSpec[], groups: SettingsGroupSpec[] = []): SettingsFieldGroup[] {
+  const known = new Set(groups.map((group) => group.name))
+  const sorted = [...fields].sort((a, b) => Number(a.advanced ?? false) - Number(b.advanced ?? false))
+  return [
+    ...groups.map((group) => ({ ...group, fields: sorted.filter((field) => field.group === group.name) })),
+    { name: null, description: null, fields: sorted.filter((field) => !field.group || !known.has(field.group)) },
+  ].filter((group) => group.fields.length > 0)
+}
+
+/** What a number counts, or null where the number says enough. */
+export function unitInWords(field: SettingsFieldSpec): string | null {
+  if (!field.unit || field.unit === 'port') return null
+  return field.unit === 'ms' ? 'milliseconds' : field.unit
+}
+
+/** What holds when nothing is set, in words, or null where there is nothing to say. */
+export function defaultInWords(field: SettingsFieldSpec): string | null {
+  const value = field.default
+  if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) return null
+  if (typeof value === 'boolean') return value ? 'On' : 'Off'
+  const named = field.options.find((option) => option.value === value)
+    ?? field.presets?.find((preset) => preset.value === value)
+  if (named) return named.label
+  if (typeof value !== 'number') return Array.isArray(value) ? value.join(', ') : String(value)
+  const unit = unitInWords(field)
+  return unit ? `${value.toLocaleString('en-US')} ${unit}` : String(value)
+}
+
+/** The setting that `field` points to, and where it is, seen from the page of `section`. */
+export function relatedSetting(field: SettingsFieldSpec, all: SettingsFieldSpec[] = [], section: string) {
+  const other = field.related ? all.find((it) => it.key === field.related) : undefined
+  if (!other) return undefined
+  const row = `#${settingRowId(other.key)}`
+  return { label: other.label, href: other.section === section ? row : `/settings/${other.section}/${row}` }
+}
+
+/** The id of a setting's row on its page. */
+export function settingRowId(key: string): string {
+  return `settings-${key.replaceAll('.', '-')}-row`
 }
 
 export function editableFields(fields: SettingsFieldSpec[]): SettingsFieldSpec[] {
