@@ -8,7 +8,10 @@ use rmcp::model::ToolAnnotations;
 use super::*;
 use crate::mcp::permanent_tools::{PermanentToolRegistry, proxy_upstream_descriptor};
 
-struct Labels(Option<PreviousSwitches>, std::sync::MutexGuard<'static, ()>);
+struct Labels {
+    before: Option<PreviousSwitches>,
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
 
 impl Labels {
     fn on(irreversible: &[&str], sensitive: &[&str]) -> Self {
@@ -25,13 +28,16 @@ impl Labels {
             },
             ..Default::default()
         });
-        Self(Some(before), alone)
+        Self {
+            before: Some(before),
+            _alone: alone,
+        }
     }
 }
 
 impl Drop for Labels {
     fn drop(&mut self) {
-        restore(self.0.take().unwrap());
+        restore(self.before.take().unwrap());
     }
 }
 
@@ -216,3 +222,6 @@ fn a_server_cannot_answer_in_labbys_name() {
     assert_eq!(wire["_meta"], json!({"kept": 1}));
     assert_eq!(wire["result"]["_meta"], json!({"kept": 1}));
 }
+
+#[path = "labels_spec_tests.rs"]
+mod spec;

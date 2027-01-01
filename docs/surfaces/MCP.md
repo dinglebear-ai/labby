@@ -746,6 +746,12 @@ run also read data with no label or an unknown class. Beside it is the full list
 `code_mode.max_response_bytes`; the combined labels, a few KiB at most, always stay.
 CLI and HTTP answers show the same `_meta` as a field.
 
+The draft advises a server to send only the schemes that an app lists, and allows
+others when it cannot know who reads the result later. Labby sends every label,
+because a missing one could pass for harmless. The draft has no test suite that
+runs against a server; `mcp/labels_spec_tests.rs` checks what Labby sends against its
+schemas and examples.
+
 Where it cannot work:
 
 - The draft keeps labels out of text and `structuredContent`, so a person or

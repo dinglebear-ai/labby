@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://modelcontextprotocol.io/schemas/experimental/primitive-annotations.schema.json",
+  "title": "io.modelcontextprotocol/primitive-annotations",
+  "$defs": {
+    "SchemeId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+    },
+    "Capability": {
+      "type": "object",
+      "properties": {
+        "schemes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SchemeId" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["schemes"]
+    },
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "extensions": {
+          "type": "object",
+          "properties": {
+            "io.modelcontextprotocol/primitive-annotations": {
+              "$ref": "#/$defs/Capability"
+            }
+          }
+        }
+      }
+    },
+    "Annotations": {
+      "type": "object",
+      "properties": {
+        "schemes": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/SchemeId" }
+        }
+      },
+      "required": ["schemes"]
+    },
+    "Definition": {
+      "description": "Validates this extension's envelope on a primitive definition, not the core MCP definition.",
+      "type": "object",
+      "properties": {
+        "_meta": {
+          "type": "object",
+          "properties": {
+            "io.modelcontextprotocol/primitive-annotations": {
+              "$ref": "#/$defs/Annotations"
+            }
+          }
+        }
+      }
+    }
+  }
+}
