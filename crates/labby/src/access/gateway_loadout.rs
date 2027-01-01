@@ -9,10 +9,9 @@ use labby_gateway::gateway::manager::{
 use labby_runtime::gateway_config::GatewayLoadoutConfig;
 use thiserror::Error;
 
-use super::error::AccessStoreError;
 use super::{
-    AccessRuntime, AccessRuntimeError, AssignProjectLoadoutInput, AssignProjectLoadoutOutcome,
-    AuthorizeProjectInput, Permission, ProjectPermissionSnapshot,
+    AccessRuntime, AccessRuntimeError, AccessStoreError, AssignProjectLoadoutInput,
+    AssignProjectLoadoutOutcome, AuthorizeProjectInput, Permission, ProjectPermissionSnapshot,
 };
 
 const CONTEXT_ATTEMPTS: usize = 3;

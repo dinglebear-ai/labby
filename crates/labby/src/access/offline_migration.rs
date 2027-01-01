@@ -3,7 +3,7 @@
 use serde::Serialize;
 use thiserror::Error;
 
-use super::{AccessStore, AccessStoreError, migrations::MigrationEvidenceSource};
+use super::{AccessStore, AccessStoreError, MigrationEvidenceSource, SCHEMA_VERSION};
 use crate::installation::{InstallationError, InstallationLifecycleLock, InstallationPaths};
 
 #[derive(Debug, Error)]
@@ -31,16 +31,15 @@ pub(crate) async fn migrate(
     if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
         return Err(OfflineMigrationError::MissingStore);
     }
-    super::store::validated_access_path(&path)
-        .map_err(|()| AccessStoreError::InsecurePath { path: path.clone() })?;
+    super::check_access_path(&path)?;
     let connection = rusqlite::Connection::open_with_flags(
         &path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
-    .map_err(super::store::map_sqlite_error)?;
+    .map_err(super::map_sqlite_error)?;
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(super::store::map_sqlite_error)?;
+        .map_err(super::map_sqlite_error)?;
     drop(connection);
     if version == 0 {
         return Err(OfflineMigrationError::MissingStore);
@@ -51,7 +50,7 @@ pub(crate) async fn migrate(
         drop(AccessStore::open_with_migration_evidence(path.clone(), evidence.clone()).await?);
     }
     Ok(OfflineMigrationOutcome {
-        schema_version: super::migrations::SCHEMA_VERSION,
+        schema_version: SCHEMA_VERSION,
         verified_reopens: 2,
     })
 }
@@ -59,20 +58,20 @@ pub(crate) async fn migrate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access::{migration_fixture, migrations, test_support};
+    use crate::access::{migration_fixture, test_support};
 
     fn fixture() -> (tempfile::TempDir, InstallationPaths) {
         let directory = test_support::secure_tempdir();
         let paths = InstallationPaths::from_root(directory.path()).unwrap();
-        let connection = migrations::canonical_v5_schema().unwrap();
+        let connection = migration_fixture::canonical_v5_schema().unwrap();
         connection
             .execute(
                 "INSERT INTO access_metadata VALUES(1,5,?1,0,1,0,NULL)",
-                [migrations::V5_SCHEMA_FINGERPRINT],
+                [migration_fixture::V5_SCHEMA_FINGERPRINT],
             )
             .unwrap();
         connection
-            .pragma_update(None, "application_id", migrations::APPLICATION_ID)
+            .pragma_update(None, "application_id", migration_fixture::APPLICATION_ID)
             .unwrap();
         connection.pragma_update(None, "user_version", 5).unwrap();
         connection
@@ -90,18 +89,18 @@ mod tests {
     fn legacy_v8_fixture() -> (tempfile::TempDir, InstallationPaths) {
         let directory = test_support::secure_tempdir();
         let paths = InstallationPaths::from_root(directory.path()).unwrap();
-        let connection = migrations::canonical_legacy_v8_schema().unwrap();
+        let connection = migration_fixture::canonical_legacy_v8_schema().unwrap();
         connection
             .execute(
                 "INSERT INTO access_metadata VALUES(1,8,?1,3,1,0,NULL)",
-                [migrations::V8_LEGACY_SCHEMA_FINGERPRINT],
+                [migration_fixture::V8_LEGACY_SCHEMA_FINGERPRINT],
             )
             .unwrap();
         connection
-            .pragma_update(None, "application_id", migrations::APPLICATION_ID)
+            .pragma_update(None, "application_id", migration_fixture::APPLICATION_ID)
             .unwrap();
         connection
-            .pragma_update(None, "user_version", migrations::V8_SCHEMA_VERSION)
+            .pragma_update(None, "user_version", migration_fixture::V8_SCHEMA_VERSION)
             .unwrap();
         connection
             .execute("VACUUM INTO ?1", [paths.access_db().to_str().unwrap()])
@@ -179,10 +178,10 @@ mod tests {
         let evidence = approve(&paths);
         let checkpoint = std::fs::read(paths.root().join("checkpoint.db")).unwrap();
         let outcome = migrate(&paths, evidence.clone()).await.unwrap();
-        assert_eq!(outcome.schema_version, migrations::SCHEMA_VERSION);
+        assert_eq!(outcome.schema_version, SCHEMA_VERSION);
         assert_eq!(outcome.verified_reopens, 2);
         migrate(&paths, evidence).await.unwrap();
-        assert_eq!(version(&paths), migrations::SCHEMA_VERSION);
+        assert_eq!(version(&paths), SCHEMA_VERSION);
         assert_eq!(
             checkpoint,
             std::fs::read(paths.root().join("checkpoint.db")).unwrap()
@@ -212,7 +211,7 @@ mod tests {
         let (_directory, paths) = legacy_v8_fixture();
         let historical_marker = paths.access_db().with_extension(format!(
             "migration-v{}.state",
-            migrations::V8_SCHEMA_VERSION
+            migration_fixture::V8_SCHEMA_VERSION
         ));
         let historical_receipt = "complete
 operation_id=historical-v7-to-v8
@@ -223,17 +222,16 @@ checkpoint_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         let evidence = approve(&paths);
         let outcome = migrate(&paths, evidence).await.unwrap();
 
-        assert_eq!(outcome.schema_version, migrations::SCHEMA_VERSION);
+        assert_eq!(outcome.schema_version, SCHEMA_VERSION);
         assert_eq!(outcome.verified_reopens, 2);
         assert_eq!(
             std::fs::read_to_string(&historical_marker).unwrap(),
             historical_receipt,
             "legacy repair must preserve the historical v8 migration receipt"
         );
-        let compatibility_marker = paths.access_db().with_extension(format!(
-            "migration-v{}-from-20260913.state",
-            migrations::SCHEMA_VERSION
-        ));
+        let compatibility_marker = paths
+            .access_db()
+            .with_extension(format!("migration-v{}-from-20260913.state", SCHEMA_VERSION));
         assert!(
             std::fs::read_to_string(compatibility_marker)
                 .unwrap()
@@ -246,7 +244,7 @@ operation_id=restore-8-to-9
         );
 
         let connection = rusqlite::Connection::open(paths.access_db()).unwrap();
-        super::super::integrity::validate(&connection).unwrap();
+        migration_fixture::validate(&connection).unwrap();
         assert_eq!(
             connection
                 .query_row(
@@ -255,7 +253,7 @@ operation_id=restore-8-to-9
                     |row| row.get::<_, String>(0),
                 )
                 .unwrap(),
-            migrations::SCHEMA_FINGERPRINT
+            migration_fixture::SCHEMA_FINGERPRINT
         );
         for table in [
             "agent_session_evidence",

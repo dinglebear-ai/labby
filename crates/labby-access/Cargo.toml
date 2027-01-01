@@ -1,0 +1,56 @@
+[package]
+name = "labby-access"
+description = "Accounts, teams, roles and credentials for Labby, and the store that holds them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["access", "authorization", "mcp", "gateway"]
+categories = ["development-tools"]
+publish = false
+
+[features]
+# Fixtures and counters for the tests of crates that use this one. Off by
+# default; enabled only from their dev-dependencies.
+testkit = ["dep:tracing-core", "dep:tracing-subscriber"]
+
+[dependencies]
+labby-auth = { path = "../labby-auth", default-features = false, features = ["http-axum"] }
+labby-primitives = { path = "../labby-primitives" }
+labby-runtime = { path = "../labby-runtime" }
+base64.workspace = true
+hex = "0.4"
+rusqlite.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+tracing-core = { version = "0.1", optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+ulid = "1"
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["user", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+labby-winjob = { path = "../labby-winjob" }
+
+[dev-dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tracing-core = "0.1"
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

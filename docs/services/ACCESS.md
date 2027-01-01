@@ -136,7 +136,7 @@ and platform administrator grant. Other Teams and manual role changes remain.
    matches the provider-verified email (never the session's display email)
    against the allowlist and creates the Principal, Team membership, Project
    membership, and any platform-admin grant in one transaction
-   (`crates/labby/src/access/team_provision.rs`, `provision_allowlisted`),
+   (`crates/labby-access/src/team_provision.rs`, `provision_allowlisted`),
    audited as `access.allowlist.provision`. The allowlist is re-checked
    under the access writer immediately before provisioning, so an entry
    removed after the session's first lookup admits nothing. A writer held by
