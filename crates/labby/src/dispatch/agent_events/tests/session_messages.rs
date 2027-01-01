@@ -97,6 +97,7 @@ async fn message_subscription_filters_typed_references() {
                 Arc::new(EventAuthority::StaticBearer),
                 parse(request.clone()),
                 None,
+                None
             )
             .await
             .is_err()
@@ -111,6 +112,7 @@ async fn message_subscription_filters_typed_references() {
                 Arc::new(EventAuthority::StaticBearer),
                 parse(request.clone()),
                 Some(stale),
+                None
             )
             .await
             .is_err()
@@ -126,6 +128,7 @@ async fn message_subscription_filters_typed_references() {
             Arc::new(EventAuthority::StaticBearer),
             parse(request),
             Some(enrollment.clone()),
+            None,
         )
         .await
         .unwrap();
@@ -135,6 +138,7 @@ async fn message_subscription_filters_typed_references() {
             normal.clone(),
             Arc::new(EventAuthority::StaticBearer),
             parse(subscribe_request(url)),
+            None,
             None,
         )
         .await
@@ -276,6 +280,7 @@ async fn late_subscription_commit_keeps_current_authority() {
                     Arc::new(EventAuthority::StaticBearer),
                     params,
                     None,
+                    None
                 )
                 .await,
             Err(EventError::Store(NoticeError::Deadline))
@@ -381,6 +386,7 @@ async fn message_subscription_rechecks_enrollment_and_grant_after_challenge() {
                     check,
                     serde_json::from_value(request).unwrap(),
                     Some(enrollment),
+                    None,
                 )
                 .await
         });

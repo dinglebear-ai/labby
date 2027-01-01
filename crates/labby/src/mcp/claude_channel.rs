@@ -140,7 +140,14 @@ impl ChannelSession {
                     match tokio::time::timeout(wait, peer.send_notification(envelope(&notice)))
                         .await
                     {
-                        Ok(Ok(())) => {}
+                        Ok(Ok(())) => {
+                            if let Err(error) = self.store.channel_sent(notice.id).await {
+                                tracing::debug!(
+                                    kind = error.kind(),
+                                    "a sent channel notice could not be settled"
+                                );
+                            }
+                        }
                         Err(_) if wait < send_limit => {}
                         // Leave the ordinary retry lease in place.
                         _ => break,

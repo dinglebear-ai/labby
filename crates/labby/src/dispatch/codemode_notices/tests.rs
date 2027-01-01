@@ -889,10 +889,26 @@ fn typed_message_reference_fits_notice_budget() {
     input.source = "labby.messages".into();
     input.message = "\"".repeat(160);
     let mut admission = admit_notice_targets(&tx, std::slice::from_ref(&inbox.id)).unwrap();
-    let stored =
-        insert_notice_in(&tx, &mut admission, "session", &input, 1001, Some(&msg)).unwrap();
+    let stored = insert_notice_in(
+        &tx,
+        &mut admission,
+        "session",
+        &input,
+        1001,
+        Some(&msg),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
-        insert_notice_in(&tx, &mut admission, "session", &input, 1001, Some(&msg)),
+        insert_notice_in(
+            &tx,
+            &mut admission,
+            "session",
+            &input,
+            1001,
+            Some(&msg),
+            None
+        ),
         Err(NoticeError::Invalid)
     ));
     tx.commit().unwrap();
@@ -1032,4 +1048,29 @@ async fn notice_production_contended_handle_retries_through_a_held_write_lock() 
         again.id, receipt.id,
         "the retry reused the dedupe key, so the notice was published once"
     );
+}
+
+#[test]
+fn an_alert_is_offered_until_it_was_shown_and_other_notices_until_acknowledged() {
+    let mut db = db();
+    let key = who("alice").key().unwrap();
+    let inbox = register_at(&mut db, &key, "authenticated_client", 1000)
+        .unwrap()
+        .id;
+    let notice = publish_at(&mut db, "admin", &message(&inbox, "job-1"), 1001).unwrap();
+    let details = AlertDetails {
+        data: serde_json::json!({}),
+        at: 1001,
+        offered: true,
+    };
+    let mut input = message(&inbox, "down-1");
+    input.source = "labby.server.down".into();
+    let alert = publish_in(&mut db, ALERT_PRODUCER, &input, 1001, Some(&details)).unwrap();
+    assert_eq!(take(&mut db, &key, 1002).unwrap().notifications.len(), 2);
+    // The send failed, so both come again.
+    assert_eq!(take(&mut db, &key, 31_002).unwrap().notifications.len(), 2);
+    end_alert_offers(&db, &[notice.id.clone(), alert.id]).unwrap();
+    let later = take(&mut db, &key, 1_000_000).unwrap();
+    assert_eq!(later.notifications.len(), 1);
+    assert_eq!(later.notifications[0].id, notice.id);
 }

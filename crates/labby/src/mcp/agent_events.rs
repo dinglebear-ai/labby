@@ -13,8 +13,9 @@ use serde::de::DeserializeOwned;
 
 use crate::dispatch::{
     agent_events::{
-        DELIVERY_MODES, EventAuthority, EventError, EventSink, EventsListParams, EventsPollParams,
-        EventsStreamParams, EventsSubscribeParams, EventsUnsubscribeParams,
+        AlertReader, DELIVERY_MODES, EventAuthority, EventError, EventKind, EventSink,
+        EventsListParams, EventsPollParams, EventsStreamParams, EventsSubscribeParams,
+        EventsUnsubscribeParams,
     },
     agent_messages::MessageEnrollment,
     codemode_notices::{NoticeError, NoticeRecipient},
@@ -22,6 +23,7 @@ use crate::dispatch::{
 
 use super::{context, notice_identity::notice_recipient, server::LabMcpServer};
 
+mod alert_reader;
 mod proxy;
 
 /// The SEP-3415 extension identifier.
@@ -223,6 +225,10 @@ impl LabMcpServer {
                     .inbox_for(&recipient, enrollment.as_ref(), session_messages)
                     .await
                     .map_err(event_error)?;
+                if let (EventKind::Alert(kind), resumed) = replay.wants() {
+                    let reader = self.alert_reader(context);
+                    events.follow_alerts(&inbox, kind, reader, resumed).await;
+                }
                 let value = events.poll(inbox, replay).await.map_err(event_error)?;
                 return Ok(CustomResult::new(value));
             }
@@ -238,6 +244,10 @@ impl LabMcpServer {
                     .await
                     .map_err(event_error)?;
                 let owner = recipient.key().map_err(|error| event_error(error.into()))?;
+                if let (EventKind::Alert(kind), resumed) = replay.wants() {
+                    let reader = self.alert_reader(context);
+                    events.follow_alerts(&inbox, kind, reader, resumed).await;
+                }
                 let sink = PeerSink {
                     peer: context.peer.clone(),
                     subscription: context.id.clone(),
@@ -276,8 +286,15 @@ impl LabMcpServer {
                 let (recipient, authority, enrollment) = self
                     .event_recipient(context, params.session_messages())
                     .await?;
+                let reader = self.alert_reader(context);
                 events
-                    .subscribe(recipient, Arc::new(authority), params, enrollment)
+                    .subscribe(
+                        recipient,
+                        Arc::new(authority),
+                        params,
+                        enrollment,
+                        Some(reader),
+                    )
                     .await
             }
             "events/unsubscribe" => {
@@ -347,6 +364,14 @@ impl LabMcpServer {
                 other => event_error(other.into()),
             })?;
         Ok((enrollment, authority))
+    }
+
+    /// What the caller may be told about Labby itself.
+    pub(in crate::mcp) fn alert_reader(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Arc<dyn AlertReader> {
+        Arc::new(alert_reader::McpAlertReader::new(self, context))
     }
 
     fn event_authority(

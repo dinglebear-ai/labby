@@ -19,6 +19,8 @@ pub(crate) mod catalog_churn;
 pub(crate) mod catalog_coalesce;
 pub(crate) mod catalog_notifications;
 #[cfg(feature = "gateway")]
+pub(crate) mod channel_alerts;
+#[cfg(feature = "gateway")]
 pub(crate) mod claude_channel;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_input;
@@ -79,6 +81,8 @@ pub(crate) mod resource_execution;
 pub mod resource_proxy;
 pub mod result_format;
 pub(crate) mod route_scope;
+#[cfg(feature = "gateway")]
+mod run_alert;
 pub(crate) mod runtime;
 pub mod server;
 pub mod services;

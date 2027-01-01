@@ -61,7 +61,7 @@ pub(super) fn proxied_name(params: Option<&Value>) -> Option<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(super) enum Access {
     /// `events/list`, `events/poll`, `events/stream`.
     Read,
     /// `events/subscribe`, `events/unsubscribe`.
@@ -80,6 +80,20 @@ fn allowed(config: &UpstreamConfig, auth: Option<&AuthContext>, access: Access) 
     }
 }
 
+/// Whether a caller on this route may reach `config` for `access`.
+pub(super) async fn upstream_visible(
+    route_scope: &crate::mcp::route_scope::McpRouteScope,
+    access_runtime: &crate::access::AccessRuntime,
+    config: &UpstreamConfig,
+    auth: Option<&AuthContext>,
+    access: Access,
+) -> bool {
+    config.enabled
+        && route_scope.allows_upstream(&config.name)
+        && allowed(config, auth, access)
+        && context::team_credential_valid(route_scope, access_runtime, &config.name).await
+}
+
 impl LabMcpServer {
     async fn event_pool(&self) -> Result<Arc<UpstreamPool>, ErrorData> {
         self.current_upstream_pool()
@@ -87,7 +101,7 @@ impl LabMcpServer {
             .ok_or_else(|| event_error(EventError::UnknownEvent))
     }
 
-    fn event_subject<'a>(
+    pub(super) fn event_subject<'a>(
         &self,
         context: &'a RequestContext<RoleServer>,
     ) -> Option<std::borrow::Cow<'a, str>> {
@@ -105,10 +119,14 @@ impl LabMcpServer {
         auth: Option<&AuthContext>,
         access: Access,
     ) -> bool {
-        config.enabled
-            && self.route_scope.allows_upstream(&config.name)
-            && allowed(config, auth, access)
-            && self.route_team_credential_valid(&config.name).await
+        upstream_visible(
+            &self.route_scope,
+            &self.access_runtime,
+            config,
+            auth,
+            access,
+        )
+        .await
     }
 
     /// Every visible upstream's events, named `{upstream}/{name}`. Webhook

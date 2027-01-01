@@ -86,6 +86,22 @@ fn resolve_notice_recipient(
     })
 }
 
+/// Whoever a Code Mode run belongs to, the same in each of their clients. Two
+/// identity providers that use the same subject are two people.
+pub(super) fn run_owner(
+    server: &LabMcpServer,
+    context: &RequestContext<RoleServer>,
+) -> Option<String> {
+    match notice_recipient(server, context)?.consumer {
+        NoticeConsumer::Client { .. } => oauth_client_binding(
+            crate::mcp::context::verified_identity_from_extensions(&context.extensions)?,
+            "",
+        ),
+        NoticeConsumer::Credential { .. } => notice_recipient(server, context)?.actor,
+        NoticeConsumer::Stdio { .. } | NoticeConsumer::MessageSession { .. } => None,
+    }
+}
+
 fn oauth_client_binding(identity: &labby_auth::VerifiedIdentity, client: &str) -> Option<String> {
     use labby_auth::{Authenticator, PrincipalLink};
     use sha2::{Digest as _, Sha256};
@@ -265,6 +281,19 @@ async fn oauth_provider_change_cannot_inherit_an_inbox() {
             },
         }
     };
+    // Nor can it hear of the other person's runs, in whichever client.
+    let owner = |issuer: &str| {
+        let claims = labby_auth::jwt::AccessClaims {
+            iss: "https://labby.example".into(),
+            sub: "same-opaque-subject".into(),
+            azp: "any-client".into(),
+            identity_issuer: Some(issuer.to_owned()),
+            ..Default::default()
+        };
+        let verified = labby_auth::verified_identity_from_access_claims(&claims, &config).unwrap();
+        oauth_client_binding(&verified, "").unwrap()
+    };
+    assert_ne!(owner("https://accounts.google.com"), owner(second_issuer));
     let store = NoticeStore::memory().unwrap();
     let first = who("https://accounts.google.com");
     let second = who(second_issuer);

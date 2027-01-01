@@ -570,6 +570,16 @@ authenticated HTTP clients can subscribe to `labby.notification.created` for
 that same caller's future notices. Use the delivered `eventId` when ACKing.
 Neither a channel write nor an HTTP callback receipt is an agent ACK.
 
+On a running daemon, a registered inbox also hears about Labby itself for 24
+hours, or until Labby restarts: a connected server went down or came back, or
+your sign-in to one expired. Their `source` is `labby.server.down`,
+`labby.server.up` or `labby.sign_in.expired`. Only servers you may see are
+named, and a server that keeps dropping out is reported once until it settles.
+Each of these notices is offered once, so there is no need to acknowledge it.
+MCP Events clients can ask for these types by name, and for
+`labby.run.finished`, which tells when one of your Code Mode runs of 30 seconds
+or longer ended.
+
 Normal results and executed-script failures can include `notifications`,
 `notifications_remaining`, and `notifications_are_advisory: true`. Every notice
 contains `id`, `source`, `level`, `message`, `delivery_attempt`, and
