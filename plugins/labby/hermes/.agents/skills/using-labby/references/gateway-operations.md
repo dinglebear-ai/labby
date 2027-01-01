@@ -80,6 +80,25 @@ mismatch, an empty or oversized value, and reserved names (`PATH`, `HOME`,
 hyphenated arguments as `--arg=-y`. API and MCP callers use the write-only
 `secret_env_values` object on `gateway.add`/`gateway.update`.
 
+## Limiting What Agents Can Use
+
+"Read only" or "only these tools" is an allowlist on the upstream: `expose_tools`,
+with `expose_resources` and `expose_prompts` beside it. Omitting one exposes
+everything, and `[]` exposes nothing. `labby server add` and `labby server set`
+have no flag for these, so use the `gateway` service actions through MCP or
+`POST /v1/gateway`:
+
+1. `gateway.add` with `"expose_tools": []` in the spec, so nothing is open while
+   you look. Turn off `proxy_resources` and `proxy_prompts` if they are not wanted.
+2. `gateway.discovered_tools` to read the real names.
+3. `gateway.update` with the exact names, for example `"expose_tools": ["read_note"]`.
+   A `*` also lets in tools the server adds later.
+4. `gateway.discovered_tools` again. Check that only the intended tools are
+   exposed, since a misspelled field may be ignored without an error.
+5. Call one allowed tool. Do not test the block with a destructive tool.
+
+An annotation such as `readOnlyHint` is the server's own claim, not a limit.
+
 ## Updating And Removing Upstreams
 
 ```bash

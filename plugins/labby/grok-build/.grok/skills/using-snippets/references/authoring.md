@@ -80,13 +80,17 @@ Rules:
 1. List existing snippets: `labby snippet list --json`.
 2. Inspect an existing body before editing: `labby snippet get my-workflow --json`.
 3. Search gateway tools with `codemode.search()` and inspect the selected path
-   with `codemode.describe()` for generated parameter docs. If `labby` is not on `PATH`,
+   with `codemode.describe()` for generated parameter docs. From a shell, use
+   `labby code search`, `labby code describe`, and `labby code run --file`. If `labby` is not on `PATH`,
    locate the active Labby CLI before continuing instead of guessing command syntax.
 4. Pick tools and decide parallel vs chained execution.
 5. Draft Markdown with frontmatter, tutorial text, declared inputs, and one `js`/`javascript` fenced block.
 6. Validate without saving: `labby snippet validate my-workflow --file draft.md`.
 7. Save as a user snippet: `labby snippet add my-workflow --file draft.md --description "..."`.
 8. Generate an editable synthetic fixture: `labby snippet fixture my-workflow --output ./my-workflow.test.json`. Review responses, repeated calls, matching and assertions; generation readiness does not prove branch coverage. Use `--schemas ./schemas.json` for offline schema input and explicit synthetic `--results` for missing output contracts. Never save credentials or raw private production payloads.
+   Each entry in `calls` names a `tool`, a `match` object, and a `result` (or `error`). `match` compares only the top-level
+   parameters it lists, and a rule is used once unless `times` says otherwise. Paths in `expect` start at the value the snippet
+   returns: a snippet that returns `{ count: 2 }` is checked with `"/count": 2`, not `/result/count`.
 9. Run offline: `labby snippet test my-workflow --fixture ./my-workflow.test.json --param topic="mcp-ui rust"`. Without `--fixture`, the command requires an adjacent `<name>.test.json` beside the resolved snippet. Missing fixtures fail; they never trigger live fallback.
 10. Only when real upstream effects are explicitly requested, smoke-test with `labby snippet test my-workflow --live --param topic="mcp-ui rust"`, or run normally with `labby snippet run my-workflow --param topic="mcp-ui rust"`. Review the source and authority first.
 
@@ -142,7 +146,7 @@ intentionally shadowing a built-in name.
 - Keep responses compact; large Markdown, tables, screenshots, or manifests should be written with `writeArtifact("relative/path.md", content, { contentType })`.
 - Include enough ids, URLs, labels, and raw evidence handles for follow-up verification.
 - Code Mode final-result shaping may be enabled by the operator. It can shape the displayed final `result`, but it does not change values the snippet sees from `callTool()`/`codemode.*` during execution.
-- Default `snippets.test` executes offline fixtures and evaluates their assertions, rule consumption and budgets against raw output. An explicit `"/ok": false` assertion can test an expected failure. Only `live: true` invokes real tools: live tests inspect the pre-shape result, reject failed calls and shaping/truncation changes, and include a display `response`. `snippets.exec` returns the shaped display response when shaping is enabled.
+- Default `snippets.test` executes offline fixtures and evaluates their assertions, rule consumption and budgets against raw output. A snippet that itself returns `{ ok: false }` for an expected failure can assert `"/ok": false`. Only `live: true` invokes real tools: live tests inspect the pre-shape result, reject failed calls and shaping/truncation changes, and include a display `response`. `snippets.exec` returns the shaped display response when shaping is enabled.
 - Truncation is not redaction. Do not return secrets and rely on output shaping to hide them.
 
 ## Validation Checklist
