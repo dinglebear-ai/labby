@@ -13,6 +13,7 @@ use super::catalog_pagination;
 use super::entries::resolve_request_exposure_policy;
 use super::helpers::{DISCOVERY_TIMEOUT, cached_upstream_tool};
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
+use super::resource_links::ResourceLinks;
 use super::tools::MAX_UPSTREAM_TOOLS;
 
 pub(crate) struct CheckedToolCall<T> {
@@ -192,6 +193,7 @@ impl UpstreamPool {
             self,
             &config.name,
             &peer,
+            &ResourceLinks::for_config(config, &peer),
             params,
             subject,
             event,

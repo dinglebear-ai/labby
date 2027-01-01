@@ -12,7 +12,7 @@
 //! warning names the bad key and line but never its value.
 //!
 //! Outside the gateway slice, `[log].filter` and
-//! `[services].built_in_upstream_apis_enabled` and `[[skills.sources]]` apply live. Every other section
+//! `[services].built_in_upstream_apis_enabled`, `[mcp.extensions]` and `[[skills.sources]]` apply live. Every other section
 //! the daemon reads at startup is named in a warning until Labby restarts.
 //!
 //! Set `LABBY_CONFIG_WATCH=0` to turn the watcher off; SIGUSR1 and
@@ -64,6 +64,7 @@ const LIVE_TOP_LEVEL_KEYS: &[&str] = &[
 /// Keys inside otherwise restart-bound tables that the watcher applies live.
 const LIVE_NESTED_KEYS: &[(&str, &str)] = &[
     ("log", "filter"),
+    ("mcp", "extensions"),
     ("services", "built_in_upstream_apis_enabled"),
 ];
 
@@ -297,6 +298,8 @@ async fn run(
 struct WatchHost {
     /// The service registry setting to restore unless the reload applies.
     registry_before: Option<bool>,
+    /// The MCP extension switches to restore unless the reload applies.
+    extensions_before: Option<labby_runtime::mcp_extensions::PreviousSwitches>,
     applied: Option<(crate::config::LabConfig, toml::Table)>,
     done: Option<tokio::sync::oneshot::Sender<Option<(crate::config::LabConfig, toml::Table)>>>,
 }
@@ -316,6 +319,9 @@ impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
             crate::dispatch::setup::refresh_built_in_upstream_registry(wanted);
             self.registry_before = Some(current);
         }
+        // Ownership of an extension shapes the catalog the reconcile publishes.
+        let before = labby_runtime::mcp_extensions::install(&config.mcp.extensions);
+        self.extensions_before.get_or_insert(before);
         self.applied = Some((config, table));
         Ok(())
     }
@@ -329,6 +335,7 @@ impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
                     "applied [services].built_in_upstream_apis_enabled from config.toml"
                 );
             }
+            self.extensions_before = None;
             self.applied.take()
         } else {
             None
@@ -344,6 +351,9 @@ impl Drop for WatchHost {
     fn drop(&mut self) {
         if let Some(previous) = self.registry_before.take() {
             crate::dispatch::setup::refresh_built_in_upstream_registry(previous);
+        }
+        if let Some(previous) = self.extensions_before.take() {
+            labby_runtime::mcp_extensions::restore(previous);
         }
     }
 }
@@ -580,6 +590,7 @@ async fn reload_gateway(
     let (done, finished) = tokio::sync::oneshot::channel();
     let host = WatchHost {
         registry_before: None,
+        extensions_before: None,
         applied: None,
         done: Some(done),
     };
