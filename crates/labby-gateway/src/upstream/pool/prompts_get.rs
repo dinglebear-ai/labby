@@ -13,8 +13,8 @@
 
 use std::time::Instant;
 
-use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use futures::{StreamExt, TryFutureExt as _};
 use rmcp::model::{GetPromptRequestParams, GetPromptResult, Prompt};
 
 use labby_runtime::gateway_config::UpstreamConfig;
@@ -38,6 +38,7 @@ use super::logging::{
     UpstreamRequestLog, log_upstream_capability_skipped, log_upstream_request_error,
     log_upstream_request_start,
 };
+use super::resource_links::ResourceLinks;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum ExactPromptCallError {
@@ -81,7 +82,7 @@ impl UpstreamPool {
         upstream_name: &str,
         native_name: &str,
         generation: PromptCatalogGeneration,
-        params: GetPromptRequestParams,
+        mut params: GetPromptRequestParams,
     ) -> Result<PreparedExactPromptCall, ExactPromptCallError> {
         if params.name != native_name {
             return Err(ExactPromptCallError::Unavailable);
@@ -106,6 +107,8 @@ impl UpstreamPool {
         if remaining.is_zero() {
             return Err(ExactPromptCallError::QueueUnavailable);
         }
+        let links = self.resource_links(upstream_name, &observed.peer).await;
+        params.arguments = links.arguments(params.arguments);
         let outcome = classify_timeout_result(
             tokio::time::timeout(remaining, observed.peer.get_prompt(params)).await,
         );
@@ -138,8 +141,11 @@ impl UpstreamPool {
                         },
                     )
                     .await;
+                let links = self
+                    .resource_links(&upstream_name, &prepared.observed.peer)
+                    .await;
                 applied
-                    .map(|()| result)
+                    .map(|()| links.prompt(result))
                     .ok_or(ExactPromptCallError::Unavailable)
             }
             RawCallOutcome::UpstreamError(error) => {
@@ -569,6 +575,8 @@ impl UpstreamPool {
             Err(error) => return Some(Err(error)),
         };
 
+        let links = self.resource_links(upstream_name, &peer).await;
+        params.arguments = links.arguments(params.arguments);
         log_upstream_request_start(event);
 
         let timeout_ms = self.request_timeout.as_millis();
@@ -579,7 +587,8 @@ impl UpstreamPool {
                 UpstreamCapability::Prompts,
                 event,
                 start,
-                peer.get_prompt(params),
+                peer.get_prompt(params)
+                    .map_ok(|result| links.prompt(result)),
                 estimate_prompt_result_size,
                 None,
                 |e| format!("upstream prompt get failed: {e}"),
@@ -673,6 +682,8 @@ impl UpstreamPool {
                 ),
             });
         }
+        let links = ResourceLinks::for_config(config, &peer);
+        params.arguments = links.arguments(params.arguments);
         let timeout_ms = self.request_timeout.as_millis();
         timed_capability_call(
             self,
@@ -680,7 +691,8 @@ impl UpstreamPool {
             UpstreamCapability::Prompts,
             event,
             start,
-            peer.get_prompt(params),
+            peer.get_prompt(params)
+                .map_ok(|result| links.prompt(result)),
             estimate_prompt_result_size,
             Some(subject),
             |e| format!("upstream prompt get failed: {e}"),

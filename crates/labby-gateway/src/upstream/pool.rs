@@ -132,6 +132,7 @@ pub use relay_cache::relay_client_capabilities;
 mod relay_cancellation;
 #[cfg(test)]
 mod relay_cancellation_tests;
+mod resource_links;
 #[cfg(test)]
 mod resources_exposure_tests;
 mod resources_list;
