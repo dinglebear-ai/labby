@@ -629,6 +629,7 @@ impl LabConfig {
             loadouts: self.loadouts.clone(),
             protected_mcp_routes: self.protected_mcp_routes.clone(),
             gateway: self.gateway.clone(),
+            interceptors: self.mcp.extensions.interceptors.clone(),
         }
     }
 
@@ -665,6 +666,11 @@ impl LabConfig {
                 section: "skills",
                 reason,
             })?;
+        self.mcp
+            .extensions
+            .interceptors
+            .validate()
+            .map_err(|(section, reason)| ConfigError::InvalidSection { section, reason })?;
         self.file_stash.validate()?;
         self.proxy
             .validate()

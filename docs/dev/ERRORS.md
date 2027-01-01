@@ -206,7 +206,9 @@ Supported code may emit additional stable kinds, including:
   `labby state access migrate` in place of owner setup. A blocked store
   (locked, corrupt, insecure, newer schema, read-only, unavailable) is a real
   outage and stays `service_unavailable`);
-- internal failures: `internal_error`, `server_error`, `decode_error`.
+- internal failures: `internal_error`, `server_error`, `decode_error`;
+- [interceptors](../services/INTERCEPTORS.md): `interceptor_refused` (one said
+  no; 422) and `interceptor_failed` (one that has to run could not; 503).
 
 The emitting subsystem owns the precise remediation text. New stable kinds require
 API mapping tests and documentation.

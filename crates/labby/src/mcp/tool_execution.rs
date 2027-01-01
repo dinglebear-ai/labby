@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use labby_auth::VerifiedIdentity;
 use labby_gateway::gateway::manager::{GatewayManager, PublishedToolCallError};
+use labby_gateway::interceptors::InterceptTarget;
 use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use thiserror::Error;
@@ -72,6 +73,14 @@ pub(crate) enum ToolExecutionResolutionError {
     TooLarge,
     #[error("upstream returned a response unsupported by this execution path")]
     UnsupportedTerminalResponse,
+    #[error("an interceptor held the call or its result back")]
+    Interceptor(Box<labby_gateway::interceptors::InterceptorRefusal>),
+}
+
+impl From<labby_gateway::interceptors::InterceptorRefusal> for ToolExecutionResolutionError {
+    fn from(refusal: labby_gateway::interceptors::InterceptorRefusal) -> Self {
+        Self::Interceptor(Box::new(refusal))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -169,6 +178,12 @@ pub(crate) async fn execute_exact_project_tool(
         .ok_or(ToolExecutionResolutionError::Unavailable)?;
     let mut outbound = input.request.clone();
     outbound.name = target.native_name.clone().into();
+    let mut intercepted = manager
+        .intercept_tool_call(InterceptTarget::upstream(&target.upstream), &mut outbound)
+        .await?;
+    if let Some(call) = intercepted.as_mut() {
+        call.commit();
+    }
     let result = manager
         .execute_published_tool_exact(
             target.pool_generation,
@@ -180,7 +195,12 @@ pub(crate) async fn execute_exact_project_tool(
         .await;
     // A refused admission has no upstream effects. Every other result must
     // withhold its payload if publication or authorization changed in flight.
-    let result = map_manager_result(result);
+    let result = match map_manager_result(result) {
+        Ok(response) => crate::mcp::interceptors::respond(intercepted.as_ref(), response)
+            .await
+            .map_err(Into::into),
+        Err(error) => Err(error),
+    };
     if matches!(
         result,
         Err(ToolExecutionResolutionError::Unavailable

@@ -263,6 +263,9 @@ environment is an external override and stays authoritative until restart.
   [files extension](../surfaces/MCP.md#files-extension-sep-3635) relay
   (`[mcp.files]`). **Settings → Surfaces → Allowed hosts** in the web UI edits
   `allowed_hosts`, one host per line or separated by commas.
+- `[mcp.extensions.interceptors]` (experimental, off by default): connected
+  servers that check, change or record calls. Applies without a restart. See
+  [Interceptors](../services/INTERCEPTORS.md).
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.

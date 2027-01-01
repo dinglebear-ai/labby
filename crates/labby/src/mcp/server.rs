@@ -1309,6 +1309,12 @@ impl ServerHandler for LabMcpServer {
             self.observe_client(&context).await;
             restore_request_meta(&mut request.meta, &context.meta, self.transport_label);
             super::legacy_input::advertise_declared_capabilities_in(&mut request.meta, &context);
+            #[cfg(feature = "gateway")]
+            let intercepted = labby_runtime::usage_actor::scope_attributed(
+                self.request_usage_attribution(&context),
+                caller_view.intercept_prompt(&mut request),
+            )
+            .await?;
             let first = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
                 caller_view.get_prompt_impl(request.clone(), context.clone()),
@@ -1342,6 +1348,15 @@ impl ServerHandler for LabMcpServer {
             };
             #[cfg(feature = "gateway")]
             self.finish_stateless_relay_session().await;
+            #[cfg(feature = "gateway")]
+            let result = match result? {
+                GetPromptResponse::Complete(result) => {
+                    super::interceptors::respond_result(intercepted.as_ref(), result)
+                        .await
+                        .map(Into::into)
+                }
+                incomplete => Ok(incomplete),
+            };
             result.map(provenance::stamp_get_prompt_response)
         })
     }
@@ -1393,6 +1408,12 @@ impl ServerHandler for LabMcpServer {
                 super::handlers_resources::SKILLS_EXTENSION_CONTRACT_URI => 60_000,
                 _ => 0,
             };
+            #[cfg(feature = "gateway")]
+            let intercepted = labby_runtime::usage_actor::scope_attributed(
+                self.request_usage_attribution(&context),
+                caller_view.intercept_resource(&request),
+            )
+            .await?;
             let first = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
                 // The native SDK response types enlarge this future. Keep the
@@ -1429,10 +1450,15 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             self.finish_stateless_relay_session().await;
             let response = match response? {
-                ReadResourceResponse::Complete(result) => result
-                    .with_ttl_ms(ttl_ms)
-                    .with_cache_scope(CacheScope::Private)
-                    .into(),
+                ReadResourceResponse::Complete(result) => {
+                    #[cfg(feature = "gateway")]
+                    let result =
+                        super::interceptors::respond_result(intercepted.as_ref(), result).await?;
+                    result
+                        .with_ttl_ms(ttl_ms)
+                        .with_cache_scope(CacheScope::Private)
+                        .into()
+                }
                 incomplete => incomplete,
             };
             Ok(provenance::stamp_read_resource_response(response))

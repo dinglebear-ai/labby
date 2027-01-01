@@ -1075,6 +1075,9 @@ async fn handle_gateway_actions(
                 .await?,
             )
         }
+        "gateway.interceptors.status" => {
+            to_json(own_dispatch_future(|| manager.interceptors_status()).await)
+        }
         "gateway.client_config.get" => {
             let params: GatewayClientConfigParams = parse_params(params_value)?;
             enrichment_scope.ensure_visible(&params.name)?;

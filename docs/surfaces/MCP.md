@@ -591,6 +591,11 @@ passed through: Labby answers them and its advertisement for them wins.
   occurrences travel on `events/stream`. The stdio bridge relays these to its
   own client.
 
+With `[mcp.extensions.interceptors]` on, Labby calls the interceptors of
+connected servers itself (`io.modelcontextprotocol/interceptors`, SEP-2624).
+It announces nothing for that, and no longer passes a server's own declaration
+on. See [Interceptors](../services/INTERCEPTORS.md).
+
 ## Supported Product Boundary
 
 Finding servers, skills and plugins is the [`discover`](../services/DISCOVER.md)

@@ -1,0 +1,620 @@
+//! The gateway manager's side: which interceptors cover a call, where they
+//! live, and the two calls each path makes around its work.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::{BoxFuture, join_all};
+use labby_runtime::agent_error::sanitize_error_text;
+use labby_runtime::mcp_extensions::McpExtension;
+use labby_runtime::mcp_extensions::interceptors::{InterceptorPhase, InterceptorUse, LABBY_TARGET};
+use rmcp::model::{
+    CallToolRequestParams, ClientCapabilities, CustomRequest, GetMeta as _, JsonObject,
+    RequestMetaObject,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::policy::{ActiveInterceptor, ListedInterceptor, covers_target};
+use super::run::{
+    CallPlan, Direction, InterceptorLink, InterceptorRefusal, Recordings, RefusalCause,
+};
+use super::status::{InterceptorStatus, InterceptorTally, InterceptorsStatus};
+use super::wire::{
+    EVENT_PROMPTS_GET, EVENT_RESOURCES_READ, EVENT_TOOLS_CALL, INTERCEPTED_SERVER_META_KEY,
+    InterceptorDescriptor, InvokeContext, METHOD_INVOKE, METHOD_LIST, Principal, SUPPORTED_EVENTS,
+};
+use crate::gateway::manager::GatewayManager;
+
+/// How long a server's list of interceptors is believed.
+const LIST_FRESH: Duration = Duration::from_secs(60);
+/// How long a failure to list them is believed.
+const LIST_RETRY: Duration = Duration::from_secs(5);
+/// Longest wait for that list, connecting included.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Most pages of it that are read.
+const MAX_LIST_PAGES: usize = 20;
+
+/// Where the intercepted call goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterceptTarget<'a> {
+    Server(&'a str),
+    /// Labby answers it itself.
+    Labby,
+    /// A server that is only found while the call runs. Every listed
+    /// interceptor covers it.
+    Unknown,
+}
+
+impl<'a> InterceptTarget<'a> {
+    /// The target of a call Labby sends to UPSTREAM. Labby's own services are
+    /// also reachable as an in-process server; they stay Labby's.
+    #[must_use]
+    pub fn upstream(upstream: &'a str) -> Self {
+        if upstream.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX) {
+            Self::Labby
+        } else {
+            Self::Server(upstream)
+        }
+    }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Server(name) => Some(name),
+            Self::Labby => Some(LABBY_TARGET),
+            Self::Unknown => None,
+        }
+    }
+
+    fn direction(&self, phase: InterceptorPhase) -> Direction {
+        // A request to Labby comes in and its answer goes out; for a connected
+        // server it is the other way round.
+        if matches!(self, Self::Labby) == (phase == InterceptorPhase::Request) {
+            Direction::Receiving
+        } else {
+            Direction::Sending
+        }
+    }
+}
+
+type Listing = Result<BTreeMap<String, Value>, String>;
+
+#[derive(Debug, Default)]
+struct CachedListing {
+    until: Option<Instant>,
+    listing: Option<Listing>,
+}
+
+/// What the manager keeps between calls.
+#[derive(Debug, Default)]
+pub struct InterceptorRuntime {
+    tally: Arc<InterceptorTally>,
+    lists: dashmap::DashMap<String, Arc<tokio::sync::Mutex<CachedListing>>>,
+}
+
+/// A call whose request went through its interceptors.
+#[must_use]
+pub struct InterceptedCall {
+    plan: CallPlan,
+    response_direction: Direction,
+    recordings: Recordings,
+}
+
+impl InterceptedCall {
+    /// Tell the request's recorders. Call it right before the work starts, once
+    /// nothing else can stop it.
+    pub fn commit(&mut self) {
+        std::mem::take(&mut self.recordings).send();
+    }
+
+    /// Whether the answer has to go through [`Self::respond`].
+    #[must_use]
+    pub fn wants_response(&self) -> bool {
+        self.plan.covers(InterceptorPhase::Response)
+    }
+
+    /// Run the answer through its interceptors.
+    ///
+    /// # Errors
+    /// The answer must not reach the caller.
+    pub async fn respond<T>(&self, result: T) -> Result<T, InterceptorRefusal>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        if !self.wants_response() {
+            return Ok(result);
+        }
+        let payload = serde_json::to_value(&result)
+            .map_err(|error| self.withheld(format!("its result cannot be read: {error}")))?;
+        let outcome = self
+            .plan
+            .run(InterceptorPhase::Response, self.response_direction, payload)
+            .await?;
+        let result = if outcome.changed {
+            serde_json::from_value(outcome.payload).map_err(|error| {
+                self.withheld(format!("the changed result is not valid: {error}"))
+            })?
+        } else {
+            result
+        };
+        outcome.recordings.send();
+        Ok(result)
+    }
+
+    /// The refusal for an answer that could not be put before its
+    /// interceptors.
+    #[must_use]
+    pub fn withheld(&self, reason: String) -> InterceptorRefusal {
+        InterceptorRefusal {
+            event: self.plan.event,
+            phase: InterceptorPhase::Response,
+            cause: RefusalCause::Failed {
+                interceptor: "for its response".to_owned(),
+                reason,
+                kind: None,
+                timed_out: false,
+            },
+        }
+    }
+}
+
+impl GatewayManager {
+    /// Run a `tools/call` through its interceptors, changing PARAMS in place.
+    /// `None` when no interceptor covers it.
+    ///
+    /// # Errors
+    /// The call must not be made.
+    pub async fn intercept_tool_call(
+        &self,
+        target: InterceptTarget<'_>,
+        params: &mut CallToolRequestParams,
+    ) -> Result<Option<InterceptedCall>, InterceptorRefusal> {
+        let Some((call, payload)) = self
+            .intercept(
+                target,
+                EVENT_TOOLS_CALL,
+                trace_id(params.meta.as_ref()),
+                || request_payload(&params.name, params.arguments.as_ref()),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(payload) = payload {
+            params.arguments = changed_arguments(payload);
+        }
+        Ok(Some(call))
+    }
+
+    /// Run the fetch of prompt NAME, as Labby's callers name it, through its
+    /// interceptors, changing ARGUMENTS in place. They see a connected
+    /// server's prompt by its own name.
+    ///
+    /// # Errors
+    /// The prompt must not be fetched.
+    pub async fn intercept_prompt(
+        &self,
+        name: &str,
+        arguments: &mut Option<JsonObject>,
+        meta: Option<&RequestMetaObject>,
+    ) -> Result<Option<InterceptedCall>, InterceptorRefusal> {
+        if !self.interceptors_active().await {
+            return Ok(None);
+        }
+        let split = match name.strip_prefix("prompt::") {
+            Some(rest) => rest.split_once("::"),
+            None => name.split_once('/'),
+        };
+        let (target, name) = self.locate(split, name, InterceptTarget::Labby).await;
+        let Some((call, payload)) = self
+            .intercept(target, EVENT_PROMPTS_GET, trace_id(meta), || {
+                request_payload(name, arguments.as_ref())
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(payload) = payload {
+            *arguments = changed_arguments(payload);
+        }
+        Ok(Some(call))
+    }
+
+    /// Run the read of URI, as Labby's callers know it, through its
+    /// interceptors. They see a connected server's resource by its own URI.
+    ///
+    /// # Errors
+    /// The resource must not be read.
+    pub async fn intercept_resource(
+        &self,
+        uri: &str,
+        meta: Option<&RequestMetaObject>,
+    ) -> Result<Option<InterceptedCall>, InterceptorRefusal> {
+        if !self.interceptors_active().await {
+            return Ok(None);
+        }
+        let split = uri
+            .strip_prefix("lab://upstream/")
+            .and_then(|rest| rest.split_once('/'));
+        let own = uri.starts_with("lab://") || uri.starts_with("stash://");
+        let (target, uri) = self
+            .locate(
+                split,
+                uri,
+                if own {
+                    InterceptTarget::Labby
+                } else {
+                    InterceptTarget::Unknown
+                },
+            )
+            .await;
+        Ok(self
+            .intercept(
+                target,
+                EVENT_RESOURCES_READ,
+                trace_id(meta),
+                || json!({ "uri": uri }),
+            )
+            .await?
+            .map(|(call, _)| call))
+    }
+
+    /// The target of `<server>/<own name>`, and that own name. A prefix that is
+    /// no connected server's may be one behind a linked Labby.
+    async fn locate<'a>(
+        &self,
+        split: Option<(&'a str, &'a str)>,
+        whole: &'a str,
+        unprefixed: InterceptTarget<'a>,
+    ) -> (InterceptTarget<'a>, &'a str) {
+        match split {
+            Some((server, own)) if self.upstream_config(server).await.is_some() => {
+                (InterceptTarget::Server(server), own)
+            }
+            Some(_) => (InterceptTarget::Unknown, whole),
+            None => (unprefixed, whole),
+        }
+    }
+
+    /// Whether any interceptor can run at all.
+    pub async fn interceptors_active(&self) -> bool {
+        self.config.read().await.interceptors.is_active()
+    }
+
+    /// The payload comes back only when it changed.
+    async fn intercept(
+        &self,
+        target: InterceptTarget<'_>,
+        event: &'static str,
+        trace_id: Option<String>,
+        payload: impl FnOnce() -> Value,
+    ) -> Result<Option<(InterceptedCall, Option<Value>)>, InterceptorRefusal> {
+        let config = {
+            let config = self.config.read().await;
+            if !config.interceptors.is_active() {
+                return Ok(None);
+            }
+            config.interceptors.clone()
+        };
+        let entries: Vec<&InterceptorUse> = config
+            .entries
+            .iter()
+            .filter(|entry| covers_target(entry, target.name()))
+            .collect();
+        let mut interceptors = self.resolve_interceptors(&entries).await;
+        interceptors.retain(|one| {
+            one.applies(event, InterceptorPhase::Request)
+                || one.applies(event, InterceptorPhase::Response)
+        });
+        if interceptors.is_empty() {
+            return Ok(None);
+        }
+        let plan = CallPlan {
+            event,
+            target: target.name().map(str::to_owned),
+            interceptors,
+            context: call_context(trace_id),
+            total_timeout: config.total_timeout(),
+            link: Arc::new(ManagerLink(self.clone())),
+            tally: Arc::clone(&self.interceptors.tally),
+        };
+        let outcome = plan
+            .run(
+                InterceptorPhase::Request,
+                target.direction(InterceptorPhase::Request),
+                payload(),
+            )
+            .await?;
+        Ok(Some((
+            InterceptedCall {
+                plan,
+                response_direction: target.direction(InterceptorPhase::Response),
+                recordings: outcome.recordings,
+            },
+            outcome.changed.then_some(outcome.payload),
+        )))
+    }
+
+    async fn resolve_interceptors(&self, entries: &[&InterceptorUse]) -> Vec<ListedInterceptor> {
+        join_all(entries.iter().map(|entry| async move {
+            match self.find_interceptor(entry).await {
+                Ok(active) => ListedInterceptor::Active(Box::new(active)),
+                Err(reason) => ListedInterceptor::Unusable {
+                    entry: (*entry).clone(),
+                    reason,
+                },
+            }
+        }))
+        .await
+    }
+
+    async fn find_interceptor(&self, entry: &InterceptorUse) -> Result<ActiveInterceptor, String> {
+        let declared = self
+            .server_interceptor(&entry.server, &entry.name)
+            .await?
+            .ok_or_else(|| {
+                format!(
+                    "server `{}` offers no interceptor named `{}`",
+                    entry.server, entry.name
+                )
+            })?;
+        let descriptor: InterceptorDescriptor = serde_json::from_value(declared)
+            .map_err(|error| format!("its description is not valid: {error}"))?;
+        ActiveInterceptor::resolve(entry, &descriptor)
+    }
+
+    /// The description of interceptor NAME on SERVER, from a list that is at
+    /// most [`LIST_FRESH`] old. Callers that arrive together share one
+    /// request, and an unreachable server keeps its last known list.
+    async fn server_interceptor(&self, server: &str, name: &str) -> Result<Option<Value>, String> {
+        let slot = Arc::clone(
+            &self
+                .interceptors
+                .lists
+                .entry(server.to_owned())
+                .or_default(),
+        );
+        let mut cached = slot.lock().await;
+        if cached.until.is_none_or(|until| until <= Instant::now()) {
+            let listed =
+                match tokio::time::timeout(LIST_TIMEOUT, self.list_interceptors(server)).await {
+                    Ok(listed) => listed,
+                    Err(_) => Err("its server did not list its interceptors in time".to_owned()),
+                };
+            cached.until = Some(
+                Instant::now()
+                    + if listed.is_ok() {
+                        LIST_FRESH
+                    } else {
+                        LIST_RETRY
+                    },
+            );
+            match (&listed, &cached.listing) {
+                (Err(reason), Some(Ok(_))) => tracing::warn!(
+                    surface = "dispatch",
+                    service = "interceptors",
+                    action = "interceptor.list",
+                    interceptor_server = server,
+                    reason = %reason,
+                    "could not refresh a server's interceptors; the last known ones stand"
+                ),
+                _ => cached.listing = Some(listed),
+            }
+        }
+        match &cached.listing {
+            Some(Ok(listed)) => Ok(listed.get(name).cloned()),
+            Some(Err(reason)) => Err(reason.clone()),
+            None => Err("its server was not asked for its interceptors".to_owned()),
+        }
+    }
+
+    async fn list_interceptors(&self, server: &str) -> Listing {
+        let mut found = BTreeMap::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_LIST_PAGES {
+            let params = cursor
+                .as_ref()
+                .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+            let page = self
+                .interceptor_request(server, CustomRequest::new(METHOD_LIST, Some(params)))
+                .await?;
+            let listed = page
+                .get("interceptors")
+                .and_then(Value::as_array)
+                .ok_or("its server's list of interceptors is not valid")?;
+            for one in listed {
+                if let Some(name) = one.get("name").and_then(Value::as_str) {
+                    found.insert(name.to_owned(), one.clone());
+                }
+            }
+            cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if cursor.is_none() {
+                return Ok(found);
+            }
+        }
+        Err("its server's list of interceptors does not end".to_owned())
+    }
+
+    /// Send one extension request on SERVER's shared connection, connecting
+    /// first when there is none.
+    async fn interceptor_request(
+        &self,
+        server: &str,
+        request: CustomRequest,
+    ) -> Result<Value, String> {
+        let config = self
+            .upstream_config(server)
+            .await
+            .ok_or_else(|| format!("server `{server}` is not connected to Labby"))?;
+        if !config.enabled {
+            return Err(format!("server `{server}` is switched off"));
+        }
+        if config.oauth.is_some() {
+            return Err(format!(
+                "server `{server}` needs each person to sign in, which interceptors do not support"
+            ));
+        }
+        for connected in [false, true] {
+            if connected {
+                self.ensure_upstream_call_ready(server, None, None)
+                    .await
+                    .map_err(|error| sanitize_error_text(error.user_message(), 512))?;
+            }
+            let Some(pool) = self.current_pool().await else {
+                continue;
+            };
+            if let Some(answer) = pool
+                .custom_request_pooled(
+                    server,
+                    request.clone(),
+                    ClientCapabilities::default(),
+                    &CancellationToken::new(),
+                )
+                .await
+            {
+                return answer
+                    .map(|result| result.0)
+                    .map_err(|error| error.to_string());
+            }
+        }
+        Err(format!("server `{server}` is not reachable"))
+    }
+
+    /// Every listed interceptor: whether it works, its policy, and what it did.
+    pub async fn interceptors_status(&self) -> InterceptorsStatus {
+        let (config, servers) = {
+            let config = self.config.read().await;
+            let servers: Vec<String> = config
+                .upstream
+                .iter()
+                .map(|upstream| upstream.name.clone())
+                .collect();
+            (config.interceptors.clone(), servers)
+        };
+        let enabled = config.enabled == Some(true);
+        let listed = if enabled {
+            let entries: Vec<&InterceptorUse> = config.entries.iter().collect();
+            self.resolve_interceptors(&entries).await
+        } else {
+            config
+                .entries
+                .iter()
+                .map(|entry| ListedInterceptor::Unusable {
+                    entry: entry.clone(),
+                    reason: "interceptors are switched off".to_owned(),
+                })
+                .collect()
+        };
+        InterceptorsStatus {
+            enabled,
+            spec_revision: McpExtension::Interceptors.spec().revision,
+            supported_events: SUPPORTED_EVENTS,
+            interceptors: listed
+                .into_iter()
+                .map(|one| status_of(one, &servers, &self.interceptors.tally))
+                .collect(),
+        }
+    }
+}
+
+fn status_of(
+    listed: ListedInterceptor,
+    servers: &[String],
+    tally: &InterceptorTally,
+) -> InterceptorStatus {
+    let entry = listed.entry().clone();
+    let mut status = InterceptorStatus {
+        counts: tally.get(&entry.server, &entry.name),
+        unknown_servers: entry
+            .only_servers
+            .iter()
+            .flatten()
+            .filter(|name| *name != LABBY_TARGET && !servers.contains(name))
+            .cloned()
+            .collect(),
+        server: entry.server,
+        name: entry.name,
+        usable: false,
+        problem: None,
+        kind: None,
+        hooks: entry.hooks.unwrap_or_default(),
+        unsupported_events: Vec::new(),
+        only_servers: entry.only_servers,
+        mode: entry.mode,
+        fail_open: entry.fail_open.unwrap_or(false),
+    };
+    match listed {
+        ListedInterceptor::Active(active) => {
+            status.usable = true;
+            status.kind = Some(active.kind);
+            status.unsupported_events = active.unsupported_events();
+            status.mode = Some(active.mode);
+            status.fail_open = active.fail_open;
+            status.hooks = active.hooks;
+        }
+        ListedInterceptor::Unusable { reason, .. } => status.problem = Some(reason),
+    }
+    status
+}
+
+fn request_payload(name: &str, arguments: Option<&JsonObject>) -> Value {
+    arguments.map_or_else(
+        || json!({ "name": name }),
+        |arguments| json!({ "name": name, "arguments": arguments }),
+    )
+}
+
+fn changed_arguments(mut payload: Value) -> Option<JsonObject> {
+    match payload.get_mut("arguments").map(Value::take) {
+        Some(Value::Object(arguments)) => Some(arguments),
+        _ => None,
+    }
+}
+
+fn call_context(trace_id: Option<String>) -> InvokeContext {
+    let attribution = labby_runtime::usage_actor::attribution();
+    InvokeContext {
+        principal: labby_runtime::usage_actor::current().map(|id| Principal {
+            kind: if attribution.is_some_and(|one| one.agent_id.is_some()) {
+                "agent"
+            } else {
+                "user"
+            },
+            id,
+        }),
+        trace_id,
+        timestamp: jiff::Timestamp::now().to_string(),
+    }
+}
+
+/// The trace id of a W3C `traceparent` (`version-trace-span-flags`).
+fn trace_id(meta: Option<&RequestMetaObject>) -> Option<String> {
+    let parent = meta?.0.0.get("traceparent")?.as_str()?;
+    parent.split('-').nth(1).map(str::to_owned)
+}
+
+struct ManagerLink(GatewayManager);
+
+impl InterceptorLink for ManagerLink {
+    fn invoke<'a>(
+        &'a self,
+        server: &'a str,
+        params: Value,
+        intercepted_server: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        let mut request = CustomRequest::new(METHOD_INVOKE, Some(params));
+        if let Some(intercepted) = intercepted_server {
+            request
+                .get_meta_mut()
+                .insert(INTERCEPTED_SERVER_META_KEY.to_owned(), json!(intercepted));
+        }
+        Box::pin(self.0.interceptor_request(server, request))
+    }
+}

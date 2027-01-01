@@ -21,5 +21,6 @@ This directory documents Labby's current first-party product services. The gener
 | `skill_sources` | [SKILL_SOURCES.md](./SKILL_SOURCES.md) |
 | `snippets` | [SNIPPETS.md](./SNIPPETS.md) |
 | `stash` | [STASH.md](./STASH.md) |
+| interceptors (experimental) | [INTERCEPTORS.md](./INTERCEPTORS.md) |
 
 Do not add duplicate action inventories here. Service prose explains ownership, safety, and operator intent; generated catalogs describe the exact live registry.

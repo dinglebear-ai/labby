@@ -800,6 +800,12 @@ pub(crate) fn validate_config(cfg: &GatewayConfig) -> Result<(), ToolError> {
             param: param.to_string(),
         }
     })?;
+    cfg.interceptors
+        .validate()
+        .map_err(|(param, message)| ToolError::InvalidParam {
+            message,
+            param: param.to_string(),
+        })?;
     validate_code_mode(&cfg.code_mode)?;
     validate_upstreams(&cfg.upstream, &cfg.gateway)?;
     validate_loadouts(cfg)?;

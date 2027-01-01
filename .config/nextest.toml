@@ -64,6 +64,7 @@ filter = '''package(labby) & (
     | binary(=codemode_qualification)
     | binary(=e2e_coverage_report)
     | binary(=gateway_auto_reconnect)
+    | binary(=interceptors_e2e)
     | binary(=lifecycle_conformance)
     | binary(=linked_labby_e2e)
     | binary(=live_api_actions)

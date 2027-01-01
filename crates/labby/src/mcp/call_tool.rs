@@ -521,7 +521,7 @@ impl LabMcpServer {
                     .insert(crate::mcp::trace_context::RequestTraceContext(Arc::clone(
                         &inbound.context,
                     )));
-                self.call_tool_response_impl_inner(request, context)
+                self.call_tool_intercepted(request, context)
                     .instrument(tracing::info_span!(
                         "mcp.request",
                         trace_id = %trace_id,
@@ -628,9 +628,13 @@ impl LabMcpServer {
                 );
                 Ok(CallToolResponse::Complete(result))
             }
+            Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Interceptor(refusal)) => {
+                Err(self.interceptor_refusal(&refusal, &service, start, context))
+            }
             Err(error) => {
                 use crate::mcp::tool_execution::ToolExecutionResolutionError as E;
                 let (kind, message, extra, level) = match error {
+                    E::Interceptor(_) => unreachable!("handled above"),
                     E::Unavailable => (
                         "not_found",
                         "Tool is unavailable.",
@@ -719,7 +723,7 @@ impl LabMcpServer {
         }
     }
 
-    async fn call_tool_response_impl_inner(
+    pub(super) async fn call_tool_response_impl_inner(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,

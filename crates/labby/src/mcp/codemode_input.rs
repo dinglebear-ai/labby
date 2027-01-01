@@ -210,6 +210,11 @@ impl LabMcpServer {
             )
             .await;
         }
+        // Intercept the run, not the request: a run that is promoted to a task or
+        // parked for input answers later. Resuming it is not a new call.
+        let (run_args, intercepted) = self
+            .intercept_codemode(&service, args.clone(), &context)
+            .await?;
         let promote_after = config
             .as_ref()
             .filter(|config| {
@@ -223,8 +228,10 @@ impl LabMcpServer {
             .filter(|_| self.caller_can_resume(&context))
             .and_then(|wait| broker_for(&context, wait).map(|found| (found, wait)));
         if promote_after.is_none() && input.is_none() {
-            return self
-                .call_tool_codemode_impl(&service, &args, &context)
+            let result = self
+                .call_tool_codemode_impl(&service, &run_args, &context)
+                .await?;
+            return super::interceptors::respond_result(intercepted.as_ref(), result)
                 .await
                 .map(Into::into);
         }
@@ -245,9 +252,10 @@ impl LabMcpServer {
         });
         let server = self.clone();
         let run = async move {
-            server
-                .call_tool_codemode_impl(&service, &args, &run_context)
-                .await
+            let result = server
+                .call_tool_codemode_impl(&service, &run_args, &run_context)
+                .await?;
+            super::interceptors::respond_result(intercepted.as_ref(), result).await
         };
         if let Some(after) = promote_after {
             return self
