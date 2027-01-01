@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "labby",
-  "description": "Day-to-day Labby, Code Mode, and snippet skills for an existing gateway.",
+  "description": "Skills for an existing Labby gateway: calling tools, saving and sharing files, snippets, pages, and day-to-day operation.",
   "author": {
     "name": "Jacob Magar",
     "email": "jmagar@users.noreply.github.com"

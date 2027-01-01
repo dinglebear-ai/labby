@@ -1,6 +1,6 @@
 ---
 name: using-labby
-description: "Use when operating an installed Labby through its CLI, MCP, HTTP API, or web UI; updating it, checking health and logs, managing gateway upstreams and configuration, or exporting and restoring durable state. For live Code Mode calls use using-codemode; for saved snippets use using-snippets."
+description: "Use when operating an installed Labby: finding, adding, or repairing an MCP server, skill, or plugin behind it; limiting which tools agents can use; changing its settings, routes, or loadouts; checking its health, usage, or logs; or when asked to update, restart, back up, or restore Labby. For calling the tools behind Labby or working with Stash files use using-codemode; for saved snippets use using-snippets; for a first installation use install-labby."
 ---
 
 # Operating Labby
@@ -41,12 +41,13 @@ For shell command grammar, use `labby help`, `labby <command> --help`, or
 | `labby server discover [--explain]` | Scan gateway-host MCP client configs for upstream servers |
 | `labby server import [--dry-run] [-y]` | Preview or import discovered MCP servers into the gateway |
 | `labby logs ...` | Read or follow Labby service logs |
-| `labby host update ...` | Install a selected or latest Labby release |
+| `labby route ...`, `labby loadout ...` | Publish protected MCP routes, and choose what each one holds |
+| `labby auth ...` | Sign in to a Labby server, and manage the Claude and Codex accounts of its agent chats |
+| `labby host update`, `labby host service ...` | Install a release, and restart or roll back the service |
 | `labby state ...` | Export, verify, or restore complete durable installation state |
 | `labby snippet ...` | Manage Code Mode snippets |
 | `labby skill ...` | Inspect Agent Skills visible to the local CLI |
 | `labby proxy ...` | Proxy a stdio MCP server to Streamable HTTP |
-| `labby docs ...` | Generate and verify code-owned catalogs |
 
 This is a common-workflow list, not a command inventory. Use
 `docs/generated/cli-help.md` for the current top-level command inventory and
@@ -65,7 +66,9 @@ For command details and workflows, read:
 
 ## CLI vs MCP
 
-The MCP surface exposes one tool per runtime service with flat action strings:
+Each runtime service is one MCP tool with flat action strings. Where Code Mode serves
+them, they are left out of the tool list and called as
+`callTool("labby::gateway", { action, params })` inside `codemode`:
 
 ```json
 { "action": "help" }
