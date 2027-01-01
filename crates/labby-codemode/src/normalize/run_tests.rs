@@ -291,3 +291,13 @@ fn a_comment_ends_at_every_line_end_of_the_language() {
         );
     }
 }
+
+#[test]
+fn an_entry_function_that_names_itself_all_over_a_large_source_is_read_once() {
+    let part = "main;";
+    let body = part.repeat((crate::config::MAX_SOURCE_BYTES - 100) / part.len());
+    let started = std::time::Instant::now();
+    let normalized = super::normalize_user_code(&format!("async function main() {{ {body} }}"));
+    assert!(normalized.contains("return main();"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
