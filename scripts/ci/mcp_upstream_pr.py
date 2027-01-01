@@ -23,14 +23,16 @@ import mcp_upstream_drift as drift
 BASELINE = "tools/verification/conformance/upstream-baseline.json"
 PREFIX = "automation/mcp-specs-"
 TITLE = "chore(mcp): catch up with MCP specification changes"
-MARKER = re.compile(r"<!-- told: (\{.*\}) -->\s*$")
+# The part of the description that this script owns. People can write around it.
+BLOCK = re.compile(r"<!-- mcp-specs (\{.*?\}) -->\r?\n.*?<!-- /mcp-specs -->", re.DOTALL)
+BOT = "github-actions[bot]"
 INTRO = f"""Specifications that Labby follows have changed. This only moves their pins; it does not change Labby.
 
 - If Labby needs a change, push it to this branch.
 - Merge when everything below is dealt with or needs nothing. Merging stops the reminders for these changes.
 - Close it to be reminded again with the next weekly check.
 
-Pins live in `{drift.REGISTRY}` and `{BASELINE}`. When the Skills text changes, `docs/contracts/skills-extension.md` names its revision too.
+Pins live in `{drift.REGISTRY}` and `{BASELINE}`. When the Skills text changes, `docs/contracts/skills-extension.md` and `PINNED_COMMIT` in `skills_contract_conformance.rs` name its revision too.
 """
 
 
@@ -68,14 +70,30 @@ def open_pull() -> dict | None:
     raise RuntimeError("too many open pull requests to search")
 
 
-def move_pins(changes: dict) -> bool:
-    """Write the new pins into the checked out tree; say whether that changed it."""
+def move_pins(updates: dict[str, dict[str, str]]) -> tuple[bool, list[str]]:
+    """Write pins into the checked out tree.
+
+    Return whether that changed it, and the names that have no pin there.
+    """
     paths = [Path(BASELINE), Path(drift.REGISTRY)]
     before = [path.read_text(encoding="utf-8") for path in paths]
-    after = drift.advance({name: change["update"] for name, change in changes.items()}, *before)
+    *after, missing = drift.advance(updates, *before)
     for path, text in zip(paths, after, strict=True):
         path.write_text(text, encoding="utf-8")
-    return list(after) != before
+    return after != before, missing
+
+
+def has_other_work(number: int) -> bool:
+    commits = api("GET", f"pulls/{number}/commits?per_page=100")
+    return any(commit["commit"]["author"]["name"] != BOT for commit in commits)
+
+
+def describe(body: str, told: dict[str, str], report: str) -> str:
+    """Put the report into the description and keep what people wrote around it."""
+    block = f"<!-- mcp-specs {json.dumps(told)} -->\n{INTRO}\n{report}\n<!-- /mcp-specs -->"
+    if BLOCK.search(body):
+        return BLOCK.sub(lambda _match: block, body, count=1)
+    return f"{body}\n\n{block}".strip()
 
 
 def main() -> int:
@@ -85,46 +103,71 @@ def main() -> int:
     args = parser.parse_args()
     result = json.loads(args.report.with_suffix(".json").read_text())
     report = args.report.read_text()
-    changes, errors = result["changes"], result["errors"]
+    changes, errors, pins = result["changes"], result["errors"], result["pins"]
+    updates = {name: change["update"] for name, change in changes.items()}
 
     if args.dry_run:
-        move_pins(changes)
+        move_pins(updates)
         print(run("git", "diff", "--", BASELINE, drift.REGISTRY))
         return 0
 
     pull = open_pull()
-    if not changes:
-        if pull and not errors:
-            notify(pull["number"], "Every pin is current on main, so there is nothing left to review here.")
-            api("PATCH", f"pulls/{pull['number']}", state="closed")
+    number = pull["number"] if pull else 0
+    body = (pull["body"] or "") if pull else ""
+    block = BLOCK.search(body)
+    told = json.loads(block[1]) if block else {}
+    fresh = [name for name in changes if told.get(name) != changes[name]["fingerprint"]]
+    # Told earlier, but upstream took it back or main has dealt with it.
+    gone = [name for name in told if name not in changes and name not in errors]
+
+    if not changes and not errors and not (pull and has_other_work(number)):
+        if pull:
+            notify(number, "Every pin is current on main, so there is nothing left to review here.")
+            api("PATCH", f"pulls/{number}", state="closed")
         return 0
 
-    marker = MARKER.search((pull or {}).get("body") or "")
-    told = json.loads(marker[1]) if marker else {}
-    fresh = [name for name in changes if told.get(name) != changes[name]["fingerprint"]]
-    if pull:
-        branch = pull["head"]["ref"]
-        if fresh:
+    notes = []
+    if fresh or gone:
+        if pull:
+            if pull["auto_merge"]:
+                # What was approved to merge is not what this is about to add.
+                run("gh", "pr", "merge", str(number), "--disable-auto", "--repo", os.environ["GITHUB_REPOSITORY"])
+                notes.append("I turned auto-merge off, because this pull request now covers something else.")
+            branch = pull["head"]["ref"]
             run("git", "fetch", "--depth=1", "origin", branch)
             run("git", "checkout", "--detach", "FETCH_HEAD")
+        else:
+            attempt = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+            branch = f"{PREFIX}{date.today().isoformat()}-{attempt}"
+        moved, missing = move_pins(
+            {name: pins[name] for name in gone if name in pins} | {name: updates[name] for name in fresh}
+        )
+        if moved:
+            run("git", "commit", "-m", TITLE, "--", BASELINE, drift.REGISTRY)
+            run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
+        missing = [name for name in missing if name in fresh]
+        if missing:
+            notes.append(
+                f"This branch has no pin for {', '.join(f'`{name}`' for name in missing)}. Update it from main."
+            )
+        if gone:
+            notes.append(f"No longer changed: {', '.join(f'`{name}`' for name in gone)}.")
+        news = [f"- {changes[name]['summary']}" for name in fresh]
+        if not pull:
+            # Not marked as told yet, in case the comment below fails.
+            opened = api("POST", "pulls", title=TITLE, head=branch, base="main", body=describe("", {}, report))
+            number, body = opened["number"], opened["body"]
+            news = ["@jmagar, specifications that Labby follows have changed:", "", *news]
+        elif news:
+            news = ["New since the last check:", "", *news]
+        notify(number, "\n".join([*news, *([""] if news and notes else []), *notes]))
     else:
-        branch = f"{PREFIX}{date.today().isoformat()}-{os.environ['GITHUB_RUN_ID']}"
-    if fresh and move_pins({name: changes[name] for name in fresh}):
-        run("git", "commit", "-m", TITLE, "--", BASELINE, drift.REGISTRY)
-        run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
+        missing = []
 
     now = {name: told[name] for name in errors if name in told}
-    now |= {name: change["fingerprint"] for name, change in changes.items()}
-    body = f"{INTRO}\n{report}\n<!-- told: {json.dumps(now)} -->\n"
-    news = "\n".join(f"- {changes[name]['summary']}" for name in fresh)
-    if pull:
-        # Before the marker moves: if this fails, the next run still counts it as new.
-        if fresh:
-            notify(pull["number"], f"New since the last check:\n\n{news}")
-        api("PATCH", f"pulls/{pull['number']}", body=body)
-        return 0
-    number = api("POST", "pulls", title=TITLE, head=branch, base="main", body=body)["number"]
-    notify(number, f"@jmagar, specifications that Labby follows have changed:\n\n{news}")
+    now |= {name: change["fingerprint"] for name, change in changes.items() if name not in missing}
+    if number:
+        api("PATCH", f"pulls/{number}", body=describe(body, now, report))
     return 0
 
 

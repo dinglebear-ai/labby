@@ -33,7 +33,7 @@ class PullRequestTest(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
             "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
             "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com",
-            "GITHUB_REPOSITORY": "acme/labby", "GITHUB_RUN_ID": "1", "BOT_TOKEN": "bot",
+            "GITHUB_REPOSITORY": "acme/labby", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "BOT_TOKEN": "bot",
         }
         patcher = patch.dict(os.environ, environment, clear=True)
         patcher.start()
@@ -47,34 +47,42 @@ class PullRequestTest(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "base")
         self.git("push", "-q", "origin", "HEAD:main")
-        self.pull = None
+        self.pull = self.failing = None
         self.calls = []
+        self.authors = [pr.BOT]
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
     def api(self, method, path, token=None, **fields):
+        if path.endswith("/commits?per_page=100"):
+            return [{"commit": {"author": {"name": name}}} for name in self.authors]
         if method == "GET":
             other = {"number": 1, "body": None, "head": {"ref": "x", "repo": None}}
             return [other] + ([self.pull] if self.pull else [])
         self.calls.append((method, path, token))
+        if path == self.failing:
+            raise OSError("GitHub is down")
         if path == "pulls":
             self.pull = {
-                "number": 7, "body": fields["body"],
+                "number": 7, "body": fields["body"], "auto_merge": None,
                 "head": {"ref": fields["head"], "repo": {"full_name": "acme/labby"}},
             }
         elif path == "pulls/7":
             self.pull = None if fields.get("state") == "closed" else {**self.pull, "body": fields["body"]}
         else:
             self.comment = fields["body"]
-        return {"number": 7}
+        return self.pull
 
     def run_script(self, *arguments, errors=(), **changes):
         """Start from main as a new job does; return the API writes."""
         self.git("checkout", "-q", "--detach", "origin/main")
         Path("target").mkdir(exist_ok=True)
         Path("target/mcp-upstream-drift.md").write_text("report")
-        Path("target/mcp-upstream-drift.json").write_text(json.dumps({"changes": changes, "errors": errors}))
+        Path("target/mcp-upstream-drift.json").write_text(json.dumps({
+            "changes": changes, "errors": errors,
+            "pins": {"core": {"commit": "main-core"}, "skills": {"commit": "main-skills"}},
+        }))
         self.calls = []
         with (
             patch.object(pr, "api", self.api),
@@ -89,14 +97,14 @@ class PullRequestTest(unittest.TestCase):
         self.git("fetch", "-q", "origin")
         return json.loads(self.git("show", f"origin/{self.pull['head']['ref']}:{pr.BASELINE}"))
 
-    OPENED = [("POST", "pulls"), ("POST", "issues/7/comments")]
+    OPENED = [("POST", "pulls"), ("POST", "issues/7/comments"), ("PATCH", "pulls/7")]
     ADDED = [("POST", "issues/7/comments"), ("PATCH", "pulls/7")]
 
     def test_a_change_opens_a_pull_request_that_moves_the_pin(self):
         self.assertEqual(self.run_script(core=change("1", commit="new")), self.OPENED)
         self.assertEqual(self.pins()["mcp_spec"]["commit"], "new")
         # The bot announces it, since the token's owner gets no notice of their own posts.
-        self.assertEqual([token for *_call, token in self.calls], [None, "bot"])
+        self.assertEqual([token for *_call, token in self.calls], [None, "bot", None])
         self.assertIn("@jmagar", self.comment)
         self.assertIn("changed to 1", self.comment)
 
@@ -115,6 +123,7 @@ class PullRequestTest(unittest.TestCase):
         self.git("add", "fix.rs")
         self.git("commit", "-qm", "adopt")
         self.git("push", "-q", "origin", f"HEAD:{branch}")
+        self.pull["body"] = f"Skills: reviewed\n\n{self.pull['body']}\n\nA note"
 
         calls = self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
         self.assertEqual(calls, self.ADDED)
@@ -122,10 +131,16 @@ class PullRequestTest(unittest.TestCase):
         pins = self.pins()
         self.assertEqual((pins["mcp_spec"]["commit"], pins["skills_extension"]["commit"]), ("new", "s"))
         self.assertEqual(self.git("show", f"origin/{branch}:fix.rs"), "adopted")
+        self.assertTrue(self.pull["body"].startswith("Skills: reviewed\n\n<!-- mcp-specs "))
+        self.assertTrue(self.pull["body"].endswith("<!-- /mcp-specs -->\n\nA note"))
+        # GitHub's editor saves a description with CRLF line ends.
+        self.pull["body"] = self.pull["body"].replace("\n", "\r\n")
+        again = self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
+        self.assertEqual(again, [("PATCH", "pulls/7")])
 
     def test_a_failed_comparison_is_neither_an_all_clear_nor_news_later(self):
         self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
-        self.assertEqual(self.run_script(errors=["core", "skills"]), [])
+        self.assertEqual(self.run_script(errors=["core", "skills"]), [("PATCH", "pulls/7")])
         self.assertEqual(self.run_script(errors=["skills"], core=change("1", commit="new")), [("PATCH", "pulls/7")])
         self.assertEqual(
             self.run_script(core=change("1", commit="new"), skills=change("1", commit="s")),
@@ -139,6 +154,49 @@ class PullRequestTest(unittest.TestCase):
         self.assertIsNone(self.pull)
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "2"}):
             self.assertEqual(self.run_script(core=change("2", commit="later")), self.OPENED)
+
+    def test_a_change_whose_comment_failed_is_told_by_the_next_run(self):
+        self.failing = "issues/7/comments"
+        with self.assertRaises(OSError):
+            self.run_script(core=change("1", commit="new"))
+        self.failing = None
+        self.assertEqual(self.run_script(core=change("1", commit="new")), self.ADDED)
+        self.assertIn("changed to 1", self.comment)
+
+    def test_auto_merge_is_turned_off_before_anything_is_added(self):
+        self.run_script(core=change("1", commit="new"))
+        self.pull["auto_merge"] = {"merge_method": "squash"}
+        real, seen = pr.run, []
+
+        def run(*command, **options):
+            seen.append(command[:3])
+            return "" if command[0] == "gh" else real(*command, **options)
+
+        with patch.object(pr, "run", run):
+            self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
+        self.assertEqual(seen[0], ("gh", "pr", "merge"))
+        self.assertIn("auto-merge off", self.comment)
+
+    def test_a_pin_the_branch_does_not_have_holds_up_nothing_else(self):
+        self.run_script(core=change("1", commit="new"))
+        now = {"core": change("2", commit="newer"), "extension:later": change("1", commit="x")}
+        for _week in range(2):
+            self.run_script(**now)
+            self.assertEqual(self.pins()["mcp_spec"]["commit"], "newer")
+            self.assertIn("no pin for `extension:later`", self.comment)
+
+    def test_a_change_that_was_taken_back_is_taken_off_the_branch(self):
+        self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
+        self.assertEqual(self.run_script(skills=change("1", commit="s")), self.ADDED)
+        self.assertEqual(self.pins()["mcp_spec"]["commit"], "main-core")
+        self.assertEqual(self.comment, "No longer changed: `core`.")
+
+    def test_a_pull_request_with_other_work_stays_open(self):
+        self.run_script(core=change("1", commit="new"))
+        self.authors.append("Jacob")
+        self.assertEqual(self.run_script(), self.ADDED)
+        self.assertIsNotNone(self.pull)
+        self.assertEqual(self.run_script(), [("PATCH", "pulls/7")])
 
     def test_a_dry_run_only_shows_the_new_pins(self):
         self.assertEqual(self.run_script("--dry-run", core=change("1", commit="new")), [])

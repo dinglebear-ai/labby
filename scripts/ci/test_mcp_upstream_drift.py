@@ -165,9 +165,10 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.core("2026-07-28", "2026-07-28-RC", "2025-11-25", "2024-11-05-final").changes, [])
         for tags, expected in [
             (("2027-03-01", "2027-03-01-RC"), "new release `2027-03-01`"),
-            (("2027-03-01-RC.2", "2027-03-01-RC.1"), "new release candidate `2027-03-01-RC.2`"),
-            (("2027-03-01-RC.9", "2027-03-01-RC.10"), "new release candidate `2027-03-01-RC.10`"),
-            (("2027-03-01-rc1",), "new release candidate `2027-03-01-rc1`"),
+            (("2027-03-01-RC.2", "2027-03-01-RC.1"), "new pre-release `2027-03-01-RC.2`"),
+            (("2027-03-01-RC.9", "2027-03-01-RC.10"), "new pre-release `2027-03-01-RC.10`"),
+            (("2027-03-01-rc1",), "new pre-release `2027-03-01-rc1`"),
+            (("2027-03-01-beta.1", "2027-03-01"), "new release `2027-03-01`"),
             (("2027-03-01-final", "2027-03-01-RC"), "new release `2027-03-01-final`"),
         ]:
             with self.subTest(tags=tags):
@@ -260,11 +261,11 @@ class AdvanceTest(unittest.TestCase):
         ]
         for name in names:
             with self.subTest(name=name):
-                baseline, registry = self.advance({name: {"commit": "f" * 40}})
+                baseline, registry, _ = self.advance({name: {"commit": "f" * 40}})
                 self.assertEqual((baseline + registry).count("f" * 40), 1)
 
     def test_only_the_named_extension_moves_in_the_registry(self):
-        _, registry = self.advance({"extension:labels": {"commit": "f" * 40}})
+        _, registry, _ = self.advance({"extension:labels": {"commit": "f" * 40}})
         before, after = (
             {entry["id"]: entry["commit"] for entry in MODULE.registry_extensions(text)}
             for text in (RegistryTest.SHIPPED, registry)
@@ -272,9 +273,8 @@ class AdvanceTest(unittest.TestCase):
         self.assertEqual(after, {**before, "extension:labels": "f" * 40})
 
     def test_nothing_to_move_leaves_both_files_as_they_are(self):
-        self.assertEqual(self.advance({}), (self.BASELINE, RegistryTest.SHIPPED))
-        with self.assertRaises(ValueError):
-            self.advance({"extension:unknown": {"commit": "f"}})
+        self.assertEqual(self.advance({}), (self.BASELINE, RegistryTest.SHIPPED, []))
+        self.assertEqual(self.advance({"extension:unknown": {"commit": "f"}})[2], ["extension:unknown"])
 
 
 class ReportTest(unittest.TestCase):

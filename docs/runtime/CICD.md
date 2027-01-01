@@ -369,7 +369,7 @@ jobs when their changed-path category is enabled:
 | Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | three parallel native macOS runners cover self-update, installer contracts and gateway recovery. All three must pass |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | three lanes, `auth` (Labby auth core and MCP authorization), `openai-auth` (OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
-| MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
+| MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or extends one pull request |
 | Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
 
 Every distributable or deployable Labby binary must include the `skills`
@@ -495,7 +495,7 @@ When something changed, the workflow opens one pull request that moves the pins
 and lists what changed. It contains no code changes: push those to the same
 branch. Merging it says that the changes were dealt with. While it is open,
 later changes are added to it as commits and announced in a comment, and nothing
-is force-pushed. Closing it unmerged brings the same changes back with the next
+is force-pushed. Auto-merge is turned off first if it was on. Closing it unmerged brings the same changes back with the next
 check. The pull request is opened with `RELEASE_PLEASE_TOKEN` so that CI runs on
 it, and announced by `github-actions[bot]` so that the token's owner is notified.
 

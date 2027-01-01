@@ -7,7 +7,8 @@
     "watched_paths": [
       "docs/specification/2026-07-28/",
       "schema/2026-07-28/"
-    ]
+    ],
+    "reviewed_release": "2026-07-28"
   },
   "rmcp": {
     "repository": "modelcontextprotocol/rust-sdk",
@@ -18,7 +19,8 @@
   "conformance": {
     "npm_package": "@modelcontextprotocol/conformance",
     "npm_dist_tag": "latest",
-    "version": "0.2.0"
+    "version": "0.2.0",
+    "reviewed_release": "0.2.0"
   },
   "skills_extension": {
     "repository": "modelcontextprotocol/modelcontextprotocol",

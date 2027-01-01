@@ -65,6 +65,8 @@ class Item:
     fingerprint: str = ""
     # The pin values that say this change was dealt with.
     update: dict[str, str] = field(default_factory=dict)
+    # The same values as they are now.
+    pin: dict[str, str] = field(default_factory=dict)
     # Why this could not be compared. Never the same as "nothing changed".
     error: str = ""
 
@@ -200,7 +202,7 @@ def inspect_proposal(pin: dict[str, Any], token: str | None) -> Item:
 def release_order(tag: str) -> tuple[str, bool, list[int]]:
     """Order specification releases: by date, candidates first, RC.9 before RC.10."""
     date, suffix = SPEC_RELEASE.fullmatch(tag).groups()
-    return date, not suffix.lower().startswith("-rc"), [int(part) for part in re.findall(r"\d+", suffix)]
+    return date, suffix in ("", "-final"), [int(part) for part in re.findall(r"\d+", suffix)]
 
 
 def inspect_core(spec: dict[str, Any], token: str | None) -> Item:
@@ -218,7 +220,7 @@ def inspect_core(spec: dict[str, Any], token: str | None) -> Item:
     reviewed = spec.get("reviewed_release")
     if later and (not reviewed or max(later)[0] > release_order(reviewed)):
         (_, final, _), tag = max(later)
-        item.changes.insert(0, f"new {'release' if final else 'release candidate'} `{tag}`")
+        item.changes.insert(0, f"new {'release' if final else 'pre-release'} `{tag}`")
         item.link = f"https://github.com/{spec['repository']}/releases/tag/{tag}"
         item.fingerprint = digest([item.fingerprint, tag])
         item.update["reviewed_release"] = tag
@@ -278,8 +280,13 @@ def inspect_suite(pin: dict[str, Any], _token: str | None) -> Item:
     return item
 
 
-def advance(updates: dict[str, dict[str, str]], baseline: str, registry: str) -> tuple[str, str]:
-    """Write `Item.update` values into the two files that hold pins."""
+def advance(
+    updates: dict[str, dict[str, str]], baseline: str, registry: str
+) -> tuple[str, str, list[str]]:
+    """Write `Item.update` values into the two files that hold pins.
+
+    Also return the names that have no pin in these files.
+    """
     pins = json.loads(baseline)
     homes = {
         "core": pins["mcp_spec"],
@@ -289,6 +296,7 @@ def advance(updates: dict[str, dict[str, str]], baseline: str, registry: str) ->
         **{f"extension:{pin['name']}": pin for pin in pins["extensions"]},
         **{f"proposal:{pin['pull_request']}": pin for pin in pins["proposals"]},
     }
+    missing = []
     for identity, update in updates.items():
         if identity in homes:
             homes[identity].update(update)
@@ -302,8 +310,8 @@ def advance(updates: dict[str, dict[str, str]], baseline: str, registry: str) ->
             flags=re.DOTALL,
         )
         if not replaced:
-            raise ValueError(f"no pin to move for {identity}")
-    return json.dumps(pins, indent=2) + "\n", registry
+            missing.append(identity)
+    return json.dumps(pins, indent=2) + "\n", registry, missing
 
 
 def inspect_all(
@@ -342,7 +350,11 @@ def inspect_all(
         *((inspect, pin, pin["name"], pin["commit"][:12]) for inspect, pin in work),
     ]:
         try:
-            items.append(inspect(pin, token))
+            item = inspect(pin, token)
+            item.pin = {
+                key: pin[key] for key in ("commit", "status", "reviewed_release") if key in pin
+            }
+            items.append(item)
         except (OSError, ValueError, KeyError) as error:
             items.append(
                 Item(id=pin["id"], name=name, pinned=pinned, current="?", error=printable(f"{type(error).__name__}: {error}"))
@@ -424,7 +436,10 @@ def main() -> int:
     }
     errors = [item.id for item in items if item.error]
     args.output.with_suffix(".json").write_text(
-        json.dumps({"changes": changes, "errors": errors}, indent=2)
+        json.dumps(
+            {"changes": changes, "errors": errors, "pins": {item.id: item.pin for item in items}},
+            indent=2,
+        )
     )
     print(report, end="")
     return 0
