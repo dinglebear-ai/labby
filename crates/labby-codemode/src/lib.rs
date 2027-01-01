@@ -151,9 +151,9 @@ pub use types::{
     A2uiSurface, CatalogDescriptor, CodeModeCaller, CodeModeCallerCapabilities,
     CodeModeCatalogKind, CodeModeExecutedCall, CodeModeExecutionError, CodeModeExecutionResponse,
     CodeModeExecutionSource, CodeModeHistory, CodeModeHistoryEntry, CodeModeHistoryKind,
-    CodeModeHostContext, CodeModeProviderContext, CodeModeSnippetInputEntry, CodeModeSourceLookup,
-    CodeModeSourceStore, CodeModeSurface, CodeModeToolAccess, CodeModeToolSafety, ToolScope,
-    UiLink, destructive_permitted, namespaced_tool_id, split_namespaced_id,
+    CodeModeHostContext, CodeModeSnippetInputEntry, CodeModeSourceLookup, CodeModeSourceStore,
+    CodeModeSurface, CodeModeToolAccess, CodeModeToolSafety, ToolScope, UiLink,
+    destructive_permitted, namespaced_tool_id, split_namespaced_id,
 };
 
 mod response_artifacts;
