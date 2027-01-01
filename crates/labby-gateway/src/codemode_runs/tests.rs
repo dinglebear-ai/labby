@@ -104,6 +104,26 @@ async fn a_finished_result_outlives_the_process_for_its_owner_only() {
 }
 
 #[tokio::test]
+async fn a_tool_that_became_more_than_a_reader_is_recorded_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let run = store.recorder("ann");
+    run.keep("handle", "", TTL).await;
+    let now = |seq| StartedCall {
+        read_only: false,
+        ..call(seq, "a::read")
+    };
+    assert!(run.call_started(call(1, "a::read")).await);
+    assert!(run.call_started(now(1)).await);
+    // It never goes back, and a lost first record is made up for.
+    assert!(run.call_started(call(1, "a::read")).await);
+    assert!(run.call_started(now(2)).await);
+    let found = store.find("handle", "", "ann").await.unwrap().unwrap();
+    let calls: Vec<_> = found.calls.iter().map(|c| (c.seq, c.read_only)).collect();
+    assert_eq!(calls, [(1, false), (2, false)]);
+}
+
+#[tokio::test]
 async fn a_change_that_cannot_be_recorded_is_not_made() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir).await;
