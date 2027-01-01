@@ -4085,6 +4085,9 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
     /// threaded model, unlike a test that would need to mutate `std::env`.
     #[test]
     fn install_resolved_preferences_picks_up_config_toml_values() {
+        let _switches = labby_runtime::mcp_extensions::SWITCHES_TEST_LOCK
+            .lock()
+            .unwrap();
         let mut config = LabConfig::default();
         config.mcp.show_all = Some(true);
         config.api.dev_mode = Some(true);
