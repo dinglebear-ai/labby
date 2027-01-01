@@ -1,6 +1,6 @@
 ---
 name: implement-in-microsandbox
-description: Implement a repository task in a persistent Microsandbox, preserve research and test evidence, publish an exact Git commit through an authorized path, and retain a separate verified staging instance without touching production.
+description: Use when asked to implement a repository task inside an isolated Microsandbox with a retained staging copy. Covers how to work in a persistent sandbox, preserve research and test evidence, publish an exact Git commit through an authorized path, and retain a separate verified staging instance without touching production.
 ---
 
 # Implement in Microsandbox

@@ -19,10 +19,10 @@ Help is offline. Generated `docs/generated/cli-help.md` and `cli-help.json` deri
 ```bash
 labby gateway status --json
 labby server list --json
-labby server get axon
-labby server test axon
-labby server restart axon --timeout 30s
-labby server auth login axon --wait --timeout 2m
+labby server get github
+labby server test github
+labby server restart github --timeout 30s
+labby server auth login github --wait --timeout 2m
 labby route list
 labby loadout list
 labby code search "oauth" --limit 10
@@ -45,7 +45,7 @@ labby auth status --context homelab
 labby context clear
 ```
 
-Explicit `--server` or `--context` wins over environment targets; environment targets win over the saved default. An explicit context or server URL uses the existing destination-bound OAuth session, never an unrelated environment bearer token. Team selectors do not grant access. Host-local commands reject explicit remote selectors. Local snippet and skill operations stay local.
+Explicit `--server` or `--context` wins over environment targets; environment targets win over the saved default. An explicit context or server URL uses the existing destination-bound OAuth session, never an unrelated environment bearer token. Team selectors do not grant access. Host-local commands reject explicit remote selectors. When a server is configured, every `snippet` command, `add` and `remove` included, works on that server's snippets and never on this machine's; without one it uses the local store. Local skill reads stay local.
 
 ## Automation and Safety
 
@@ -63,6 +63,18 @@ labby completions zsh --resources
 Completion refresh is explicit. Tab reads a bounded local snapshot keyed by destination, Team, and credentials. Expired, corrupt, or differently scoped snapshots provide no resource names and never trigger network access.
 
 Destructive operations require the confirmation flag their own help specifies, normally `--yes`. 
+
+## Update Labby
+
+Ask before you update or restart a running Labby: it cuts off connected clients. On a Linux host with the system service, an update takes two steps, since the first does not touch the program that the service runs:
+
+```bash
+labby host update --dry-run
+labby host update
+sudo "$HOME/.local/bin/labby" host service restart --install-self --yes
+```
+
+Add `--channel dev` to the first two for the dev channel; the choice is remembered. The restart waits up to 30 minutes until no agent turn, script or request runs, and puts the old program and its data back if the new one does not come up. `sudo labby host service rollback --yes` returns to the release before. On macOS, `labby host update auto status` shows whether it updates by itself.
 
 ## Back Up and Restore
 
