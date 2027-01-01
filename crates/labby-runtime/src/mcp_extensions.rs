@@ -15,6 +15,10 @@
 //!    routes its methods. An extension that works outside capabilities (DPoP)
 //!    lists no keys and only reads [`enabled`].
 //!
+//! A process that only bridges `labby mcp` to a running Labby reads the
+//! switches at its start. An extension that sends notifications to apps needs
+//! its own case in `bridge.rs`, next to the one for Events.
+//!
 //! Extensions that existed before this registry (Tasks, Apps, Skills, Events,
 //! Files) keep their own wiring.
 
@@ -210,6 +214,20 @@ pub fn owns_server_key(key: &str) -> bool {
         .into_iter()
         .any(|extension| extension.spec().server_keys.contains(&key) && enabled(extension))
 }
+
+/// Whether a client's declaration of `key` stops at Labby. A key listed in
+/// `client_keys` too goes on to connected servers, as they need it to answer.
+#[must_use]
+pub fn withholds_client_key(key: &str) -> bool {
+    McpExtension::ALL.into_iter().any(|extension| {
+        let spec = extension.spec();
+        spec.server_keys.contains(&key) && !spec.client_keys.contains(&key) && enabled(extension)
+    })
+}
+
+/// Tests that change or read the process-wide switches hold this.
+#[doc(hidden)]
+pub static SWITCHES_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests;

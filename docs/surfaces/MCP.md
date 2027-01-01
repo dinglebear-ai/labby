@@ -567,9 +567,14 @@ enabled = true
 | `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
 
 So far Labby implements [`filesystems`](#filesystems-extension-experimental). Turning
-on another one announces nothing and adds no method yet.
+on another one announces nothing and adds no method yet. Leave those off: an enabled
+one also hides a connected server's own version of the same extension.
 
-Saving `config.toml` applies a switch without a restart. A disabled extension
+Saving `config.toml` applies a switch without a restart. With
+`LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
+`labby gateway reload` only reload the gateway. Legacy clients read capabilities
+once, at `initialize`, so they see a change after they reconnect, and a
+`labby mcp` bridge keeps the switches it started with. A disabled extension
 changes nothing on the wire. While one is on, its server keys belong to Labby
 like those of Tasks or Skills: a connected server's declaration of them is not
 passed on, and its methods are not routed there generically.

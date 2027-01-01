@@ -84,6 +84,13 @@ pub fn is_labby_owned_extension(key: &str) -> bool {
     LABBY_OWNED_EXTENSIONS.contains(&key) || labby_runtime::mcp_extensions::owns_server_key(key)
 }
 
+/// Whether a client's declaration of `key` stops at Labby instead of reaching
+/// connected servers.
+pub fn withholds_client_extension(key: &str) -> bool {
+    LABBY_OWNED_EXTENSIONS.contains(&key)
+        || labby_runtime::mcp_extensions::withholds_client_key(key)
+}
+
 /// Method namespaces an extension or experimental key owns: the full key and
 /// its last path segment.
 fn namespaces(key: &str) -> impl Iterator<Item = &str> {
@@ -245,18 +252,28 @@ impl UpstreamExtensionDeclaration {
 }
 
 /// Build a declaration from an upstream's server capabilities, or `None` when
-/// it declares nothing Labby passes through.
+/// it declares nothing Labby passes through now.
 pub fn declaration_from_capabilities(
     upstream: &str,
     capabilities: &rmcp::model::ServerCapabilities,
 ) -> Option<UpstreamExtensionDeclaration> {
+    lasting_declaration(upstream, capabilities).and_then(passed_through)
+}
+
+/// Like [`declaration_from_capabilities`], but keeps the keys of optional
+/// extensions, whose switches can change while the upstream is away. Readers
+/// apply [`passed_through`].
+pub(super) fn lasting_declaration(
+    upstream: &str,
+    capabilities: &rmcp::model::ServerCapabilities,
+) -> Option<UpstreamExtensionDeclaration> {
     let extensions = bounded_passthrough_map(capabilities.extensions.clone().map(|mut map| {
-        map.retain(|key, _| !is_labby_owned_extension(key));
+        map.retain(|key, _| !LABBY_OWNED_EXTENSIONS.contains(&key.as_str()));
         map
     }))
     .unwrap_or_default();
     let experimental = bounded_passthrough_map(capabilities.experimental.clone().map(|mut map| {
-        map.retain(|key, _| !is_labby_owned_extension(key));
+        map.retain(|key, _| !LABBY_OWNED_EXTENSIONS.contains(&key.as_str()));
         map
     }))
     .unwrap_or_default();
@@ -265,6 +282,17 @@ pub fn declaration_from_capabilities(
         extensions,
         experimental,
     })
+}
+
+/// Drop the keys Labby owns now. `None` when nothing is left.
+fn passed_through(
+    mut declaration: UpstreamExtensionDeclaration,
+) -> Option<UpstreamExtensionDeclaration> {
+    for map in [&mut declaration.extensions, &mut declaration.experimental] {
+        map.retain(|key, _| !is_labby_owned_extension(key));
+    }
+    (!declaration.extensions.is_empty() || !declaration.experimental.is_empty())
+        .then_some(declaration)
 }
 
 /// The extension and experimental entries Labby advertises for one caller.
@@ -421,7 +449,7 @@ impl UpstreamPool {
                             .get(name.as_str())
                             .is_some_and(|config| config.enabled && config.oauth.is_none())
                 })
-                .filter_map(|(_, entry)| entry.extensions.clone()),
+                .filter_map(|(_, entry)| entry.extensions.clone().and_then(passed_through)),
         );
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
         declarations
