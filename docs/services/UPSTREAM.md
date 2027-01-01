@@ -976,6 +976,28 @@ For example, if upstream `remote-lab` exposes a resource `lab://gateway/actions`
 lab://upstream/remote-lab/lab://gateway/actions
 ```
 
+An upstream also names resources in its answers: in `resource_link` and embedded
+`resource` blocks of tool results, prompt messages and completed tasks. Labby
+gives those URIs the same prefix, so `resources/read` and
+`codemode.readResource` accept them as received. A URI stays as the upstream
+sent it when:
+
+- No caller could read it back, because `proxy_resources` is off,
+  `expose_resources` hides the URI, or the upstream declares no resources.
+- The client opens it without Labby: `ui://`, `https://`, `http://` and `data:`.
+
+The prefix grants nothing: each read still checks the caller's route, loadout
+and grants, so a route without resources refuses these URIs too.
+
+Labby never looks for URIs in text, `structuredContent` or `_meta`.
+
+A link from one of an upstream's tools also works as input for another. When a
+tool or prompt argument, at any depth, is exactly a URI that Labby gave one of
+that upstream's resources, the upstream receives its own URI. Labby leaves
+another upstream's URI, and one inside a longer text, as they are. Code Mode
+checks arguments against the tool's schema before this, so a schema that accepts
+only the upstream's own form (a `pattern` such as `^demo://`) refuses the link.
+
 ### Operations
 
 - `resources/list` serves the cached per-upstream snapshot for regular upstreams and returns namespaced URIs. Labby refreshes that snapshot with a live `resources/list` on connect, reconnect, gateway reload, an upstream `resources/list_changed`, and when discovery finds a connected upstream with no snapshot yet. A snapshot older than 60 seconds on an upstream without a live `subscriptions/listen` stream is re-listed in the background while its current rows are served. OAuth subject-scoped upstreams are listed over the per-subject connection and cached with it under the same 60-second bound; an upstream `resources/list_changed` clears every subject's cached catalog for it.

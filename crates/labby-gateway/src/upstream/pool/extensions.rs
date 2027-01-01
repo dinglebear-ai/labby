@@ -126,6 +126,8 @@ pub fn is_core_method(method: &str) -> bool {
 }
 
 /// Extension and experimental keys a client declared, Labby-owned ones aside.
+/// This decides on notifications and methods, which are Labby's for every key it
+/// owns, also for one that [`withholds_client_extension`] lets through.
 pub fn passthrough_keys(capabilities: &ClientCapabilities) -> impl Iterator<Item = &str> {
     capabilities
         .extensions
@@ -261,22 +263,26 @@ pub fn declaration_from_capabilities(
 }
 
 /// Like [`declaration_from_capabilities`], but keeps the keys of optional
-/// extensions, whose switches can change while the upstream is away. Readers
-/// apply [`passed_through`].
+/// extensions, whose switches can change while the upstream is away. They don't
+/// count toward [`MAX_PASSTHROUGH_ENTRIES`], so that one that is dropped later
+/// takes no other key's place. Readers apply [`passed_through`].
 pub(super) fn lasting_declaration(
     upstream: &str,
     capabilities: &rmcp::model::ServerCapabilities,
 ) -> Option<UpstreamExtensionDeclaration> {
-    let extensions = bounded_passthrough_map(capabilities.extensions.clone().map(|mut map| {
-        map.retain(|key, _| !LABBY_OWNED_EXTENSIONS.contains(&key.as_str()));
-        map
-    }))
-    .unwrap_or_default();
-    let experimental = bounded_passthrough_map(capabilities.experimental.clone().map(|mut map| {
-        map.retain(|key, _| !LABBY_OWNED_EXTENSIONS.contains(&key.as_str()));
-        map
-    }))
-    .unwrap_or_default();
+    let keep = |map: &Option<BTreeMap<String, JsonObject>>| {
+        let (optional, other) = map
+            .iter()
+            .flatten()
+            .filter(|(key, _)| !LABBY_OWNED_EXTENSIONS.contains(&key.as_str()))
+            .map(|(key, settings)| (key.clone(), settings.clone()))
+            .partition(|(key, _)| labby_runtime::mcp_extensions::is_server_key(key));
+        let mut kept = bounded_passthrough_map(Some(other)).unwrap_or_default();
+        kept.extend(bounded_passthrough_map(Some(optional)).unwrap_or_default());
+        kept
+    };
+    let extensions = keep(&capabilities.extensions);
+    let experimental = keep(&capabilities.experimental);
     (!extensions.is_empty() || !experimental.is_empty()).then(|| UpstreamExtensionDeclaration {
         upstream: upstream.to_owned(),
         extensions,
