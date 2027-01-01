@@ -259,8 +259,8 @@ async fn a_command_that_fails_as_the_second_turns_is_not_slow() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         call(&server, &ask).await
     };
-    let (now, later) = tokio::join!(call(&server, &ask), later);
-    for answer in [now, later] {
+    let answers = tokio::join!(call(&server, &ask), later);
+    for answer in <[_; 2]>::from(answers) {
         assert_eq!(done(answer).1["failed"]["up"], "no");
     }
 }
