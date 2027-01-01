@@ -195,6 +195,9 @@ pub struct Accounts {
     codex_root: PathBuf,
     codex_program: PathBuf,
     claude_program: PathBuf,
+    /// Claude Code's folder under the accounts with a stored token, where the
+    /// adapter's configuration sets one.
+    claude_folder: Option<PathBuf>,
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
@@ -217,8 +220,8 @@ impl std::fmt::Debug for Accounts {
 }
 
 impl Accounts {
-    /// Open or create the account file at `database` and keep Codex homes
-    /// under `codex_root`.
+    /// Open or create the account file at `database`, keep Codex homes under
+    /// `codex_root` and those of Claude Code in `claude` beside it.
     pub fn open(
         database: &Path,
         codex_root: PathBuf,
@@ -245,6 +248,7 @@ impl Accounts {
             codex_root,
             codex_program: PathBuf::from("codex"),
             claude_program: PathBuf::from("claude"),
+            claude_folder: None,
             sealer,
             sign_ins: sign_in::SignIns::default(),
             claude_reports: usage::ClaudeReports::default(),
@@ -268,6 +272,20 @@ impl Accounts {
     #[must_use]
     pub fn with_claude_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.claude_program = program.into();
+        self
+    }
+
+    /// Follow the environment that is configured for Claude's adapter, which
+    /// decides where the accounts with a stored token have their chats.
+    #[must_use]
+    pub fn with_claude_env(mut self, env: &BTreeMap<String, String>) -> Self {
+        let set = |name| {
+            env.get(name)
+                .filter(|value| !value.is_empty())
+                .and_then(|value| std::path::absolute(value).ok())
+        };
+        self.claude_folder =
+            set(CLAUDE_CONFIG_ENV).or_else(|| set("HOME").map(|home| home.join(".claude")));
         self
     }
 
@@ -404,10 +422,13 @@ impl Accounts {
             record.account.provider == ProviderKind::Codex && !record.account.machine_login;
         let has_home = is_codex || record.account.claude_code;
         if has_home {
-            let home = codex::home(&self.codex_root, account)?;
-            if record.account.claude_code {
+            let home = if record.account.claude_code {
+                let home = claude::home(&self.codex_root, account)?;
                 self.claude_code_sign_out(account, &home).await;
-            }
+                home
+            } else {
+                codex::home(&self.codex_root, account)?
+            };
             crate::remove_tree(&home).await?;
         }
         let (owner, id) = (owner.clone(), account.clone());
@@ -681,7 +702,7 @@ impl Accounts {
             let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
             format!("{:?}", written.ok()?)
         } else if account.claude_code {
-            claude::which(&codex::home(&self.codex_root, &account.id).ok()?)?
+            claude::which(&claude::home(&self.codex_root, &account.id).ok()?)?
         } else if let Some(mirrored) = &record.mirrored {
             let lender = self.lender.get();
             reachable = lender.is_some_and(|lender| lender.answers(owner));

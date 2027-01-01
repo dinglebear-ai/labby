@@ -34,6 +34,17 @@ const SHARED_IF_THERE: &[&str] = &[
     "tasks",
 ];
 
+/// The folder with the homes of these accounts, beside the one with Codex's.
+/// Labby's state export leaves it out, by this name.
+pub(super) fn root(codex_root: &Path) -> PathBuf {
+    codex_root.with_file_name("claude")
+}
+
+/// The home of the account `id`.
+pub(super) fn home(codex_root: &Path, id: &AccountId) -> Result<PathBuf> {
+    codex::home(&root(codex_root), id)
+}
+
 /// Make the account's folder, if it is not there, with links to what it shares
 /// with `user`, the folder of the user Labby runs as.
 pub(super) fn prepare(home: &Path, user: &Path) -> Result<()> {
@@ -85,12 +96,21 @@ pub(super) fn which(home: &Path) -> Option<String> {
 }
 
 impl Accounts {
+    /// Claude Code's folder under the accounts with a stored token. Labby's own
+    /// `CLAUDE_CONFIG_DIR` is not it: the adapters do not get that one.
+    pub(super) fn shared_claude_folder(&self) -> Result<PathBuf> {
+        match &self.claude_folder {
+            Some(folder) => Ok(folder.clone()),
+            None => Ok(self.machine.home()?.join(".claude")),
+        }
+    }
+
     /// How to start Claude Code under `record`, an account of this kind.
     pub(super) async fn claude_code_launch(
         &self,
         record: &store::StoredAccount,
     ) -> Result<AccountLaunch> {
-        let home = codex::home(&self.codex_root, &record.account.id)?;
+        let home = home(&self.codex_root, &record.account.id)?;
         if which(&home).is_none() {
             return Err(AgentHostError::Conflict(format!(
                 "the Claude account `{}` is not signed in; {}",
@@ -98,7 +118,7 @@ impl Accounts {
                 login::sign_in_again(&record.account)
             )));
         }
-        let (prepared, user) = (home.clone(), self.machine.claude_folder()?);
+        let (prepared, user) = (home.clone(), self.shared_claude_folder()?);
         tokio::task::spawn_blocking(move || prepare(&prepared, &user))
             .await
             .map_err(super::join_error)??;
@@ -113,7 +133,7 @@ impl Accounts {
         &self,
         record: &store::StoredAccount,
     ) -> Result<(bool, String)> {
-        let home = codex::home(&self.codex_root, &record.account.id)?;
+        let home = home(&self.codex_root, &record.account.id)?;
         let refused = format!("not signed in; {}", login::sign_in_again(&record.account));
         if which(&home).is_none() {
             return Ok((false, refused));
@@ -158,6 +178,9 @@ pub(super) struct SignInHome {
     pub(super) path: PathBuf,
     /// Whether it goes with the sign-in, for an account that had none before.
     pub(super) discard: bool,
+    /// Held until the folder is gone or kept, so that the next sign-in for the
+    /// account cannot start in a folder that this one is about to delete.
+    pub(super) _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl Drop for SignInHome {

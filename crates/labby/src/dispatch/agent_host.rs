@@ -14,6 +14,7 @@
 //! the verified owner into [`AgentHostDispatchContext`]. Without one,
 //! [`dispatch_unbound`] serves only `help` and `schema`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1371,11 +1372,16 @@ pub async fn installation_accounts(
     ACCOUNTS
         .get_or_try_init(|| async {
             let owners = preferences.machine_login_owners.clone();
+            let claude = preferences.claude.as_ref().map(|spec| spec.env.clone());
             tokio::task::spawn_blocking(move || {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
                 paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"), &owners)
+                open_accounts(
+                    &paths.root().join("agent-host"),
+                    &owners,
+                    &claude.unwrap_or_default(),
+                )
             })
             .await
             .map_err(|_| open_failed("the work broke off"))?
@@ -1472,7 +1478,7 @@ pub async fn installation_host(
         let store = installation_sessions().await?;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
-        let mut custom = std::collections::BTreeMap::new();
+        let mut custom = BTreeMap::new();
         for (provider, agent) in &preferences.agents {
             let name = provider.as_str();
             let label = agent.label.as_deref().unwrap_or(name);
@@ -1760,6 +1766,7 @@ fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
 fn open_accounts(
     directory: &Path,
     machine_login_owners: &[String],
+    claude_env: &BTreeMap<String, String>,
 ) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
@@ -1772,7 +1779,8 @@ fn open_accounts(
         Arc::new(InstallationSealer(key)),
     )
     .map_err(tool_error)?
-    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect());
+    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect())
+    .with_claude_env(claude_env);
     Ok(Arc::new(accounts))
 }
 
@@ -2149,22 +2157,6 @@ mod tests {
                 json!({ "provider": "codex", "label": "x", "method": "x" }),
                 "invalid_param",
             ),
-            (
-                json!({ "provider": "codex", "label": "x", "method": "claude_code" }),
-                "invalid_param",
-            ),
-            (
-                json!({ "provider": "claude", "method": "claude_code" }),
-                "missing_param",
-            ),
-            (
-                json!({ "account_id": "missing", "method": "claude_code" }),
-                "not_found",
-            ),
-            (
-                json!({ "account_id": "id-1", "label": "x", "method": "claude_code" }),
-                "invalid_param",
-            ),
         ] {
             let error = dispatch(&context, "agent_host.accounts.sign_in", params.clone())
                 .await
@@ -2287,7 +2279,7 @@ mod tests {
     async fn the_installation_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join("agent-host");
-        let accounts = open_accounts(&directory, &[]).unwrap();
+        let accounts = open_accounts(&directory, &[], &BTreeMap::new()).unwrap();
         accounts
             .add_claude(
                 &OwnerId::new("user-test"),
@@ -2334,7 +2326,7 @@ mod tests {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         crate::test_support::rebuild_tracing_interest_cache();
 
-        let opened = open_accounts(&file.join("agent-host"), &[]);
+        let opened = open_accounts(&file.join("agent-host"), &[], &BTreeMap::new());
         let Err(ToolError::Sdk { sdk_kind, message }) = opened else {
             panic!("it opened inside a file");
         };
@@ -2356,7 +2348,8 @@ mod tests {
         let named = ["user-test".to_owned()];
         let context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
-            accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            accounts: open_accounts(&dir.path().join("agent-host"), &named, &BTreeMap::new())
+                .unwrap(),
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),

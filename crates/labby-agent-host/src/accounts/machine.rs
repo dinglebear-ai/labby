@@ -155,7 +155,7 @@ impl Machine {
         let (name, folder) = match provider {
             ProviderKind::Codex => (CODEX_HOME_ENV, Some(self.codex_home()?)),
             _ => {
-                self.claude_home()?;
+                self.home()?;
                 (CLAUDE_CONFIG_ENV, self.claude_config.as_ref())
             }
         };
@@ -176,11 +176,11 @@ impl Machine {
 
     /// Where Claude Code keeps what it has for the user Labby runs as.
     pub(super) fn claude_folder(&self) -> Result<PathBuf> {
-        let usual = self.claude_home()?.join(".claude");
+        let usual = self.home()?.join(".claude");
         Ok(self.claude_config.clone().unwrap_or(usual))
     }
 
-    fn claude_home(&self) -> Result<&PathBuf> {
+    pub(super) fn home(&self) -> Result<&PathBuf> {
         self.home
             .as_ref()
             .ok_or_else(|| AgentHostError::InvalidRequest(NO_HOME.into()))
@@ -198,7 +198,7 @@ impl Machine {
         self.expect(owner, provider, account)?;
         let (folder, args) = match provider {
             ProviderKind::Codex => (self.codex_home()?, ["login", "status"]),
-            _ => (self.claude_home()?, ["auth", "status"]),
+            _ => (self.home()?, ["auth", "status"]),
         };
         let sign_in = login::on_the_machine(provider);
         let mut command = codex::program(program, folder);

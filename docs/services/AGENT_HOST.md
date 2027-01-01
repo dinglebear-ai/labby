@@ -200,6 +200,8 @@ account keeps its token until the sign-in has worked.
   user's `~/.claude`, so a chat can go on with any Claude account here, and
   [pools](#pools) work as with the others. MCP servers that `~/.claude.json` names
   are not among them, since Claude Code keeps that file with the login.
+  Where `[agent_host.claude]` `env` sets `CLAUDE_CONFIG_DIR` or `HOME`, the links
+  lead to that folder, which the accounts with a stored token use too.
 - **Other machines.** The login cannot be shared. In a shared pool, the account is
   left out for the other machines. Sign in on each machine instead.
 - **When it ends.** Claude Code renews the login by itself. Once it cannot, the

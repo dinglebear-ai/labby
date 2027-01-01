@@ -161,9 +161,22 @@ impl Drop for Running {
 
 /// The sign-ins of one [`Accounts`], one per owner.
 #[derive(Clone, Default)]
-pub(super) struct SignIns(Arc<Mutex<HashMap<OwnerId, Running>>>);
+pub(super) struct SignIns(Arc<Mutex<HashMap<OwnerId, Running>>>, Turns);
+
+/// One at a time may use the folder of an account that Claude Code signs in.
+type Turns = Arc<Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// How long to wait for a sign-in that was told to stop before looking for
+/// another that started meanwhile.
+const TURN_WAIT: Duration = Duration::from_millis(200);
 
 impl SignIns {
+    pub(super) fn turn(&self, account: &AccountId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        turns.entry(account.clone()).or_default().clone()
+    }
+
     fn with<T>(&self, work: impl FnOnce(&mut HashMap<OwnerId, Running>) -> T) -> T {
         work(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -618,17 +631,23 @@ impl Accounts {
                 way: Way::ChatGpt(attempt),
             });
         }
+        let (target, turn) = if method == Method::ClaudeCode {
+            let (target, turn) = self.take_turn(owner, target).await?;
+            (target, Some(turn))
+        } else {
+            (target, None)
+        };
         let accounts = self.clone();
         let owner = owner.clone();
         tokio::task::spawn_blocking(move || {
-            let (program, args, folder, variable): (_, &[&str], _, _) = match provider {
-                _ if method == Method::ClaudeCode => (
+            let (program, args, folder, variable): (_, &[&str], _, _) = match (provider, turn) {
+                (_, Some(turn)) => (
                     &accounts.claude_program,
                     &["auth", "login", "--claudeai"],
-                    Folder::Kept(accounts.claude_code_home(&target)?),
+                    Folder::Kept(accounts.claude_code_home(&target, turn)?),
                     super::CLAUDE_CONFIG_ENV,
                 ),
-                ProviderKind::Codex => (
+                (ProviderKind::Codex, _) => (
                     &accounts.codex_program,
                     &["login", "--device-auth"],
                     Folder::Passing(codex::sign_in_home(&accounts.codex_root)?),
@@ -657,18 +676,49 @@ impl Accounts {
 }
 
 impl Accounts {
+    /// Wait until no other sign-in uses the folder of `target`, and read the
+    /// account again, which one that just finished can have changed.
+    async fn take_turn(
+        &self,
+        owner: &OwnerId,
+        target: Target,
+    ) -> Result<(Target, tokio::sync::OwnedMutexGuard<()>)> {
+        let id = match &target {
+            Target::New { id, .. } => id.clone(),
+            Target::Existing(account) => account.id.clone(),
+        };
+        let turn = self.sign_ins.turn(&id);
+        let held = loop {
+            if let Ok(held) = tokio::time::timeout(TURN_WAIT, turn.clone().lock_owned()).await {
+                break held;
+            }
+            // Two can start at once: the one that came first has to go too.
+            self.cancel_running(owner, None);
+        };
+        let target = match target {
+            Target::Existing(_) => Target::Existing(self.owned(owner, &id).await?.account),
+            new @ Target::New { .. } => new,
+        };
+        Ok((target, held))
+    }
+
     /// The folder Claude Code signs `target` in to. One that it signed in to
     /// before keeps that login until the new one is there.
-    fn claude_code_home(&self, target: &Target) -> Result<claude::SignInHome> {
+    fn claude_code_home(
+        &self,
+        target: &Target,
+        turn: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<claude::SignInHome> {
         let (id, discard) = match target {
             Target::New { id, .. } => (id, true),
             Target::Existing(account) => (&account.id, !account.claude_code),
         };
         let home = claude::SignInHome {
-            path: codex::home(&self.codex_root, id)?,
+            path: claude::home(&self.codex_root, id)?,
             discard,
+            _turn: turn,
         };
-        claude::prepare(&home.path, &self.machine.claude_folder()?)?;
+        claude::prepare(&home.path, &self.shared_claude_folder()?)?;
         Ok(home)
     }
 }

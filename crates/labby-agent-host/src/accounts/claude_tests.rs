@@ -42,11 +42,11 @@ fn named(label: &str) -> SignInFor {
 }
 
 fn home(dir: &tempfile::TempDir, account: &Account) -> PathBuf {
-    dir.path().join("codex").join(account.id.as_str())
+    dir.path().join("claude").join(account.id.as_str())
 }
 
 fn homes(dir: &tempfile::TempDir) -> usize {
-    std::fs::read_dir(dir.path().join("codex")).map_or(0, Iterator::count)
+    std::fs::read_dir(dir.path().join("claude")).map_or(0, Iterator::count)
 }
 
 #[tokio::test]
@@ -198,4 +198,81 @@ async fn chats_move_in_a_pool_but_the_login_is_not_shared() {
     assert_eq!(catalog.accounts.len(), 1);
     assert_eq!(catalog.pools[0].accounts, [three.id.clone()]);
     assert_eq!(catalog.pools[0].active, Some(three.id));
+}
+
+/// The one it replaces has the same folder, and deletes it when it stops.
+#[tokio::test]
+async fn a_sign_in_started_again_keeps_its_folder() {
+    let (dir, accounts) = signing_in();
+    let jake = owner("user-jake");
+    let old = accounts
+        .add_claude(&jake, "work", SecretValue::new("old-token"))
+        .await
+        .unwrap();
+    let to = || SignInFor::ToClaudeCode(old.id.clone());
+    for _ in 0..5 {
+        accounts.sign_in(&jake, to()).await.unwrap();
+    }
+    // Two at once: one of them is stopped, and neither waits for the other.
+    let both = async { tokio::join!(accounts.sign_in(&jake, to()), accounts.sign_in(&jake, to())) };
+    let (one, two) = tokio::time::timeout(std::time::Duration::from_secs(20), both)
+        .await
+        .unwrap();
+    assert!(one.is_ok() || two.is_ok());
+    let now = finish(&accounts, &jake, to(), "good#state").await.unwrap();
+    assert!(now.claude_code);
+    assert!(home(&dir, &now).join("projects").is_dir());
+
+    // One that starts when the account is of this kind already keeps the login.
+    accounts.sign_in(&jake, to()).await.unwrap();
+    let last = accounts.sign_in(&jake, to()).await.unwrap();
+    accounts.cancel_sign_in(&jake, &last.sign_in_id);
+    drop(accounts.sign_ins.turn(&old.id).lock_owned().await);
+    assert!(accounts.check(&jake, &old.id).await.unwrap().ready);
+}
+
+#[tokio::test]
+async fn chats_are_shared_with_the_folder_the_token_accounts_use() {
+    let (dir, mut accounts) = signing_in();
+    // Labby's own variable does not reach the adapters.
+    accounts.machine.claude_config = Some(dir.path().join("labbys"));
+    let usual = dir.path().join("user/.claude");
+    assert_eq!(accounts.shared_claude_folder().unwrap(), usual);
+
+    let set = |name: &str, folder: &str| {
+        let folder = dir.path().join(folder).to_string_lossy().into_owned();
+        BTreeMap::from([(name.to_owned(), folder)])
+    };
+    let accounts = accounts.with_claude_env(&set("HOME", "other"));
+    let other = dir.path().join("other/.claude");
+    assert_eq!(accounts.shared_claude_folder().unwrap(), other);
+
+    let accounts = accounts.with_claude_env(&set(CLAUDE_CONFIG_ENV, "configured"));
+    let jake = owner("user-jake");
+    let account = finish(&accounts, &jake, named("work"), "a#b")
+        .await
+        .unwrap();
+    let projects = std::fs::read_link(home(&dir, &account).join("projects")).unwrap();
+    assert_eq!(projects, dir.path().join("configured/projects"));
+}
+
+#[tokio::test]
+async fn a_start_deletes_what_is_left_of_a_removed_account() {
+    let (dir, accounts) = signing_in();
+    let file = dir.path().join("accounts.sqlite3");
+    let start = || {
+        let sealer = std::sync::Arc::new(super::super::tests::TestSealer);
+        Accounts::open(&file, dir.path().join("codex"), sealer).unwrap()
+    };
+    let mut kept = start().with_claude_program(accounts.claude_program.clone());
+    kept.machine.home = accounts.machine.home.clone();
+    let jake = owner("user-jake");
+    let stays = finish(&kept, &jake, named("stays"), "a#b").await.unwrap();
+    let gone = finish(&kept, &jake, named("gone"), "a#b").await.unwrap();
+    kept.remove(&jake, &gone.id).await.unwrap();
+    std::fs::create_dir_all(home(&dir, &gone)).unwrap();
+    drop(kept);
+    start();
+    assert!(!home(&dir, &gone).exists());
+    assert!(home(&dir, &stays).join(LOGIN_FILE).is_file());
 }
