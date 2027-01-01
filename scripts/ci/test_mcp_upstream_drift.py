@@ -77,7 +77,11 @@ class ExtensionTest(unittest.TestCase):
             item.files,
             ["schema.json (removed)", "specification/a.md (changed)", "specification/b.md (added)"],
         )
-        self.assertTrue(item.changes)
+        self.assertEqual(item.link, "https://github.com/o/x/compare/old...new")
+
+    def test_a_single_changed_file_is_linked_directly(self):
+        item = self.inspect({**self.BEFORE, "schema.json": "2"})
+        self.assertEqual(item.link, "https://github.com/o/x/commits/new/schema.json")
 
     def test_the_fingerprint_follows_the_text_and_not_the_head(self):
         first = self.inspect({**self.BEFORE, "specification/a.md": "2"})
@@ -119,7 +123,7 @@ class ProposalTest(unittest.TestCase):
 
     def test_new_text_and_a_new_status_each_count(self):
         text, status = self.inspect(text="2"), self.inspect(state="closed", merged=True, labels=("final",))
-        self.assertEqual(text.changes, ["1 specification file(s) differ"])
+        self.assertEqual(text.changes, ["the specification text changed"])
         self.assertEqual(status.changes, ["status went from `open, draft` to `merged, final`"])
         both = self.inspect(text="2", labels=("accepted",))
         self.assertEqual(len({text.fingerprint, status.fingerprint, both.fingerprint}), 3)

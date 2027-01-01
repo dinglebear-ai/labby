@@ -135,12 +135,15 @@ def inspect_document(pin: dict[str, Any], head: str, token: str | None) -> Item:
     if not before:
         raise ValueError(f"{pin['name']}: none of {watched} exists at the pinned commit")
     after = before if head == pin["commit"] else watched_blobs(repository, head, watched, token)
-    for path in sorted(before.keys() | after.keys()):
-        if before.get(path) != after.get(path):
-            verb = "added" if path not in before else "removed" if path not in after else "changed"
-            item.files.append(f"{path} ({verb})")
+    differing = [path for path in sorted(before.keys() | after.keys()) if before.get(path) != after.get(path)]
+    for path in differing:
+        verb = "added" if path not in before else "removed" if path not in after else "changed"
+        item.files.append(f"{path} ({verb})")
+    if len(differing) == 1:
+        # A comparison page also stops at 300 files, so go to the file itself.
+        item.link = f"https://github.com/{repository}/commits/{head}/{differing[0]}"
     if item.files:
-        item.changes.append(f"{len(item.files)} specification file(s) differ")
+        item.changes.append("the specification text changed")
         item.fingerprint = digest(after)
     return item
 
@@ -273,8 +276,9 @@ def generate_report(items: list[Item]) -> str:
             "",
             "## When a change has been dealt with",
             "",
-            "Run `scripts/ci/mcp-conformance.sh` after changing Labby to follow it. When a change is adopted, or reviewed and found to need nothing, move its pin in the",
-            f"same PR: in `{REGISTRY}` for an extension with a setting, otherwise in",
+            "Run `scripts/ci/mcp-conformance.sh` after changing Labby to follow it. Then move the pin in the",
+            "same PR. Move it too when the change was reviewed and Labby needs nothing. The pin is",
+            f"in `{REGISTRY}` for an extension with a setting, otherwise in",
             "`tools/verification/conformance/upstream-baseline.json`.",
             "",
         ]
