@@ -60,7 +60,7 @@ Supported Labby operations use surface-neutral dispatch shims in
 owns Labby's action mapping, connection selection, authority requirements,
 parameter translation, compatibility checks, destructive classification,
 idempotency orchestration, and structured results/errors. A pure backend HTTP
-client may live in `labby-apis`; it must not read ambient configuration or
+client may live in an extracted crate; it must not read ambient configuration or
 depend on product transports.
 
 CLI, MCP, HTTP, and web adapters call those shims for each operation they

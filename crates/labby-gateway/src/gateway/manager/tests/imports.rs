@@ -1,5 +1,6 @@
 //! Auto-import partition + tombstone matching tests.
 
+use crate::gateway::GatewayEnrichmentScope;
 use crate::gateway::manager::partition_discovered_for_import;
 use crate::gateway::types::ImportSkipReason;
 use labby_runtime::gateway_config::UpstreamImportTombstone;
@@ -110,43 +111,6 @@ fn auto_import_partition_does_not_tombstone_same_source_when_fingerprint_changes
 }
 
 #[tokio::test]
-async fn approve_pending_import_persists_through_injected_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let store = Arc::new(SlowPersistStore {
-        calls: Arc::clone(&calls),
-        delay: Duration::from_millis(0),
-    });
-    let manager = GatewayManager::with_store(
-        std::fs::canonicalize(dir.path())
-            .unwrap()
-            .join("config.toml"),
-        GatewayRuntimeHandle::default(),
-        store,
-    );
-    manager
-        .seed_config_unchecked_for_tests(GatewayConfig {
-            upstream_pending: vec![fixture_http_upstream("pending")],
-            ..GatewayConfig::default()
-        })
-        .await;
-
-    manager
-        .approve_pending_import("pending")
-        .await
-        .expect("approve pending import");
-
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let cfg = manager.current_config().await;
-    assert!(
-        cfg.upstream
-            .iter()
-            .any(|upstream| upstream.name == "pending")
-    );
-    assert!(cfg.upstream_pending.is_empty());
-}
-
-#[tokio::test]
 async fn reject_pending_import_persists_through_injected_store() {
     let dir = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -244,4 +208,41 @@ async fn explicit_add_can_restore_a_rejected_discovered_source() {
         durable.upstream_import_tombstones,
         Vec::<UpstreamImportTombstone>::new()
     );
+}
+
+#[tokio::test]
+async fn approve_pending_import_persists_through_injected_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(SlowPersistStore {
+        calls: Arc::clone(&calls),
+        delay: Duration::from_millis(0),
+    });
+    let manager = GatewayManager::with_store(
+        std::fs::canonicalize(dir.path())
+            .unwrap()
+            .join("config.toml"),
+        GatewayRuntimeHandle::default(),
+        store,
+    );
+    manager
+        .seed_config_unchecked_for_tests(GatewayConfig {
+            upstream_pending: vec![fixture_http_upstream("pending")],
+            ..GatewayConfig::default()
+        })
+        .await;
+
+    manager
+        .approve_pending_import_scoped("pending", GatewayEnrichmentScope::default())
+        .await
+        .expect("approve pending import");
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let cfg = manager.current_config().await;
+    assert!(
+        cfg.upstream
+            .iter()
+            .any(|upstream| upstream.name == "pending")
+    );
+    assert!(cfg.upstream_pending.is_empty());
 }

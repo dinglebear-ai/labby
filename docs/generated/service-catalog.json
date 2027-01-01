@@ -268,7 +268,7 @@
   {
     "name": "stash",
     "display_name": "stash",
-    "description": "Store and share principal-scoped files",
+    "description": "A person's files in Labby, which their agents share with them and with each other: save, find, read, version, and share them, or move one between machines. Most used: stash.upload_link (send a file from a disk; never paste base64), stash.save_text, stash.save_file (from a Code Mode artifact), stash.list, stash.search, stash.read_text, stash.view, stash.public_links.create, stash.recipients (find a person to share with). `help` lists every action by group",
     "category": "bootstrap",
     "status": "available",
     "feature": null,

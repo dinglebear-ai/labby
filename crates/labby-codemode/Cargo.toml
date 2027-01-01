@@ -13,12 +13,7 @@ keywords = ["homelab", "mcp", "sandbox", "javascript", "codemode"]
 categories = ["development-tools"]
 publish = false
 
-[features]
-microsandbox-sdk = ["dep:microsandbox"]
-
 [dependencies]
-# Use the release source with the tar migration until upstream ships it.
-microsandbox = { version = "=0.7.14", git = "https://github.com/dinglebear-ai/microsandbox.git", rev = "943c1904dbfd58b847eac1fe729432b733cd02d9", optional = true, default-features = false, features = ["local", "net"] }
 labby-primitives = { path = "../labby-primitives" }
 labby-runtime = { path = "../labby-runtime" }
 labby-openapi = { path = "../labby-openapi" }
@@ -29,7 +24,6 @@ futures.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
-thiserror.workspace = true
 tracing.workspace = true
 
 tempfile = "3.27"

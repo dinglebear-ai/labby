@@ -244,10 +244,10 @@ async fn whoever_a_file_is_shared_with_is_told_until_it_is_not() {
 }
 
 #[tokio::test]
-async fn an_artifact_is_told_for_the_person_and_not_for_agents() {
+async fn an_artifact_is_told_for_agents_until_its_owner_turns_it_off() {
     let mut stash = stash().await;
     let id = stash.save("page.html", Some("Page")).await;
-    assert_eq!(stash.told(), [change(&id, true, false, &["owner"])]);
+    assert_eq!(stash.told(), [change(&id, true, true, &["owner"])]);
     stash
         .store
         .retitle_artifact("owner".into(), artifact_named("Page"))
@@ -257,6 +257,16 @@ async fn an_artifact_is_told_for_the_person_and_not_for_agents() {
     stash
         .store
         .retitle_artifact("owner".into(), artifact_named("Better page"))
+        .await
+        .unwrap();
+    assert_eq!(stash.told(), [change(&id, true, true, &["owner"])]);
+
+    let off = MetadataMutation::SetAgentAccess { allowed: false };
+    stash.mutate(&id, off, true).await;
+    stash.told();
+    stash
+        .store
+        .retitle_artifact("owner".into(), artifact_named("Best page"))
         .await
         .unwrap();
     assert_eq!(stash.told(), [change(&id, true, false, &["owner"])]);

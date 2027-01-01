@@ -158,6 +158,7 @@ fn snippets_test_uses_raw_result_for_pass_fail_and_returns_shaped_display() {
         "shape-pass".to_string(),
         SnippetExecutionOutcome {
             receipt_status: "unavailable".into(),
+            labels: serde_json::Map::new(),
             raw_response: response(Some(json!({"ok": true, "payload": "x".repeat(5000)}))),
             display_response: shaped_display_response(),
         },
@@ -173,6 +174,7 @@ fn snippets_test_uses_raw_result_for_pass_fail_and_returns_shaped_display() {
         "shape-fail".to_string(),
         SnippetExecutionOutcome {
             receipt_status: "unavailable".into(),
+            labels: serde_json::Map::new(),
             raw_response: response(Some(json!({"ok": false, "payload": "x".repeat(5000)}))),
             display_response: shaped_display_response(),
         },

@@ -29,7 +29,6 @@ test('current settings and owner onboarding retain their shared implementation',
   for (const path of [
     'app/(admin)/settings/page.tsx',
     'components/auth/owner-setup-screen.tsx',
-    'components/setup/ServiceForm.tsx',
     'lib/api/setup-client.ts',
   ]) {
     assert.equal(existsSync(new URL(path, appRoot)), true, path)

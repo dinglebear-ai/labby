@@ -223,6 +223,11 @@ pub(super) fn map_upstream_skills_error(error: UpstreamSkillsError) -> SkillProv
                 reason: "upstream_queue_saturated".to_owned(),
             }
         }
+        UpstreamSkillsError::Capability(CapabilityCallError::SignInRequired { .. }) => {
+            SkillProviderError::Unavailable {
+                reason: "upstream_sign_in_required".to_owned(),
+            }
+        }
         UpstreamSkillsError::Capability(CapabilityCallError::RateLimited { message }) => {
             SkillProviderError::RateLimited { message }
         }

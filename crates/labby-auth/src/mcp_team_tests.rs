@@ -359,6 +359,7 @@ fn mcp_team_subject_namespace_does_not_reserve_opaque_oidc_subjects() {
 
 #[tokio::test]
 async fn verified_team_admins_keep_their_own_identity_grants() {
+    crate::provider_http::install_rustls_default_once();
     let staff = config();
     let key = tests::test_key();
     let mut login = McpLogin::new(

@@ -56,6 +56,11 @@ const EMBEDDED_FILES: &[(&str, &str, &str)] = &[
     ),
     (
         "using-codemode",
+        "references/files.md",
+        include_str!("../../../plugins/labby/.apm/skills/using-codemode/references/files.md"),
+    ),
+    (
+        "using-codemode",
         "agents/openai.yaml",
         include_str!("../../../plugins/labby/.apm/skills/using-codemode/agents/openai.yaml"),
     ),

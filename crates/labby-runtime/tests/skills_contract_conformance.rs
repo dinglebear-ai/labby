@@ -22,11 +22,11 @@ use labby_runtime::skills::{
     SKILLS_LIST_METHOD, limits,
 };
 
-/// Canonical accepted commit the contract is pinned to.
-const PINNED_COMMIT: &str = "d6b31a03504c15677d49b922b6b6ace0ef65728d";
+/// Commit of the official Skills repository that the contract is pinned to.
+const PINNED_COMMIT: &str = "1556add740cef9fb4322ee084f6ecaa4574fdece";
 
-/// Branch the pinned revision lives on.
-const UPSTREAM_COMMIT: &str = "sep/skills-extension";
+/// The specification in that repository.
+const PINNED_FILE: &str = "specification/beta/skills.mdx";
 
 fn contract_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -64,15 +64,15 @@ fn contract_pins_the_revision_the_code_was_written_against() {
     let text = contract_text();
     assert!(
         text.contains(PINNED_COMMIT),
-        "contract must pin mirror commit {PINNED_COMMIT}"
+        "contract must pin commit {PINNED_COMMIT}"
     );
     assert!(
-        text.contains(UPSTREAM_COMMIT),
-        "contract must record upstream provenance {UPSTREAM_COMMIT}"
+        text.contains(PINNED_FILE),
+        "contract must name the pinned file {PINNED_FILE}"
     );
     assert!(
-        text.contains("Status: accepted"),
-        "contract must state that the SEP is accepted"
+        text.contains("Status: final"),
+        "contract must state that the SEP is final"
     );
 }
 

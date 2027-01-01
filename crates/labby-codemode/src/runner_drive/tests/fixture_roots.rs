@@ -30,6 +30,8 @@ async fn writable_driver_fixture_publishes_prunes_and_cleans_only_its_owned_stor
         [],
     )
     .unwrap();
+    // Runs are counted with others of their kind, and the new one is deliberate.
+    std::fs::write(metadata.join(crate::artifact_access::DELIBERATE_MARKER), []).unwrap();
     std::fs::write(old.join("old.txt"), b"old").expect("owned inactive payload");
     let outside = tempfile::tempdir().expect("separate disposable store");
     std::fs::write(outside.path().join("sentinel"), b"unchanged").expect("outside sentinel");

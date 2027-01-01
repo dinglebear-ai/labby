@@ -228,17 +228,6 @@ pub fn validate_skill_entry_detailed(
 }
 
 impl ValidatedSkill {
-    /// Look up a file URI in this skill's manifest, returning its digest.
-    ///
-    /// A URI absent from the manifest is, per the SEP, a change to the skill and
-    /// a verification failure equivalent to a digest mismatch — not a mere
-    /// lookup miss. Callers must not fall back to reading it.
-    #[must_use]
-    pub fn digest_for(&self, uri: &str) -> Option<&str> {
-        self.resource_for(uri)
-            .map(|resource| resource.digest.as_str())
-    }
-
     /// Look up the complete manifest binding for one resource URI.
     #[must_use]
     pub fn resource_for(&self, uri: &str) -> Option<&crate::skills::wire::SkillResource> {
@@ -352,7 +341,7 @@ mod tests {
         assert_eq!(skill.entry.uri, "github://owner/refunds/SKILL.md");
         assert!(
             skill
-                .digest_for("GITHUB://owner/refunds/SKILL.md")
+                .resource_for("GITHUB://owner/refunds/SKILL.md")
                 .is_some()
         );
         assert!(

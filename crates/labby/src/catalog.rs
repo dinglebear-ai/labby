@@ -189,20 +189,6 @@ pub fn build_http_catalog(registry: &ToolRegistry) -> Catalog {
     Catalog { services }
 }
 
-#[allow(dead_code)]
-#[must_use]
-pub fn actions_for(catalog: &Catalog, service: &str, transport: Transport) -> Vec<ActionEntry> {
-    let Some(entry) = catalog.services.iter().find(|entry| entry.name == service) else {
-        return Vec::new();
-    };
-
-    if matches!(transport, Transport::Stdio) && entry.requires_http_subject {
-        return Vec::new();
-    }
-
-    entry.actions.clone()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,36 +246,6 @@ mod tests {
                 .actions
                 .iter()
                 .any(|entry| entry.name == "settings.state")
-        );
-    }
-
-    #[test]
-    fn catalog_hides_oauth_upstreams_on_stdio() {
-        let catalog = Catalog {
-            services: vec![ServiceCatalog {
-                name: "oauth-upstream".to_string(),
-                description: "OAuth protected upstream".to_string(),
-                category: "Gateway".to_string(),
-                status: "available".to_string(),
-                caller_bound: false,
-                requires_http_subject: true,
-                actions: vec![ActionEntry {
-                    name: "tool.call".to_string(),
-                    description: "Call upstream tool".to_string(),
-                    destructive: false,
-                    requires_admin: false,
-                    required_scopes: vec![],
-                    params: vec![],
-                    returns: String::new(),
-                    http_only: false,
-                }],
-            }],
-        };
-
-        assert!(actions_for(&catalog, "oauth-upstream", Transport::Stdio).is_empty());
-        assert_eq!(
-            actions_for(&catalog, "oauth-upstream", Transport::Http).len(),
-            1
         );
     }
 }

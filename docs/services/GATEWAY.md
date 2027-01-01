@@ -1446,6 +1446,7 @@ ephemeral port. Stdio OAuth always uses the trusted shared subject `gateway`.
 | Method | Path | Purpose |
 |--------|------|---------|
 | `POST` | `/v1/gateway/oauth/start` | Begin authorization for the shared gateway subject `gateway`. Body `{ "upstream": "<name>" }`. Returns `{ "authorization_url": "..." }` (JSON only — no browser-redirect mode). |
+| `GET` | `/auth/upstream/sign-in/{id}` | Where a [sign-in link](UPSTREAM.md#sign-in-links) opens. Needs a browser signed in to Labby as the person the link is for, or as an administrator for the shared credential; then redirects to the server's authorization page. |
 | `GET` | `/auth/upstream/callback` | Authorization-code callback. Resolves `(upstream, subject)` from the expiring `state`; shared grants need no session cookie, while personal grants require the initiating browser identity. Atomically consumes pending state, exchanges the code, persists encrypted credentials, redirects to `/gateway/oauth/result?upstream=<name>&status=<ok\|fail>`. |
 | `GET` | `/v1/gateway/oauth/status?upstream=<name>` | Returns `{ "authenticated": bool, "upstream": "<name>", "expires_within_5m": bool }`. Deliberately omits subject and raw expiry timestamp to avoid enumeration and fingerprinting. |
 | `POST` | `/v1/gateway/oauth/clear?upstream=<name>` | Requires `upstream` (the upstream name). Deletes persisted credentials and evicts the cached `AuthClient`. Matching cached clients and live peers are invalidated. Peer cleanup runs asynchronously; active calls may fail and callers must check side effects before retrying. |

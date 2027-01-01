@@ -13,26 +13,20 @@ use crate::error::ToolError;
 use crate::util::{lab_home, redact_home};
 use labby_runtime::path_safety::reject_existing_symlink_ancestors;
 
-const DEFAULT_CONTENT_TYPE: &str = "text/plain";
 mod budget;
 mod config;
+mod content_type;
 mod path;
 pub(crate) mod publication;
 pub use config::install_artifact_config_defaults;
 pub(crate) use config::{artifact_max_bytes, artifact_max_store_bytes, artifact_retention_runs};
+pub(crate) use content_type::is_valid_content_type;
+use content_type::normalize_content_type;
 mod read;
 mod retention;
 use path::normalize_artifact_path;
 pub(crate) use read::MAX_DOWNLOAD_BYTES;
 pub use read::read_receipted_artifact;
-
-/// Upper bound on the `content_type` metadata string.
-///
-/// This is the one artifact field that *does* reach the model: unlike `content`
-/// (written to disk, never returned), `content_type` rides the receipt back into
-/// the execution response and the truncation marker. So it gets a context-bound
-/// cap; a snippet can't bloat the response with a megabyte `contentType`.
-const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CodeModeArtifactWrite {
@@ -90,6 +84,10 @@ pub struct CodeModeArtifactReceipt {
     pub(crate) content_type: String,
     pub(crate) bytes: usize,
     pub(crate) sha256: String,
+    /// Where the host's Stash keeps a copy, or why it has none though the
+    /// script asked for one. Absent when nothing was to be kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stash: Option<serde_json::Value>,
 }
 
 impl CodeModeArtifactReceipt {
@@ -193,10 +191,26 @@ impl Drop for ActiveArtifactRun {
     }
 }
 
+/// Split runs, in their order, into those where an artifact was saved on
+/// purpose and those with automatic copies only.
+async fn by_intent(store_root: &Path, runs: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let root = store_root.to_owned();
+    let all = runs.clone();
+    let split = tokio::task::spawn_blocking(move || {
+        runs.into_iter().partition(|name| {
+            let metadata = root.join(name).join(crate::artifact_access::METADATA_DIR);
+            crate::artifact_access::holds_deliberate(&metadata)
+        })
+    });
+    // When it cannot be told, none is taken for a mere copy.
+    split.await.unwrap_or((all, Vec::new()))
+}
+
 /// Core prune over an explicit store root (so tests need no `$LABBY_HOME`).
 ///
 /// Removes the oldest run directories that fall outside *either* the run-count
-/// cap (`retain`, newest-N) *or* the total-byte budget (`max_store_bytes`,
+/// cap (`retain`, newest-N of the runs that saved something on purpose, and
+/// newest-N of the others) *or* the total-byte budget (`max_store_bytes`,
 /// newest-fits-first). `retain == 0` disables the count rule and
 /// `max_store_bytes == 0` disables the byte rule; with both off this is a no-op.
 ///
@@ -276,7 +290,16 @@ async fn prune_artifact_runs_locked(
         run_dirs.push(name.to_owned());
     }
     run_dirs.sort(); // ascending: oldest ULID first
-    let newest_first: Vec<String> = run_dirs.iter().rev().cloned().collect();
+    // Runs that hold only automatic copies come last and are counted on their
+    // own, so however many there are, they never push out what was saved on
+    // purpose.
+    let (deliberate, automatic) = by_intent(store_root, run_dirs).await;
+    let deliberate_runs = deliberate.len();
+    let newest_first: Vec<String> = deliberate
+        .into_iter()
+        .rev()
+        .chain(automatic.into_iter().rev())
+        .collect();
 
     // Admission already measured every payload under the mutation guard.
     let run_bytes = |name: &str| {
@@ -307,7 +330,8 @@ async fn prune_artifact_runs_locked(
         } else {
             cumulative
         };
-        let within_count = !count_pruning || idx < retain;
+        let rank = idx.checked_sub(deliberate_runs).unwrap_or(idx);
+        let within_count = !count_pruning || rank < retain;
         let within_bytes = byte_budget.is_none_or(|(limit, _)| candidate <= limit);
         if within_count && within_bytes {
             cumulative = candidate;
@@ -398,87 +422,8 @@ pub(crate) async fn write_code_mode_artifact(
         content_type,
         bytes: bytes.len(),
         sha256: hex::encode(sha256),
+        stash: None,
     })
-}
-
-/// Whether `value` is a content type an artifact receipt accepts as is.
-pub(crate) fn is_valid_content_type(value: &str) -> bool {
-    normalize_content_type(Some(value)).is_ok_and(|normalized| normalized == value)
-}
-
-/// Normalize and validate the artifact receipt `content_type`.
-///
-/// The receipt (and the truncation marker) carry this string into the model's
-/// context, so unlike the on-disk content it needs a small fixed cap and a
-/// conservative media-type grammar.
-fn normalize_content_type(content_type: Option<&str>) -> Result<String, ToolError> {
-    let Some(value) = content_type else {
-        return Ok(DEFAULT_CONTENT_TYPE.to_string());
-    };
-    if value.bytes().any(|byte| byte.is_ascii_control()) {
-        return Err(invalid_content_type(
-            "artifact content_type must not contain ASCII control characters",
-        ));
-    }
-
-    let trimmed = value.trim_matches(' ');
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_CONTENT_TYPE.to_string());
-    }
-    if trimmed.len() > MAX_CONTENT_TYPE_BYTES {
-        return Err(ToolError::InvalidParam {
-            message: format!(
-                "artifact content_type is {} bytes; maximum is {MAX_CONTENT_TYPE_BYTES} bytes",
-                trimmed.len(),
-            ),
-            param: "content_type".to_string(),
-        });
-    }
-    if !trimmed.is_ascii() {
-        return Err(invalid_content_type(
-            "artifact content_type must be ASCII type/subtype",
-        ));
-    }
-    if trimmed.bytes().any(|byte| byte.is_ascii_whitespace()) {
-        return Err(invalid_content_type(
-            "artifact content_type must not contain embedded whitespace",
-        ));
-    }
-
-    let Some((media_type, subtype)) = trimmed.split_once('/') else {
-        return Err(invalid_content_type(
-            "artifact content_type must use type/subtype syntax",
-        ));
-    };
-    if media_type.is_empty() || subtype.is_empty() || subtype.contains('/') {
-        return Err(invalid_content_type(
-            "artifact content_type must use type/subtype syntax",
-        ));
-    }
-    if !media_type.bytes().all(is_content_type_token_char)
-        || !subtype.bytes().all(is_content_type_token_char)
-    {
-        return Err(invalid_content_type(
-            "artifact content_type must contain only token characters",
-        ));
-    }
-
-    Ok(trimmed.to_string())
-}
-
-fn invalid_content_type(message: impl Into<String>) -> ToolError {
-    ToolError::InvalidParam {
-        message: message.into(),
-        param: "content_type".to_string(),
-    }
-}
-
-fn is_content_type_token_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'
-        )
 }
 
 #[cfg(test)]

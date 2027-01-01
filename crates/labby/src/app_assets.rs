@@ -53,6 +53,12 @@ pub(crate) const MCP_APPS_APP_SKYBRIDGE_URI: &str = "ui://lab/apps/manage.skybri
 #[cfg(feature = "gateway")]
 pub(crate) const MCP_APPS_APP_HTML: &str = include_str!("mcp/assets/mcp_apps_app.html");
 
+/// The page of OpenAI's extensions: sidebar home and file viewer.
+#[cfg(feature = "gateway")]
+pub(crate) const OPENAI_APP_URI: &str = "ui://lab/openai/home";
+#[cfg(feature = "gateway")]
+pub(crate) const OPENAI_APP_HTML: &str = include_str!("mcp/assets/openai_app.html");
+
 pub(crate) const LABBY_APP_HOST_JS: &str = r#"(() => {
   "use strict";
   if (window.LabbyAppHost) return;
@@ -186,7 +192,7 @@ pub(crate) const LABBY_APP_HOST_JS: &str = r#"(() => {
     if (!mcpConnectPromise) {
       mcpConnectPromise = mcpRequest("ui/initialize", {
         appInfo,
-        appCapabilities: {},
+        appCapabilities: window.__LABBY_APP_CAPABILITIES || {},
         protocolVersion: MCP_PROTOCOL_VERSION
       }).then(result => {
         mcpNotify("ui/notifications/initialized", {});
@@ -233,6 +239,13 @@ pub(crate) const LABBY_APP_HOST_JS: &str = r#"(() => {
       return "browser";
     },
     hasBridge() { return hasOpenAiBridge() || hasMcpBridge(); },
+    /** Connect to an MCP Apps host; resolves to its `ui/initialize` result. */
+    connect() { return connectMcp(); },
+    /** One MCP Apps request, such as `resources/read`, after connecting. */
+    async request(method, params, timeoutMs) {
+      await connectMcp();
+      return await mcpRequest(method, params, timeoutMs);
+    },
     async callAction(service, action, params, options = {}) {
       try {
         if (hasOpenAiBridge()) return await callViaOpenAi(service, action, params);

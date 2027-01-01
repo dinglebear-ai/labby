@@ -479,3 +479,5 @@ pub(super) fn store_scan_counts() -> &'static std::sync::Mutex<HashMap<PathBuf, 
         std::sync::OnceLock::new();
     COUNTS.get_or_init(Default::default)
 }
+
+mod intent;

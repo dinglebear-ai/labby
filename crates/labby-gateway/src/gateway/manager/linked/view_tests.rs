@@ -206,3 +206,25 @@ fn prompts_and_resources_two_links_away_get_the_name_of_their_server() {
         ])
     );
 }
+
+#[test]
+fn every_tool_that_runs_code_can_reach_what_a_link_hides() {
+    for (exposed, gap) in [
+        ("codemode", true),
+        ("codemode_ui", true),
+        ("snippets", true),
+        ("labby::*", true),
+        ("github::*", false),
+    ] {
+        let mut link = state(&["github"], &[]);
+        link.catalog = Some(Arc::new(LinkedCatalog {
+            hidden: vec![test_tool("mail::send")],
+            instance: "far".into(),
+            ..LinkedCatalog::default()
+        }));
+        let mut view = view(vec![("main", link)]);
+        let (upstream, _) = view.links.get_mut("main").expect("link");
+        upstream.expose_tools = Some(vec![exposed.into()]);
+        assert_eq!(!view.gaps().is_empty(), gap, "{exposed}");
+    }
+}

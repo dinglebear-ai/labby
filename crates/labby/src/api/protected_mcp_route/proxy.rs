@@ -156,9 +156,6 @@ pub(super) async fn proxy_protected_mcp_route(
     let mut builder = state
         .protected_mcp_http_client
         .request(method.clone(), upstream);
-    if let Some(token) = upstream_auth_token {
-        builder = builder.bearer_auth(token);
-    }
     for header_name in [
         header::ACCEPT,
         header::CONTENT_TYPE,
@@ -187,7 +184,14 @@ pub(super) async fn proxy_protected_mcp_route(
     }
     // The server's own settings win over what the caller sent.
     builder = builder.headers(custom_headers.into_iter().collect());
-    let upstream_response = match builder.body(outbound_body).send().await {
+    builder = builder.body(outbound_body);
+    let sent = match upstream_auth_token.as_deref() {
+        // Labby's own sign-in to the server, with its own proof if that server
+        // ties tokens to a key. The caller's proof is for Labby and stops here.
+        Some(token) => labby_auth::upstream::dpop::send(builder, token).await,
+        None => builder.send().await,
+    };
+    let upstream_response = match sent {
         Ok(response) => response,
         Err(error) => {
             // The URL can carry a files relay ticket.

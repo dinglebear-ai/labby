@@ -703,3 +703,102 @@ async fn undoing_a_new_file_deletes_it_unless_another_save_replaced_it() {
     assert_eq!((kept.blob_key, kept.version_count), (later, 0));
     assert_eq!(counted(&store).await, (5, 1, 5, 1));
 }
+
+#[tokio::test]
+async fn a_file_that_is_shared_during_an_unasked_save_keeps_its_content() {
+    let (_temp, store) = store().await;
+    let first = published(&store, "agents", "a.md", 3, false, Some(3600)).await;
+    let shared = store.commit(first.unwrap()).await.unwrap().file_id;
+    let mut copy = None;
+    // Until then, the next save is its next version. After that, each goes to
+    // the same copy beside it, until that expires while one is being saved.
+    for (grant, same, expires) in [
+        (false, true, false),
+        (true, false, false),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        if copy.is_some() {
+            store
+                .with_connection(|connection| {
+                    connection
+                        .execute("DELETE FROM grants", [])
+                        .map_err(FileStashStoreError::sqlite)
+                })
+                .await
+                .unwrap();
+        }
+        let pending = store
+            .reserve_upload_within(
+                "owner".into(),
+                "a.md".into(),
+                key("agents", "a.md"),
+                4,
+                i64::MAX,
+                roomy(),
+                UploadKind::Unasked,
+            )
+            .await
+            .unwrap();
+        assert_eq!(pending.display_name, "a.md");
+        let metadata = UploadMetadata {
+            folder: "agents".into(),
+            content_type: "text/x-4".into(),
+            retain_seconds: Some(3600),
+            ..UploadMetadata::default()
+        };
+        let id = pending.upload_id;
+        store
+            .set_upload_metadata(id.clone(), metadata)
+            .await
+            .unwrap();
+        store.mark_blob_published(id.clone()).await.unwrap();
+        if grant {
+            store
+                .create_grant("owner".into(), shared.clone(), "reader".into())
+                .await
+                .unwrap();
+        }
+        let gone = if expires { copy.take() } else { None };
+        if let Some(gone) = &gone {
+            store.expire_file_now(String::clone(gone)).await;
+        }
+        let saved = store.commit(id).await.unwrap().file_id;
+        assert_eq!(saved == shared, same, "shared meanwhile: {grant}");
+        assert_ne!(Some(&saved), gone.as_ref());
+        if grant {
+            assert_eq!(copy.get_or_insert_with(|| saved.clone()), &saved);
+        }
+        let name = file(&store, "owner", &saved).await.display_name;
+        let expected = if grant { "a (2).md" } else { "a.md" };
+        assert_eq!(name, expected);
+    }
+}
+
+#[tokio::test]
+async fn an_unasked_save_needs_room_for_the_file_that_it_can_become() {
+    let (_temp, store) = store().await;
+    let first = published(&store, "agents", "a.md", 3, false, Some(3600)).await;
+    store.commit(first.unwrap()).await.unwrap();
+    for (kind, fits) in [
+        (UploadKind::Unasked, false),
+        (UploadKind::Replace(Reader::Agent), true),
+    ] {
+        let full = UploadLimits {
+            max_live_files: Some(1),
+            ..roomy()
+        };
+        let reserved = store
+            .reserve_upload_within(
+                "owner".into(),
+                "a.md".into(),
+                key("agents", "a.md"),
+                4,
+                i64::MAX,
+                full,
+                kind,
+            )
+            .await;
+        assert_eq!(reserved.is_ok(), fits, "{reserved:?}");
+    }
+}

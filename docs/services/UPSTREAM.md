@@ -540,6 +540,42 @@ labby server auth logout chrome-devtools
   The broker shares only that subject-bound credential and lifecycle; it does
   not expose provider tokens to callers.
 
+### Tokens tied to Labby (DPoP)
+
+Experimental, and off by default. With `[mcp.extensions.dpop] enabled = true`, a
+new sign-in to a connected server asks for a token tied to a key that only this
+Labby has, if the server and its authorization server both take `ES256` proofs.
+The authorization server says so in `dpop_signing_alg_values_supported`; the
+server says so in the same field of its protected-resource metadata or with a
+`DPoP` challenge.
+Anywhere else, and if the authorization server answers with a bearer token after
+all, the sign-in is a bearer one as before. An existing sign-in keeps its kind
+until the next sign-in; with `client_credentials`, which Labby renews by signing
+in again, until the next renewal. If Labby cannot find out whether the server takes DPoP,
+it logs a warning and the new sign-in keeps the kind of the last one.
+
+- Each upstream and subject has its own key, derived from
+  `LABBY_OAUTH_ENCRYPTION_KEY`. Nothing more is stored. Changing that
+  variable loses the stored tokens and their keys together.
+- Labby signs each request that carries such a token: MCP calls, Code Mode
+  calls, file transfers, OpenAPI operations with `oauth_upstream`, protected
+  routes, linked Labbys and the signed-in CLI. It remembers the 16,384 such
+  tokens used last. One it forgot goes out without a proof, which the server
+  refuses, until Labby reads the stored sign-in again.
+- A server may ask for its nonce; Labby then sends the refused request once
+  more. A streamed upload cannot be sent again, so it fails once if the server
+  wants a newer nonce. A WebSocket handshake uses the last nonce that MCP calls
+  to that server got. With `private_key_jwt`, the repeated token request carries
+  the same assertion, which a strict server may refuse; the next try works. The
+  CLI's MCP connection and the sign-in identity lookup do not answer nonce
+  requests.
+- It works with interactive sign-in and with `client_credentials`. Central
+  Google credentials, `enterprise_managed` and `workload_identity_federation`
+  stay bearer.
+- An OpenAPI operation that uses such a token needs an API that takes DPoP too.
+- Turning the setting off affects new sign-ins only. A bound credential keeps
+  its key. To get a bearer token again, turn it off and sign in again.
+
 ### Per-`(upstream, subject)` Client Cache
 
 The gateway maintains a `DashMap<(upstream_name, subject), AuthClient>`
@@ -581,7 +617,9 @@ The client refreshes expiring tokens and reacts to upstream authorization challe
   applies to MCP POST requests. An authentication rejection is expected to
   precede dispatch, but a transport error or uncertain completed response is
   not proof that a tool did not run. Do not add another automatic tool replay
-  at the gateway surface; inspect side effects before manual retry.
+  at the gateway surface; inspect side effects before manual retry. The one
+  exception is a call that was refused for want of a sign-in, which Labby
+  repeats once after the person [signed in again](#sign-in-links).
 - Successful ordinary credential refreshes are persisted only if the encrypted
   credential loaded for that exchange is still current. Clear or reauthorization
   prevents an older response from overwriting the new authority.
@@ -589,7 +627,59 @@ The client refreshes expiring tokens and reacts to upstream authorization challe
   cancelling the status request does not cancel the admitted refresh task.
 
 On `invalid_grant` (refresh token revoked or rotated twice), Labby returns
-`oauth_needs_reauth` to the caller. The user re-initiates authorization.
+`oauth_needs_reauth` to the caller. The user re-initiates authorization, most
+easily with a [sign-in link](#sign-in-links).
+
+### Sign-in Links
+
+When a tool call needs its person to sign in again, Labby gives them a link and
+then carries on with the same call. This works for direct tool calls and in Code
+Mode.
+
+- **Apps that can show links** (`elicitation.url`) get the link as a question. On
+  MCP 2026-07-28 that is an `input_required` result, on an older session with a
+  channel back to the app (such as stdio) an `elicitation/create` request. The
+  retry waits up to 25 seconds per request and a little over 3 minutes in all, then
+  the call goes upstream with the question state it had before. A sign-in that ends
+  late in a request leaves the call to the next one, with that one's whole time.
+  One state lets one request go on; a copy of it is refused. A state that Labby no
+  longer knows never restarts a call the server had already answered once. In Code Mode the run asks once per
+  server, its budget rests meanwhile for up to 4 minutes after the person accepts,
+  and a refusal, or a sign-in that did not help, holds for the whole run. A client
+  that leaves during such a wait ends its run after 5 minutes. A client without tasks gets such a wait
+  in rounds of 25 seconds too, for a little over 3 minutes per run. Code Mode can ask only clients on MCP 2026-07-28.
+- **Other apps** get an `oauth_needs_reauth` error. Its message has the link and
+  says what to do, `sign_in_url` and `expires_in_seconds` hold the same as data,
+  and `side_effects` is `none_expected`. The agent passes the link on and makes
+  the same call again. If the sign-in lapsed after the server had already answered
+  the call once, for example with a question, `side_effects` is `possible` and
+  Code Mode does not repeat the call by itself.
+
+The link opens `/auth/upstream/sign-in/<id>` on this Labby and lasts 15 minutes.
+Its id signs in nobody by itself. The browser must be signed in to Labby as the
+person whose credential it renews, or as an administrator for the shared one. Only
+then does the server's own authorization start. Links live in memory: after a
+restart the next call makes a new one.
+
+Where there is no link, the message names the other way:
+
+| Situation | What the message says |
+| --- | --- |
+| This process serves no pages (a stdio server), or has no login or `LABBY_PUBLIC_URL` | Call `gateway.oauth.authorize`, or `gateway.oauth.start` for the shared credential, and open its `authorization_url` |
+| The same, for a connection that may only read | Sign in on the Gateway page, or from a connection with the `lab` scope |
+| The shared credential, for a caller who is no administrator, without a page | Ask an administrator |
+| A Google credential of the installation, for anyone but an administrator | Ask an administrator |
+| A Team's credential | A Team administrator binds a new one with `access.gateway_credential.bind` |
+| A configured bearer token or client credential | The operator repairs it |
+
+Limits: while a sign-in is gone, a listing leaves that server's tools out. An app
+that still knows a tool's name can call it and gets the link, as does a widget's
+callback, until Labby restarts. In Code Mode a repeated call starts from the
+beginning, so a server that had asked its own question asks it again. Resources, prompts
+and extension methods answer with `oauth_needs_reauth` but give no link
+themselves. A call that needs a sign-in again right after one is not asked about
+twice. A server behind another Labby is signed in to on that Labby, whose question
+or error passes through; its `requestState` travels with `signin.up.` in front.
 
 ### `oauth_needs_reauth` Triggers
 
@@ -677,7 +767,9 @@ This internal precedence rule does not make upstream tools second-class. It is j
 Labby does not add its own confirmation step to proxied upstream tools, on any
 path (raw proxy, relay, pooled, OAuth subject-scoped, MCP App widget callbacks,
 or Code Mode). An upstream tool with `destructiveHint: true`, or with no
-annotations at all, is dispatched as soon as authorization passes. An upstream
+annotations at all, is dispatched as soon as authorization passes. Only the
+[label extension](../surfaces/MCP.md#tool-and-data-labels-experimental), off by
+default, makes Code Mode ask, and only before a call marked as impossible to undo. An upstream
 that wants a human to confirm asks for it itself through MRTR `input_required`
 (form elicitation): the relay passes the `input_required` result to the client
 unchanged, and the client's retry, carrying the upstream's own `requestState`

@@ -38,7 +38,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 LABBY_RMCP_REPOSITORY="${LABBY_RMCP_REPOSITORY:-https://github.com/dinglebear-ai/rust-sdk.git}"
-LABBY_RMCP_REVISION="${LABBY_RMCP_REVISION:-651a333f68c55eb9f6bc00486468eff1cd13d76b}"
+LABBY_RMCP_REVISION="${LABBY_RMCP_REVISION:-0f8da88f5df36ae3c32d2f8d42f4b45569bae11b}"
 # Override only to use a local mirror containing an unpublished candidate during development.
 LABBY_RMCP_FIXTURE_REPOSITORY="${LABBY_RMCP_FIXTURE_REPOSITORY:-$LABBY_RMCP_REPOSITORY}"
 RMCP_FIXTURE_VERSION="${RMCP_FIXTURE_VERSION:-3.7.0}"

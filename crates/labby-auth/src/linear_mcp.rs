@@ -496,7 +496,10 @@ impl McpLogin {
         };
         let mut config = StreamableHttpClientTransportConfig::with_uri(self.url.to_string());
         config.auth_header = Some(access_token.to_string());
-        let transport = StreamableHttpClientTransport::with_client(self.http.clone(), config);
+        let transport = StreamableHttpClientTransport::with_client(
+            crate::upstream::dpop::ProofHttpClient(self.http.clone()),
+            config,
+        );
         let call = async {
             let client = ().serve(transport).await.map_err(|error| login_refused(&error))?;
             let mut arguments = serde_json::Map::new();

@@ -362,6 +362,15 @@
       "personal_no_membership": "deny",
       "platform_admin": "allow"
     },
+    "gateway:gateway.interceptors.status": {
+      "required_capability": "platform.manage",
+      "team_member": "deny",
+      "team_admin": "deny",
+      "team_owner": "deny",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
     "gateway:gateway.list": {
       "required_capability": "platform.manage",
       "team_member": "deny",
@@ -907,6 +916,15 @@
       "team_member": "allow",
       "team_admin": "allow",
       "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
+    "stash:stash.recipients": {
+      "required_capability": "platform.manage",
+      "team_member": "deny",
+      "team_admin": "deny",
+      "team_owner": "deny",
       "other_team_member": "deny",
       "personal_no_membership": "deny",
       "platform_admin": "allow"

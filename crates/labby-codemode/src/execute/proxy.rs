@@ -60,11 +60,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
     ) -> Result<String, ToolError> {
         let Some(host) = self.host else {
             return Ok(if local_providers_allowed(caller, scope) {
-                format!(
-                    "{}\n{}",
-                    crate::preamble::generate_local_provider_js(),
-                    crate::sandbox::javascript()
-                )
+                crate::preamble::generate_local_provider_js()
             } else {
                 String::new()
             });
@@ -117,11 +113,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         .map_err(proxy_render_error)?;
         let namespace_js = &sources.namespaces;
         let local_provider_js = if local_providers_allowed(caller, scope) {
-            format!(
-                "{}\n{}",
-                crate::preamble::generate_local_provider_js(),
-                crate::sandbox::javascript()
-            )
+            crate::preamble::generate_local_provider_js()
         } else {
             String::new()
         };

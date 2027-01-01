@@ -1,0 +1,29 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Search result 1: internal design doc summary."
+    },
+    {
+      "type": "text",
+      "text": "Search result 2: text copied from a public web page.",
+      "_meta": {
+        "io.modelcontextprotocol/data-labels": {
+          "schemes": {
+            "ifc.fides.v1": {
+              "integrity": "untrusted",
+              "confidentiality": "public"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol/data-labels": {
+      "schemes": {
+        "basic.v1": { "sensitive": true, "untrusted": true }
+      }
+    }
+  }
+}

@@ -31,12 +31,20 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// Surface-installed broker that forwards upstream input requests
     /// (elicitation) to a person. `None` keeps input requests unsupported.
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
+    /// What this run is doing, for the surface to report.
+    pub(crate) progress: crate::progress::RunProgress,
     /// Told of each artifact that the run saves with `writeArtifact`.
     pub(crate) artifact_saved: Option<ArtifactSaved>,
+    /// Labels this execution touched.
+    pub(crate) labels: crate::labels::RunLabels,
 }
 
-/// Takes the folder of the run, the artifact's path in it and its media type.
-pub type ArtifactSaved = std::sync::Arc<dyn Fn(&std::path::Path, &str, &str) + Send + Sync>;
+/// Takes the folder of the run, the artifact's path in it, its media type, and
+/// whether the chat may keep a copy of it.
+/// Answers with the ID that the Stash will know the artifact by, when the chat
+/// it shows in keeps it there.
+pub type ArtifactSaved =
+    std::sync::Arc<dyn Fn(&std::path::Path, &str, &str, bool) -> Option<String> + Send + Sync>;
 
 impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
     /// Construct a broker for one execution, optionally backed by a host.
@@ -47,14 +55,30 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
+            progress: crate::progress::RunProgress::default(),
             artifact_saved: None,
+            labels: crate::labels::RunLabels::default(),
         }
+    }
+
+    /// Labels this execution has touched so far, also after it failed. The
+    /// surface decides whether to show them.
+    #[must_use]
+    pub fn labels(&self) -> crate::labels::RunLabels {
+        self.labels.clone()
     }
 
     /// Call `saved` for each artifact that this execution saves.
     #[must_use]
     pub fn with_artifact_saved(mut self, saved: ArtifactSaved) -> Self {
         self.artifact_saved = Some(saved);
+        self
+    }
+
+    /// Keep `progress` up to date with what this execution is doing.
+    #[must_use]
+    pub fn with_progress(mut self, progress: crate::progress::RunProgress) -> Self {
+        self.progress = progress;
         self
     }
 
@@ -84,6 +108,17 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
         broker: std::sync::Arc<dyn crate::input::CodeModeInputBroker>,
     ) -> Self {
         self.input = Some(broker);
+        self
+    }
+
+    /// Ask the person on `page` before a call that cannot be undone, when their
+    /// app cannot show the question.
+    #[must_use]
+    pub fn with_approval_page(
+        mut self,
+        page: std::sync::Arc<dyn crate::approval::ApprovalPage>,
+    ) -> Self {
+        self.labels = self.labels.with_page(page);
         self
     }
 }

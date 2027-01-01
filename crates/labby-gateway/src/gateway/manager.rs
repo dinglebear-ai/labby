@@ -120,8 +120,7 @@ mod views;
 // monolith's public `manager::` paths; they currently have no callers outside
 // the manager tree, so the re-exports are allowed to be unused in non-test
 // builds (the test suite imports them through these paths).
-pub use self::code_mode_resolve::CallbackToolLookup;
-#[allow(unused_imports)]
+pub use self::code_mode_resolve::{CallbackLookupError, CallbackToolLookup};
 pub use self::config_ops::BatchAddOutcome;
 pub use self::config_transaction::with_config_mutation_lease;
 pub use self::core::{GatewayManagerConfig, GatewayOauthConfig};
@@ -130,7 +129,6 @@ pub use self::core::{
 };
 pub use self::import_matchers::ImportTombstoneSelector;
 pub(crate) use self::import_matchers::{discovered_is_tombstoned, partition_discovered_for_import};
-#[allow(unused_imports)]
 pub use self::pool_lifecycle::{
     FileChangeHost, GatewayCatalogSnapshot, GatewayReloadOutcome, diff_catalogs,
 };
@@ -165,7 +163,9 @@ pub struct GatewayManager {
     pub(super) store: Arc<dyn GatewayConfigStore>,
     pub(super) runtime: GatewayRuntimeHandle,
     pub(super) runtime_process_status_cache: Arc<super::runtime::RuntimeProcessSnapshotCache>,
-    pub(super) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    /// Interceptor lists and counters; see [`crate::interceptors`].
+    pub(crate) interceptors: Arc<crate::interceptors::host::InterceptorRuntime>,
     /// Serializes the short publication window spanning the live pool,
     /// config snapshot, protected-route index, and Code Mode flags. Readers
     /// that combine those components take a read lease and clone a coherent
@@ -201,6 +201,8 @@ pub struct GatewayManager {
         Option<Arc<dyn crate::gateway::code_mode::native::CodeModeNativeProvider>>,
     /// Exact https origins a personal OAuth callback may return the browser to.
     pub(super) personal_oauth_return_origins: Arc<Vec<String>>,
+    /// Links that wait for a person to sign in to an upstream again.
+    pub(super) sign_in_links: Arc<super::sign_in::SignInLinks>,
     pub(super) agent_executions: Arc<AgentExecutionStore>,
     pub(super) agent_execution_cancellations:
         Arc<dashmap::DashMap<String, tokio_util::sync::CancellationToken>>,

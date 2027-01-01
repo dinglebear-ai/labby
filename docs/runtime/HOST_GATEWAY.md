@@ -45,8 +45,7 @@ the Tailscale client either way. `--skip-deps` skips both.
 Provisioning runs as root. Root actions are limited to:
 
 - the apt package floor (`git`, `openssh-client`, `gh`, `ca-certificates`, `curl`,
-  `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, `ffmpeg`, and
-  `libcap-ng0`);
+  `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, and `ffmpeg`);
 - creating the `labby` user, its home directories, and the managed `PATH` block in
   its `.zprofile`, and giving that user ownership of everything in `/home/labby`.
   The user logs in with zsh when `/usr/bin/zsh` exists, and otherwise with

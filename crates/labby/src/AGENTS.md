@@ -16,7 +16,7 @@ reusable labby-* runtime crates
  upstream MCP / local host / pure SDK
 ```
 
-Do not force every operation through `labby-apis`. That crate now owns only pure SDK contracts that belong there. Gateway semantics belong in `labby-gateway`; Code Mode runtime in `labby-codemode`; auth in `labby-auth`.
+Gateway semantics belong in `labby-gateway`; Code Mode runtime in `labby-codemode`; auth in `labby-auth`.
 
 ## Ownership
 

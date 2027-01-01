@@ -62,12 +62,6 @@ impl Sha256Digest {
         Ok(())
     }
 
-    /// `true` when the literal is canonical.
-    #[must_use]
-    pub fn is_canonical(value: &str) -> bool {
-        Self::validate(value).is_ok()
-    }
-
     /// SHA-256 of arbitrary bytes as the canonical literal.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {

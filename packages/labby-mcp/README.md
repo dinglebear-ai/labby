@@ -3,7 +3,7 @@
 
 # Labby
 
-Rust MCP gateway with Code Mode, authentication, setup, logs, CLI, HTTP API, and operator web UI.
+One gateway for your MCP servers, skills and files, plus Claude and Codex chats in its web UI.
 
 Canonical remote: `git@github.com:dinglebear-ai/labby.git`.
 
@@ -54,8 +54,9 @@ Labby is centered on the current gateway/operator surface:
 
 Use the generated service, action, and CLI catalogs below for the complete
 current product surface instead of copying inventories into hand-written
-documentation. Standalone ACP chat, Marketplace/MCP Registry browser, Fleet,
-Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract. The
+documentation. The old standalone ACP chat, Marketplace/MCP Registry browser, Fleet,
+Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract, and today's Claude and Codex chats run on the
+[agent host](./docs/services/AGENT_HOST.md). The
 [Discover service](./docs/services/DISCOVER.md) reads the MCP Registry, skills.sh
 and plugin marketplaces without bringing the old browser back. Bounded provider-backed discovery
 through the `artifacts` control-plane service does not restore those products.
@@ -548,12 +549,11 @@ JSON envelope on stderr; command results stay on stdout. Use `-v` or `-vv` for
 diagnostics. `--quiet` suppresses console logs but never hides the actual error.
 
 > **Removed surfaces.** Earlier releases documented `labby marketplace`,
-> `labby stash`, `labby nodes`, and `labby deploy`, along with ACP chat, the MCP
+> `labby stash`, `labby nodes`, and `labby deploy`, along with the old ACP chat, the MCP
 > Registry browser, and device/fleet runtimes. Those products have been deleted
 > from source, manifests, packaging, and CI — not merely feature-gated.
 > `scripts/check-retired-features.sh` guards against reintroduction, and the
-> historical designs are archived under
-> [docs/archive/retired-labby](./docs/archive/retired-labby/). Plugin
+> historical designs remain in [Git history](https://github.com/dinglebear-ai/labby/tree/3fdf9b8b3/docs/archive/retired-labby). Plugin
 > marketplace assets now live in the separate
 > [dendrite](https://github.com/dinglebear-ai/dendrite) repo.
 
@@ -702,7 +702,6 @@ revision are maintained in [Cargo.toml](./Cargo.toml);
 | Path | Role |
 | --- | --- |
 | [crates/labby-primitives](./crates/labby-primitives) | Workspace dependency-leaf crate: `ActionSpec`/`ParamSpec`, `PluginMeta`/`EnvVar`/`Category`, `UiSchema`, static SSRF checks. |
-| [crates/labby-apis](./crates/labby-apis) | Pure SDK contracts for core HTTP behavior, setup, doctor, and Artifact control; no ambient product configuration. |
 | [crates/labby-auth](./crates/labby-auth) | OAuth/JWT/session middleware, route support, and upstream OAuth runtime. |
 | [crates/labby-runtime](./crates/labby-runtime) | Surface-neutral contracts and helpers: `ToolError`, gateway config DTOs, dispatch helpers, redaction, path safety, and security helpers. |
 | [crates/labby-codemode](./crates/labby-codemode) | Client-neutral Code Mode runner kernel, broker, result shaping, snippets, and TypeScript descriptor generation. |
@@ -723,7 +722,7 @@ revision are maintained in [Cargo.toml](./Cargo.toml);
 Shared operations belong in the owning extracted runtime or product dispatch.
 `labby-gateway` owns upstream discovery, routing, OAuth lifecycle, and the
 gateway Code Mode host; `labby-codemode` owns the host-neutral kernel.
-`labby-apis` remains a pure SDK boundary. Product adapters under
+Product adapters under
 `crates/labby/src` translate input, caller context, and output without duplicating
 authorization, validation, or operation semantics. See
 [Architecture](./docs/ARCH.md) and [Dispatch](./docs/dev/DISPATCH.md).

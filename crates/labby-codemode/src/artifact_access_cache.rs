@@ -118,8 +118,18 @@ pub(super) fn remember_content(
 
 #[derive(Clone)]
 pub(super) struct Listing {
-    pub(super) owners: BTreeMap<String, Vec<String>>,
+    pub(super) owners: BTreeMap<String, Owned>,
+    /// Whether artifacts that were saved on purpose are missing.
     pub(super) incomplete: bool,
+    /// Whether automatic ones are.
+    pub(super) automatic_incomplete: bool,
+}
+
+/// The IDs of one owner's artifacts.
+#[derive(Clone, Default)]
+pub(super) struct Owned {
+    pub(super) deliberate: Vec<String>,
+    pub(super) automatic: Vec<String>,
 }
 
 struct ListingEntry {
@@ -173,7 +183,8 @@ mod tests {
         assert!(
             old.set(Listing {
                 owners: BTreeMap::new(),
-                incomplete: false
+                incomplete: false,
+                automatic_incomplete: false,
             })
             .is_ok()
         );

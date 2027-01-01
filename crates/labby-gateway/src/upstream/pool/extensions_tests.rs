@@ -396,9 +396,9 @@ async fn a_kept_declaration_of_an_oauth_or_disabled_upstream_stays_hidden() {
 /// connected, so a switch changed meanwhile has to apply when it is read.
 #[test]
 fn a_switch_applies_to_a_declaration_kept_from_before() {
+    use labby_runtime::mcp_extensions::interceptors::InterceptorsConfig;
     use labby_runtime::mcp_extensions::{
-        ExtensionSwitch, McpExtension, McpExtensionsPreferences, SWITCHES_TEST_LOCK, install,
-        restore,
+        McpExtension, McpExtensionsPreferences, SWITCHES_TEST_LOCK, install, restore,
     };
     let _switches = SWITCHES_TEST_LOCK.lock().unwrap();
     let key = McpExtension::Interceptors.spec().server_keys[0];
@@ -406,8 +406,9 @@ fn a_switch_applies_to_a_declaration_kept_from_before() {
         .enable_extensions_with(BTreeMap::from([(key.to_owned(), JsonObject::new())]))
         .build();
     let on = McpExtensionsPreferences {
-        interceptors: ExtensionSwitch {
+        interceptors: InterceptorsConfig {
             enabled: Some(true),
+            ..InterceptorsConfig::default()
         },
         ..Default::default()
     };

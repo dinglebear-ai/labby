@@ -275,27 +275,6 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     (dot / (mag_a * mag_b)).clamp(-1.0, 1.0)
 }
 
-/// Rank catalog entries by cosine similarity to `query_vector`. Returns
-/// `(id, similarity)` pairs sorted descending by similarity — callers decide
-/// how many to keep.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn rank_by_similarity(
-    query_vector: &[f32],
-    catalog_vectors: &[(String, Vec<f32>)],
-) -> Vec<(String, f32)> {
-    rank_top_k_by_similarity(query_vector, catalog_vectors, catalog_vectors.len())
-}
-
-/// Rank at most `top_k` catalog entries by cosine similarity without cloning
-/// every vector id or fully sorting entries that will be discarded.
-pub(crate) fn rank_top_k_by_similarity(
-    query_vector: &[f32],
-    catalog_vectors: &[(String, Vec<f32>)],
-    top_k: usize,
-) -> Vec<(String, f32)> {
-    rank_top_k_by_similarity_where(query_vector, catalog_vectors, top_k, |_| true)
-}
-
 /// Score only visible ids without copying their embedding vectors.
 pub(crate) fn rank_top_k_by_similarity_where(
     query_vector: &[f32],
@@ -370,35 +349,6 @@ mod tests {
         {
             assert_eq!(cosine_similarity(&[1.0, 2.0], &[1.0]), 0.0);
         }
-    }
-
-    #[test]
-    fn rank_by_similarity_sorts_descending() {
-        let query = vec![1.0, 0.0];
-        let catalog = vec![
-            ("low".to_string(), vec![0.0, 1.0]),
-            ("high".to_string(), vec![1.0, 0.0]),
-            ("mid".to_string(), vec![0.7, 0.7]),
-        ];
-        let ranked = rank_by_similarity(&query, &catalog);
-        assert_eq!(ranked[0].0, "high");
-        assert_eq!(ranked[2].0, "low");
-    }
-
-    #[test]
-    fn rank_top_k_by_similarity_keeps_only_best_matches() {
-        let query = vec![1.0, 0.0];
-        let catalog = vec![
-            ("low".to_string(), vec![0.0, 1.0]),
-            ("high".to_string(), vec![1.0, 0.0]),
-            ("mid".to_string(), vec![0.7, 0.7]),
-        ];
-
-        let ranked = rank_top_k_by_similarity(&query, &catalog, 2);
-
-        assert_eq!(ranked.len(), 2);
-        assert_eq!(ranked[0].0, "high");
-        assert_eq!(ranked[1].0, "mid");
     }
 
     #[test]

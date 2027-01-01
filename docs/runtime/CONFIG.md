@@ -267,6 +267,18 @@ environment is an external override and stays authoritative until restart.
   [optional extension](../surfaces/MCP.md#optional-extensions) on or off.
   **Settings → Surfaces → Allowed hosts** in the web UI edits
   `allowed_hosts`, one host per line or separated by commas.
+- `[mcp.extensions.dpop]`: `enabled = true` turns on the experimental
+  [tokens tied to the client](./OAUTH.md#tokens-tied-to-the-client-dpop) for
+  clients that sign in to Labby, and
+  [for Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
+  Off by default.
+- `[mcp.extensions.interceptors]` (experimental, off by default): connected
+  servers that check, change or record calls. Applies without a restart. See
+  [Interceptors](../services/INTERCEPTORS.md).
+- `[mcp.extensions.labels]`: [tool and data labels](../surfaces/MCP.md#tool-and-data-labels-experimental).
+  `enabled` (default `false`), and `irreversible`, `reversible` and `sensitive`,
+  lists of `server::tool` with `*` for anything. An entry that names no server
+  fails validation.
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.
@@ -946,6 +958,5 @@ the retired Agent Artifact Manager's Stash workspace configuration. The newly
 approved File Stash contract has distinct configuration and does not revive that
 schema. The [Discover service](../services/DISCOVER.md) reads the public MCP
 Registry and plugin marketplaces without any setting, and does not bring the old
-ones back. Historical schemas are preserved under
-[../archive/retired-labby](../archive/retired-labby/) and must not be
-reintroduced as compatibility aliases.
+ones back. Historical schemas remain in Git history
+and must not be reintroduced as compatibility aliases.

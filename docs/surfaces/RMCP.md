@@ -24,7 +24,7 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same fork revision: stock rmcp `3.17.1` plus three
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.17.1` plus four
 patches. The 3.9.0 fork history stays reachable from `main` and on
 `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock
 conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md)
@@ -37,9 +37,10 @@ outside the SDK:
 | --- | --- | --- |
 | `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. | Drafted, not yet opened |
 | Extension fields on the `subscriptions/listen` filter | `SubscriptionFilter` carries flattened extension keys, and `SubscriptionSink::send_extension` delivers an extension notification for an accepted key. Labby's SEP-3415 `eventsListChanged` listen filter depends on it. | Not yet proposed |
+| Extra keys on `ToolAnnotations` | Stock rmcp drops annotation keys it does not know, such as `io.modelcontextprotocol/action-metadata`. Labby reads and passes on [tool and data labels](./MCP.md) that servers put there. | Not yet proposed |
 
 The fork also carries a patch for repeated `WWW-Authenticate` fields in rmcp's
-`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once both
+`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once the
 patches above land upstream.
 
 These used to be fork patches and now live in Labby on stock rmcp:
@@ -86,7 +87,8 @@ an SSE event. Labby's HTTP client parses the stream itself, so
 
 Upstream now covers what the 3.9.0 fork used to patch: the `events` capability
 lives in `ServerCapabilities::extra`. DPoP was dropped
-because Labby never enables `auth-dpop`.
+from the fork because Labby did not use it. Labby's own DPoP support is built on
+rmcp's HTTP client traits and needs no fork change.
 
 Upstream's Origin fixes are [PR #1192](https://github.com/modelcontextprotocol/rust-sdk/pull/1192)
 and [PR #1270](https://github.com/modelcontextprotocol/rust-sdk/pull/1270).
@@ -175,9 +177,10 @@ upstream follow the same redirect policy.
 - Immutable embedded contract resources carry a 60-second private cache lifetime.
   Dynamic catalogs, application resources, and authorization-dependent state keep
   their existing cache policy.
-- Native tool, resource, and prompt descriptors have stable display titles and
-  use the server icon supplied once in the initialization response. The embedded
-  icon works offline. Upstream titles and icons pass through unchanged.
+- Native tool, resource, and prompt descriptors have stable display titles. Each
+  native tool carries its own small PNG icon; resources and prompts use the
+  server icon supplied once in the initialization response. The embedded icons
+  work offline. Upstream titles and icons pass through unchanged.
 - Destructive confirmation uses the SDK signed request-state format alongside
   the existing bounded, expiring single-use store and caller/request binding.
   Signing keys are process-local; restarting the process invalidates pending
@@ -407,7 +410,7 @@ Prompts and resources must stay aligned with the rest of Labby's model.
 
 Rules:
 
-- prompt/resource definitions belong to the `labby` product crate, not `labby-apis`
+- prompt/resource definitions belong to the `labby` product crate
 - prompt/resource content may call into shared dispatch and catalog layers, but must not duplicate service behavior definitions by hand
 - prompts must not bypass structured tools for mutating operations
 - resources should be generated from canonical catalog or service-owned read models where possible

@@ -46,8 +46,8 @@ async fn what_an_owners_agent_makes_is_in_their_stash_and_nobody_elses() {
     let service = FileStashService::new(Arc::clone(&stash), access, 50, 128);
     let files = service.list(&principal, None, None).await.unwrap().files;
     assert_eq!(files.len(), 1);
-    assert!(!files[0].agent_access);
-    assert_eq!(files[0].folder, "artifacts");
+    assert!(files[0].agent_access);
+    assert_eq!(files[0].folder, "agents/artifacts");
     let artifact = files[0].artifact.as_ref().unwrap();
     assert_eq!((artifact.version, artifact.agent.as_str()), (2, "codex"));
     let store = stash.store().await.unwrap();

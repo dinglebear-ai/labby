@@ -233,6 +233,7 @@ pub async fn dispatch_with_manager_scoped(
         | "gateway.remove"
         | "gateway.reload"
         | "gateway.status"
+        | "gateway.interceptors.status"
         | "gateway.client_config.get"
         | "gateway.discovered_tools"
         | "gateway.discovered_resources"
@@ -287,7 +288,7 @@ pub fn ssh_hosts() -> Result<Vec<String>, ToolError> {
 }
 
 fn ssh_host_aliases(contents: &str) -> Vec<String> {
-    labby_apis::core::ssh::parse_ssh_config(contents)
+    crate::ssh_config::parse_ssh_config(contents)
         .into_iter()
         .map(|host| host.alias)
         .filter(|alias| {
@@ -1074,6 +1075,9 @@ async fn handle_gateway_actions(
                 })
                 .await?,
             )
+        }
+        "gateway.interceptors.status" => {
+            to_json(own_dispatch_future(|| manager.interceptors_status()).await)
         }
         "gateway.client_config.get" => {
             let params: GatewayClientConfigParams = parse_params(params_value)?;

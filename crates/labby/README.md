@@ -5,8 +5,7 @@ static web serving, configuration, installation lifecycle, and shared product
 operations. This crate builds the `labby` binary and a library used by that
 binary, integration tests, and product composition code.
 
-Start here when changing how a caller reaches a Labby operation. For reusable
-SDK contracts, use [labby-apis](../labby-apis/README.md); for upstream transport
+Start here when changing how a caller reaches a Labby operation. For upstream transport
 and gateway state, use [labby-gateway](../labby-gateway/README.md). The library's
 public modules expose product wiring rather than a separate host-neutral SDK.
 
@@ -70,13 +69,12 @@ does not exclude web assets or Skills.
 | `lab-admin` | Compiles internal onboarding audit support; runtime registration also requires enablement. |
 | `api-docs` | Utoipa-backed API schema generation; distinct from gateway OpenAPI upstream support. |
 | `systemd` | Optional Unix `sd-notify` integration. |
-| `codemode-microsandbox` | Gateway plus the Code Mode Microsandbox SDK backend. |
 | `openapi-mcp` | Builds the separate OpenAPI MCP stdio adapter without requiring `gateway`. |
 | `proxy-testkit` | Gateway/auth test hooks and the `stdio-mcp-fixture` binary; test support only. |
 | `all` | `lab-admin`, `api-docs`, `gateway-host`, `systemd`, and `skills`. |
 
-Cargo's `--all-features` also enables `codemode-microsandbox`,
-`openapi-mcp`, and `proxy-testkit`; it is broader than `--features all`. No-default-feature builds
+Cargo's `--all-features` also enables `openapi-mcp`
+and `proxy-testkit`; it is broader than `--features all`. No-default-feature builds
 retain the product shell and ungated services. A `skills`-only build does not
 implicitly enable the gateway.
 

@@ -47,6 +47,7 @@ use super::lifecycle_compat::{
     LifecycleAttempt, LifecycleTransport, compatibility_retry, explain_failed_fallback,
     legacy_protocol_version, log_fallback,
 };
+use super::sign_in_required::oauth_required;
 use super::tools::MAX_UPSTREAM_TOOLS;
 use super::transport_config::HttpTransportBudgets;
 use super::{UpstreamClientService, UpstreamConnection};
@@ -267,7 +268,8 @@ pub(super) async fn connect_upstream_with_client(
     shared_client: Option<&reqwest::Client>,
     budgets: HttpTransportBudgets,
 ) -> anyhow::Result<(UpstreamConnection, Vec<rmcp::model::Tool>)> {
-    connect_upstream_with_handler(
+    let progress = super::pooled_progress::PooledProgress::default();
+    let (mut connection, tools) = connect_upstream_with_handler_and_notifications(
         config,
         subject,
         oauth_client_cache,
@@ -275,9 +277,12 @@ pub(super) async fn connect_upstream_with_client(
         runtime_owner,
         shared_client,
         (),
+        Some(progress.interceptor()),
         budgets,
     )
-    .await
+    .await?;
+    connection.progress = progress;
+    Ok((connection, tools))
 }
 
 /// Connect to an upstream MCP server, serving the client side with `handler`.
@@ -770,12 +775,12 @@ async fn connect_http_upstream_once<H: ClientHandler>(
         let capped = capped.with_scope_challenge_handler(
             cache
                 .scope_challenge_handler(config, subject)
-                .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?,
+                .map_err(oauth_required)?,
         );
         let auth_client = cache
             .get_or_build_capped(config, subject, capped)
             .await
-            .map_err(|e| anyhow::anyhow!("oauth_required: {e}"))?;
+            .map_err(oauth_required)?;
 
         let worker = StreamableHttpClientWorker::new(auth_client, transport_config);
         let worker = WorkerTransport::spawn(worker);

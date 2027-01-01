@@ -4,7 +4,6 @@ import React, { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { GatewayListView, GatewayRuntimeRefreshNotice } from './gateway-list-content'
-import { GatewayHero } from './gateway-hero'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import type { Gateway } from '@/lib/types/gateway'
 
@@ -149,65 +148,6 @@ test('gateway list view renders the Orbit page head, status chips and primary ac
   assert.match(markup, /aria-label="Reload visible servers"/)
   assert.match(markup, />3</)
 })
-
-test('gateway hero reports discovery as in progress instead of nominal health', () => {
-  const markup = renderToStaticMarkup(
-    <GatewayHero
-      totalServers={1}
-      healthy={0}
-      enabled={1}
-      disconnected={0}
-      discoveredTools={0}
-      exposedTools={0}
-      discoveredPrompts={0}
-      exposedPrompts={0}
-      discoveredResources={0}
-      exposedResources={0}
-      discoveredSkills={0}
-      exposedSkills={0}
-      serverStates={[
-        { id: 'warming', name: 'warming', color: 'var(--aurora-accent-primary)', state: 'discovering' },
-      ]}
-      activeLens="enabled"
-      toolsViewActive={false}
-      onLensChange={() => {}}
-    />,
-  )
-
-  assert.match(markup, />1 discovering<\/span>/)
-  assert.match(markup, /aria-label="Gateway status: 1 discovering"/)
-  assert.doesNotMatch(markup, /all systems nominal/)
-})
-
-test('gateway hero does not report a disabled-only fleet as nominal', () => {
-  const markup = renderToStaticMarkup(
-    <GatewayHero
-      totalServers={1}
-      healthy={0}
-      enabled={0}
-      disconnected={0}
-      discoveredTools={0}
-      exposedTools={0}
-      discoveredPrompts={0}
-      exposedPrompts={0}
-      discoveredResources={0}
-      exposedResources={0}
-      discoveredSkills={0}
-      exposedSkills={0}
-      serverStates={[
-        { id: 'disabled', name: 'disabled', color: 'var(--aurora-text-muted)', state: 'disabled' },
-      ]}
-      activeLens="configured"
-      toolsViewActive={false}
-      onLensChange={() => {}}
-    />,
-  )
-
-  assert.match(markup, />no active servers<\/span>/)
-  assert.match(markup, /aria-label="Gateway status: no active servers"/)
-  assert.doesNotMatch(markup, /all systems nominal/)
-})
-
 
 test('runtime refresh failure visibly marks cached connection statuses and allows retry', async () => {
   const { installTestDom, renderClient } = await import('@/lib/testing/dom-test-utils')

@@ -189,6 +189,25 @@ impl BlobStore {
         .await
     }
 
+    /// Like [`Self::reserve`] for what nobody asked to save: the name can become
+    /// another, and no file changes that somebody decided about.
+    pub(crate) async fn reserve_unasked(
+        &self,
+        owner: &super::PrincipalId,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(
+            owner.as_str(),
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::Unasked,
+        )
+        .await
+    }
+
     async fn reserve_for_owner(
         &self,
         owner: &str,
@@ -1414,6 +1433,8 @@ mod tests {
             upload_idle_seconds: 1,
             upload_total_seconds: 2,
             janitor_interval_seconds: 3_600,
+            // A slow disk may not turn a write these tests expect into Busy.
+            database_deadline_ms: 5_000,
             ..FileStashPreferences::default()
         }
     }
@@ -2078,7 +2099,9 @@ mod tests {
                 .await
                 .wait_for_recovery()
                 .await,
-            super::super::FileStashStatus::Blocked(super::super::FileStashBlockedReason::Corrupt)
+            super::super::FileStashStatus::Blocked(
+                super::super::runtime::FileStashBlockedReason::Corrupt
+            )
         );
     }
 

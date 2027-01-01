@@ -83,8 +83,7 @@ class CiPlatformPolicyTests(unittest.TestCase):
         cached = next(cmd for cmd in commands if "pnpm run postbuild" in cmd)
         self.assertIn("pnpm run prebuild", cached)
         self.assertEqual(commands[cached], "steps.export.outputs.cache-hit == 'true'")
-        for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test"),
-                                ("gateway-test-build", "gateway-slice-tests")):
+        for build, consumer in (("test-build", "test"), ("libraries-test-build", "libraries-test")):
             self.assertEqual(jobs[build]["steps"], jobs["test-build"]["steps"])
             needs = ["changes", "frontend-assets", "libraries-test-build"]
             if build == "libraries-test-build":
@@ -94,8 +93,7 @@ class CiPlatformPolicyTests(unittest.TestCase):
                 needs.append(build)
             self.assertCountEqual(jobs[consumer]["needs"], needs)
         libraries = jobs["libraries-test-build"]
-        self.assertEqual(libraries["strategy"]["matrix"]["suite"],
-                         """${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true' && '["labby","gateway"]' || '["labby"]') }}""")
+        self.assertEqual(libraries["strategy"]["matrix"]["suite"], ["labby"])
         download = next(s for s in libraries["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
         self.assertEqual(download["if"], "matrix.archive != 'integration'")
         self.assertEqual(download["with"], {"name": "gateway-admin-out", "path": "apps/web/out"})
@@ -103,7 +101,7 @@ class CiPlatformPolicyTests(unittest.TestCase):
     def test_nextest_install_matches_the_repository_pin(self) -> None:
         version = re.search(r'"cargo:cargo-nextest" = "([^"]+)"', (ROOT / ".mise.toml").read_text())[1]
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        for job in ("test-build", "gateway-slice-tests", "test", "mcp-conformance", "verification"):
+        for job in ("test-build", "test", "mcp-conformance", "verification"):
             tools = [s.get("with", {}).get("tool") for s in jobs[job]["steps"]
                      if s.get("uses", "").startswith("taiki-e/install-action@")]
             self.assertIn(f"cargo-nextest@{version}", tools, job)
@@ -145,7 +143,7 @@ class CiPlatformPolicyTests(unittest.TestCase):
         remote = next(s for s in steps if s.get("id") == "minio")
         kache = next(s for s in steps if s.get("uses", "").startswith("kunobi-ninja/kache-action@"))
         inputs = kache["with"]
-        for job in ("macos-installer", "test-build", "gateway-test-build", "libraries-test-build"):
+        for job in ("macos-installer", "test-build", "libraries-test-build"):
             environment = jobs[job]["environment"]
             self.assertFalse(environment["deployment"])
             self.assertEqual(environment["name"], "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite != 'installer' && 'labby-kache-main' || 'labby-kache-read' }}")
@@ -169,8 +167,7 @@ class CiPlatformPolicyTests(unittest.TestCase):
         self.assertEqual(kache["env"]["KACHE_S3_BUCKET"], inputs["s3-bucket"])
         self.assertEqual(kache["env"]["KACHE_S3_ENDPOINT"], inputs["s3-endpoint"])
         self.assertEqual(inputs["github-cache"], "true")
-        self.assertIn("labby-gateway", inputs["cache-key-prefix"])
-        self.assertIn("labby-libraries", inputs["cache-key-prefix"])
+        self.assertEqual(inputs["cache-key-prefix"], "labby-libraries")
         arm = yaml.safe_load((WORKFLOW_DIR / "arm64-package-smoke.yml").read_text())["jobs"]["package-smoke"]
         self.assertFalse(arm["environment"]["deployment"])
         self.assertEqual(arm["environment"]["name"],
@@ -217,17 +214,15 @@ class CiPlatformPolicyTests(unittest.TestCase):
                 self.assertEqual(evaluate_condition(kache["if"], values), read)
                 self.assertFalse(read and evaluate_condition(inputs["save-cache"], values))
             for suite, archive in (("labby", "labby"), ("labby", "integration"), ("labby", "libraries"),
-                                   ("gateway", "labby"), ("gateway", "integration"),
                                    ("updater", "macos"), ("recovery", "macos"), ("installer", "macos")):
                 use_minio = minio and suite != "installer"
                 context.update({"matrix.suite": suite, "matrix.archive": archive,
                                 "steps.minio.outputs.bucket": "labby-ci-kache" if use_minio else ""})
                 self.assertEqual(evaluate_condition(remote["if"], context), use_minio)
                 enabled = evaluate_condition(kache["if"], context)
-                self.assertEqual(enabled, use_minio or suite == "gateway" or archive == "libraries")
+                self.assertEqual(enabled, use_minio or archive == "libraries")
                 saves = enabled and evaluate_condition(inputs["save-cache"], context)
-                self.assertEqual(saves, (event == "push" and suite != "installer") or (event == "schedule" and (suite, archive) in
-                                 {("gateway", "integration"), ("labby", "libraries")}))
+                self.assertEqual(saves, (event == "push" and suite != "installer") or (event == "schedule" and archive == "libraries"))
 
     def test_cleanup_only_deletes_closed_pr_merge_ref_caches(self) -> None:
         workflow = yaml.load((WORKFLOW_DIR / "cleanup-pr-cache.yml").read_text(), Loader=yaml.BaseLoader)
@@ -243,20 +238,17 @@ class CiPlatformPolicyTests(unittest.TestCase):
         upload = next(s for s in jobs["test-build"]["steps"] if s.get("with", {}).get("name") == "${{ matrix.suite }}-test-cli")
         self.assertEqual(upload["if"], "matrix.archive == 'integration'")
         self.assertEqual(upload["with"]["path"], "target/debug/labby")
-        for job, suite in (("gateway-slice-tests", "gateway"), ("test", "labby")):
-            self.assertIn("gateway-test-build" if suite == "gateway" else "test-build", jobs[job]["needs"])
-            steps = jobs[job]["steps"]
-            self.assertTrue(any(s.get("with", {}).get("name", "").startswith(f"nextest-archive-{suite}-") for s in steps))
-            download = next(s for s in steps if s.get("with", {}).get("name") == f"{suite}-test-cli")
-            self.assertEqual(download["with"]["path"], "target/debug")
-            chmod = next(s for s in steps if s.get("run") == "chmod 755 target/debug/labby")
-            for step in (download, chmod):
-                self.assertEqual(step["if"], "startsWith(matrix.shard, 'unit-')")
-            self.assertLess(steps.index(download), steps.index(chmod))
-            self.assertFalse(any(re.search(r"cargo (build|test)", s.get("run", "")) for s in steps))
-
+        self.assertIn("test-build", jobs["test"]["needs"])
         steps = jobs["test"]["steps"]
+        self.assertTrue(any(s.get("with", {}).get("name", "").startswith("nextest-archive-labby-") for s in steps))
+        download = next(s for s in steps if s.get("with", {}).get("name") == "labby-test-cli")
+        self.assertEqual(download["with"]["path"], "target/debug")
         chmod = next(s for s in steps if s.get("run") == "chmod 755 target/debug/labby")
+        for step in (download, chmod):
+            self.assertEqual(step["if"], "startsWith(matrix.shard, 'unit-')")
+        self.assertLess(steps.index(download), steps.index(chmod))
+        self.assertFalse(any(re.search(r"cargo (build|test)", s.get("run", "")) for s in steps))
+
         tools = next(s for s in steps if s.get("run") == "scripts/ci/run-test-shard.sh route-tools archive")
         self.assertEqual(tools["if"], "matrix.shard == 'unit-2' && needs.changes.outputs.extended == 'true'")
         self.assertLess(steps.index(chmod), steps.index(tools))
@@ -313,7 +305,7 @@ class MergePathFailureReportTests(unittest.TestCase):
             yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["name"]
             for path in WORKFLOW_DIR.glob("*.y*ml")
         }
-        for watched in ("CI", "Live E2E", "Rust coverage", "Native Linux ARM64 package smoke", "CodeQL"):
+        for watched in ("CI", "Live E2E", "Rust coverage", "Native Linux ARM64 package smoke", "CodeQL", "MCP upstream drift"):
             with self.subTest(workflow=watched):
                 self.assertIn(watched, trigger["workflows"])
                 self.assertIn(watched, names, "a renamed workflow would silently stop being watched")
@@ -343,7 +335,6 @@ class AlertIssueOwnerTests(unittest.TestCase):
     SELECTORS = {
         "merge-path-failures.yml": {"title": "Main-branch failure: CI", "body": MERGE_PATH_MARKER},
         "release-publish-reminder.yml": {"title": "Draft release is waiting to be published"},
-        "mcp-upstream-drift.yml": {"title": "MCP upstream drift requires Labby updates"},
         "manage-release-incident.sh": {"title": "Release publication is incomplete"},
     }
     RUN_SCRIPT = """
@@ -400,8 +391,6 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
                 }
                 command = ["bash", str(ROOT / "scripts/ci" / selector), "false" if failing else "true"]
             else:
-                (work / "target").mkdir()
-                (work / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
                 workflow = yaml.safe_load((WORKFLOW_DIR / selector).read_text(encoding="utf-8"))
                 script = next(
                     step["with"]["script"] for job in workflow["jobs"].values() for step in job["steps"]
@@ -442,8 +431,7 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
             with self.subTest(selector=selector):
                 others = self.issues_by_others(selector)
                 self.assertEqual([["create", None]], self.writes(selector, others, failing=True))
-                if selector != "mcp-upstream-drift.yml":  # it never closes its issue
-                    self.assertEqual([], self.writes(selector, others, failing=False))
+                self.assertEqual([], self.writes(selector, others, failing=False))
 
     def test_alert_opened_by_the_workflow_token_is_reused_and_closed(self) -> None:
         for selector, alert in self.SELECTORS.items():
@@ -452,10 +440,9 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
                 issues = [*self.issues_by_others(selector), own]
                 kind = "comment" if selector == "merge-path-failures.yml" else "update"
                 self.assertEqual([[kind, 17]], self.writes(selector, issues, failing=True))
-                if selector != "mcp-upstream-drift.yml":
-                    self.assertEqual(
-                        [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
-                    )
+                self.assertEqual(
+                    [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
+                )
 
     def test_every_open_issue_selector_is_covered(self) -> None:
         sources = [*WORKFLOW_DIR.glob("*.y*ml"), *(ROOT / "scripts").rglob("*.sh")]
@@ -562,15 +549,14 @@ class ProductRoutingTests(unittest.TestCase):
             self.assertEqual(evaluate_condition(download["if"], context), workspace)
             self.assertNotEqual(self.run_aggregate(context, **{"docs-check": "skipped"}).returncode, 0)
 
-    def test_gateway_archive_and_gate_follow_extended_rust_routing(self) -> None:
-        condition = self.jobs["gateway-test-build"]["if"]
-        for path in ("crates/labby/src/lib.rs", ".github/workflows/ci.yml", "docs/services/ACCESS.md"):
-            context = self.context("pull_request", False, [path])
-            routed = evaluate_condition(self.jobs["gateway-slice-tests"]["if"], context)
-            self.assertEqual(evaluate_condition(condition, context), routed)
-            for job in ("gateway-test-build", "gateway-slice-tests"):
-                result = self.run_aggregate(context, **{job: "skipped"})
-                self.assertEqual(result.returncode != 0, routed)
+    def test_doctests_run_and_gate_only_nightly_and_on_manual_runs(self) -> None:
+        path = ["crates/labby/src/lib.rs"]
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            context = self.context(event, False, path)
+            nightly = event in ("schedule", "workflow_dispatch")
+            self.assertEqual(evaluate_condition(self.jobs["doctests"]["if"], context), nightly, event)
+            result = self.run_aggregate(context, doctests="skipped")
+            self.assertEqual(result.returncode != 0, nightly, event)
 
     def test_code_mode_smoke_requires_the_test_cli(self) -> None:
         smoke = self.jobs["codemode-runner-smoke"]
@@ -581,10 +567,9 @@ class ProductRoutingTests(unittest.TestCase):
             context = self.context("pull_request", False, [path])
             self.assertTrue(evaluate_condition(smoke["if"], context))
             self.assertTrue(evaluate_condition(build["if"], context))
-            for suite in ("labby", "gateway"):
-                for archive in ("labby", "libraries", "integration"):
-                    context.update({"matrix.suite": suite, "matrix.archive": archive})
-                    self.assertEqual(evaluate_condition(sandbox["if"], context), (suite, archive) == ("labby", "integration"))
+            for archive in ("labby", "libraries", "integration"):
+                context.update({"matrix.suite": "labby", "matrix.archive": archive})
+                self.assertEqual(evaluate_condition(sandbox["if"], context), archive == "integration")
             self.assertNotEqual(self.run_aggregate(context, **{"codemode-runner-smoke": "skipped"}).returncode, 0)
 
     def test_files_copied_into_the_npm_package_collect_its_check(self) -> None:
@@ -634,62 +619,6 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["crates/labby/tests/fixtures/snippets/worktree-identity.py"])
         failed = self.run_aggregate(context, **{"docs-check": "failure"})
         self.assertNotEqual(0, failed.returncode, failed.stdout + failed.stderr)
-
-
-class DriftIssueTests(unittest.TestCase):
-    """The drift report updates its open issue wherever the listing holds it."""
-
-    RUN_SCRIPT = """
-const fixture = JSON.parse(process.argv[1]);
-const writes = [];
-const issues = {
-  listForRepo: async ({ per_page = 30, page = 1 }) => ({
-    data: fixture.issues.slice((page - 1) * per_page, page * per_page),
-  }),
-  create: async () => writes.push('create'),
-  update: async ({ issue_number }) => writes.push(`update ${issue_number}`),
-};
-const github = {
-  rest: { issues },
-  paginate: async (list, args) => {
-    const all = [];
-    for (let page = 1; ; page += 1) {
-      const { data } = await list({ ...args, page });
-      all.push(...data);
-      if (data.length < args.per_page) return all;
-    }
-  },
-};
-const context = { repo: { owner: 'acme', repo: 'labby' } };
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-new AsyncFunction('github', 'context', 'require', fixture.script)(github, context, require)
-  .then(() => console.log(JSON.stringify(writes)))
-  .catch((error) => { console.error(error); process.exit(1); });
-"""
-
-    def writes(self, issues: list[dict]) -> list[str]:
-        workflow = yaml.safe_load((WORKFLOW_DIR / "mcp-upstream-drift.yml").read_text(encoding="utf-8"))
-        step = next(s for s in workflow["jobs"]["inspect"]["steps"] if s.get("name") == "Open or update drift issue")
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "target").mkdir()
-            (Path(tmp) / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
-            fixture = json.dumps({"script": step["with"]["script"], "issues": issues})
-            result = subprocess.run(
-                ["node", "-e", self.RUN_SCRIPT, fixture], cwd=tmp, capture_output=True, text=True, check=False,
-            )
-        self.assertEqual(0, result.returncode, result.stderr)
-        return json.loads(result.stdout)
-
-    def test_the_open_issue_is_found_behind_newer_issues(self) -> None:
-        others = [{"number": number, "title": f"Issue {number}"} for number in range(1, 251)]
-        drift = {
-            "number": 999, "title": "MCP upstream drift requires Labby updates",
-            "user": {"login": "github-actions[bot]", "type": "Bot"},
-        }
-        self.assertEqual(["create"], self.writes(others))
-        for position in (0, 99, 100, 250):
-            with self.subTest(position=position):
-                self.assertEqual(["update 999"], self.writes(others[:position] + [drift] + others[position:]))
 
 
 class ChangedPathResolutionTests(unittest.TestCase):

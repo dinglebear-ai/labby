@@ -5,23 +5,31 @@ use super::*;
 #[test]
 fn the_configuration_decides_which_extensions_are_on() {
     let _switches = SWITCHES_TEST_LOCK.lock().unwrap();
-    for extension in McpExtension::ALL {
-        assert!(!enabled(extension), "{extension:?} is not built yet");
+    assert!(enabled(McpExtension::OpenAi));
+    for extension in [
+        McpExtension::Interceptors,
+        McpExtension::Filesystems,
+        McpExtension::Labels,
+        McpExtension::Dpop,
+    ] {
+        assert!(!enabled(extension), "{extension:?} is experimental");
     }
     assert!(!owns_server_key("io.modelcontextprotocol/interceptors"));
 
     let before = install(&McpExtensionsPreferences {
         openai: ExtensionSwitch {
-            enabled: Some(true),
+            enabled: Some(false),
         },
-        interceptors: ExtensionSwitch {
+        interceptors: InterceptorsConfig {
             enabled: Some(true),
+            ..Default::default()
         },
         ..Default::default()
     });
     assert!(enabled(McpExtension::Interceptors));
     assert!(owns_server_key("io.modelcontextprotocol/interceptors"));
-    assert!(owns_server_key("openai/mentions"));
+    assert!(!enabled(McpExtension::OpenAi));
+    assert!(!owns_server_key("openai/mentions"));
     assert!(!enabled(McpExtension::Filesystems));
     assert!(
         !owns_server_key("openai/elicitation"),
@@ -29,7 +37,7 @@ fn the_configuration_decides_which_extensions_are_on() {
     );
 
     restore(before);
-    assert!(!enabled(McpExtension::OpenAi));
+    assert!(enabled(McpExtension::OpenAi));
     assert!(!enabled(McpExtension::Interceptors));
 }
 

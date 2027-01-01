@@ -102,7 +102,7 @@ class InstructionLinkTests(unittest.TestCase):
         self.assertEqual((self.root / "AGENTS.override.md").read_text(), "private")
 
     def test_tracked_protected_history_is_not_relinked(self):
-        for prefix in ("docs/sessions", "docs/superpowers", "docs/archive", "vendor"):
+        for prefix in ("docs/sessions", "docs/superpowers", "vendor"):
             directory = self.root / prefix
             directory.mkdir(parents=True)
             (directory / "CLAUDE.md").write_bytes(bytes([255]))

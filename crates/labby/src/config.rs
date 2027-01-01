@@ -204,7 +204,11 @@ fn resolved_catalog_notification_timeout_cell() -> &'static Mutex<Option<u64>> {
 /// the result process-wide. Call once after `config.toml` and the canonical
 /// `.env` load but before dispatch — see `entrypoint.rs`.
 pub(crate) fn install_resolved_preferences(config: &LabConfig) {
-    let _ = labby_runtime::mcp_extensions::install(&config.mcp.extensions);
+    drop(labby_runtime::mcp_extensions::install(
+        &config.mcp.extensions,
+    ));
+    // Nobody was listed anything yet, so there is no change to tell.
+    let _ = labby_runtime::mcp_extensions::take_listing_change();
     RESOLVED_SHOW_ALL.store(
         env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
         Ordering::Release,
@@ -629,6 +633,7 @@ impl LabConfig {
             loadouts: self.loadouts.clone(),
             protected_mcp_routes: self.protected_mcp_routes.clone(),
             gateway: self.gateway.clone(),
+            interceptors: self.mcp.extensions.interceptors.clone(),
         }
     }
 
@@ -665,6 +670,11 @@ impl LabConfig {
                 section: "skills",
                 reason,
             })?;
+        self.mcp
+            .extensions
+            .interceptors
+            .validate()
+            .map_err(|(section, reason)| ConfigError::InvalidSection { section, reason })?;
         self.file_stash.validate()?;
         self.proxy
             .validate()
@@ -725,11 +735,19 @@ impl LabConfig {
     ///
     /// One more inner deadline rides on a single hosted request and is covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it).
+    /// `/mcp` request that started it). Interceptors run before and after that
+    /// work, each time within their own total.
     pub fn http_request_timeout(&self) -> Duration {
+        let interceptors = &self.mcp.extensions.interceptors;
+        let around = if interceptors.is_active() {
+            interceptors.total_timeout().saturating_mul(2)
+        } else {
+            Duration::ZERO
+        };
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
+            .saturating_add(around)
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -1065,7 +1083,6 @@ fn invalid_protected_route(
 // Some entries are only referenced from tests after the gateway runtime moved to
 // `labby-gateway`; keep them as the public `labby::config` surface and silence the
 // bin-target unused-import lint.
-#[allow(unused_imports)]
 pub use labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX;
 pub use labby_runtime::gateway_config::{
     CodeModeConfig, CodeModeResultShapePolicy, ConfigError, GatewayConfig, GatewayImportMode,
@@ -1079,7 +1096,6 @@ pub use labby_runtime::gateway_config::{
 // Re-exported for the public `labby::config` API surface (consumed by the
 // `upstream_oauth` integration test); not referenced within the binary build,
 // so silence the bin-target unused-import lint.
-#[allow(unused_imports)]
 pub use labby_runtime::gateway_config::canonicalize_upstream_url;
 
 /// Table/json formatting defaults.
@@ -1963,7 +1979,7 @@ fn insert_if_some(target: &mut HashMap<String, String>, key: &str, value: Option
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogPreferences {
-    /// Tracing filter directive (e.g. `"labby=info,labby_apis=warn"`).
+    /// Tracing filter directive (e.g. `"labby=info,rmcp=warn"`).
     /// Overridden by `LABBY_LOG` env var.
     #[serde(default)]
     pub filter: Option<String>,
@@ -6934,6 +6950,9 @@ mod gateway_bearer_reload_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod interceptor_timeout_tests;
 
 #[cfg(test)]
 #[path = "config/mcp_team_onboarding_tests.rs"]

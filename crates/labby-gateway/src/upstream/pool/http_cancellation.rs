@@ -23,6 +23,7 @@ use super::super::http_client;
 use super::super::transport::unix_socket;
 use super::connect::configured_custom_headers;
 use super::helpers::{DEFAULT_REQUEST_TIMEOUT, max_response_bytes};
+use super::sign_in_required::oauth_required;
 
 #[derive(Clone)]
 enum HttpCancellationClient {
@@ -235,12 +236,12 @@ pub(super) async fn build_http_cancellation_sender(
         let capped = capped.with_scope_challenge_handler(
             cache
                 .scope_challenge_handler(config, subject)
-                .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?,
+                .map_err(oauth_required)?,
         );
         let auth_client = cache
             .get_or_build_capped(config, subject, capped)
             .await
-            .map_err(|error| anyhow::anyhow!("oauth_required: {error}"))?;
+            .map_err(oauth_required)?;
         HttpCancellationClient::Oauth(auth_client)
     } else {
         HttpCancellationClient::Plain(capped)

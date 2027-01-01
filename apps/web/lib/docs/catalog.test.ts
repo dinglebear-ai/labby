@@ -92,8 +92,8 @@ test('rewrites repo-relative non-embedded targets to canonical GitHub source URL
     'https://github.com/dinglebear-ai/labby/blob/main/docs/generated/action-catalog.json?raw=1#actions',
   )
   assert.equal(
-    resolveDocHref('runtime/CONFIG.md', '../archive/retired-labby/', knownPaths),
-    'https://github.com/dinglebear-ai/labby/tree/main/docs/archive/retired-labby',
+    resolveDocHref('runtime/CONFIG.md', '../plans/agent-events/', knownPaths),
+    'https://github.com/dinglebear-ai/labby/tree/main/docs/plans/agent-events',
   )
   assert.equal(
     resolveDocHref(

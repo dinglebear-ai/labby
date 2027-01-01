@@ -2,7 +2,7 @@
 //!
 //! This is the single source of truth for SSRF host/IP filtering across the
 //! workspace. It lives in this dependency-free leaf crate (rather than in
-//! `labby-apis` or `labby-gateway`) so supported outbound clients and
+//! `labby-gateway`) so supported outbound clients and
 //! gateway dispatch paths can depend on one policy without a directional
 //! constraint on who may depend on whom.
 //!

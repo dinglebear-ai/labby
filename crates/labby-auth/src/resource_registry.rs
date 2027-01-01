@@ -32,14 +32,6 @@ impl std::fmt::Debug for ResourceLease {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-pub struct ResourceLeaseDiagnostic {
-    pub resource: String,
-    pub scopes: Vec<String>,
-    pub owner: String,
-    pub expires_at_unix: u64,
-}
-
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum ResourceRegistryError {
     #[error("resource must be an absolute HTTPS URL without credentials, query, or fragment")]
@@ -73,7 +65,6 @@ struct ResourceRegistryInner {
 struct StoredLease {
     resource: String,
     scopes: BTreeSet<String>,
-    owner: String,
     expires_at_unix: u64,
 }
 
@@ -136,7 +127,6 @@ impl ResourceRegistry {
         let stored = StoredLease {
             resource: resource.clone(),
             scopes: scopes.clone(),
-            owner: owner.to_string(),
             expires_at_unix,
         };
         let mut inner = self.write_inner();
@@ -243,25 +233,6 @@ impl ResourceRegistry {
         let mut inner = self.write_inner();
         prune_locked(&mut inner, now);
         inner.leases.len()
-    }
-
-    #[must_use]
-    pub fn lease_diagnostics(&self) -> Vec<ResourceLeaseDiagnostic> {
-        let Ok(now) = unix_seconds(SystemTime::now()) else {
-            return Vec::new();
-        };
-        let mut inner = self.write_inner();
-        prune_locked(&mut inner, now);
-        inner
-            .leases
-            .values()
-            .map(|lease| ResourceLeaseDiagnostic {
-                resource: lease.resource.clone(),
-                scopes: lease.scopes.iter().cloned().collect(),
-                owner: lease.owner.clone(),
-                expires_at_unix: lease.expires_at_unix,
-            })
-            .collect()
     }
 }
 

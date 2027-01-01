@@ -1,9 +1,14 @@
 {
   "mcp_spec": {
     "repository": "modelcontextprotocol/modelcontextprotocol",
-    "ref": "2026-07-28",
-    "commit": "5f5440bb26a62e2cf3440b92da5a667efa03b267",
-    "protocol_version": "2026-07-28"
+    "ref": "main",
+    "commit": "b01915d4bbce59b39f65a36a89282f40e72921a4",
+    "protocol_version": "2026-07-28",
+    "watched_paths": [
+      "docs/specification/2026-07-28/",
+      "schema/2026-07-28/"
+    ],
+    "reviewed_release": "2026-07-28"
   },
   "rmcp": {
     "repository": "modelcontextprotocol/rust-sdk",
@@ -14,21 +19,137 @@
   "conformance": {
     "npm_package": "@modelcontextprotocol/conformance",
     "npm_dist_tag": "latest",
-    "version": "0.2.0"
+    "version": "0.2.0",
+    "reviewed_release": "0.2.0"
   },
   "skills_extension": {
-    "repository": "modelcontextprotocol/modelcontextprotocol",
+    "repository": "modelcontextprotocol/ext-skills",
     "ref": "main",
-    "commit": "d6b31a03504c15677d49b922b6b6ace0ef65728d",
+    "commit": "1556add740cef9fb4322ee084f6ecaa4574fdece",
     "contract": "docs/contracts/skills-extension.md",
     "watched_paths": [
-      "docs/seps/2640-skills-extension.mdx"
+      "specification/",
+      "schema/"
+    ],
+    "name": "Skills extension (SEP-2640)",
+    "code": [
+      "docs/contracts/skills-extension.md",
+      "crates/labby-runtime/tests/skills_contract_conformance.rs",
+      "crates/labby-runtime/src/skills/",
+      "crates/labby-gateway/src/upstream/pool/skills.rs",
+      "crates/labby/src/mcp/skills.rs"
     ]
   },
-  "rmcp_production_base": {
+  "extensions": [
+    {
+      "name": "MCP Apps",
+      "repository": "modelcontextprotocol/ext-apps",
+      "ref": "main",
+      "commit": "28501ce9f6db6f3adf170915ebdbb2dac6915da3",
+      "watched_paths": [
+        "specification/"
+      ],
+      "code": [
+        "crates/labby/src/app_assets.rs",
+        "crates/labby/src/mcp/handlers_resources.rs"
+      ],
+      "follows": "the 2026-01-26 release"
+    },
+    {
+      "name": "Tasks",
+      "repository": "modelcontextprotocol/ext-tasks",
+      "ref": "main",
+      "commit": "09781e83a0ff0367b7df591ceb21ad9562d0e229",
+      "watched_paths": [
+        "specification/",
+        "schema/"
+      ],
+      "code": [
+        "crates/labby/src/mcp/tool_tasks.rs",
+        "crates/labby-gateway/src/upstream/"
+      ]
+    },
+    {
+      "name": "Events",
+      "repository": "modelcontextprotocol/ext-events",
+      "ref": "main",
+      "commit": "537c03d0815f422ce2b347651185164d53abbd32",
+      "watched_paths": [
+        "specification/",
+        "schema/"
+      ],
+      "code": [
+        "crates/labby/src/mcp/agent_events.rs",
+        "crates/labby-gateway/src/upstream/pool/events.rs"
+      ]
+    },
+    {
+      "name": "Files",
+      "repository": "modelcontextprotocol/experimental-ext-file-uploads",
+      "ref": "main",
+      "commit": "de5d3fb0e82cbc6ed3c5f2644704f6d81897106b",
+      "watched_paths": [
+        "specification/"
+      ],
+      "code": [
+        "crates/labby/src/mcp/files_extension.rs",
+        "crates/labby-gateway/src/files_transfer.rs"
+      ]
+    },
+    {
+      "name": "Server Cards",
+      "repository": "modelcontextprotocol/ext-server-card",
+      "ref": "main",
+      "commit": "28db12c9b4a379489d46e49bf1bd4a991f05c9b7",
+      "watched_paths": [
+        "docs/",
+        "schema.json",
+        "schema.ts"
+      ],
+      "code": [
+        "crates/labby/src/api/server_card.rs",
+        "crates/labby/src/api/server_card/server-card.schema.json"
+      ]
+    },
+    {
+      "name": "Authorization extensions",
+      "repository": "modelcontextprotocol/ext-auth",
+      "ref": "main",
+      "commit": "7b5b697afaf985f029c25b70147c9689d75e0ab6",
+      "watched_paths": [
+        "specification/stable/",
+        "specification/experimental/workload-identity-federation.mdx"
+      ],
+      "code": [
+        "crates/labby-auth/src/upstream/"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "name": "Interceptors proposal (SEP-2624)",
+      "repository": "modelcontextprotocol/modelcontextprotocol",
+      "pull_request": 2624,
+      "commit": "74634eac71f64e5e5dbca65c2f427bf01ffd50c9",
+      "status": "open, draft",
+      "watched_paths": [
+        "seps/2624-*"
+      ]
+    },
+    {
+      "name": "Files proposal (SEP-3635)",
+      "repository": "modelcontextprotocol/modelcontextprotocol",
+      "pull_request": 3635,
+      "commit": "9b8fbc9fa53873a2a0fb6f1aed8e86eabd58dce2",
+      "status": "open, draft",
+      "watched_paths": [
+        "seps/0000-file-uploads-downloads-extension.md",
+        "seps/3635-*"
+      ]
+    }
+  ],
+  "rmcp_production": {
     "repository": "modelcontextprotocol/rust-sdk",
-    "release_tag": "rmcp-v3.9.0",
-    "commit": "5596a8a0bba2a1ec5519cc855cdadf23e4dcecdc",
-    "crate_version": "3.9.0"
+    "reviewed_release": "3.16.0"
   }
 }

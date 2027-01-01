@@ -89,8 +89,6 @@ RETIRED_PATHS = (
 
 STALE_PATTERNS = (
     (re.compile(r"crates/lab/"), "use crates/labby/"),
-    (re.compile(r"crates/lab-apis/"), "use crates/labby-apis/"),
-    (re.compile(r"(?<![A-Za-z0-9_-])lab-apis(?![A-Za-z0-9_-])"), "use labby-apis"),
     (re.compile(r"(?<![A-Za-z0-9_-])lab-auth(?![A-Za-z0-9_-])"), "use labby-auth"),
     (re.compile(r"(?<![A-Za-z0-9_-])lab-codemode(?![A-Za-z0-9_-])"), "use labby-codemode"),
     (re.compile(r"(?<![A-Za-z0-9_-])lab-gateway(?![A-Za-z0-9_-])"), "use labby-gateway"),
@@ -130,7 +128,7 @@ def repository_paths() -> list[Path]:
         ["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"]
     )
     excluded = (
-        ".full-review-archive/", "docs/archive/", "docs/references/",
+        ".full-review-archive/", "docs/references/",
         "docs/sessions/", "docs/superpowers/", "vendor/",
     )
     return sorted({

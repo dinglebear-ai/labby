@@ -15,13 +15,14 @@ inputs:
   topic:
     type: string
     required: true
-    description: Topic to search
+    description: Words to look for
   limit:
     type: integer
     default: 5
     required: false
 tools:
-  - axon::axon
+  - github::search_issues
+  - github::search_pull_requests
 ---
 
 ## Tutorial: How This Snippet Is Built
@@ -32,7 +33,6 @@ Explain the selected tools, params, validation, execution order, and output.
 async (input) => {
   const topic = input.topic;
   const limit = input.limit ?? 5;
-  const axon = (params) => callTool("axon::axon", params);
 
   const timed = async (label, fn) => {
     const started = Date.now();
@@ -45,8 +45,8 @@ async (input) => {
   };
 
   const results = await Promise.all([
-    timed("web-search", () => axon({ action: "search", query: topic, limit })),
-    timed("rag-query", () => axon({ action: "query", query: topic, limit }))
+    timed("issues", () => callTool("github::search_issues", { query: topic, perPage: limit })),
+    timed("pull-requests", () => callTool("github::search_pull_requests", { query: topic, perPage: limit }))
   ]);
 
   return { snippet: "my-workflow", input: { topic, limit }, results };
@@ -56,7 +56,7 @@ async (input) => {
 
 Raw JavaScript is allowed, but Markdown with frontmatter and a tutorial is preferred.
 
-The worked example is conditional on `axon::axon` appearing in the current live
+The worked example is conditional on both tools appearing in the current live
 catalog. Substitute only IDs and parameters returned by search/describe. The
 `tools` declaration narrows native saved-snippet execution by intersecting with
 the caller's existing Code Mode scope; it never grants authority. Omitting it
@@ -87,7 +87,7 @@ Rules:
 5. Draft Markdown with frontmatter, tutorial text, declared inputs, and one `js`/`javascript` fenced block.
 6. Validate without saving: `labby snippet validate my-workflow --file draft.md`.
 7. Save as a user snippet: `labby snippet add my-workflow --file draft.md --description "..."`.
-8. Generate an editable synthetic fixture: `labby snippet fixture my-workflow --output ./my-workflow.test.json`, with `--param name=value` for each required input. Review responses, repeated calls, matching and assertions; generation readiness does not prove branch coverage. Use `--schemas ./schemas.json` for offline schema input and explicit synthetic `--results` for missing output contracts. Never save credentials or raw private production payloads.
+8. Generate an editable synthetic fixture: `labby snippet fixture my-workflow --output ./my-workflow.test.json`, with `--param name=value` for each required input. Review responses, repeated calls, matching and assertions; generation readiness does not prove branch coverage. Use `--schemas ./schemas.json` for offline schema input and explicit synthetic `--results` for missing output contracts: a tool without an output schema gets no fixture until you pass one, a JSON map such as `{ "github::search_issues": { "items": [] } }`. Never save credentials or raw private production payloads.
    Each entry in `calls` names a `tool`, a `match` object, and a `result` (or `error`). `match` compares only the top-level
    parameters it lists, and a rule is used once unless `times` says otherwise. Paths in `expect` start at the value the snippet
    returns: a snippet that returns `{ count: 2 }` is checked with `"/count": 2`, not `/result/count`.
@@ -143,7 +143,7 @@ intentionally shadowing a built-in name.
 - Chain calls when later params depend on earlier results.
 - Wrap each call with timing and error capture.
 - Return stable JSON fields: `snippet`, `input`, `summary`, `results`, `evidence`, `gaps`, `followup_calls`, `timings`.
-- Keep responses compact; large Markdown, tables, screenshots, or manifests should be written with `writeArtifact("relative/path.md", content, { contentType })`.
+- Keep responses compact; large Markdown, tables, screenshots, or manifests should be written with `writeArtifact("relative/path.md", content, { contentType })`. Return its `receipt.stash?.open_url`, which opens it for the person. A snippet that declares `tools` gets that copy only with `labby::stash` among them. Never return or save a file as base64 text.
 - Include enough ids, URLs, labels, and raw evidence handles for follow-up verification.
 - Code Mode final-result shaping may be enabled by the operator. It can shape the displayed final `result`, but it does not change values the snippet sees from `callTool()`/`codemode.*` during execution.
 - Default `snippets.test` executes offline fixtures and evaluates their assertions, rule consumption and budgets against raw output. A snippet that itself returns `{ ok: false }` for an expected failure can assert `"/ok": false`. Only `live: true` invokes real tools: live tests inspect the pre-shape result, reject failed calls and shaping/truncation changes, and include a display `response`. `snippets.exec` returns the shaped display response when shaping is enabled.

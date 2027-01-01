@@ -1,12 +1,12 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2026-12-28"
+updated: "2027-01-01"
 ---
 
 # CI/CD
 
-Last updated: 2026-12-27
+Last updated: 2027-01-01
 
 This document is the authoritative contract for CI, release, and artifact delivery in Labby. All pipeline implementations must conform to this spec.
 
@@ -32,9 +32,9 @@ Clippy, formatting, and a pinned cargo-deny audit of its own lockfile/policy on
 schemas to hide drift. Both `tools/verification/**` and the design-schema mirror are
 inputs, along with `crates/labby-model/**` and `tools/verification/formal/**`. Its broad toolkit
 checks remain advisory; failures are visible, not swallowed. The pure
-`verify-core`/`verify-scenario` leaves and their inherited workspace manifest
+`verify-core` leaf and its inherited workspace manifest
 also route product Rust checks because the dev-facing `labby-model` consumes
-them. Runner/backend/host sources do not enter the product dependency graph.
+it. Runner/backend/host sources do not enter the product dependency graph.
 
 Corpus adoption adds the unconditional reusable `verification-t0.yml` call in
 `ci.yml`, required by `ci-gate` even on documentation-only and fork PRs. It
@@ -91,12 +91,6 @@ claims of discovering or reproducing a production incident.
 The unconditional workflow-policy job also runs the conformance and incident
 evidence validators' negative unit tests using repository-root module discovery.
 Those tests supplement, but do not replace, the real-process evidence lane.
-
-The shared Linux Rust setup installs `libcap-ng-dev` and probes `libcap-ng`
-through pkg-config so all-feature Microsandbox SDK links have their native
-capability library before compilation.
-The host provisioning package floor includes `libcap-ng0` so the all-feature CLI
-can load the capability library.
 
 `ci.yml` starts with a `changes` job that runs `scripts/ci/changed_paths.py`.
 The classifier runs on every event, including fork pull requests, on
@@ -296,7 +290,6 @@ Rust category, so a documentation-only push to main does not rerun them.
 
 | Suite | Pull request | Main push, nightly, dispatch |
 |-------|--------------|-----------------------------|
-| Gateway-only runtime shards | `gateway-slice-check` compiles every gateway-only target | full thirteen-shard suite |
 | MCP focused regressions | covered by the `test` shards that already contain every filter | six shards group tests by Cargo target and features. The focused route-tools suite runs on `unit-2` with the compiled Labby CLI |
 | Feature and extracted-crate slices, MSRV | only when a Cargo manifest, `.cargo/`, `clippy.toml`, the toolchain pin, or the slice script changes (`rust_features`) | every Rust change |
 | macOS installer contracts | only for installer, updater, and recovery inputs (`installer`) | every Rust change |
@@ -310,14 +303,14 @@ A failure in an extended suite after merge blocks Release Please exactly as
 before, because the main-push CI run is still the one it waits for. The
 `merge-path-failures.yml` workflow makes those failures visible: when a push
 or scheduled run of `CI`, `Live E2E`, `Rust coverage`, the ARM64 package
-smoke, or `CodeQL` fails on main, it opens one issue per workflow (marked
+smoke, `CodeQL`, or `MCP upstream drift` fails on main, it opens one issue per workflow (marked
 `<!-- merge-path-failure:<workflow id> -->`), comments on it for each further
 failure, and closes it when a later main-branch run passes. It runs from the
 default branch with `actions: read` and `issues: write`, and never checks out
 code.
 
 Every workflow that keeps such an alert issue (this one, the release publish
-reminder, its release incident, and `MCP upstream drift`) reuses, comments on,
+reminder, and its release incident) reuses, comments on,
 or closes only an open issue that `github-actions[bot]` opened. An issue anyone
 else opened with the same title or marker is left alone, and the workflow opens
 its own.
@@ -351,9 +344,8 @@ jobs when their changed-path category is enabled:
 | Generated client plugins | `native_plugins` | runs `scripts/generate-native-plugins.py` and fails when the output differs from the checked-in plugin files |
 | Verification workspace | `verification` or `workflow` | `just verify-lint`, `just verify-check`, `just verify-test`, and pinned `cargo deny` for `tools/verification/` |
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
-| Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; skills retains focused runtime tests |
+| Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; `gateway` and `skills` also run focused tests for what those builds leave out |
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
-| Gateway-only runtime suite | `extended` with `rust_compile` | required by `ci-gate` when routed; four unit partitions and nine binary and integration slices consume the two `gateway,proxy-testkit` archives; shared embedded harness tests run once in their dedicated target |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
 | Generated docs freshness | `docs_check` (documentation paths, `rust_api`, `.github/workflows/`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |
 | Rustdoc | `rust_api` | strict `just rustdoc` build; doctests run in the `doctests` job |
@@ -366,10 +358,10 @@ jobs when their changed-path category is enabled:
 | CodeQL | separate advanced-setup workflow | `actions`, `go`, `javascript-typescript`, and `python` on every pull request and main push; `rust` on main pushes, weekly, and manual dispatch only. Default setup must stay disabled because GitHub rejects advanced-setup uploads while it is enabled |
 | Test archives | `rust_test` | Three parallel `cargo nextest archive` jobs select Labby's library, the other workspace libraries, and all binaries and integration targets. Each uses `--locked --all-features` and has a separate runner with 4 GB of best-effort swap headroom |
 | Tests (Linux) | `rust_test` | Each shard extracts its archive into the checkout to preserve `CARGO_BIN_EXE_*` paths. Each library archive has four hash partitions. Nine nextest slices partition Labby's binary and integration tests. A separate shard runs the remaining workspace binary and integration tests. All 18 shards gate merges, including fork pull requests |
-| Workspace doctests | `rust_test` | required by `ci-gate`; `scripts/ci/run-test-shard.sh doctests` |
+| Workspace doctests | `rust_test`, nightly and manual runs only | required by `ci-gate` on those runs; `scripts/ci/run-test-shard.sh doctests` |
 | macOS updater lifecycle | `installer`, or `extended` with `rust_test` | three parallel native macOS runners cover self-update, installer contracts and gateway recovery. All three must pass |
 | MCP conformance | `mcp_conformance`, or `extended` with `rust_test` | three lanes, `auth` (Labby auth core and MCP authorization), `openai-auth` (OpenAI authentication) and `protocol` (specification oracles, dated suites, and the Events, Server Cards and File Uploads extension scenarios); each suite keeps running when another suite in its lane fails. Covers Labby's revision-pinned rmcp authenticated boundary, frozen `2026-07-28` requirements, expanded official suites, legacy transport checks, native Skills server/client scenarios, and the checked MCP/OpenAI auth denominator in `tools/verification/conformance/auth-requirements.json` |
-| MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or updates one actionable issue |
+| MCP upstream drift | weekly/manual separate workflow | compares pinned MCP spec and rmcp commits, maps upstream changes to Labby code and required tests, and opens or extends one pull request |
 | Release metadata contract | `release` or `workflow` | required by `ci-gate`; version and Rust toolchain lockstep plus executable release hardening and seeded N-1 fixture permission tests before tagging; also checks the pinned `labby setup --provision` downloads in `.config/provision/`; release builds do not run in PR CI |
 
 Every distributable or deployable Labby binary must include the `skills`
@@ -477,16 +469,38 @@ protocol compliance; the strict full-compliance command still fails while
 requirements remain unreviewed or uncovered. See
 [Testing: MCP specification oracles](../dev/TESTING.md#mcp-specification-oracles).
 
-The advisory `MCP upstream drift` workflow watches both the MCP specification
-repository and the latest rmcp release. Its pinned inputs live in
-`tools/verification/conformance/upstream-baseline.json`; `scripts/ci/mcp_upstream_drift.py`
-translates upstream file/release changes into the Labby modules and validation
-commands that must be reviewed. For a renamed upstream file the report lists the
-old and the new path, and both count for that mapping. On the Skills extension's
-branch only the baseline's `watched_paths` count as drift, and a rename from or
-to one of them does. The workflow updates a stable issue rather than creating
-notification spam. Never advance the baseline merely to silence the issue: land
-the required code/tests and the baseline update together.
+The advisory `MCP upstream drift` workflow checks every Monday whether a
+specification Labby follows has changed since Labby was last checked against it:
+the dated MCP specification, later releases and candidates, rmcp, each extension, and the
+proposals that are still open pull requests. The official conformance package and
+the scenarios kept beside an extension are followed too. Only the specification text, a
+release or a proposal's status counts; other commits in those repositories do
+not. `scripts/ci/mcp_upstream_drift.py` reads the pins from three places:
+
+- an extension with a setting of its own: `spec` and `revision` of its
+  `ExtensionSpec` in `crates/labby-runtime/src/mcp_extensions.rs`. A new
+  extension there is followed without further work;
+- rmcp: its version in `Cargo.toml`;
+- everything else: `tools/verification/conformance/upstream-baseline.json`.
+
+When something changed, the workflow opens one pull request that moves the pins
+and lists what changed. It contains no code changes: push those to the same
+branch. Merging it says that the changes were dealt with. While it is open,
+later changes are added to it as commits and announced in a comment, and nothing
+is force-pushed. Auto-merge is turned off first if it was on. Closing it unmerged brings the same changes back with the next
+check. The pull request is opened with `RELEASE_PLEASE_TOKEN` so that CI runs on
+it, and announced by `github-actions[bot]` so that the token's owner is notified.
+
+For rmcp and the conformance package, `reviewed_release` in the baseline records
+the newest release that was looked at. The version in use stays in `Cargo.toml`
+and `mcp-conformance.sh`.
+
+A pin that cannot be compared is listed as unknown, does not hide changes in the
+others, and fails the run, which `merge-path-failures.yml` reports. Run the
+workflow by hand with `dry_run` to see the report and the new pins only.
+
+Move a pin in the PR that adopts the change, or that records why Labby needs
+nothing. Never move one merely to silence the check.
 
 ## CI Platform
 
@@ -569,10 +583,9 @@ edit branch-controlled workflow files and therefore cannot safely coexist with
 repository-level shared-cache credentials. Remove any legacy copies of those
 secrets from repository settings. Only `main` writes Swatinem/rust-cache entries. The workspace
 integration build populates `labby-test-build`, which both library builds,
-gateway-only archive builders, lifecycle conformance, MCP jobs and doctests restore
-read-only. Clippy and Rustdoc use separate keys.
+lifecycle conformance, MCP jobs and doctests restore read-only. Clippy and Rustdoc use separate keys.
 
-After Cargo restore, the five Linux test archive builders, native ARM64 package
+After Cargo restore, the three Linux test archive builders, native ARM64 package
 smoke and macOS updater and recovery jobs on same-repository PRs use Kache 2.6.1 with
 [anonymous S3 reads](https://github.com/kunobi-ninja/kache/blob/v2.6.1/docs/remote-cache/s3-setup.mdx)
 and uploads disabled. Each has its own prefetch manifest.
@@ -906,8 +919,7 @@ their manifests.
 
 **Binary release tag formats:** stable `vX.Y.Z`, dev `vX.Y.Z-dev.N`.
 
-**Version policy:** single version across the entire workspace. `labby` and
-`labby-apis` always share the same version number.
+**Version policy:** single version across the entire workspace.
 
 Historical reconciliation verifies the immutable npm version rather than requiring
 its mutable `latest` tag to remain on every old release. Candidate promotion still

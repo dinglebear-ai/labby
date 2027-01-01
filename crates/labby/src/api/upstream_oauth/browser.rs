@@ -94,6 +94,17 @@ async fn explain(
             &format!("Access to {upstream} was not approved. Start it again from your app."),
         );
     }
+    explain_account(state, headers, upstream, owner).await
+}
+
+/// Which account a sign-in to UPSTREAM needs, and which one is here.
+pub(super) async fn explain_account(
+    state: &AppState,
+    headers: &HeaderMap,
+    upstream: &str,
+    owner: &str,
+) -> Response {
+    let title = "Sign-in Not Finished";
     let needed = owner_email(state, owner)
         .await
         .unwrap_or_else(|| "the account that started it".into());
@@ -140,7 +151,7 @@ pub(super) fn address_changed(upstream: &str) -> Response {
 }
 
 /// The addresses carry a one-time code, so they stay out of caches and referrers.
-fn handover(url: &url::Url) -> Response {
+pub(super) fn handover(url: &url::Url) -> Response {
     let mut response = Redirect::to(url.as_str()).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

@@ -5,8 +5,7 @@
 //! must not claim that validation-time DNS pins the final connection target.
 //!
 //! The host/IP allow-deny policy itself is **not** defined here — it lives in
-//! `labby_primitives::ssrf` (the canonical single source of truth, shared with
-//! `labby-apis`). This module owns only the runtime concerns: DNS resolution,
+//! `labby_primitives::ssrf` (the canonical single source of truth). This module owns only the runtime concerns: DNS resolution,
 //! the async `spawn_blocking` wrapper, the concurrency semaphore, and
 //! conversion of `SsrfError` into `ToolError`. The private-TLD suffix
 //! denylist, CGNAT/ULA ranges, and IPv4-mapped handling are all enforced by
@@ -22,15 +21,6 @@ use tokio::sync::Semaphore;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_DNS_VALIDATIONS: usize = 8;
-
-/// Validate an externally supplied HTTPS URL using blocking DNS.
-///
-/// # Blocking
-/// Call this only from blocking contexts. Async dispatch paths should call
-/// [`validate_external_https_url`] instead.
-pub fn validate_external_https_url_blocking(url: &str) -> Result<(), ToolError> {
-    resolve_blocking(url).map(|_| ())
-}
 
 /// The public addresses that `url` was found at.
 fn resolve_blocking(url: &str) -> Result<Vec<SocketAddr>, ToolError> {
@@ -130,25 +120,6 @@ fn dns_validation_semaphore() -> &'static Arc<Semaphore> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rejects_non_https_url() {
-        let err = validate_external_https_url_blocking("http://example.com").unwrap_err();
-        assert_eq!(err.kind(), "ssrf_blocked");
-    }
-
-    #[test]
-    fn rejects_userinfo_query_and_fragment() {
-        for url in [
-            "https://user@example.com",
-            "https://example.com/path?token=secret",
-            "https://example.com/path#secret",
-        ] {
-            let err = validate_external_https_url_blocking(url).unwrap_err();
-            assert_eq!(err.kind(), "ssrf_blocked");
-            assert!(!err.user_message().contains("secret"));
-        }
-    }
 
     #[test]
     fn blocks_private_ranges_exactly() {

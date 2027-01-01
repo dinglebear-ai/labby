@@ -15,6 +15,8 @@
 //!    auth state (audience + issuer enforced inside
 //!    [`crate::jwt::SigningKeys::validate_access_token_with_issuer`]) ->
 //!    grants the JWT-claim scopes.
+//!    A token tied to a client's key needs `Authorization: DPoP <token>` and a
+//!    proof instead; see [`crate::dpop`].
 //! 3. (Optional, when [`AuthLayer`] was constructed with
 //!    `allow_session_cookie = true`.) Browser session cookie matches a row in
 //!    the auth store, with CSRF enforced for non-GET/HEAD/OPTIONS.
@@ -39,6 +41,9 @@ use subtle::ConstantTimeEq;
 use tower::{Layer, Service};
 
 use crate::auth_context::{AccessTokenId, AuthContext, AuthorizedClientId, www_authenticate_value};
+use crate::dpop::server::{
+    PresentedToken, TokenRefusal, TokenRequestContext, append_challenge, request_uris,
+};
 use crate::error::AuthError;
 use crate::metadata::canonical_resource_url;
 use crate::project_session::ProjectSessionState;
@@ -321,12 +326,6 @@ impl AuthLayer {
         self.with(|inner| inner.login_path = path.into())
     }
 
-    /// Override the session cookie name read from inbound requests.
-    #[must_use]
-    pub fn with_session_cookie_name(self, name: impl Into<String>) -> Self {
-        self.with(|inner| inner.session_cookie_name = name.into())
-    }
-
     /// Project authentication failures into a consumer-specific response
     /// envelope without duplicating authentication policy in the consumer.
     #[must_use]
@@ -389,7 +388,21 @@ impl AuthLayer {
     pub async fn authenticate(&self, request: Request<Body>) -> Result<Request<Body>, Response> {
         authenticate(&self.inner, request).await
     }
+
+    /// [`Self::authenticate`] for the sign-in of a request that this layer let in
+    /// before. A DPoP proof counts only once, so this asks for none.
+    pub async fn authenticate_again(
+        &self,
+        mut request: Request<Body>,
+    ) -> Result<Request<Body>, Response> {
+        request.extensions_mut().insert(ProofChecked);
+        authenticate(&self.inner, request).await
+    }
 }
+
+/// Marks a request made again from one whose DPoP proof was checked.
+#[derive(Clone, Copy)]
+struct ProofChecked;
 
 impl Default for AuthLayer {
     fn default() -> Self {
@@ -463,11 +476,7 @@ async fn authenticate(
     layer: &AuthLayerInner,
     mut request: Request<Body>,
 ) -> Result<Request<Body>, Response> {
-    let auth_header = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(parse_bearer_token);
+    let auth_header = PresentedToken::from_headers(request.headers());
 
     // Session cookies and bearer headers are independent authorities. Do not
     // silently combine them, even when both ultimately derive from the same
@@ -524,8 +533,14 @@ async fn authenticate(
         }
     }
 
-    if let Some(token) = auth_header {
-        match select_product_credential(&token) {
+    if let Some(presented) = auth_header {
+        // Only an OAuth access token can be tied to a client's key.
+        let credential = if presented.with_proof {
+            ProductCredentialSelection::NotProductCredential
+        } else {
+            select_product_credential(&presented.token)
+        };
+        match credential {
             ProductCredentialSelection::Malformed(_) => {
                 return Err(product_credential_denied_response(layer));
             }
@@ -608,13 +623,14 @@ async fn authenticate(
 
         // 1. Static bearer match — skipped when the consumer has set
         //    `disable_static_token_with_oauth=true` and OAuth mode is active.
-        let static_token_blocked = layer.auth_state.as_ref().is_some_and(|s| {
-            s.config.disable_static_token_with_oauth
-                && matches!(s.config.mode, crate::config::AuthMode::OAuth)
-        });
+        let static_token_blocked = presented.with_proof
+            || layer.auth_state.as_ref().is_some_and(|s| {
+                s.config.disable_static_token_with_oauth
+                    && matches!(s.config.mode, crate::config::AuthMode::OAuth)
+            });
         if !static_token_blocked
             && let Some(ref expected) = layer.static_token
-            && tokens_equal(&token, expected.as_ref())
+            && tokens_equal(&presented.token, expected.as_ref())
         {
             let sub = "static-bearer".to_string();
             let identity = crate::static_bearer_identity();
@@ -641,7 +657,7 @@ async fn authenticate(
         if !static_token_blocked
             && layer.static_token.is_some()
             && let Some(agents) = &layer.agent_tokens
-            && let Some(grant) = agents.verify(&token)
+            && let Some(grant) = agents.verify(&presented.token)
         {
             let sub = crate::static_session::STATIC_BEARER_SUBJECT.to_string();
             let auth = AuthContext {
@@ -667,6 +683,7 @@ async fn authenticate(
         }
 
         // 2. JWT validation.
+        let mut refusal = TokenRefusal::Bearer;
         if let Some(ref auth_state) = layer.auth_state {
             let Some(expected_issuer) = auth_state
                 .config
@@ -687,8 +704,20 @@ async fn authenticate(
                 .as_deref()
                 .map_or_else(|| canonical_resource_url(auth_state), str::to_string);
             let expected_aud = canonical_resource(&configured_aud);
-            match auth_state.signing_keys.validate_access_token_with_issuer(
-                &token,
+            // A nested router leaves the address the client used in `OriginalUri`.
+            let path = request
+                .extensions()
+                .get::<axum::extract::OriginalUri>()
+                .map_or_else(|| request.uri().path(), |uri| uri.0.path());
+            let uris = request_uris(&expected_aud, &expected_issuer, path);
+            match auth_state.validate_request_token(
+                &presented,
+                &TokenRequestContext {
+                    headers: request.headers(),
+                    method: request.method(),
+                    uris: &uris,
+                    proof_checked: request.extensions().get::<ProofChecked>().is_some(),
+                },
                 &expected_aud,
                 &expected_issuer,
             ) {
@@ -749,20 +778,25 @@ async fn authenticate(
                     return Ok(request);
                 }
                 Err(error) => {
-                    // `jwt.rs` already emits one WARN naming the reason this
+                    refusal = error;
+                    // `validate_request_token` emits one WARN naming the reason this
                     // token was refused. Repeating it here would triple the
                     // log volume of a single unauthenticated request — and
                     // this path runs *before* authn with no rate limiter, so
                     // an attacker could use the amplification to push genuine
                     // security events out of journald's rate-limit burst.
                     // Keep the extra context at debug.
-                    tracing::debug!(error = %error, "bearer token rejected: JWT validation failed");
+                    tracing::debug!(?error, "access token rejected: JWT validation failed");
                 }
             }
         }
 
         tracing::debug!("request rejected: bearer token matched no static token and no valid JWT");
-        return Err(auth_error_response("invalid bearer token", layer));
+        return Err(auth_error_response_for(
+            "invalid bearer token",
+            layer,
+            refusal,
+        ));
     }
 
     // 3. Static-bearer-derived browser session. The long-lived bearer is used
@@ -1152,6 +1186,16 @@ fn derive_actor_key(deriver: Option<&ActorKeyDeriver>, subject: &str) -> Option<
 /// Build a 401 response wrapping [`AuthError::AuthFailed`] and decorate it
 /// with `WWW-Authenticate` when a `resource_url` was supplied.
 fn auth_error_response(message: &str, layer: &AuthLayerInner) -> Response {
+    auth_error_response_for(message, layer, TokenRefusal::Bearer)
+}
+
+/// As [`auth_error_response`], naming what was wrong with a token that is tied
+/// to its client's key.
+fn auth_error_response_for(
+    message: &str,
+    layer: &AuthLayerInner,
+    refusal: TokenRefusal,
+) -> Response {
     let error = AuthError::AuthFailed(message.to_string());
     let kind = error.kind();
     let mut response = if let Some(mapper) = layer.error_response_mapper.as_ref() {
@@ -1184,6 +1228,9 @@ fn auth_error_response(message: &str, layer: &AuthLayerInner) -> Response {
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, value);
         }
+    }
+    if layer.auth_state.is_some() {
+        append_challenge(response.headers_mut(), refusal);
     }
     response
 }
@@ -1233,6 +1280,9 @@ fn insufficient_scope_response(layer: &AuthLayerInner, granted: &[String]) -> Op
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, value);
         }
+    }
+    if layer.auth_state.is_some() {
+        append_challenge(response.headers_mut(), TokenRefusal::Bearer);
     }
     Some(response)
 }
@@ -1745,6 +1795,7 @@ pub(crate) mod tests {
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
             grant_family: None,
+            cnf: None,
         };
         let token = state.signing_keys.issue_access_token(&claims).unwrap();
         let layer = AuthLayer::from_state(state);
@@ -1817,6 +1868,7 @@ pub(crate) mod tests {
                     identity_issuer: None,
                     identity_credential_id: None,
                     grant_family: None,
+                    cnf: None,
                 })
                 .unwrap()
         };
@@ -1867,6 +1919,7 @@ pub(crate) mod tests {
                 identity_issuer: None,
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
         let auth_context_app = Router::new()
@@ -1933,6 +1986,7 @@ pub(crate) mod tests {
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: Some("machine-client:ambiguous".to_string()),
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
         let response = echo_app(AuthLayer::from_state(state))
@@ -1987,6 +2041,7 @@ pub(crate) mod tests {
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
         let bearer_app = principal_link_app(AuthLayer::from_state(state));
@@ -2069,6 +2124,7 @@ pub(crate) mod tests {
                     identity_issuer: Some(identity_issuer.to_string()),
                     identity_credential_id: None,
                     grant_family: None,
+                    cnf: None,
                 })
                 .unwrap()
         };
@@ -2124,6 +2180,7 @@ pub(crate) mod tests {
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
             grant_family: None,
+            cnf: None,
         };
         let token = state.signing_keys.issue_access_token(&claims).unwrap();
         let layer = AuthLayer::from_state(state)
@@ -2165,6 +2222,7 @@ pub(crate) mod tests {
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
             grant_family: None,
+            cnf: None,
         };
         let token = state.signing_keys.issue_access_token(&claims).unwrap();
         let layer = AuthLayer::from_state(state);
@@ -2296,6 +2354,7 @@ pub(crate) mod tests {
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
 
@@ -2358,6 +2417,7 @@ pub(crate) mod tests {
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
         let app = echo_app(
@@ -2405,6 +2465,7 @@ pub(crate) mod tests {
                 identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
 

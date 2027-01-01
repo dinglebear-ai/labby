@@ -185,53 +185,6 @@ impl SqliteStore {
         .await
     }
 
-    /// Insert a new refresh token row, storing a SHA-256 hash of the raw token
-    /// as the primary key. The plaintext token is never persisted.
-    ///
-    /// Use [`Self::rotate_refresh_token`] when replacing an existing token so
-    /// the swap remains atomic.
-    pub async fn upsert_refresh_token(&self, token: RefreshTokenRow) -> Result<(), AuthError> {
-        let hash = hash_token(&token.refresh_token);
-        let encrypted_provider_rt = token
-            .provider_refresh_token
-            .as_deref()
-            .map(|raw| maybe_encrypt(self.enc_key.as_deref(), raw))
-            .transpose()?;
-        self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO refresh_tokens (
-                    refresh_token_hash, client_id, subject, resource, scope,
-                    provider_refresh_token, created_at, expires_at,
-                    identity_issuer, provider_generation, grant_family
-                 ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, issuer, generation, lower(hex(randomblob(16)))
-                     FROM inbound_identity_provider WHERE singleton = 1
-                 ON CONFLICT(refresh_token_hash) DO UPDATE SET
-                    client_id = excluded.client_id,
-                    subject = excluded.subject,
-                    resource = excluded.resource,
-                    scope = excluded.scope,
-                    provider_refresh_token = excluded.provider_refresh_token,
-                    created_at = excluded.created_at,
-                    expires_at = excluded.expires_at,
-                    identity_issuer = excluded.identity_issuer,
-                    provider_generation = excluded.provider_generation",
-                params![
-                    hash,
-                    token.client_id,
-                    token.subject,
-                    token.resource,
-                    token.scope,
-                    encrypted_provider_rt,
-                    token.created_at,
-                    token.expires_at,
-                ],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
-        })
-        .await
-    }
-
     /// Insert a refresh token only while the provider generation that verified
     /// its authorization code is still the active durable generation.
     pub async fn upsert_bound_refresh_token(
@@ -290,64 +243,6 @@ impl SqliteStore {
         .await
     }
 
-    /// Atomically replace an existing, unexpired refresh token with a new one.
-    /// A missing or expired old token rolls back without inserting the new row.
-    pub async fn rotate_refresh_token(
-        &self,
-        old_token: &str,
-        new_token: RefreshTokenRow,
-    ) -> Result<Option<RefreshTokenRow>, AuthError> {
-        let old_hash = hash_token(old_token);
-        let new_hash = hash_token(&new_token.refresh_token);
-        let now = now_unix();
-        let encrypted_provider_rt = new_token
-            .provider_refresh_token
-            .as_deref()
-            .map(|raw| maybe_encrypt(self.enc_key.as_deref(), raw))
-            .transpose()?;
-        self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
-            let family: Option<Option<String>> = transaction
-                .query_row(
-                    "DELETE FROM refresh_tokens
-                     WHERE refresh_token_hash = ?1
-                       AND expires_at > ?2
-                     RETURNING grant_family",
-                    params![old_hash, now],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(sqlite_error)?;
-
-            let Some(family) = family else {
-                return Ok(None);
-            };
-
-            transaction
-                .execute(
-                    "INSERT INTO refresh_tokens (
-                        refresh_token_hash, client_id, subject, resource, scope,
-                        provider_refresh_token, created_at, expires_at, grant_family
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, lower(hex(randomblob(16)))))",
-                    params![
-                        new_hash,
-                        new_token.client_id,
-                        new_token.subject,
-                        new_token.resource,
-                        new_token.scope,
-                        encrypted_provider_rt,
-                        new_token.created_at,
-                        new_token.expires_at,
-                        family,
-                    ],
-                )
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
-            Ok(Some(new_token))
-        })
-        .await
-    }
-
     /// Atomically replace a refresh token only when the caller owns its lease.
     pub async fn rotate_claimed_refresh_token(
         &self,
@@ -374,7 +269,7 @@ impl SqliteStore {
         let replay_resource = new_token.resource.clone();
         self.with_conn(move |conn| {
             let transaction = conn.transaction().map_err(sqlite_error)?;
-            let family: Option<Option<String>> = transaction
+            let rotated: Option<(Option<String>, Option<String>)> = transaction
                 .query_row(
                     "DELETE FROM refresh_tokens
                      WHERE refresh_token_hash = ?1
@@ -383,13 +278,13 @@ impl SqliteStore {
                        AND expires_at > ?3
                        AND identity_issuer = ?4 AND provider_generation = ?5
                        AND provider_generation = (SELECT generation FROM inbound_identity_provider WHERE singleton = 1)
-                     RETURNING grant_family",
+                     RETURNING grant_family, dpop_jkt",
                     params![old_hash, claim_id, now, binding.identity_issuer, binding.provider_generation],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(sqlite_error)?;
-            let Some(family) = family else {
+            let Some((family, dpop_jkt)) = rotated else {
                 return Ok(None);
             };
             transaction
@@ -397,8 +292,8 @@ impl SqliteStore {
                     "INSERT INTO refresh_tokens (
                         refresh_token_hash, client_id, subject, resource, scope,
                         provider_refresh_token, created_at, expires_at,
-                        identity_issuer, provider_generation, grant_family
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce(?11, lower(hex(randomblob(16)))))",
+                        identity_issuer, provider_generation, grant_family, dpop_jkt
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce(?11, lower(hex(randomblob(16)))), ?12)",
                     params![
                         new_hash,
                         new_token.client_id,
@@ -411,6 +306,7 @@ impl SqliteStore {
                         binding.identity_issuer,
                         binding.provider_generation,
                         family,
+                        dpop_jkt,
                     ],
                 )
                 .map_err(sqlite_error)?;
@@ -657,64 +553,6 @@ impl SqliteStore {
         }).await
     }
 
-    /// Store the single reusable Google refresh credential for a verified subject.
-    ///
-    /// Local OAuth clients receive their own Labby refresh tokens, but they all
-    /// reference this subject-scoped provider credential instead of copying the
-    /// Google token into every client session.
-    pub async fn upsert_google_provider_credential(
-        &self,
-        subject: &str,
-        email: Option<&str>,
-        refresh_token: &str,
-    ) -> Result<(), AuthError> {
-        let subject = subject.to_string();
-        let email = email
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_ascii_lowercase);
-        let encrypted_refresh_token = require_encrypt(self.enc_key.as_deref(), refresh_token)?;
-        let now = now_unix();
-        self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO google_provider_credentials (
-                    subject, email, refresh_token, generation, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, 1, ?4, ?4)
-                 ON CONFLICT(subject) DO UPDATE SET
-                    email = COALESCE(excluded.email, google_provider_credentials.email),
-                    refresh_token = excluded.refresh_token,
-                    generation = google_provider_credentials.generation + 1,
-                    updated_at = excluded.updated_at",
-                params![subject, email, encrypted_refresh_token, now],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
-        })
-        .await
-    }
-
-    /// Attach a verified email to a migrated credential without replacing its token.
-    pub async fn associate_google_provider_email(
-        &self,
-        subject: &str,
-        email: &str,
-    ) -> Result<bool, AuthError> {
-        let subject = subject.to_string();
-        let email = crate::util::normalize_email(email);
-        let now = now_unix();
-        self.with_conn(move |conn| {
-            conn.execute(
-                "UPDATE google_provider_credentials
-                 SET email = ?2, updated_at = ?3
-                 WHERE subject = ?1",
-                params![subject, email, now],
-            )
-            .map(|updated| updated != 0)
-            .map_err(sqlite_error)
-        })
-        .await
-    }
-
     pub async fn find_google_provider_credential(
         &self,
         subject: &str,
@@ -734,31 +572,6 @@ impl SqliteStore {
                     SELECT 1 FROM google_provider_credentials WHERE subject = ?1
                  )",
                 params![subject],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|exists| exists != 0)
-            .map_err(sqlite_error)
-        })
-        .await
-    }
-
-    /// Whether the only allowed Google account already has a reusable credential.
-    ///
-    /// This email-scoped check is safe across arbitrary DCR client IDs because
-    /// Google's refresh-token issuance is keyed by Google account and the Labby
-    /// Google OAuth client, not by Labby's downstream OAuth client IDs.
-    pub async fn has_google_provider_credential_for_email(
-        &self,
-        email: &str,
-    ) -> Result<bool, AuthError> {
-        let email = crate::util::normalize_email(email);
-        self.with_conn(move |conn| {
-            conn.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM google_provider_credentials
-                    WHERE email = ?1 COLLATE NOCASE
-                 )",
-                params![email],
                 |row| row.get::<_, i64>(0),
             )
             .map(|exists| exists != 0)
@@ -911,28 +724,6 @@ impl SqliteStore {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(sqlite_error)
-        })
-        .await
-    }
-
-    /// Whether this local OAuth client holds an unexpired Lab refresh token.
-    ///
-    /// The check is scoped to `client_id`: consent established for one DCR
-    /// client must not suppress the forced-consent flow for another client.
-    pub async fn has_refresh_token_for_client(&self, client_id: &str) -> Result<bool, AuthError> {
-        let now = now_unix();
-        let client_id = client_id.to_string();
-        self.with_conn(move |conn| {
-            conn.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM refresh_tokens
-                    WHERE expires_at > ?1 AND client_id = ?2
-                 )",
-                params![now, client_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|exists| exists != 0)
             .map_err(sqlite_error)
         })
         .await
