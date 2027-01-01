@@ -1414,6 +1414,8 @@ mod tests {
             upload_idle_seconds: 1,
             upload_total_seconds: 2,
             janitor_interval_seconds: 3_600,
+            // A slow disk may not turn a write these tests expect into Busy.
+            database_deadline_ms: 5_000,
             ..FileStashPreferences::default()
         }
     }
