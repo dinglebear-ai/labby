@@ -183,12 +183,12 @@ async function twoFileForm() {
   installDom()
   const specs: SettingsFieldSpec[] = [
     fields[0],
-    { ...fields[0], key: 'output.format', label: 'CLI output format', backend: 'config_toml' },
-    { ...fields[0], key: 'output.color', label: 'Colour', backend: 'config_toml', control: 'bool' },
+    { ...fields[0], key: 'log.format', label: 'Log format', backend: 'config_toml' },
+    { ...fields[0], key: 'log.color', label: 'Colour', backend: 'config_toml', control: 'bool' },
   ]
   const loaded: SettingsState = {
     ...state,
-    values: { LABBY_LOG: 'labby=info', 'output.format': null, 'output.color': null },
+    values: { LABBY_LOG: 'labby=info', 'log.format': null, 'log.color': null },
     sources: Object.fromEntries(specs.map((field) => [field.key, { source: 'default', overridden_by_env: null }])),
   }
   const original = { env: setupApi.settingsEnvUpdate, config: setupApi.settingsConfigUpdate }
@@ -230,7 +230,7 @@ test('SettingsScalarSection refuses edits for both files and names the edits in 
     await form.toggle()
     await form.save()
     assert.deepEqual(form.alerts(), [
-      'Nothing was saved. .env and config.toml are saved one at a time: put the edits for one file back, then save. .env: Log filter. config.toml: CLI output format, Colour.',
+      'Nothing was saved. .env and config.toml are saved one at a time: put the edits for one file back, then save. .env: Log filter. config.toml: Log format, Colour.',
     ])
     assert.deepEqual(form.calls, [])
     assert.deepEqual([form.log.value, form.output.value], ['labby=debug', 'json'])
@@ -270,7 +270,7 @@ test('SettingsScalarSection saves one file once the edits for the other are put 
     await config.save()
     assert.deepEqual(config.alerts(), [])
     assert.deepEqual(config.calls, [
-      { file: 'config.toml', entries: [{ key: 'output.format', value: 'json', previous: null }] },
+      { file: 'config.toml', entries: [{ key: 'log.format', value: 'json', previous: null }] },
     ])
   } finally {
     await config.close()
@@ -371,13 +371,13 @@ test('SettingsScalarSection blocks invalid numeric input before save', async () 
 test('SettingsScalarSection refuses a number the browser cannot read and Reset clears it', async () => {
   installDom()
   const numberField: SettingsFieldSpec = {
-    ...fields[0], key: 'local_logs.retention_days', label: 'Log retention', backend: 'config_toml', control: 'number', min: 1, max: 3650,
+    ...fields[0], key: 'code_mode.max_log_entries', label: 'Log lines kept', backend: 'config_toml', control: 'number', min: 1, max: 3650,
   }
   for (const stored of [30, null]) {
     const numberState: SettingsState = {
       ...state,
-      values: { 'local_logs.retention_days': stored },
-      sources: { 'local_logs.retention_days': { source: 'config_toml', overridden_by_env: null } },
+      values: { 'code_mode.max_log_entries': stored },
+      sources: { 'code_mode.max_log_entries': { source: 'config_toml', overridden_by_env: null } },
     }
     const originalConfigUpdate = setupApi.settingsConfigUpdate
     let calls = 0

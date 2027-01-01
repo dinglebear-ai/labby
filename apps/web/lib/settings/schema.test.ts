@@ -5,6 +5,8 @@ import {
   buildDirtyEntries,
   buildDirtyEntriesByBackend,
   collectFieldInputErrors,
+  defaultInWords,
+  groupFields,
   isInvalidFieldInput,
   parseFieldInput,
   valueAsInputString,
@@ -153,4 +155,24 @@ test('settings schema helpers exclude env fields the process environment overrid
 
 test('settings schema helpers do not stringify arrays as objects', () => {
   assert.equal(valueAsInputString(['a', 'b']), 'a\nb')
+})
+
+test('settings are grouped in the order of the server, with those few people need last', () => {
+  const field = (key: string, group?: string, advanced = false) => ({ ...numberField, key, group, advanced })
+  const grouped = groupFields(
+    [field('a', 'Logs', true), field('b', 'Logs'), field('c', 'Reach'), field('d'), field('e', 'Unknown')],
+    [{ name: 'Reach', description: 'r' }, { name: 'Logs', description: 'l' }, { name: 'Empty', description: '' }],
+  )
+  assert.deepEqual(grouped.map((group) => [group.name, group.fields.map((it) => it.key)]), [['Reach', ['c']], ['Logs', ['b', 'a']], [null, ['d', 'e']]])
+})
+
+test('a default is said in words, and left out where there is none', () => {
+  const words = (spec: Partial<SettingsFieldSpec>) => defaultInWords({ ...numberField, ...spec })
+  assert.equal(words({ default: 8765, unit: 'port' }), '8765')
+  assert.equal(words({ default: 65536, unit: 'bytes' }), '65,536 bytes')
+  assert.equal(words({ default: 1500, unit: 'ms' }), '1,500 milliseconds')
+  assert.equal(words({ default: 65536, unit: 'bytes', presets: [{ value: 65536, label: '64 KB' }] }), '64 KB')
+  assert.equal(words({ default: false }), 'Off')
+  assert.equal(words({ default: 'text', options: [{ value: 'text', label: 'Text' }] }), 'Text')
+  for (const none of [undefined, null, '', []]) assert.equal(words({ default: none }), null)
 })

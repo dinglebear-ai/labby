@@ -125,7 +125,7 @@ pub(super) fn redact_line(line: &str, secrets: &[String]) -> (String, bool) {
 }
 
 /// Redact free text, keeping its whitespace layout.
-pub(super) fn redact_text(text: &str) -> String {
+pub(crate) fn redact_text(text: &str) -> String {
     let text = scan::mask(text);
     let mut out = String::with_capacity(text.len());
     let mut after_bearer = false;

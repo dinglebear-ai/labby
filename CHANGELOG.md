@@ -12,6 +12,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **file stash:** the metadata database moves to schema v7 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
+- **sign-in:** the auth database moves to schema v23 at the first start. Older
+  binaries refuse to open it, so back it up first. A sign-in to a connected
+  server that is open during the upgrade has to be started again; servers that
+  are already signed in stay signed in.
 
 ### Skills
 

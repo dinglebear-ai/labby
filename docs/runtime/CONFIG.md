@@ -228,11 +228,10 @@ saved `.env` still reloads. Deleting the file while Labby runs applies nothing, 
 | --- | --- |
 | `[[upstream]]`, pending and tombstoned imports | `[mcp]` other than `[mcp.extensions]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
 | `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]` |
-| `[code_mode]`, `[mcp_apps]`; `[mcp.extensions]` when the file watcher reloads | `[log]` other than `filter`, `[local_logs]` |
-| `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
+| `[code_mode]`, `[mcp_apps]`; `[mcp.extensions]` when the file watcher reloads | `[log]` other than `filter` |
+| `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | Credentials overridden by the external process environment |
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
-| `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
 | Upstream credentials in `.env` | `.env`: `LABBY_MCP_HTTP_*` (with `LABBY_MCP_HTTP_TOKEN`), `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL`, `LABBY_MCP_TRANSPORT`, `LABBY_MCP_UNIX_*`, `LABBY_MCP_ALLOWED_HOSTS`, `LABBY_CORS_ORIGINS`, `LABBY_HOST_VALIDATION_DISABLED`, `LABBY_WEB_*`, `LABBY_MCP_NO_BUNDLED_SKILLS` |
 | | `.env`: `LABBY_AUTH_*`, `LABBY_AUTHELIA_*`, `LABBY_GOOGLE_*`, `LABBY_OIDC_*`, `LABBY_MCP_TEAM_*`, `LABBY_LINEAR_CLIENT_ID`, `LABBY_LINEAR_WORKSPACE_ID`, `LABBY_LINEAR_MCP_UPSTREAM`, `LABBY_LINEAR_MCP_URL`, `LABBY_TOKEN_ENCRYPTION_KEY`, `LABBY_OAUTH_ENCRYPTION_KEY`, `LABBY_ADMIN_ENABLED` |
 | | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` |
@@ -256,7 +255,10 @@ environment is an external override and stays authoritative until restart.
 
 - `[output]`: CLI rendering defaults.
 - `[cli]`: non-secret named server/Team contexts and the selected context.
-- `[log]` and `[local_logs]`: tracing and local server-log storage.
+- `[log]`: tracing.
+- Retired, accepted so that existing files load, and read by nothing:
+  `[output].format`, `[local_logs]`, `[services]` and `[deploy]`. They are not in
+  Settings. Remove them from the file when convenient.
 - `[mcp]`: default transport (`stdio`, `http`, or `unix_socket`), HTTP/TCP bind
   host/port, Unix-socket path/mode/ownership and optional Linux peer-credential
   allowlists, allowed hosts, and the
@@ -734,7 +736,9 @@ strategy = "dynamic"
 endpoints whose origin differs from the authorization-server issuer. Labby
 accepts HTTPS origins, plus loopback HTTP origins for local development; paths,
 credentials, query strings, and fragments are rejected. Keep this list limited
-to the provider origins you expect.
+to the provider origins you expect. A server with a list may also answer a sign-in
+without the `iss` parameter of RFC 9207; any other server whose sign-in page is on
+another origin than its issuer is refused.
 
 For `labby mcp`, configure `LABBY_OAUTH_ENCRYPTION_KEY` in `~/.labby/.env`.
 The first request that needs the upstream opens the browser and completes the
