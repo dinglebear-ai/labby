@@ -1,7 +1,7 @@
 ---
 title: "HTTP Auth Modes"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # HTTP Auth Modes
@@ -500,7 +500,19 @@ TOML, command lines, logs, or support bundles.
 
 `labby auth login --server https://lab.example` opens the existing browser OAuth
 flow for the operator account. Configure `LABBY_SERVER_URL=https://lab.example`
-for subsequent commands. Login does not create an identity grant or bypass
+for subsequent commands.
+
+For a Labby on this computer, plain http works too:
+`labby auth login --server http://127.0.0.1:8765`. One sign-in is enough there:
+later commands find that Labby and use the sign-in without `--server`. Only a
+loopback address or `localhost` is taken. Commands reach that Labby on this
+computer alone, past any proxy that is set, and the sign-in stops if `localhost`
+resolves to another computer. After `labby auth logout`, or a sign-in that did
+not finish, commands go on without one. Use the address that `LABBY_PUBLIC_URL` names. On
+plain http nothing proves who listens on the port, so on a computer that other
+people have accounts on, use https.
+
+Login does not create an identity grant or bypass
 platform authorization: the authenticated account must already have authority
 for the requested operation. It asks for `lab:admin`, so the server refuses an
 account that is [no administrator](#admin-scope-of-oauth-clients).
@@ -547,17 +559,20 @@ appear in metadata. Those workflows require their own credentials and trust
 configuration; the interactive CLI login remains an authorization-code client.
 
 The client reuses the PKCE callback, encrypted OAuth store, and token refresh
-runtime. Sessions are isolated by canonical HTTPS server origin under
+runtime. Sessions are isolated by canonical server origin under
 `$LABBY_HOME/cli-sessions/`. Keys and stores are private to the local user.
 A per-server file lock serializes login and refresh across CLI processes.
 Only explicit `login` opens a browser; unavailable or revoked saved sessions
 produce an actionable authentication error during ordinary commands.
 
-An explicit `LABBY_MCP_HTTP_TOKEN` still takes precedence over saved sign-in.
-When migrating a client from an unprovisioned static token, back up its local
-`.env` and remove that token override after verifying the new sign-in.
-Plugin-selected targets continue to use only `CLAUDE_PLUGIN_OPTION_API_TOKEN`;
-saved operator credentials are never inherited by plugin or opportunistic targets.
+A `LABBY_MCP_HTTP_TOKEN` that the caller exported takes precedence over a saved
+sign-in. One that only Labby's own `.env` holds is there for `labby serve`: CLI
+commands use a sign-in saved for that server first, and that token when there is
+none or it no longer works. The shared token has no owner behind it on a gateway
+whose owner signs in, so owner actions refuse it and name the sign-in instead.
+Plugin-selected targets continue to use only `CLAUDE_PLUGIN_OPTION_API_TOKEN`.
+MCP clients that start `labby mcp` without choosing a server never inherit a
+saved sign-in.
 
 ## Native loopback callbacks
 
@@ -1048,6 +1063,10 @@ Public relay constraints:
 labby doctor relay --probe-targets --json
 ```
 
+Admins can also manage the registry under **Settings › OAuth relay** or with the
+[`oauth_relay` service](../services/OAUTH_RELAY.md), which check one machine at a
+time and list the `[oauth.machines]` targets too.
+
 The registry is separate from `[oauth.machines]` and is stored at:
 
 ```text
@@ -1058,6 +1077,7 @@ Offline registry management:
 
 ```bash
 labby auth relay registry list --json
+labby auth relay registry check --machine devhost
 labby auth relay registry import --file /tmp/callback-relay-registry.json --json
 labby auth relay registry register \
   --machine devhost \
@@ -1069,8 +1089,9 @@ labby auth relay registry remove --machine devhost
 
 CLI registry mutations write the sidecar file and report
 `restart_required: true`; restart `labby serve` to refresh a running server's
-in-memory snapshot. The authenticated admin API updates the live snapshot and
-the sidecar together. Registry imports are all-or-nothing: any quarantined
+in-memory snapshot. The authenticated admin API and the `oauth_relay` service
+update the live snapshot and the sidecar together, and start from the sidecar as
+it is, so a machine the CLI registered meanwhile is kept. Registry imports are all-or-nothing: any quarantined
 machine or invalid target rejects the import without replacing the active
 registry.
 
@@ -1870,6 +1891,15 @@ The action obtains the credential subject from the verified transport context,
 rejects subject overrides and route-hidden upstreams, and cannot replace central
 Google-provider or shared operator credentials. The callback requires the matching
 browser account and consumes the expiring PKCE state once. No admin scope is added.
+
+The authorization server returns to `LABBY_PUBLIC_URL`, while the browser's Labby
+session cookie exists only on the address where browser logins land. Those differ
+when `LABBY_GOOGLE_CALLBACK_URL` names another host. A callback that arrives without
+the caller's session is handed to the login address once, with the same request. A
+browser that is signed out there logs in once and then carries on. A browser signed
+in to a different account gets a page that names the account the sign-in belongs to,
+and the pending sign-in stays open until it expires. Only the account that started
+a personal sign-in can finish it.
 
 To send the browser back to another application after the callback, pass
 `return_to` with an `https` URL:

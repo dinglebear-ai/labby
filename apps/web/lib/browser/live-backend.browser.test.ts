@@ -629,6 +629,8 @@ test('embedded Gateway Admin completes a real backend journey', {
       await exerciseSnippetReplayThroughUi(page, csrfToken, `${ownedName}-replay`)
 
       if (descriptor.stash_supported) {
+        // Reloads keep the project selected for Skills. The stash under test belongs to Personal.
+        await selectWorkspaceThroughUi(page, 'Personal')
         await exerciseStashThroughUi(page, descriptor)
         progress('stash-lifecycle-reload-restart-through-ui')
       }

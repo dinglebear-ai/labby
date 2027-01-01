@@ -786,6 +786,8 @@ code:
   agent host, or your sign-in there lacks `lab:admin`: you must be an
   administrator there. The relay also sends the link's `headers` and
   `headers_env`; it does not check the link's `enabled` setting.
+- **`agent_host_move_account`** (HTTP 409): the other Labby does not have the account that the
+  session runs on, so nothing moved. Pick one of `choices`, see [Moving a session](#moving-a-session).
 - **`agent_host_move_unfinished`**: the session stopped on one Labby and did not
   start on the other yet. Ask for the same move again; see
   [Moving a session](#moving-a-session).
@@ -1032,7 +1034,9 @@ Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` f
 one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
 
 In the web UI, Phoenix shows the chats of a linked Labby or [device](#devices) once you pick it
-under **Threads**; the choice is there only when there is such a machine. Each machine has a
+under **Threads**; the choice is there only when there is such a machine. Give each a name of its
+own: Labby opens none where a link and a device, or a link and a machine that
+[joined it](#share-accounts-with-your-other-machines) and opens its chats, have the same. Each machine has a
 connection of its own, and its chats, drafts, agent settings and working folder stay apart. The
 connection closes when you go to another machine, and the agents there go on. When a machine
 cannot be opened, Phoenix says why. For a device this Labby knows the reason. A browser does not
@@ -1042,16 +1046,25 @@ there is asked of that machine's own `resolveSessionConfig`.
 ## Moving a session
 
 `agent_host.sessions.move`, an action of `POST /v1/agent-host`, takes one of your Claude or
-Codex sessions to a [linked Labby](#linked-labbys) or [device](#devices), or from it to this
-one. It is the same session there: same id, title, history, options, instructions and MCP
-servers. Only the Labby that has the link or the device can do it, in either direction.
+Codex sessions to a [linked Labby](#linked-labbys), a [device](#devices) or a machine that
+joined this Labby and opens its chats, or from it to this one. It is the same session there:
+same id, title, history, options, instructions and MCP servers. Only the Labby that knows the other machine can do it, in either direction.
 
 | Param | |
 | --- | --- |
 | `session` | the session's id or `ahp-session:` URI |
-| `to` or `from` | the name of the link or device; give one of the two |
+| `to` or `from` | the name of the link, device or machine; give one of the two |
 | `working_directory` | an existing folder on the machine that gets the session. Without it, the same path below the home folder there, else the same path |
-| `account_id` | your account there. Without it, your default. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
+| `account_id` | your account there for the chats of the session's own agent. Without it, the account the session runs on now. A Codex chat needs one with [its kind of sign-in](#continue-with-chatgpt), else the move is refused before anything leaves |
+| `accounts` | by agent, such as `{"codex": "…"}`, your account there for those of the session's [chats](#several-chats-in-a-session) whose own account the other machine does not have or cannot use. The others keep theirs |
+
+A session keeps its account. Machines that share an account know it by the same id, so it is found
+there also when it is not your default. Where the other machine does not have it, or cannot use it,
+nothing stops and nothing moves: the error `agent_host_move_account` (HTTP 409) names the account,
+and has the ones to pick from in `choices`, each with its `id`, its `label` and in `about` whether
+it is at its limit. Ask again with the one you want. This machine's own login is never taken for
+that of another machine, because the two can be signed in to different accounts. The answer of a
+move has the account in `account`. In the UI, the move menu lets you pick.
 
 Project files are not copied: the folder must be there already, for example as a checkout of
 the same repository. A session with no working directory takes its own folder along, without
@@ -1068,13 +1081,14 @@ settings, it refuses the session: update it first.
 The session must be at rest: no turn, question or queued message, and not open in another
 Claude Code. [Its other chats](#several-chats-in-a-session) move with it, all of them or none, so
 that holds for each. A chat that runs in one of the session's folders gets the folder that one
-becomes. `account_id` is for the chats of the session's own agent; those of another agent get your
-default account there. It stops first, and a message sent to it during the move waits. Its history is
+becomes. It stops first, and a message sent to it during the move waits. Its history is
 then copied and checked, the first Labby gives it up, and only then can the other start it, so
 two agents never go on with one session. If anything fails before it is given up, the session
 goes on where it was. If something fails after that, the error is
 `agent_host_move_unfinished`: the session may be on neither Labby until you ask for the same move
-again, which finishes it.
+again, which finishes it. Where the account it came for is gone or signed out by then, this error
+has `choices` too: ask again with one of them in `accounts`. A Labby there from before it knew that
+says no choices and takes only `account_id`.
 
 A Codex fork needs the chat it was forked from. A copy of that chat, up to where the fork begins,
 goes along, and the chat itself stays. Codex there lists that copy too; go on with the chat where
@@ -1098,8 +1112,8 @@ separate threads of Codex subagents, sessions of custom agents, and secrets the 
 read from the first machine's environment.
 
 In the web UI, the arrows at the top of an open Phoenix chat move it to another machine, and a
-button then opens it there. A chat on a linked machine can move only to this one, which has the link.
-`agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
+button then opens it there. A chat on another machine can move only to this one, which knows
+that machine. `agent_host.sessions.moves` lists your moves with their `state` (`moving`, `done`, `failed` or
 `unfinished`), `step` (`stopping`, `copying` or `finishing`), `copied_bytes` and `total_bytes`. With
 `forget`, a session's URI, it takes that session's move off the list first. An unfinished move is
 noted in `agent-host/unfinished-moves.json` before the session is given up, so it is still on the
@@ -1123,6 +1137,16 @@ accept an SSH key of the OS user this Labby runs as. The
   It never uses `sudo`. Signing in as `root` is refused. On Linux without
   polkit, an administrator first runs `sudo loginctl enable-linger USER`; on
   macOS that user must be logged in at the Mac.
+- **What it downloads.** Nothing. This Labby downloads Node.js, Claude and Codex once
+  for each kind of device (Linux x64, Linux arm64, Mac), about 400 MB, and sends them
+  over SSH. It keeps them for the next device, at most 2 GiB, and deletes old versions.
+  Settings › Agent devices shows the size. If this Labby cannot download something, the
+  device does, and the page says why.
+- **Which version it gets.** This Labby's own program. On another system or processor
+  the release of the same version, or the newest one if this Labby is a build that was
+  not released.
+- **Machines you have already.** The page does not suggest this Labby's own machine, a
+  linked Labby's or a device. Type one anyway, and it says what you have it as.
 - **A Labby already there.** If the SSH user already runs a Labby with an agent
   host, that one is used. It is not changed, and removing the device leaves it.
 - **Opening it.** `GET /v1/agent-host/peers/{name}` relays its agent host, as
@@ -1928,6 +1952,48 @@ still goes to the agent as it is. What clients lent, or a new
 [sign-in](#sign-in-through-a-client), comes once that work is over. A chat that
 moves to another session gets what that one's clients lend.
 
+### How chats find skills
+
+`claude_skills` and `codex_skills` in
+[`[agent_host]`](../runtime/CONFIG.md#supported-sections) each take one of these:
+
+- **`search`**, the default. No skill is listed. Labby puts a line behind the
+  agent's system prompt that has it search the skills through Code Mode before
+  anything else and follow the ones that fit. It takes about 200 tokens, however
+  many skills there are, and finds every skill the person can see, those of
+  upstream servers included. The line is left out when a client replaced the
+  agent's system prompt, when the session has no Labby MCP server, and while
+  Code Mode is off.
+- **`list`**. The agent lists each skill with its own, as `labby:<name>` in
+  Claude and `<name>` in Codex, and reads it from a file. These are the skills
+  every client of Labby sees: the bundled ones, those in `$LABBY_HOME/skills`,
+  and what the [skill sources](./SKILL_SOURCES.md) expose. Each one takes room in
+  every chat, so `expose_skills` is worth setting. Codex gets their folder as one
+  more folder of the session.
+- **`off`**. Neither.
+
+### Labby's own library
+
+Labby gives the chats it starts the subagents that its
+[skill sources](./SKILL_SOURCES.md#subagents) expose, with nothing to install
+for the account. Claude's adapter gets them as local plugins next to the ones a
+client lends. Codex gets each as `agents.<name>` in the configuration of its
+process (`CODEX_CONFIG`), with the file it reads the instructions from. An
+`agents.<name>` in the operator's own `CODEX_CONFIG` wins. An agent added under
+`[agent_host.<name>]` gets none.
+
+A session lists them in `customizations`, as `plugin` entries with no `clientId`,
+whose id begins with `labby-library:` and whose `children` are the subagents that
+this agent has, and, with `list`, the skills. No client can bring a customization with such an id. `load` is
+`degraded` when the agent does not get a subagent as its file has it, and the
+message says what is missing, such as its tool limits in Codex.
+`session/customizationToggled` turns a plugin off or on for the session, and the
+agent opens its session again before the next message. A new commit or another
+choice in `expose_agents` reaches a chat the next time its agent starts.
+
+Codex starts a subagent mostly when it is asked for by name or by its kind of
+work; Claude also picks one by its description.
+
 ### Artifacts
 
 An agent shows a page, an image or a document beside its chat with the tool
@@ -2300,7 +2366,13 @@ both. A sender that fixes the key itself cannot be used.
   `{"tool": "upstream::tool", "arguments": {}}`. You write the tool and its
   arguments; `{"$event": "/data/chatId"}` in them stands for a short text or
   number of the event, and `{"$answer": true}` for the answer. Neither can choose
-  the tool or add an argument. A call is made once and never again, since a
+  the tool or add an argument. `$event` also takes a list of pointers and uses
+  the first that is there: `{"$event": ["/data/threadTimestamp",
+  "/data/timestamp"]}` is a message's thread, or the message itself. Two things
+  can stand beside it: `"$time": "microseconds"` (or `milliseconds`, `seconds`)
+  writes a number out as an RFC 3339 time, and `"$optional": true` leaves the
+  argument out when the event does not have the field. An event that lacks any
+  other field, or has something there that cannot be used, is refused. A call is made once and never again, since a
   repeat could post twice, so one that fails, takes over 30 seconds or is cut off
   by a restart is lost. No answer is sent when somebody wrote to the agent or
   answered its question while it worked, since it may be for them, when the

@@ -296,6 +296,10 @@ pub(crate) fn update_upstream(
         cfg.upstream[index].url = url;
     }
     if let Some(command) = patch.command {
+        if command.is_none() {
+            // Only a launched server has these.
+            cfg.upstream[index].secret_env.clear();
+        }
         cfg.upstream[index].command = command;
     }
     if let Some(args) = patch.args {
@@ -306,6 +310,16 @@ pub(crate) fn update_upstream(
     }
     if let Some(headers_env) = patch.headers_env {
         cfg.upstream[index].headers_env = headers_env;
+    }
+    if let Some(env) = patch.env {
+        let upstream = &mut cfg.upstream[index];
+        upstream
+            .secret_env
+            .retain(|name, _| !env.contains_key(name));
+        upstream.env = env;
+    }
+    if let Some(headers) = patch.headers {
+        cfg.upstream[index].headers = headers;
     }
     if let Some(agent_host_url) = patch.agent_host_url {
         cfg.upstream[index].agent_host_url = agent_host_url;

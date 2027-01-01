@@ -685,9 +685,14 @@ async fn peer_upgrade(
         Ok(links) => links.has(&upstream).await,
         Err(_) => false,
     };
-    if !linked && let Some(relay) = accounts::relay::installation_relay() {
-        let opened = relay.open(&owner, &upstream).await.map_err(ApiError::new)?;
-        if let Some(connection) = opened {
+    if let Some(relay) = accounts::relay::installation_relay() {
+        let opened = if linked {
+            let refused = relay.refuse_twice(&owner, &upstream).await;
+            refused.map(|()| None)
+        } else {
+            relay.open(&owner, &upstream).await
+        };
+        if let Some(connection) = opened.map_err(ApiError::new)? {
             return Ok(upgrade.on_upgrade(move |socket| async move {
                 pump(socket, connection, signed_in.ended()).await;
             }));

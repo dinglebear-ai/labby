@@ -451,13 +451,21 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
 
 #[test]
 fn independently_defined_feature_shapes_match_intent_projections() {
-    let base = BTreeSet::from(["access", "doctor", "server_logs", "setup", "stash"]);
+    let base = BTreeSet::from([
+        "access",
+        "doctor",
+        "oauth_relay",
+        "server_logs",
+        "setup",
+        "stash",
+    ]);
     let gateway = BTreeSet::from([
         "artifacts",
         "access",
         "browser",
         "doctor",
         "gateway",
+        "oauth_relay",
         "server_logs",
         "setup",
         "snippets",
@@ -476,6 +484,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "artifacts",
                 "access",
                 "doctor",
+                "oauth_relay",
                 "server_logs",
                 "setup",
                 "skill_sources",
@@ -488,6 +497,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "access",
                 "doctor",
                 "lab_admin",
+                "oauth_relay",
                 "server_logs",
                 "setup",
                 "stash",
@@ -501,6 +511,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "doctor",
                 "gateway",
                 "lab_admin",
+                "oauth_relay",
                 "server_logs",
                 "setup",
                 "artifacts",

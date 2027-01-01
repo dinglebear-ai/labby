@@ -62,6 +62,7 @@ pub(crate) fn register_code_mode_skill_context(
     context: SkillRegistryContext,
 ) -> CodeModeSkillContextGuard {
     let token = format!("skillctx_{}", ulid::Ulid::new());
+    let context = context.with_unlisted();
     CODE_MODE_SKILL_CONTEXTS.insert(token.clone(), Arc::new(context));
     CodeModeSkillContextGuard { token }
 }
@@ -83,7 +84,9 @@ pub(crate) fn code_mode_caller_skill_context(
     match caller.without_authority() {
         CodeModeCaller::TrustedLocal => match scope.request_skill_context() {
             Some(token) => token.and_then(code_mode_skill_context),
-            None => Some(Arc::new(SkillRegistryContext::first_party_only())),
+            None => Some(Arc::new(
+                SkillRegistryContext::first_party_only().with_unlisted(),
+            )),
         },
         CodeModeCaller::Scoped { host_context, .. } => host_context
             .skill_context_token
@@ -217,6 +220,9 @@ pub(crate) struct SkillRegistryContext {
     manager: Option<Arc<GatewayManager>>,
     scope: SkillCallerScope,
     artifact_access: Option<ArtifactAccessSnapshot>,
+    /// Whether skills that no client lists are among the results: only in Code
+    /// Mode, which is how an agent finds them.
+    unlisted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -287,7 +293,7 @@ impl SkillRegistryContext {
             .providers
             .discover()
             .iter()
-            .filter(|entry| self.permits_first_party_entry(entry))
+            .filter(|entry| self.lists_first_party_entry(entry))
             .map(|entry| entry.validated().entry.uri.clone())
             .collect::<Vec<_>>();
         visible_uris.sort_unstable();
@@ -311,6 +317,7 @@ impl SkillRegistryContext {
             manager: None,
             scope: SkillCallerScope::first_party_only(),
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -322,6 +329,7 @@ impl SkillRegistryContext {
             manager: Some(manager),
             scope,
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -334,6 +342,7 @@ impl SkillRegistryContext {
             manager: None,
             scope: SkillCallerScope::first_party_only(),
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -349,6 +358,7 @@ impl SkillRegistryContext {
             manager: Some(manager),
             scope,
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -403,6 +413,12 @@ impl SkillRegistryContext {
         self
     }
 
+    /// The same view with the skills that no client lists, for Code Mode.
+    fn with_unlisted(mut self) -> Self {
+        self.unlisted = true;
+        self
+    }
+
     fn permits_first_party_uri(&self, uri: &str) -> bool {
         let Some(metadata) = self.first_party.providers.artifact_access(uri) else {
             return true;
@@ -412,6 +428,14 @@ impl SkillRegistryContext {
                 .iter()
                 .all(|owner| access.permits(&owner.ownership, owner.visibility))
         })
+    }
+
+    /// Whether a listing or a search shows this skill. One that it leaves out can
+    /// still be read by its URI.
+    fn lists_first_party_entry(&self, entry: &SkillProviderEntry) -> bool {
+        let manifest = entry.descriptor().id.source_id();
+        (self.unlisted || !self.first_party.providers.is_unlisted(manifest))
+            && self.permits_first_party_entry(entry)
     }
 
     fn permits_first_party_entry(&self, entry: &SkillProviderEntry) -> bool {
@@ -470,13 +494,13 @@ pub(crate) async fn list_visible_skills(context: &SkillRegistryContext) -> Skill
 /// This snapshot-only seam never consults an upstream or the live pool.
 pub(crate) fn first_party_skill_listing(context: &SkillRegistryContext) -> SkillsListResult {
     let discovered = context.first_party.providers.discover();
-    let mut artifact_entries_filtered = 0usize;
+    let mut entries_filtered = 0usize;
     let mut first_party_skills = Vec::with_capacity(discovered.len());
     for entry in discovered {
-        if context.permits_first_party_entry(entry) {
+        if context.lists_first_party_entry(entry) {
             first_party_skills.push(provider_entry_to_wire(entry.clone()));
         } else {
-            artifact_entries_filtered += 1;
+            entries_filtered += 1;
         }
     }
     let listing = SkillsListResult {
@@ -499,10 +523,7 @@ pub(crate) fn first_party_skill_listing(context: &SkillRegistryContext) -> Skill
         ),
         meta: None,
     };
-    tracing::debug!(
-        artifact_entries_filtered,
-        "filtered first-party Artifact Skills"
-    );
+    tracing::debug!(entries_filtered, "filtered first-party Skills");
 
     listing
 }

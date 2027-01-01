@@ -43,6 +43,8 @@ use url::{Host, Url};
 mod fixture_schemas;
 #[cfg(test)]
 mod oauth_session_tests;
+#[cfg(test)]
+mod saved_sign_in_tests;
 
 use crate::config::LabConfig;
 use crate::dispatch::error::ToolError;
@@ -282,34 +284,108 @@ pub async fn detect(
         std::env::var("CLAUDE_PLUGIN_OPTION_API_TOKEN").ok(),
         std::env::var("LABBY_MCP_HTTP_TOKEN").ok(),
     );
-    let saved_cli_session = if token.is_none()
-        && let TargetSet::Explicit {
+    let sign_in_first = prefers_saved_sign_in(surface, token.as_deref());
+    let mut saved_cli_session = false;
+    let mut gateway = None;
+    match &targets {
+        TargetSet::Explicit {
             base_url,
             source: ExplicitSource::Operator | ExplicitSource::Argument | ExplicitSource::Context,
-        } = &targets
+        } if token.is_none() || sign_in_first => {
+            // Keep the OAuth refresh future out of every CLI command's stack frame.
+            match Box::pin(crate::oauth::cli_session::token(base_url)).await {
+                Ok(Some(saved)) => {
+                    token = Some(saved);
+                    saved_cli_session = true;
+                }
+                Ok(None) => {}
+                Err(error) if token.is_none() => return Err(saved_cli_error(&error)),
+                // The token is still there; `cli_session` logged why this is not.
+                Err(_) => {}
+            }
+        }
+        TargetSet::Opportunistic(candidates) if sign_in_first => {
+            gateway = Box::pin(detect_signed_in(candidates)).await?;
+            saved_cli_session = gateway.is_some();
+        }
+        TargetSet::Explicit { .. } | TargetSet::Opportunistic(_) => {}
+    }
+    if gateway.is_none() {
+        gateway = detect_targets(targets, token, DISCOVERY_TIMEOUT, surface).await?;
+    }
+    if let Some(gateway) = &mut gateway
+        && saved_cli_session
     {
-        // Keep the OAuth refresh future out of every CLI command's stack frame.
-        token = Box::pin(crate::oauth::cli_session::token(base_url))
-            .await
-            .map_err(|error| saved_cli_error(&error))?;
-        token.is_some()
-    } else {
-        false
-    };
-    let mut gateway = detect_targets(targets, token, DISCOVERY_TIMEOUT, surface).await?;
-    if let Some(gateway) = &mut gateway {
-        gateway.saved_cli_session = if saved_cli_session {
-            Some(
-                crate::installation::InstallationPaths::resolve()
-                    .map_err(|error| ToolError::internal_message(error.to_string()))?
-                    .root()
-                    .to_path_buf(),
-            )
-        } else {
-            None
-        };
+        gateway.saved_cli_session = Some(
+            crate::installation::InstallationPaths::resolve()
+                .map_err(|error| ToolError::internal_message(error.to_string()))?
+                .root()
+                .to_path_buf(),
+        );
     }
     Ok(gateway)
+}
+
+/// Whether a command uses the sign-in saved for a server before `token`.
+///
+/// A token that the caller exported is their choice. One that only Labby's own
+/// `.env` holds is there for `labby serve`, and no owner stands behind it, so
+/// somebody who ran `labby auth login` means the sign-in. MCP clients that found
+/// a gateway by themselves are not that somebody and keep to the token.
+fn prefers_saved_sign_in(surface: &str, token: Option<&str>) -> bool {
+    surface == "cli"
+        && (token.is_none() || !crate::config::env_key_set_outside_dotenv("LABBY_MCP_HTTP_TOKEN"))
+}
+
+/// The first gateway of `candidates` that runs and has a usable saved sign-in.
+/// The sign-in goes only to the exact address it was made for.
+async fn detect_signed_in(candidates: &[Url]) -> Result<Option<LiveGateway>, ToolError> {
+    for base_url in candidates {
+        if !matches!(
+            crate::oauth::cli_session::stored_identity(base_url),
+            Ok(Some(_))
+        ) {
+            continue;
+        }
+        let client = probe_client(base_url)?;
+        // A renewal must not wait for a server that is not there.
+        if probe_health(&client, base_url).await.is_err() {
+            continue;
+        }
+        // `cli_session` logs why a sign-in cannot be used.
+        let Ok(Some(token)) = crate::oauth::cli_session::token(base_url).await else {
+            continue;
+        };
+        if let Ok(actions) = probe_target(&client, base_url, Some(&token), false).await {
+            return Ok(Some(LiveGateway::new(
+                base_url.clone(),
+                false,
+                "opportunistic",
+                Some(token),
+                client,
+                actions,
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// A client for the Labby at `base_url` alone.
+fn probe_client(base_url: &Url) -> Result<reqwest::Client, ToolError> {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if is_loopback_url(base_url) {
+        // The credential stays on this computer, whatever proxy is set and
+        // wherever `localhost` leads. Port 0 stands for the one in the address.
+        let here = [
+            (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+        ];
+        builder = builder.no_proxy().resolve_to_addrs("localhost", &here);
+    }
+    builder.build().map_err(|error| ToolError::Sdk {
+        sdk_kind: "service_unavailable".to_string(),
+        message: format!("remote Labby client initialization failed: {error}"),
+    })
 }
 
 /// Connect using a credential already read from a protected, authority-bound
@@ -404,15 +480,9 @@ async fn detect_targets(
     discovery_timeout: Duration,
     surface: &'static str,
 ) -> Result<Option<LiveGateway>, ToolError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| ToolError::Sdk {
-            sdk_kind: "service_unavailable".to_string(),
-            message: format!("remote Labby client initialization failed: {error}"),
-        })?;
     match targets {
         TargetSet::Explicit { base_url, source } => {
+            let client = probe_client(&base_url)?;
             let started = Instant::now();
             match probe_target(&client, &base_url, token.as_deref(), true).await {
                 Ok(actions) => Ok(Some(LiveGateway::new(
@@ -445,24 +515,25 @@ async fn detect_targets(
         TargetSet::Opportunistic(candidates) => {
             let future = async {
                 for base_url in candidates {
+                    let client = probe_client(&base_url)?;
                     if let Ok(actions) =
                         probe_target(&client, &base_url, token.as_deref(), false).await
                     {
-                        return Some(LiveGateway::new(
+                        return Ok(Some(LiveGateway::new(
                             base_url,
                             false,
                             "opportunistic",
                             token.clone(),
-                            client.clone(),
+                            client,
                             actions,
-                        ));
+                        )));
                     }
                 }
-                None
+                Ok(None)
             };
-            Ok(tokio::time::timeout(discovery_timeout, future)
+            tokio::time::timeout(discovery_timeout, future)
                 .await
-                .unwrap_or(None))
+                .unwrap_or(Ok(None))
         }
     }
 }
@@ -491,7 +562,13 @@ pub(crate) fn completion_authority(
     let TargetSet::Explicit { base_url, source } = targets else {
         return Ok(None);
     };
-    let identity = match token {
+    let signed_in = matches!(source, ExplicitSource::Operator)
+        && prefers_saved_sign_in("cli", token.as_deref())
+        && matches!(
+            crate::oauth::cli_session::stored_identity(&base_url),
+            Ok(Some(_))
+        );
+    let identity = match token.filter(|_| !signed_in) {
         Some(token) => format!("bearer:{}", hex::encode(Sha256::digest(token.as_bytes()))),
         None if matches!(source, ExplicitSource::Plugin) => "anonymous".to_owned(),
         None => crate::oauth::cli_session::stored_identity(&base_url)
@@ -508,12 +585,7 @@ pub(crate) fn completion_authority(
     Ok(Some((base_url, hex::encode(Sha256::digest(binding)))))
 }
 
-async fn probe_target(
-    client: &reqwest::Client,
-    base_url: &Url,
-    token: Option<&str>,
-    explicit: bool,
-) -> Result<Option<BTreeSet<String>>, ProbeFailure> {
+async fn probe_health(client: &reqwest::Client, base_url: &Url) -> Result<(), ProbeFailure> {
     let health = client
         .get(base_url.join("health").expect("validated base URL joins"))
         .timeout(PROBE_TIMEOUT)
@@ -527,6 +599,16 @@ async fn probe_target(
             false,
         ));
     }
+    Ok(())
+}
+
+async fn probe_target(
+    client: &reqwest::Client,
+    base_url: &Url,
+    token: Option<&str>,
+    explicit: bool,
+) -> Result<Option<BTreeSet<String>>, ProbeFailure> {
+    probe_health(client, base_url).await?;
 
     if token.is_none() && labby_discovery_identifies_daemon(client, base_url).await {
         return match fetch_actions(client, base_url, None).await {
@@ -779,22 +861,29 @@ fn probe_status_error(
 /// Which sign-in or token to set right: each way to choose a server has its own.
 fn how_to_get_in(server: &Url, source: &str, refused: bool) -> String {
     let origin = sanitized_origin(server);
-    // Browser sign-in takes only an https origin.
+    // Browser sign-in takes an origin: https, or http on this computer.
     let browser = crate::oauth::cli_session::server_url(server.as_str()).is_ok();
     let named =
         source == ExplicitSource::Argument.name() || source == ExplicitSource::Context.name();
+    let token_instead = format!(
+        "set LABBY_SERVER_URL to {server} and LABBY_MCP_HTTP_TOKEN to its token, then run this again without --server or --context, which use neither."
+    );
     if source == ExplicitSource::Plugin.name() {
         "Set the API token in the settings of the Labby plugin (CLAUDE_PLUGIN_OPTION_API_TOKEN) to the token of that Labby, then start it again.".to_owned()
     } else if named && browser {
-        format!("Run `labby auth login --server {origin}`, then run this again.")
+        let sign_in = format!("Run `labby auth login --server {origin}`, then run this again.");
+        // A Labby on this computer often has no login set up.
+        if server.scheme() == "http" {
+            format!("{sign_in} If that Labby only takes a token, {token_instead}")
+        } else {
+            sign_in
+        }
     } else if named {
-        format!(
-            "Set LABBY_SERVER_URL to {server} and LABBY_MCP_HTTP_TOKEN to its token, then run this again without --server or --context, which use neither."
-        )
-    } else if source == ExplicitSource::Operator.name() && browser {
+        format!("To use a token, {token_instead}")
+    } else if browser {
         if refused {
             format!(
-                "If LABBY_MCP_HTTP_TOKEN is set, correct or unset it, since it goes before a sign-in. Otherwise run `labby auth login --server {origin}`. Then run this again."
+                "If LABBY_MCP_HTTP_TOKEN is set, correct or unset it. Otherwise run `labby auth login --server {origin}`. Then run this again."
             )
         } else {
             format!(
@@ -1238,11 +1327,12 @@ impl LiveGateway {
                 .or_else(|| body.is_object().then_some(&body))
             && envelope.get("kind").and_then(Value::as_str).is_some()
         {
-            return Err(contract_error_from_envelope(
+            let error = contract_error_from_envelope(
                 envelope,
                 "internal_error",
                 format!("live gateway daemon returned HTTP {status}"),
-            ));
+            );
+            return Err(self.explain_refused_token(error));
         }
 
         let sdk_kind = body
@@ -1255,7 +1345,36 @@ impl LiveGateway {
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| format!("live gateway daemon returned HTTP {status}"));
-        Err(ToolError::Sdk { sdk_kind, message })
+        Err(self.explain_refused_token(ToolError::Sdk { sdk_kind, message }))
+    }
+
+    /// A refusal of LABBY_MCP_HTTP_TOKEN is about the token, not about the person
+    /// who runs the command, and only a sign-in brings that person in.
+    fn explain_refused_token(&self, error: ToolError) -> ToolError {
+        let shared_token = self.token.is_some()
+            && self.saved_cli_session.is_none()
+            && (self.source == ExplicitSource::Operator.name() || !self.explicit);
+        if error.kind() != "forbidden" || !shared_token {
+            return error;
+        }
+        let server = sanitized_origin(&self.base_url);
+        let exported = crate::config::env_key_set_outside_dotenv("LABBY_MCP_HTTP_TOKEN");
+        crate::oauth::cli_session::failure::with_next(
+            "forbidden",
+            labby_runtime::agent_error::AgentRecoveryAction::Reauthenticate,
+            format!(
+                "{}. This command used LABBY_MCP_HTTP_TOKEN, not a sign-in.",
+                error.user_message().trim_end_matches('.')
+            ),
+            format!(
+                "Sign in as somebody who may do this: run `labby auth login --server {server}`{}, then run this again.",
+                if exported {
+                    " and unset LABBY_MCP_HTTP_TOKEN, since it goes before a sign-in"
+                } else {
+                    ""
+                }
+            ),
+        )
     }
 
     /// Execute a Code Mode snippet against the live daemon's actual `codemode`
@@ -2365,15 +2484,17 @@ pub(crate) mod tests {
     fn a_refused_command_is_told_to_fix_what_it_really_used() {
         let web = Url::parse("https://labby.example").unwrap();
         let local = Url::parse("http://127.0.0.1:8765").unwrap();
+        let mounted = Url::parse("https://labby.example/base/").unwrap();
         for (server, source, login, variable) in [
             (&web, "--server", true, None),
             (&web, "CLI connection context", true, None),
-            (&local, "--server", false, Some("LABBY_SERVER_URL")),
+            (&local, "--server", true, Some("LABBY_SERVER_URL")),
+            (&mounted, "--server", false, Some("LABBY_SERVER_URL")),
             (&web, "LABBY_SERVER_URL", true, Some("LABBY_MCP_HTTP_TOKEN")),
             (
                 &local,
                 "LABBY_SERVER_URL",
-                false,
+                true,
                 Some("LABBY_MCP_HTTP_TOKEN"),
             ),
             (
@@ -2382,7 +2503,7 @@ pub(crate) mod tests {
                 false,
                 Some("CLAUDE_PLUGIN_OPTION_API_TOKEN"),
             ),
-            (&web, "opportunistic", false, Some("LABBY_MCP_HTTP_TOKEN")),
+            (&web, "opportunistic", true, Some("LABBY_MCP_HTTP_TOKEN")),
         ] {
             for refused in [true, false] {
                 let told = how_to_get_in(server, source, refused);

@@ -142,6 +142,13 @@ impl UpstreamPool {
             }
         })
     }
+    /// Whether UPSTREAM's prompts are for anyone: nothing asks for them otherwise.
+    pub(super) fn proxies_prompts(&self, upstream: &str) -> bool {
+        self.configured_upstreams
+            .get(upstream)
+            .is_none_or(|config| config.proxy_prompts)
+    }
+
     pub(super) async fn observe_routable_prompt_connections(
         &self,
         allowed: Option<&BTreeSet<String>>,
@@ -153,6 +160,7 @@ impl UpstreamPool {
             .iter()
             .filter(|(name, entry)| {
                 allowed.is_none_or(|allowed| allowed.contains(*name))
+                    && self.proxies_prompts(name)
                     && entry
                         .health_for(super::super::types::UpstreamCapability::Prompts)
                         .is_routable()
