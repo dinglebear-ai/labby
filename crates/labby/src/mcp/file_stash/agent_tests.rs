@@ -409,6 +409,82 @@ async fn an_agent_makes_a_public_link_in_any_client_but_not_for_a_file_that_is_o
     fixture.close().await;
 }
 
+/// Where the app cannot show the question, the person answers it on Labby's page.
+#[tokio::test]
+async fn a_person_approves_by_address_what_their_app_could_not_ask() {
+    let fixture = fixture_with_public_url("https://labby.example").await;
+    let id = fixture.save("ta.png", "temp").await;
+    let folder = json!({"folder":"temp"});
+    let person = fixture
+        .access
+        .resolve_file_stash_principal(fixture.identity.clone())
+        .await
+        .unwrap();
+    let approvals = fixture.runtime.approvals();
+    let mute = async |action: &str, params: &Value| {
+        let mut request = Fixture::request(action, params);
+        request.meta = None;
+        complete(fixture.send(request).await)
+    };
+    let asked = |error: &Value| {
+        assert_eq!(found(error, "kind"), "confirmation_required");
+        let url = found(error, "approval_url").as_str().unwrap();
+        let message = found(error, "message").as_str().unwrap();
+        assert!(message.contains(url), "{message}");
+        assert_eq!(found(error, "same_arguments"), "conditional");
+        url.strip_prefix("https://labby.example/approve/?id=")
+            .unwrap()
+            .to_owned()
+    };
+
+    let (failed, error) = mute("stash.delete", &folder).await;
+    assert!(failed);
+    let first = asked(&error);
+    assert_eq!(
+        approvals.view(person.as_str(), &first).unwrap().question,
+        "Delete \"ta.png\" (4 bytes) in the stash folder \"temp\"? This can't be undone."
+    );
+    // Until they answer, every try gets the same address and does nothing.
+    assert_eq!(asked(&mute("stash.delete", &folder).await.1), first);
+    approvals.answer(person.as_str(), &first, true).unwrap();
+    // A yes covers the files it was asked about, not one added since.
+    fixture.save("tb.png", "temp").await;
+    let second = asked(&mute("stash.delete", &folder).await.1);
+    assert_ne!(second, first);
+    assert_eq!(fixture.count().await, 2);
+    approvals.answer(person.as_str(), &second, false).unwrap();
+    let (failed, error) = mute("stash.delete", &folder).await;
+    assert!(failed);
+    assert!(
+        found(&error, "message")
+            .as_str()
+            .unwrap()
+            .contains("said no")
+    );
+
+    // An app that closes the question unseen gets an address too, and a yes
+    // there is enough: the app is not asked again.
+    let share = json!({"file_id":id,"grantee_principal_id":"eli"});
+    let (_, state) = fixture.asked("stash.grants.create", &share).await;
+    let mut closed = Fixture::request("stash.grants.create", &share);
+    closed.request_state = state;
+    closed.input_responses = Some(BTreeMap::from([(
+        "destructive_confirmation".to_owned(),
+        json!({"action":"cancel"}),
+    )]));
+    let share_id = asked(&complete(fixture.send(closed).await).1);
+    approvals.answer(person.as_str(), &share_id, true).unwrap();
+    let (failed, granted) = fixture.call("stash.grants.create", share.clone()).await;
+    assert!(!failed, "{granted}");
+
+    let third = asked(&mute("stash.delete", &folder).await.1);
+    approvals.answer(person.as_str(), &third, true).unwrap();
+    let (failed, deleted) = mute("stash.delete", &folder).await;
+    assert!(!failed, "{deleted}");
+    assert_eq!(found(&deleted, "deleted_count"), 2);
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn a_saved_file_says_who_saved_it() {
     let fixture = fixture().await;

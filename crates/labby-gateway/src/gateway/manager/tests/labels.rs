@@ -12,7 +12,8 @@ use labby_codemode::{
 };
 use labby_runtime::error::ToolError;
 use labby_runtime::mcp_extensions::{
-    LabelsPreferences, McpExtensionsPreferences, PreviousSwitches, install, restore,
+    LabelsPreferences, McpExtensionsPreferences, PreviousSwitches, SWITCHES_TEST_LOCK, install,
+    restore,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
@@ -26,17 +27,16 @@ use serde_json::{Value, json};
 use super::*;
 use crate::labels::{ACTION_METADATA_KEY, UNDO_SCHEME};
 
-/// The switch is process-wide, and plain `cargo test` shares the process.
-static SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 struct Labels {
     before: Option<PreviousSwitches>,
-    _alone: tokio::sync::MutexGuard<'static, ()>,
+    _alone: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Labels {
-    async fn set(labels: LabelsPreferences) -> Self {
-        let alone = SWITCH.lock().await;
+    fn set(labels: LabelsPreferences) -> Self {
+        let alone = SWITCHES_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Self {
             before: Some(install(&McpExtensionsPreferences {
                 labels,
@@ -46,12 +46,11 @@ impl Labels {
         }
     }
 
-    async fn on() -> Self {
+    fn on() -> Self {
         Self::set(LabelsPreferences {
             enabled: Some(true),
             ..Default::default()
         })
-        .await
     }
 }
 
@@ -191,7 +190,7 @@ fn yes() -> Option<Value> {
 
 #[tokio::test]
 async fn a_yes_sends_exactly_the_call_that_was_shown() {
-    let _on = Labels::on().await;
+    let _on = Labels::on();
     let run = call("mail::send", yes()).await;
     run.result.expect("sent");
     assert_eq!(run.asked.len(), 1);
@@ -225,7 +224,7 @@ async fn a_yes_sends_exactly_the_call_that_was_shown() {
 
 #[tokio::test]
 async fn anything_but_a_yes_sends_nothing() {
-    let _on = Labels::on().await;
+    let _on = Labels::on();
     for answer in [
         json!({"action": "decline"}),
         json!({"action": "cancel"}),
@@ -248,7 +247,7 @@ async fn anything_but_a_yes_sends_nothing() {
 
 #[tokio::test]
 async fn a_tool_that_is_only_destructive_never_raises_the_question() {
-    let _on = Labels::on().await;
+    let _on = Labels::on();
     let run = call("mail::delete", yes()).await;
     run.result.expect("sent");
     assert_eq!(run.asked, []);
@@ -263,8 +262,7 @@ async fn the_settings_add_and_lift_the_mark() {
         irreversible: list("mail::delete"),
         reversible: list("mail::send"),
         sensitive: list("mail::*"),
-    })
-    .await;
+    });
     let run = call("mail::delete", yes()).await;
     run.result.expect("sent");
     assert_eq!(run.asked.len(), 1);
@@ -303,8 +301,7 @@ async fn nothing_is_asked_or_noted_while_the_setting_is_off() {
     let _off = Labels::set(LabelsPreferences {
         irreversible: vec!["mail::*".to_owned()],
         ..Default::default()
-    })
-    .await;
+    });
     let run = call("mail::send", yes()).await;
     run.result.expect("sent");
     assert_eq!(run.asked, []);

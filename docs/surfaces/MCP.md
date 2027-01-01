@@ -333,6 +333,11 @@ single-use, and server-bound to the canonical action, normalized params,
 authenticated caller, transport/session, route, and catalog security metadata;
 mismatched, expired, or replayed confirmations fail closed.
 
+A Stash delete or grant that the client cannot ask about, or whose question it
+closes with `cancel`, returns `confirmation_required` with an `approval_url` where
+the person signs in and answers. See
+[Operations and metadata](../services/STASH.md#operations-and-metadata).
+
 When the client does **not** support form elicitation, destructive dispatch
 fails closed before the action or any upstream transport runs. An action-specific field such as `gateway.oauth.google_revoke`’s `confirm=true` remains required by shared dispatch and cannot satisfy MCP elicitation. The caller must use an elicitation-capable MCP
 client or an operator surface with its own explicit confirmation contract.
@@ -544,12 +549,46 @@ is still running.
   empty list on the client's behalf. A legacy stateless HTTP session can
   serve none of them.
 
+## Optional Extensions
+
+Extensions that Labby implements itself and that a person can turn on or off are
+listed once, in `crates/labby-runtime/src/mcp_extensions.rs`. Each entry has its
+setting, the commit of the specification it follows and the capability keys it
+uses. `crates/labby/src/mcp/extensions.rs` announces the enabled ones and serves
+their methods.
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+| Setting | Specification | Default |
+| --- | --- | --- |
+| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions) | off |
+| `interceptors` | [experimental-ext-interceptors](https://github.com/modelcontextprotocol/experimental-ext-interceptors) | off |
+| `filesystems` | [experimental-ext-filesystems](https://github.com/modelcontextprotocol/experimental-ext-filesystems) | off |
+| `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
+| `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
+
+[Labels](#tool-and-data-labels-experimental) works. The other four only have their
+switches: turning one on announces nothing and adds no method. Leave them off: an
+enabled one also hides a connected server's own version of the same extension.
+
+Saving `config.toml` applies a switch without a restart. With
+`LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
+`labby gateway reload` only reload the gateway. Legacy clients read capabilities
+once, at `initialize`, so they see a change after they reconnect, and a
+`labby mcp` bridge keeps the switches it started with. A disabled extension
+changes nothing on the wire. While one is on, its server keys belong to Labby
+like those of Tasks or Skills: a connected server's declaration of them is not
+passed on, and its methods are not routed there generically.
+
 ## Upstream Extensions
 
 Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
 `experimental` keys through to and from upstreams without code for each
-extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events) are not
-passed through: Labby answers them and its advertisement for them wins.
+extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events, and every
+enabled [optional extension](#optional-extensions)) are not passed through: Labby answers them and its advertisement for them wins.
 
 - **Advertisement.** `server/discover` and legacy `initialize` add the union of
   the extension and `experimental` keys declared by the connected upstreams the

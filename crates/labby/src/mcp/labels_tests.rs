@@ -1,20 +1,18 @@
 use labby_gateway::labels::ACTION_METADATA_KEY;
 use labby_runtime::mcp_extensions::{
-    LabelsPreferences, McpExtensionsPreferences, PreviousSwitches, install, restore,
+    LabelsPreferences, McpExtensionsPreferences, PreviousSwitches, SWITCHES_TEST_LOCK, install,
+    restore,
 };
 use rmcp::model::ToolAnnotations;
 
 use super::*;
 use crate::mcp::permanent_tools::{PermanentToolRegistry, proxy_upstream_descriptor};
 
-/// The switch is process-wide, and plain `cargo test` shares the process.
-static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 struct Labels(Option<PreviousSwitches>, std::sync::MutexGuard<'static, ()>);
 
 impl Labels {
     fn on(irreversible: &[&str], sensitive: &[&str]) -> Self {
-        let alone = SWITCH
+        let alone = SWITCHES_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let list = |patterns: &[&str]| patterns.iter().map(|one| (*one).to_owned()).collect();
