@@ -229,8 +229,9 @@ impl SqliteStore {
             conn.execute(
                 "INSERT INTO upstream_oauth_state (
                     upstream_name, subject, csrf_token, pkce_verifier, expected_issuer,
-                    require_issuer, requested_scopes_json, created_at, expires_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    require_issuer, requested_scopes_json, created_at, expires_at,
+                    token_endpoint, redirect_uri
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     row.upstream_name,
                     row.subject,
@@ -241,6 +242,8 @@ impl SqliteStore {
                     requested_scopes_json,
                     row.created_at,
                     row.expires_at,
+                    row.token_endpoint,
+                    row.redirect_uri,
                 ],
             )
             .map_err(sqlite_error)?;
@@ -459,7 +462,8 @@ impl SqliteStore {
         self.with_conn(move |conn| {
             conn.query_row(
                 "SELECT upstream_name, subject, csrf_token, pkce_verifier, expected_issuer,
-                        require_issuer, requested_scopes_json, created_at, expires_at
+                        require_issuer, requested_scopes_json, created_at, expires_at,
+                        token_endpoint, redirect_uri
                  FROM upstream_oauth_state
                  WHERE upstream_name = ?1
                    AND subject = ?2
@@ -517,7 +521,8 @@ impl SqliteStore {
                    AND csrf_token = ?3
                    AND expires_at > ?4
                  RETURNING upstream_name, subject, csrf_token, pkce_verifier, expected_issuer,
-                           require_issuer, requested_scopes_json, created_at, expires_at",
+                           require_issuer, requested_scopes_json, created_at, expires_at,
+                           token_endpoint, redirect_uri",
                 params![upstream_name, subject, csrf_token, now],
                 row_to_upstream_oauth_state,
             )

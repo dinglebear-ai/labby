@@ -16,7 +16,7 @@ fn env(name: &str, value: &str) -> in_dotenv::Change {
     }
 }
 
-/// An installation with a port in `.env` and a log queue in config.toml.
+/// An installation with a port in `.env` and a log format in config.toml.
 struct Home(tempfile::TempDir);
 
 impl Home {
@@ -29,7 +29,7 @@ impl Home {
         .unwrap();
         std::fs::write(
             dir.path().join("config.toml"),
-            "config_version = 1\n[local_logs]\nqueue_capacity = 5\n",
+            "config_version = 1\n[log]\nformat = \"json\"\n[public_urls]\n",
         )
         .unwrap();
         Self(dir)
@@ -71,8 +71,11 @@ fn a_start_that_fails_has_the_next_one_put_the_old_values_back() {
     let before = (home.text(".env"), home.text("config.toml"));
     home.change(
         &[
-            ConfigScalarPatch::new("local_logs.queue_capacity", ConfigScalarValue::I64(9)),
-            ConfigScalarPatch::new("local_logs.subscriber_capacity", ConfigScalarValue::I64(7)),
+            ConfigScalarPatch::new("log.format", ConfigScalarValue::String("text".into())),
+            ConfigScalarPatch::new(
+                "public_urls.mcp_gateway",
+                ConfigScalarValue::String("https://mcp.example".into()),
+            ),
         ],
         vec![env("LABBY_MCP_HTTP_PORT", "1"), env("LABBY_LOG", "debug")],
     );
