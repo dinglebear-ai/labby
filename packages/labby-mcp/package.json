@@ -1,6 +1,6 @@
 {
   "name": "@dinglebear/labby",
-  "version": "2.11.0",
+  "version": "3.0.0-dev.11",
   "license": "AGPL-3.0-only",
   "description": "One gateway for your MCP servers, skills and files, plus Claude and Codex chats in its web UI.",
   "homepage": "https://github.com/dinglebear-ai/labby#readme",
