@@ -4,7 +4,7 @@ This directory is the canonical documentation entrypoint for the current Labby p
 
 The current Rust/TypeScript implementation owns product behavior. The catalogs under [generated/](./generated/README.md) describe the all-feature documentation projection, not a live deployment: platform, startup configuration, route exposure, and caller authorization still determine which operations are available. Product prose should explain these boundaries rather than preserve old product shapes.
 
-Historical material in plans and dated task records is not current product authority. Completed implementation packets should identify their historical status and point to the current contracts. `docs/sessions/` and `docs/superpowers/` are protected history, excluded from a general audit, including link audits. `docs/references/` is an untracked research cache. See [Documentation Maintenance](./dev/DOCUMENTATION.md#audit-the-tree-before-editing) for classification and update rules.
+Historical material in plans and dated task records is not current product authority. Completed implementation packets should identify their historical status and point to the current contracts. `docs/sessions/` and `docs/superpowers/` live only in Git history. `docs/references/` is an untracked research cache. See [Documentation Maintenance](./dev/DOCUMENTATION.md#audit-the-tree-before-editing) for classification and update rules.
 
 ## Start Here
 

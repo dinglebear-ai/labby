@@ -175,23 +175,31 @@ test('a file opened beside a link to another workspace leaves that link usable',
   } finally { await view.unmount() }
 })
 
-test('a public link made while the list loads stays in it', async () => {
+test('a public link made while the list loads stays in it, unless it was turned off again', async () => {
   document.body.replaceChildren()
   const link = (id: string) => ({ link_id: id, url: `https://labby.test/p/${id}`, file_id: 'plan', display_name: 'plan.txt', created_at: 1, has_password: false, email_domains: [] })
   let answer!: (response: Response) => void
+  let made = 0
   serve([file('plan')], (_, body) => {
     if (body.action === 'stash.public_links.list') return new Promise<Response>(resolve => { answer = resolve }) as never
-    if (body.action === 'stash.public_links.create') return Response.json(link('new'))
+    if (body.action === 'stash.public_links.create') return Response.json(link(made++ ? 'new' : 'brief'))
+    if (body.action === 'stash.public_links.revoke') return Response.json({ revoked: true })
   })
   const view = await renderClient(<StashPage />)
   try {
     await waitFor(() => assert.ok(view.container.querySelector('article')))
     await choose('plan.txt', /Public links/)
     await waitFor(() => assert.ok(answer))
-    await act(async () => { document.querySelector('[role="dialog"] form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
+    const create = () => act(async () => { document.querySelector('[role="dialog"] form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
+    await create()
+    await waitFor(() => assert.ok(button(/^Turn off .*brief$/)))
+    await act(async () => button(/^Turn off .*brief$/).click())
+    await waitFor(() => assert.match(document.querySelector('[role="dialog"]')!.textContent || '', /Link turned off/))
+    await create()
     await waitFor(() => assert.match(document.querySelector('[aria-label="Public links"]')?.textContent || '', /p\/new/))
-    await act(async () => answer(Response.json({ links: [link('old')] })))
+    await act(async () => answer(Response.json({ links: [link('new'), link('brief'), link('old')] })))
     await waitFor(() => assert.match(document.querySelector('[aria-label="Public links"]')!.textContent || '', /p\/new.*p\/old/))
+    assert.doesNotMatch(document.querySelector('[aria-label="Public links"]')!.textContent || '', /brief/)
   } finally { await view.unmount() }
 })
 

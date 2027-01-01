@@ -371,17 +371,43 @@ impl GatewayManager {
             .map_err(|error| {
                 ToolError::internal_message(format!("cannot serialize the linked list: {error}"))
             })?;
+        let mut gaps = view.gaps();
+        gaps.retain(|path| !leads_back(path));
+        // Code here can call a server that is down once it is back.
+        if view.failed() || self.some_server_is_down(scope).await {
+            gaps.insert(Vec::new());
+        }
         let said = LinkedListResult {
             partial: starting || view.incomplete(),
             leads_back: left_out,
-            gaps: view
-                .gaps()
-                .into_iter()
-                .filter(|path| !leads_back(path))
-                .collect(),
+            gaps: gaps.into_iter().collect(),
             ..LinkedListResult::default()
         };
         Ok((entries, said))
+    }
+
+    /// Whether an upstream in SCOPE has no list of its tools now. One that each
+    /// person signs in to says nothing here: without a sign-in, code cannot call
+    /// it either.
+    async fn some_server_is_down(&self, scope: &ToolScope) -> bool {
+        let allowed = self.scope_upstreams(scope).await;
+        let (config, pool) = self.published_config_and_pool().await;
+        let Some(pool) = pool else {
+            return true;
+        };
+        for upstream in &config.upstream {
+            if upstream.enabled
+                && upstream.priority > 0.0
+                && upstream.oauth.is_none()
+                && allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&upstream.name))
+                && !pool.lists_tools(&upstream.name).await
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The caller's own catalog, and whether more of it is on its way. A Labby

@@ -145,6 +145,7 @@ struct Run {
     asked: Vec<(String, Value)>,
     received: Vec<(String, Value)>,
     labels: RunLabels,
+    hops: Vec<Option<u64>>,
 }
 
 async fn call(tool: &str, answer: Option<Value>) -> Run {
@@ -186,6 +187,7 @@ async fn call(tool: &str, answer: Option<Value>) -> Run {
         asked,
         received: mail.received(),
         labels,
+        hops: Vec::new(),
     }
 }
 
@@ -359,6 +361,8 @@ struct Far {
     calls: Mail,
     /// What its list holds beside the usual, or `None` when it cannot list.
     lists: Option<Value>,
+    /// How many links each call says it came through.
+    hops: Arc<Mutex<Vec<Option<u64>>>>,
 }
 
 impl ServerHandler for Far {
@@ -378,7 +382,7 @@ impl ServerHandler for Far {
     ) -> Result<ListToolsResult, ErrorData> {
         let tool = |name| Tool::new(name, "Mail", Arc::new(serde_json::Map::new()));
         // `delete` is a copy of the one behind it.
-        let tools = ["codemode", "delete"].map(tool).to_vec();
+        let tools = ["codemode", "codemode_ui", "delete"].map(tool).to_vec();
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -407,6 +411,8 @@ impl ServerHandler for Far {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let hops = crate::upstream::pool::linked_wire::marked_hops(Some(&context.meta));
+        self.hops.lock().expect("hops").push(hops);
         self.calls.call_tool(request, context).await
     }
 }
@@ -453,6 +459,7 @@ async fn call_far(lists: Option<Value>, expose: Option<&[&str]>, tool: &str) -> 
         asked,
         received: far.calls.received(),
         labels,
+        hops: far.hops.lock().expect("hops").clone(),
     }
 }
 
@@ -486,15 +493,23 @@ async fn code_on_a_linked_labby_cannot_go_around_the_question() {
         let run = call_far(Some(json!({})), Some(&["codemode"]), "far::codemode").await;
         let message = run.asked[0].1["params"]["message"].as_str().expect("text");
         assert!(message.contains("can call `far.mail::"), "{message}");
+        // Its copy of a tool whose other name is not shown here.
+        let both = Some(&["codemode", "delete"][..]);
+        let run = call_far(Some(json!({})), both, "far::delete").await;
+        run.result.expect_err("refused");
+        assert_eq!(run.asked.len(), 1);
         // Its copy of a tool whose other name is not known now.
         let run = call_far(None, None, "far::delete").await;
         assert_eq!(run.asked.len(), 1);
     }
     {
         let _on = rule("other::*");
-        let run = call_far(Some(json!({})), None, "far::codemode").await;
-        run.result.expect("sent");
-        assert_eq!(run.asked, []);
+        for tool in ["far::codemode", "far::codemode_ui"] {
+            let run = call_far(Some(json!({})), None, tool).await;
+            run.result.expect("sent");
+            assert_eq!(run.asked, []);
+            assert_eq!(run.hops, [Some(1)], "{tool} says that it came over a link");
+        }
         // It can call back into this Labby, past the rules here.
         let back = Some(json!({"leadsBack": true}));
         let run = call_far(back, None, "far::codemode").await;
@@ -532,9 +547,50 @@ async fn code_that_can_call_back_counts_a_server_that_is_down_as_unknown() {
     let arguments = serde_json::Map::new();
     let reaches = || manager.code_reaches(&rules, "far", &code, &arguments, None);
     assert!(reaches().await.is_none());
+    // What answers for a name behind the link is the link.
+    let (caller, scope) = (CodeModeCaller::TrustedLocal, ToolScope::default());
+    for (prompt, server) in [("prompt::mail::ask", Some("far")), ("github/ask", None)] {
+        let found = manager.prompt_server(prompt, &caller, &scope).await;
+        assert_eq!(found.as_deref(), server, "{prompt}");
+    }
     for _ in 0..crate::upstream::types::CIRCUIT_BREAKER_THRESHOLD {
         pool.record_failure("github", "down").await;
     }
     let label = reaches().await.expect("it can be back before the call");
     assert_eq!(label.reaches, crate::labels::Reach::Unlisted);
+}
+
+#[tokio::test]
+async fn a_labby_says_that_its_list_lacks_a_server_that_is_down() {
+    let _off = Labels::off();
+    let up = fixture_http_upstream("mail");
+    // Nothing answers for `github`.
+    let down = fixture_http_upstream("github");
+    for (upstreams, gaps) in [
+        (vec![up.clone()], Vec::new()),
+        (vec![up.clone(), down], vec![Vec::<String>::new()]),
+    ] {
+        let (manager, pool) = code_mode_manager_with_upstreams(upstreams).await;
+        pool.install_tool_server_for_tests("mail", Mail::default())
+            .await;
+        pool.reprobe_tools_for_upstream(&up)
+            .await
+            .expect("it answers");
+        // What a handshake leaves behind.
+        let mut mail = healthy_entry_with_tool("mail", "send");
+        mail.supports_skills = Some(false);
+        pool.insert_entry_for_tests("mail", mail).await;
+        let list = manager
+            .list_for_linked_labby(
+                crate::upstream::pool::linked_wire::LinkedListParams::default(),
+                &CodeModeCaller::TrustedLocal,
+                CodeModeSurface::Mcp,
+                &ToolScope::default(),
+                false,
+            )
+            .await
+            .expect("list");
+        list.entries.first().expect("the tools of `mail`");
+        assert_eq!(list.gaps, gaps);
+    }
 }

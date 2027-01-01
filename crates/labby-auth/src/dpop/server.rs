@@ -44,6 +44,8 @@ pub struct TokenRequestContext<'a> {
     pub method: &'a Method,
     /// The public addresses that reach this request.
     pub uris: &'a [String],
+    /// The proof was checked when the request came in, and it counts only once.
+    pub proof_checked: bool,
 }
 
 /// Why a token was refused, as far as its challenge tells.
@@ -95,6 +97,9 @@ impl AuthState {
                 "access token rejected"
             );
             return Err(TokenRefusal::BoundAsBearer);
+        }
+        if request.proof_checked {
+            return Ok(claims);
         }
         let proof = proof_of(
             request.headers,

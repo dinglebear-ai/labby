@@ -250,7 +250,11 @@ pub fn install(preferences: &McpExtensionsPreferences) -> PreviousSwitches {
 
 /// The switches as they are now, to compare with later ones.
 pub fn switches() -> PreviousSwitches {
-    PreviousSwitches(ENABLED.load(Ordering::Acquire))
+    let labels = Arc::clone(&LABELS.read().unwrap_or_else(PoisonError::into_inner));
+    PreviousSwitches {
+        bits: ENABLED.load(Ordering::Acquire),
+        labels,
+    }
 }
 
 /// Undo an [`install`] whose configuration did not apply after all.

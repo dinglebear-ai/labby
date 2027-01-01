@@ -61,6 +61,9 @@ Not covered:
 - the contents of files that Labby sends along with a call, such as
   `{artifact: id}` or `{stash: id}` in Code Mode. Interceptors see the call, but
   not the bytes;
+- calls of `openapi::`, `state::` and `git::` in Code Mode, which reach no MCP
+  server. An interceptor that must stop a secret from leaving does not see
+  `openapi::` requests;
 - JSON-RPC errors from a server. A tool result with `isError` is covered;
 - questions a server asks the user during a call, and the answers to them;
 - protected routes that forward to a backend without Labby's MCP server;

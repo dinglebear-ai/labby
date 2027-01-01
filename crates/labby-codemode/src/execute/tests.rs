@@ -172,6 +172,7 @@ impl CodeModeHost for FixtureHost {
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
         Ok(json!({ "contents": [{ "uri": uri }] }))
     }
@@ -183,6 +184,7 @@ impl CodeModeHost for FixtureHost {
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
         Ok(json!({
             "prompt": prompt,

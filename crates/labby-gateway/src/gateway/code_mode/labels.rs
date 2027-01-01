@@ -5,6 +5,7 @@ use labby_codemode::labels::{BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSu
 use labby_codemode::{CodeModeCallError, ExecCtx, RunInput};
 use rmcp::model::{CallToolResult, Tool};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::labels::{
     CalledTool, LABELS_KEY, LabelRules, Reach, Undo, UndoLabel, ask_before_irreversible,
@@ -43,6 +44,16 @@ pub(super) async fn before_call(
         // `input` holds a prefix that is unique in the run. A server's own
         // questions put a round after it, never a name.
         let key = input.map_or_else(String::new, |(_, prefix)| format!("labby.{prefix}.undo"));
+        // A call that a server refused until the person signed in was never
+        // made, so their yes still holds for the same call.
+        let first = input.and_then(|(_, prefix)| prefix.strip_suffix(REPEATED));
+        let about = digest(called, arguments, label);
+        let agreed =
+            first.is_some_and(|first| run.take_agreed(&format!("labby.{first}.undo"), &about));
+        if agreed {
+            note_sensitive(run, rules, called);
+            return Ok(());
+        }
         ask_before_irreversible(
             id,
             arguments,
@@ -52,10 +63,35 @@ pub(super) async fn before_call(
             run,
         )
         .await?;
+        if input.is_some() {
+            run.agree(&key, about);
+        }
     }
     // Noted before the answer: a call that fails may still have shown it.
     note_sensitive(run, rules, called);
     Ok(())
+}
+
+/// Whether the settings ask the person before every call of Labby's own SERVICE.
+pub(super) fn own_service_asks(service: &str) -> bool {
+    LabelRules::current().is_some_and(|rules| {
+        let namespace = super::native::NATIVE_NAMESPACE;
+        let called = CalledTool::new(namespace, &format!("{namespace}::{service}"), service);
+        rules
+            .undo(&called)
+            .is_some_and(|label| label.undo == Undo::Impossible)
+    })
+}
+
+/// Ends the prefix of a call's questions when the call is repeated after a
+/// sign-in, since each question of a run needs its own key.
+pub(super) const REPEATED: &str = ".again";
+
+/// Everything a question about CALLED depends on, in short.
+fn digest(called: &CalledTool, arguments: &Map<String, Value>, label: &UndoLabel) -> [u8; 32] {
+    let label = format!("{label:?}");
+    let about = json!([called.server, called.shown, arguments, label]);
+    Sha256::digest(about.to_string().as_bytes()).into()
 }
 
 /// Note what the settings say about the answers of CALLED.
@@ -70,7 +106,7 @@ pub(super) fn note_sensitive(run: &RunLabels, rules: &LabelRules, called: &Calle
     }
 }
 
-/// The same for a call of `state`, `git`, `openapi` or `sandbox`, which no
+/// The same for a call of `state`, `git` or `openapi`, which no
 /// server defines: only the settings label those.
 pub(super) async fn before_local_call(
     ctx: &ExecCtx,

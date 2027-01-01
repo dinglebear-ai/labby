@@ -152,10 +152,12 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the public POST /webhooks/{address} for signed events,
 // and the one-time GET and PUT /stash-links/{token},
 // and public Stash links: GET and POST /s/{slug}, and the visitor's sign-in at
-// GET /s/{slug}/sign-in and GET /s/{slug}/signed-in.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 138;
+// GET /s/{slug}/sign-in and GET /s/{slug}/signed-in,
+// and the signed-in GET /auth/upstream/sign-in/{id} that opens an upstream's
+// sign-in for a run that waits for it.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 139;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "3fe3b43e8cfaa456b7d6544ca56af234e23b170a4426b2aa7d8c18a789c1f1d9";
+    "af311bb4e752a3b4c56b33c66af41f915100d281c626df5416afd70db8abaf8f";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

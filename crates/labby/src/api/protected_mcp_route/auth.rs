@@ -321,6 +321,7 @@ pub(super) async fn authenticate_protected_route_request(
                 headers: request.headers(),
                 method: request.method(),
                 uris: &uris,
+                proof_checked: false,
             },
             &resource,
             &expected_issuer,

@@ -24,7 +24,7 @@ pub(super) const CODE_TOOLS: [&str; 4] =
 
 /// Whether a call of NAME on a linked Labby runs code there that can call other
 /// tools. Without ARGUMENTS, whether some call of it can.
-fn runs_code(name: &str, arguments: Option<&Map<String, Value>>) -> bool {
+pub(crate) fn runs_code(name: &str, arguments: Option<&Map<String, Value>>) -> bool {
     let (namespace, tool) = name.rsplit_once("::").unwrap_or(("", name));
     let own = namespace.is_empty() || namespace.rsplit('.').next() == Some(NATIVE_NAMESPACE);
     let may = arguments.is_none_or(|arguments| {
@@ -118,6 +118,18 @@ impl GatewayManager {
         for namespace in &view.namespaces {
             if namespace.tools().any(|(name, _)| *name == tool.name) {
                 called.also(&namespace.remote, &tool.name);
+            }
+        }
+        // Not shown here, but still one of its names.
+        let catalog = view
+            .links
+            .get(&called.server)
+            .and_then(|(_, state)| state.catalog.as_deref());
+        for hidden in catalog.iter().flat_map(|catalog| &catalog.hidden) {
+            if let Some((namespace, name)) = hidden.name.rsplit_once("::")
+                && *name == *tool.name
+            {
+                called.also(namespace, name);
             }
         }
         view.links

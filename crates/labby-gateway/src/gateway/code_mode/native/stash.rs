@@ -17,6 +17,7 @@ impl CodeModeNativeProvider for StashFile {
         _request: CallToolRequestParams,
         _scope_restricted: bool,
         _artifacts: Option<RunArtifacts>,
+        _intercepted: Option<Arc<NativeInterception>>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>> {
         unreachable!("a resource read calls no tool")
     }
@@ -73,6 +74,7 @@ async fn a_run_reads_stash_files_only_where_it_could_call_stash() {
             &CodeModeCaller::TrustedLocal,
             CodeModeSurface::Mcp,
             &scope,
+            &|_| {},
         )
         .await
     };

@@ -9,23 +9,63 @@ mod evidence;
 mod live_labby;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use labby_gateway::upstream::http_client::BodyCappedHttpClient;
 use live_labby::{LiveLabbyBuilder, LiveLabbyGuard};
-use rmcp::RoleClient;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ErrorData, GetPromptRequestParams, ProtocolVersion,
-    ReadResourceRequestParams,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ElicitRequestParams,
+    ElicitResult, ElicitationAction, ElicitationCapability, ErrorData, FormElicitationCapability,
+    GetPromptRequestParams, Implementation, ProtocolVersion, ReadResourceRequestParams,
 };
-use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RunningService, ServiceError};
+use rmcp::service::{
+    ClientLifecycleMode, ClientServiceExt, RequestContext, RunningService, ServiceError,
+};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpClientWorker,
 };
+use rmcp::{ClientHandler, RoleClient};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "interceptors-e2e-disposable-token";
 type Client = RunningService<RoleClient, ()>;
+
+/// A client whose person says no to the first COUNT questions, then yes.
+#[derive(Clone)]
+struct Person {
+    says_no: Arc<Mutex<usize>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl ClientHandler for Person {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(
+            ClientCapabilities::builder()
+                .enable_elicitation_with(
+                    ElicitationCapability::new().with_form(FormElicitationCapability::new()),
+                )
+                .build(),
+            Implementation::new("interceptors-e2e", "1"),
+        )
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        if let ElicitRequestParams::FormElicitationParams { message, .. } = request {
+            self.asked.lock().expect("questions").push(message);
+        }
+        let mut says_no = self.says_no.lock().expect("answers");
+        if *says_no > 0 {
+            *says_no -= 1;
+            return Ok(ElicitResult::new(ElicitationAction::Decline));
+        }
+        Ok(ElicitResult::new(ElicitationAction::Accept).with_content(json!({ "confirm": true })))
+    }
+}
 
 /// `files` has the tools, `guard` the interceptors.
 fn config(journal: &Path, code_mode: bool, interceptors: &str) -> String {
@@ -62,6 +102,13 @@ name = "journal"
 "#;
 
 async fn start(config: String) -> (LiveLabbyGuard, Client) {
+    start_with(config, ()).await
+}
+
+async fn start_with<H: ClientHandler>(
+    config: String,
+    handler: H,
+) -> (LiveLabbyGuard, RunningService<RoleClient, H>) {
     drop(rustls::crypto::ring::default_provider().install_default());
     let labby = LiveLabbyBuilder::new()
         .env("LABBY_MCP_HTTP_TOKEN", TOKEN)
@@ -79,7 +126,7 @@ async fn start(config: String) -> (LiveLabbyGuard, Client) {
         BodyCappedHttpClient::new(reqwest::Client::new(), 8 * 1024 * 1024),
         transport,
     );
-    let client = ()
+    let client = handler
         .serve_with_lifecycle(
             worker,
             ClientLifecycleMode::Discover {
@@ -91,13 +138,17 @@ async fn start(config: String) -> (LiveLabbyGuard, Client) {
     (labby, client)
 }
 
-async fn finish(labby: LiveLabbyGuard, client: Client) {
+async fn finish<H: ClientHandler>(labby: LiveLabbyGuard, client: RunningService<RoleClient, H>) {
     drop(client);
     let cleanup = labby.finish().await;
     assert!(cleanup.is_clean(), "cleanup: {cleanup:?}");
 }
 
-async fn call(client: &Client, tool: &str, arguments: Value) -> Result<CallToolResult, ErrorData> {
+async fn call<H: ClientHandler>(
+    client: &RunningService<RoleClient, H>,
+    tool: &str,
+    arguments: Value,
+) -> Result<CallToolResult, ErrorData> {
     let request = CallToolRequestParams::new(tool.to_owned())
         .with_arguments(arguments.as_object().expect("object").clone());
     mcp(
@@ -145,7 +196,7 @@ async fn journal(path: &Path, count: usize) -> Vec<Value> {
     panic!("the journal never held {count} lines");
 }
 
-async fn run(client: &Client, code: &str) -> Value {
+async fn run<H: ClientHandler>(client: &RunningService<RoleClient, H>, code: &str) -> Value {
     let result = call(client, "codemode", json!({ "code": code }))
         .await
         .expect("codemode answers");
@@ -453,5 +504,72 @@ async fn a_skill_file_read_in_code_mode_is_a_resource_to_interceptors() {
     )
     .await;
     assert_eq!(answer["result"]["text"], "blanked", "{answer}");
+    finish(labby, client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_is_asked_about_what_is_sent_and_recorders_hear_only_of_that() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+    let settings = r#"
+[mcp.extensions.labels]
+enabled = true
+irreversible = ["files::forge.safe", "labby::snippets"]
+[mcp.extensions.interceptors]
+enabled = true
+[[mcp.extensions.interceptors.use]]
+server = "guard"
+name = "shout"
+only_servers = ["files"]
+[[mcp.extensions.interceptors.use]]
+server = "guard"
+name = "nest"
+only_servers = ["labby"]
+[[mcp.extensions.interceptors.use]]
+server = "guard"
+name = "journal"
+"#;
+    let person = Person {
+        says_no: Arc::new(Mutex::new(2)),
+        asked: Arc::default(),
+    };
+    let asked = Arc::clone(&person.asked);
+    let (labby, client) = start_with(config(&path, true, settings), person).await;
+    let recorded = async |tool: &str, count: usize| {
+        let lines = journal(&path, count).await;
+        let of_tool = |line: &&Value| line["payload"]["name"] == tool;
+        lines.iter().filter(of_tool).cloned().collect::<Vec<_>>()
+    };
+
+    let attempt = |inner: &str| {
+        format!(
+            "async () => {{ try {{ return await {inner} }} catch (error) {{ return String(error.message) }} }}"
+        )
+    };
+    let send = attempt("callTool('files::forge.safe', { query: 'hi' })");
+    for (code, shown, tool) in [
+        (send.clone(), "HI", "forge.safe"),
+        (
+            attempt("callTool('labby::snippets', { action: 'snippets.list' })"),
+            "snippets.exec",
+            "snippets",
+        ),
+    ] {
+        let answer = run(&client, &code).await;
+        let question = asked.lock().expect("questions").pop().expect("a question");
+        assert!(question.contains(shown), "{question}");
+        assert!(answer["result"].is_string(), "{answer}");
+        assert_eq!(recorded(tool, 1).await, Vec::<Value>::new());
+    }
+
+    let answer = run(&client, &send).await;
+    assert_eq!(answer["result"]["arguments"]["query"], "HI", "{answer}");
+    let question = asked.lock().expect("questions").pop().expect("a question");
+    assert!(question.contains("HI"), "{question}");
+    // Three runs and one call, each with its answer.
+    let sent = recorded("forge.safe", 8).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["payload"]["arguments"]["query"], "HI", "{sent:?}");
+    assert_eq!(recorded("snippets", 8).await, Vec::<Value>::new());
     finish(labby, client).await;
 }

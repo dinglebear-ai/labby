@@ -72,7 +72,7 @@ pub struct LinkedListResult {
     pub leads_back: bool,
     /// Labbys behind the answering one whose tools are not all in this list,
     /// though code there can call them: each as the instance ids on the way to
-    /// it, nearest first.
+    /// it, nearest first. An empty way means the answering one itself.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<Vec<String>>,
     /// Largest `_meta["ai.dinglebear.labby/responseBudget"]` a `codemode` call

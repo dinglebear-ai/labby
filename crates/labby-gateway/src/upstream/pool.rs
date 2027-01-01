@@ -558,6 +558,9 @@ pub struct UpstreamPool {
     /// Whether shared servers answered when alerts last asked. Kept apart from
     /// their health, which decides about calls. See `server_health.rs`.
     shared_checks: Arc<std::sync::Mutex<HashMap<String, server_health::SharedCheck>>>,
+    /// When a relayed request of `(upstream, subject)` last failed, until one
+    /// works or the server was asked. No circuit counts these.
+    relay_failures: Arc<std::sync::Mutex<HashMap<(String, String), Instant>>>,
     /// Per-`(upstream, subject)` single-flight locks so concurrent first-requests
     /// for the same key do not open duplicate OAuth connections (mirrors the
     /// `lazy_connect_locks` gate used by the normal pool path).
@@ -914,6 +917,7 @@ impl UpstreamPool {
             known_subject_tools: Arc::default(),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
             shared_checks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            relay_failures: Arc::new(std::sync::Mutex::new(HashMap::new())),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),
             relay_connect_locks: Arc::new(RwLock::new(HashMap::new())),

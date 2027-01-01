@@ -549,7 +549,9 @@ async fn an_agent_sees_a_picture_and_a_run_reads_any_file() {
         crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
     let look = async || {
         let request = Fixture::request("stash.view", &look);
-        provider.call(guard.token(), request, false, None).await
+        provider
+            .call(guard.token(), request, false, None, None)
+            .await
     };
     for _ in 0..4 {
         let CallToolResponse::Complete(result) = look().await.unwrap() else {
@@ -573,7 +575,9 @@ async fn an_agent_sees_a_picture_and_a_run_reads_any_file() {
     let view = json!({"file_id":found(&saved, "file_id")});
     let view = async || {
         let request = Fixture::request("stash.view", &view);
-        provider.call(guard.token(), request, false, None).await
+        provider
+            .call(guard.token(), request, false, None, None)
+            .await
     };
     view().await.unwrap();
     assert_eq!(view().await.unwrap_err().kind(), "quota_exceeded");
@@ -724,7 +728,9 @@ async fn an_agent_sees_two_pictures_side_by_side_before_first() {
         crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
     let run = async |action: &str, params: &Value| {
         let request = Fixture::request(action, params);
-        provider.call(guard.token(), request, false, None).await
+        provider
+            .call(guard.token(), request, false, None, None)
+            .await
     };
     for _ in 0..2 {
         let CallToolResponse::Complete(result) = run("stash.compare", &compare).await.unwrap()
@@ -797,7 +803,7 @@ async fn an_agent_that_watches_a_folder_is_told_in_its_own_inbox() {
     let guard = crate::mcp::codemode_native::register_native_request(service, &context);
     let request = Fixture::request("stash.watch", &watch);
     let CallToolResponse::Complete(again) = provider
-        .call(guard.token(), request, false, None)
+        .call(guard.token(), request, false, None, None)
         .await
         .unwrap()
     else {

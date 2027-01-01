@@ -201,7 +201,8 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
-        let _active = run_progress.call_started(seq, &id);
+        let active = run_progress.call_started(seq, &id);
+        let input = input.map(|input| input.with_progress(active.handle()));
         let ctx = ExecCtx {
             seq,
             execution_id,

@@ -12,10 +12,17 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **file stash:** the metadata database moves to schema v7 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
-- **sign-in:** the auth database moves to schema v23 at the first start. Older
-  binaries refuse to open it, so back it up first. A sign-in to a connected
+- **sign-in:** the auth database moves to schema v24 at the first start, also from
+  a recent build that is at v23. Older binaries refuse to open it, so back it up
+  first. A sign-in to a connected
   server that is open during the upgrade has to be started again; servers that
   are already signed in stay signed in.
+- **code-mode:** `codemode.sandbox.run()` is gone, with its setting
+  `LABBY_CODE_MODE_SANDBOX_PROFILE_JSON` and the build feature
+  `codemode-microsandbox`. Saved scripts and snippets that call it fail. An
+  upstream named `sandbox` now has its helpers under `codemode.sandbox`, no longer
+  `codemode.sandbox_`. Running Code Mode itself in a Microsandbox guest
+  (`LABBY_CODE_MODE_RUNNER_BACKEND=microsandbox`) works as before.
 
 ### Skills
 
@@ -33,6 +40,17 @@ identifiers were removed. Commit links remain the authoritative historical recor
   named button. On by default; `[mcp.extensions.openai] enabled = false` turns it
   off. Labby's tools now have their own icons. See
   [OpenAI Extensions](docs/surfaces/MCP.md#openai-extensions).
+- **stash:** agents have their own space, `agents/`, in the person's Stash. What a
+  script writes with `writeArtifact` is also kept there for 30 days, with a link
+  that opens it; `{ stash: false }` keeps no copy. Files sent as base64 text are
+  stored as the files they are. See [Stash](docs/services/STASH.md).
+- **sign-in (experimental, off by default):** tokens tied to the client that got
+  them (DPoP, RFC 9449), for clients of Labby and for Labby at connected servers.
+  Turn it on with `[mcp.extensions.dpop]`. See
+  [OAuth](docs/runtime/OAUTH.md#tokens-tied-to-the-client-dpop).
+- **events:** apps that follow MCP Events hear about Labby itself: a long Code Mode
+  run that finished, a connected server that went down or came back, and one that
+  needs a new sign-in. See [Events](docs/surfaces/MCP.md).
 - **labels (experimental, off by default):** tool and data labels from the draft MCP
   extensions. Code Mode asks before a call marked as impossible to undo, in the app or by
   a sign-in link where the app cannot ask, and its final
@@ -282,8 +300,6 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **code-mode:** upstreams, tools, and snippet input defaults that use a name
   JavaScript objects already know, such as `__proto__`, stay ordinary
   properties of the generated `codemode` helpers and catalog.
-- **code-mode:** an upstream named `sandbox` no longer hides the built-in
-  `codemode.sandbox.run()`; its helpers are listed under `codemode.sandbox_`.
 - **code-mode:** reconcile failed Microsandbox cleanup records against the live
   labeled guest inventory before opening the creation circuit permanently, and
   repair active-runner accounting when a previously failed cleanup is proven

@@ -50,13 +50,15 @@ impl MentionLimits {
 impl UpstreamPool {
     /// Ask `upstream` to search for @-mentions within `limit`. `None` when it
     /// failed, was too slow, or was too slow a moment ago, and when `cancel`
-    /// says that the person typed on: that is no fault of the server.
+    /// says that the person typed on: that is no fault of the server. `on_send`
+    /// runs right before the search goes out.
     pub async fn search_mentions(
         &self,
         upstream: &str,
         search: CallToolRequestParams,
         limit: Duration,
         cancel: &CancellationToken,
+        on_send: impl FnOnce() + Send,
     ) -> Option<CallToolResult> {
         if self.mention_limits.rests(upstream) {
             return None;
@@ -69,6 +71,7 @@ impl UpstreamPool {
         if cancel.is_cancelled() || self.mention_limits.rests(upstream) {
             return None;
         }
+        on_send();
         let started = tokio::time::Instant::now();
         let call = self.call_tool_once_classified(upstream, search, Some(cancel));
         if let Ok(answer) = tokio::time::timeout_at(deadline, call).await {

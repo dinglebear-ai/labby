@@ -58,9 +58,9 @@ impl LabMcpServer {
             }
             #[cfg(not(feature = "gateway"))]
             McpExtension::OpenAi => Vec::new(),
-            McpExtension::Interceptors
-            | McpExtension::Filesystems
-            | McpExtension::Dpop => Vec::new(),
+            McpExtension::Interceptors | McpExtension::Filesystems | McpExtension::Dpop => {
+                Vec::new()
+            }
         }
     }
 

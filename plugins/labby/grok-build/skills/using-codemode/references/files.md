@@ -97,6 +97,8 @@ return receipt.stash; // { file_id, uri, open_url, folder, display_name, expires
 - `stash: false` keeps no copy. Use it for intermediate data.
 - In a chat on Labby's own page, `receipt.stash` may have only a `message` while the file
   is still being saved. It says how to find the file.
+- A run narrowed with `upstreams` or `tools` gets a copy only with `labby::stash`
+  among them; otherwise the receipt has no `stash`.
 - `receipt.stash.error` says why no copy was kept. The artifact itself is still there.
 - One run can write each path once.
 - **The name decides which file you write.** Any later run, also from another chat in

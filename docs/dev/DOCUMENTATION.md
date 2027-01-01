@@ -163,7 +163,7 @@ ignored worktrees, research caches, or protected history.
 | Generated native-client skill packages | Edit the canonical `plugins/labby/.apm/skills/` source or owning plugin metadata, then use `scripts/generate-native-plugins.py` and its `--check` mode. Do not independently patch generated copies or the installer skill copy; see [Direct client packages](../PLUGINS.md#direct-client-packages). |
 | Machine-readable contracts and fixtures | Identify the owning schema, producer, and conformance tests. A JSON file is not automatically a generated artifact or an editable prose example. Preserve evidence unless the corresponding contract intentionally changes. |
 | Plans, decisions, archived reports, and dated task records | Preserve recorded intent and evidence. Distinguish proposals, accepted targets, and completed work from currently implemented guarantees; link maintained explanations to current contracts. |
-| Protected `docs/sessions/` and `docs/superpowers/` | Exclude from a general audit, including link audits. Changes require explicitly approved scope and the `protected-docs-approved` label. |
+| `docs/sessions/` and `docs/superpowers/` | These live only in Git history. Adding files there requires explicitly approved scope and the `protected-docs-approved` label. |
 
 Run the existing documentation gates as a baseline. A fresh generated file can
 still faithfully reproduce an inaccurate source description, and a valid link
@@ -222,9 +222,9 @@ Its `status` is also the badge beside the document's name.
 
 ## Historical and generated boundaries
 
-`docs/sessions/` and `docs/superpowers/` are protected historical/work-product
-trees. A normal documentation audit must not edit, move, retire, or link-audit
-them. Explicitly approved PR changes require the maintainer-applied
+`docs/sessions/` and `docs/superpowers/` were historical work-product trees and
+now live only in Git history. PR changes below them require explicit approval and
+the maintainer-applied
 `protected-docs-approved` label under the protected-docs workflow.
 
 `docs/references/` is an untracked external

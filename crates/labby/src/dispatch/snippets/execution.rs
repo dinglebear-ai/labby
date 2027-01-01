@@ -187,16 +187,15 @@ pub(super) async fn execute_prepared_outcome(
         manager,
         execution_id: &execution_id,
     };
-    let mut outcome = broker
-        .execute_with_raw_response(
-            &wrapped,
-            caller.clone(),
-            surface,
-            config,
-            scope,
-            Some(std::sync::Arc::from(execution_id.as_str())),
-        )
-        .await;
+    let mut outcome = Box::pin(broker.execute_with_raw_response(
+        &wrapped,
+        caller.clone(),
+        surface,
+        config,
+        scope,
+        Some(std::sync::Arc::from(execution_id.as_str())),
+    ))
+    .await;
     receipt.elapsed_ms = started.elapsed().as_millis();
     match &mut outcome {
         Ok(outcome) => {

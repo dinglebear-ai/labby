@@ -24,7 +24,7 @@ let Labby derive `LABBY_GW_<NAME>_AUTH_HEADER` when possible.
 ## Logging
 
 ```
-LABBY_LOG=labby=info,labby_apis=warn  # tracing filter directive (default)
+LABBY_LOG=labby=info,rmcp=warn  # tracing filter directive (default)
 LABBY_LOG_FORMAT=json                # emit newline-delimited JSON (for prod/CI)
 ```
 

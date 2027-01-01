@@ -107,6 +107,7 @@ async fn a_linked_labby_learns_how_far_a_run_came_and_whether_it_only_reads() {
             surface,
             &scope,
             &ExecCtx::none(),
+            false,
         )
         .await
         .expect("the snippet answers");

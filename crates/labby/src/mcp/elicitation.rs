@@ -182,7 +182,9 @@ pub(crate) fn supports_confirmation(request: &CallToolRequestParams) -> bool {
         .is_some_and(|elicitation| elicitation.supports_form())
 }
 
-/// [`destructive_confirmation`] with a MESSAGE of its own.
+/// [`destructive_confirmation`] with a MESSAGE of its own. Only the Linux-only
+/// `labby cli serve` asks this way.
+#[cfg(target_os = "linux")]
 pub(crate) fn confirmation(
     request: &CallToolRequestParams,
     message: String,

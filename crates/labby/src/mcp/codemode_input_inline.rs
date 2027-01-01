@@ -39,12 +39,16 @@ pub(crate) const STATE_PREFIX: &str = "cmin.";
 const MAX_PARKED_PER_OWNER: usize = 2;
 /// Runs parked across the process.
 const MAX_PARKED: usize = 64;
+/// The same for runs that rest during a sign-in. Their clients call again at
+/// once, and runs that wait for an answer must not take their room.
+const MAX_RESTING_PER_OWNER: usize = 8;
+const MAX_RESTING: usize = 64;
 /// Window for gathering prompts raised by parallel calls into one round, so
 /// fan-out does not spend the client's MRTR round budget one prompt at a time.
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
 /// How often a run lets its client's request go while the person finishes
 /// something outside the app. Clients stop after about ten rounds, so one round
-/// later the run goes on without it.
+/// later the run goes on without it, in a last request of its own.
 const MAX_RESTS: u8 = 7;
 /// The client calls again at once after such a round. One that does not has
 /// gone, and its run stops.
@@ -257,6 +261,7 @@ async fn next_response(
     mut run: ParkedRun,
     request_cancel: &CancellationToken,
 ) -> Result<CallToolResponse, ErrorData> {
+    run.outside.ended.store(false, Ordering::SeqCst);
     let event = loop {
         tokio::select! {
             biased;
@@ -266,23 +271,21 @@ async fn next_response(
             }
             event = run.events.recv() => break event,
             () = tokio::time::sleep(SIGN_IN_ROUND), if !run.outside.over.is_cancelled() => {
-                if run.outside.calls.load(Ordering::SeqCst) == 0 {
+                let waiting = run.outside.calls.load(Ordering::SeqCst) > 0;
+                let ended = run.outside.ended.swap(false, Ordering::SeqCst);
+                if !waiting && !ended {
                     continue;
                 }
                 if run.rests >= MAX_RESTS {
                     run.outside.over.cancel();
-                } else if let Some(state) = mint_state() {
+                }
+                if let Some(state) = mint_state() {
                     run.rests += 1;
                     run.resting = true;
                     run.expires = Instant::now() + REST_TTL;
-                    match try_park(state.clone(), run) {
-                        Ok(()) => {
-                            tokio::spawn(stop_if_abandoned(state.clone()));
-                            return Ok(InputRequiredResult::from_request_state(state).into());
-                        }
-                        // No room: hold this request instead.
-                        Err(back) => run = *back,
-                    }
+                    park(state.clone(), run)?;
+                    tokio::spawn(stop_if_abandoned(state.clone()));
+                    return Ok(InputRequiredResult::from_request_state(state).into());
                 }
             }
         }
@@ -341,18 +344,8 @@ async fn stop_if_abandoned(state: String) {
     }
 }
 
+/// Keep RUN under STATE. Without room for it the run stops.
 fn park(state: String, run: ParkedRun) -> Result<(), ErrorData> {
-    try_park(state, run).map_err(|run| {
-        run.cancel.cancel();
-        ErrorData::invalid_request(
-            "too many Code Mode runs are waiting for input; answer or let one expire first",
-            None,
-        )
-    })
-}
-
-/// Keep RUN under STATE, or give it back if its owner has no room.
-fn try_park(state: String, run: ParkedRun) -> Result<(), Box<ParkedRun>> {
     let mut map = parked().lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
     map.retain(|_, entry| {
@@ -362,12 +355,19 @@ fn try_park(state: String, run: ParkedRun) -> Result<(), Box<ParkedRun>> {
         }
         live
     });
-    let owner_count = map
-        .values()
-        .filter(|entry| entry.owner == run.owner)
-        .count();
-    if map.len() >= MAX_PARKED || owner_count >= MAX_PARKED_PER_OWNER {
-        return Err(Box::new(run));
+    let (most, most_per_owner) = if run.resting {
+        (MAX_RESTING, MAX_RESTING_PER_OWNER)
+    } else {
+        (MAX_PARKED, MAX_PARKED_PER_OWNER)
+    };
+    let alike = || map.values().filter(|entry| entry.resting == run.resting);
+    let own = alike().filter(|entry| entry.owner == run.owner).count();
+    if alike().count() >= most || own >= most_per_owner {
+        run.cancel.cancel();
+        return Err(ErrorData::invalid_request(
+            "too many Code Mode runs are waiting for input; answer or let one expire first. Calls this run had made may have taken effect, so check before you run the script again",
+            None,
+        ));
     }
     map.insert(state, run);
     Ok(())

@@ -388,7 +388,7 @@ export const MOCK_ENV_SCHEMA: EnvSettingSpec[] = [
 
 function mockSettingsState(section: string, updates: SettingsUpdateEntry[] = []): SettingsState {
   const values: Record<string, unknown> = {
-    LABBY_LOG: 'labby=info,labby_apis=warn',
+    LABBY_LOG: 'labby=info,rmcp=warn',
     LABBY_AUTH_ADMIN_EMAIL: ['owner@example.com'],
     'gateway.auto_reconnect': false,
     auth: { google_client_secret: { has_value: true } },

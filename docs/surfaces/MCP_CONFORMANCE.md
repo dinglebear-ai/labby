@@ -349,8 +349,8 @@ against `expected-failures-production.yaml`, which lists `auth/dpop`,
 revision and runs after the stock client, preserving the stock server fixture
 and reporting both implementations separately.
 
-The fork is stock 3.17.1 plus two transport patches and one
-`subscriptions/listen` filter patch, so its conformance client
+The fork is stock 3.17.1 plus [four patches](./RMCP.md#fork-compatibility),
+none of them for authorization, so its conformance client
 fails `auth/wif-jwt-bearer` like stock does. Labby builds workload JWT-bearer
 grants itself in `machine_jwt_bearer.rs`. Labby also does DPoP itself, for both
 directions, in `labby-auth`'s `dpop.rs` and `upstream/dpop.rs`, so the SDK client

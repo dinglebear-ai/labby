@@ -2,8 +2,10 @@
 //! proxied tools, prompts and resources. The rules live in
 //! `labby_gateway::interceptors`; this module finds the call and maps a refusal.
 
+use std::sync::Arc;
 use std::time::Instant;
 
+use labby_gateway::gateway::code_mode::native::NativeInterception;
 use labby_gateway::interceptors::{
     InterceptTarget, InterceptedCall, InterceptorRefusal, RefusalCause,
 };
@@ -20,7 +22,7 @@ use serde::de::DeserializeOwned;
 use crate::dispatch::error::ToolError;
 use crate::mcp::call_tool_upstream::request_cancellation_token;
 use crate::mcp::catalog::{CODE_MODE_READ_TOOL_NAME, CODE_MODE_TOOL_NAME, CODE_MODE_UI_TOOL_NAME};
-use crate::mcp::codemode_native::escapes_narrowed_run;
+use crate::mcp::codemode_native::PastInterceptors;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name;
 use crate::mcp::server::LabMcpServer;
@@ -130,11 +132,26 @@ pub(super) fn native_refusal(error: &ErrorData) -> Option<ToolError> {
     ))
 }
 
+/// The interceptors around one of Labby's own tools, by who calls it.
+enum Intercepted {
+    Direct(Box<InterceptedCall>),
+    Script(Arc<NativeInterception>),
+}
+
+impl Intercepted {
+    fn call(&self) -> &InterceptedCall {
+        match self {
+            Self::Direct(call) => call,
+            Self::Script(script) => script.call(),
+        }
+    }
+}
+
 /// A call to one of Labby's own tools, past its request's interceptors.
 struct OwnToolCall {
     request: Box<CallToolRequestParams>,
     /// `None` when none covers it.
-    call: Option<Box<InterceptedCall>>,
+    call: Option<Intercepted>,
     service: String,
     start: Instant,
 }
@@ -154,7 +171,17 @@ impl LabMcpServer {
         if !self.answers_itself(&request.name) {
             return Box::pin(self.call_tool_response_impl_inner(request, context)).await;
         }
-        let own = Box::pin(self.intercept_own_tool(request, &context)).await?;
+        // A script's call met its request interceptors before the person was asked
+        // about it, and nothing may change it after that.
+        let own = match context.extensions.get::<PastInterceptors>() {
+            Some(PastInterceptors(call)) => OwnToolCall {
+                service: request.name.to_string(),
+                call: call.clone().map(Intercepted::Script),
+                request: Box::new(request),
+                start: Instant::now(),
+            },
+            None => Box::pin(self.intercept_own_tool(request, &context)).await?,
+        };
         let Some(call) = own.call else {
             return Box::pin(self.call_tool_response_impl_inner(*own.request, context)).await;
         };
@@ -182,25 +209,11 @@ impl LabMcpServer {
             None => None,
         };
         if let Some(call) = call.as_mut() {
-            // The run was checked before its interceptors could change the call.
-            if escapes_narrowed_run(&request, context) {
-                let refusal = InterceptorRefusal {
-                    event: call.event(),
-                    phase: InterceptorPhase::Request,
-                    cause: RefusalCause::Failed {
-                        interceptor: "that changed the call".to_owned(),
-                        reason: "it turned the call into a nested Code Mode run, which this narrowed run may not start".to_owned(),
-                        kind: None,
-                        timed_out: false,
-                    },
-                };
-                return Err(self.interceptor_refusal(&refusal, &service, start, context));
-            }
             call.commit();
         }
         Ok(OwnToolCall {
             request: Box::new(request),
-            call: call.map(Box::new),
+            call: call.map(Box::new).map(Intercepted::Direct),
             service,
             start,
         })
@@ -208,13 +221,18 @@ impl LabMcpServer {
 
     async fn respond_own_tool(
         &self,
-        call: &InterceptedCall,
+        intercepted: &Intercepted,
         service: &str,
         start: Instant,
         response: CallToolResponse,
         context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        respond(Some(call), response, Some(context))
+        if let Intercepted::Script(script) = intercepted
+            && let CallToolResponse::Complete(result) = &response
+        {
+            script.note_answer(result);
+        }
+        respond(Some(intercepted.call()), response, Some(context))
             .await
             .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))
     }

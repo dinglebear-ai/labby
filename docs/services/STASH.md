@@ -142,8 +142,9 @@ agent of theirs can use it.
   its own then, such as `report (2).html`. A save with a `folder` does change the file
   that it names, as any save does.
 - **What does not.** Copies that Labby keeps of large tool results, anything from a
-  connection bound to a Team or to a Loadout that lists its files, and a write with
-  `{ stash: false }`.
+  connection bound to a Team or to a Loadout that lists its files, a write with
+  `{ stash: false }`, and a write in a run narrowed with `upstreams`, `tools` or a
+  snippet's declared tools, unless `labby::stash` is among them.
 - **Listing.** `stash.list` with `space: "agents"` gives only what the owner has there,
   and `space: "yours"` the owner's other files. The HTTP list takes the same `space`.
   It does not go with `query`, since a search looks everywhere.

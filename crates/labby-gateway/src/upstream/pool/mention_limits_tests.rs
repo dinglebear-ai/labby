@@ -33,6 +33,7 @@ async fn a_hung_server_is_asked_by_few_searches_and_then_left_out() {
             CallToolRequestParams::new("search"),
             Duration::from_millis(200),
             &going_on,
+            || {},
         )
     };
     let typed = futures::future::join_all((0..6).map(|_| search())).await;
@@ -59,6 +60,7 @@ async fn a_search_that_was_typed_over_stops_and_is_not_held_against_the_server()
             CallToolRequestParams::new("search"),
             limit,
             &typed_over,
+            || {},
         )
     }));
     let typing_on = async {
