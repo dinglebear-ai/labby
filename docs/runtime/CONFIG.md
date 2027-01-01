@@ -732,7 +732,9 @@ strategy = "dynamic"
 endpoints whose origin differs from the authorization-server issuer. Labby
 accepts HTTPS origins, plus loopback HTTP origins for local development; paths,
 credentials, query strings, and fragments are rejected. Keep this list limited
-to the provider origins you expect.
+to the provider origins you expect. A server with a list may also answer a sign-in
+without the `iss` parameter of RFC 9207; any other server whose sign-in page is on
+another origin than its issuer is refused.
 
 For `labby mcp`, configure `LABBY_OAUTH_ENCRYPTION_KEY` in `~/.labby/.env`.
 The first request that needs the upstream opens the browser and completes the

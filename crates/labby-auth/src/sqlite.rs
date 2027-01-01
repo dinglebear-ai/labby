@@ -1400,6 +1400,8 @@ fn open_connection(path: &Path) -> Result<Connection, AuthError> {
             expected_issuer TEXT,
             require_issuer INTEGER NOT NULL DEFAULT 0,
             requested_scopes_json TEXT NOT NULL DEFAULT '[]',
+            token_endpoint  TEXT,
+            redirect_uri    TEXT,
             return_to       TEXT,
             created_at      INTEGER NOT NULL,
             expires_at      INTEGER NOT NULL,
@@ -3381,6 +3383,8 @@ mod tests {
             expected_issuer: None,
             require_issuer: false,
             requested_scopes: Vec::new(),
+            token_endpoint: None,
+            redirect_uri: None,
             created_at: now,
             expires_at: now + 300,
         }
@@ -3565,6 +3569,8 @@ mod tests {
             expected_issuer: None,
             require_issuer: false,
             requested_scopes: Vec::new(),
+            token_endpoint: None,
+            redirect_uri: None,
             created_at: now - 400,
             expires_at: now - 10,
         };

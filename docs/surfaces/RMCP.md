@@ -24,13 +24,13 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same fork revision: stock rmcp `3.16.0` plus three
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.17.1` plus three
 patches. The 3.9.0 fork history stays reachable from `main` and on
 `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock
 conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md)
 for both revisions.
 
-The fork carries only what stock 3.16.0 still lacks and Labby can't do from
+The fork carries only what stock 3.17.1 still lacks and Labby can't do from
 outside the SDK:
 
 | Patch | Why Labby needs it | Upstream |
@@ -42,7 +42,7 @@ The fork also carries a patch for repeated `WWW-Authenticate` fields in rmcp's
 `UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once both
 patches above land upstream.
 
-These used to be fork patches and now live in Labby on stock 3.16.0:
+These used to be fork patches and now live in Labby on stock rmcp:
 
 | Former patch | Where it lives now |
 | --- | --- |
@@ -61,6 +61,19 @@ an old row keeps serving until it expires, then the grant re-exchanges by
 itself and records the issuer. `SqliteCredentialStore::clear` fences that discard
 like any other credential removal. Google provider upstreams pin
 `https://accounts.google.com` with `set_expected_issuer`.
+
+rmcp 3.17 finishes an interactive sign-in only if the saved authorization state
+names the token endpoint the sign-in started with. `upstream_oauth_state` keeps
+it, with the redirect URI, since auth schema v23. A round-trip test compares
+every field of `StoredAuthorizationState`, so a field that a later rmcp adds
+fails there instead of in a live sign-in. A sign-in that is open during the
+upgrade has to be started again.
+
+rmcp 3.17 also refuses a callback without `iss` (RFC 9207) when the
+authorization endpoint is on another origin than the issuer. Labby already
+refuses such a server unless the operator lists the origin in
+`oauth.additional_endpoint_origins`, so a server with such a list may still
+answer without `iss`. An `iss` that is present must always match.
 
 Upstream now covers what the 3.9.0 fork used to patch: the `events` capability
 lives in `ServerCapabilities::extra`. DPoP was dropped

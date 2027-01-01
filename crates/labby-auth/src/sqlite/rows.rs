@@ -144,5 +144,7 @@ pub(super) fn row_to_upstream_oauth_state(
         requested_scopes,
         created_at: row.get(7)?,
         expires_at: row.get(8)?,
+        token_endpoint: row.get(9)?,
+        redirect_uri: row.get(10)?,
     })
 }

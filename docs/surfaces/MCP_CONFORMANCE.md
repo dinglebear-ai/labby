@@ -32,7 +32,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Component | Pin |
 |---|---|
 | MCP protocol | `2026-07-28` |
-| Labby rmcp dependency | fork `3.16.0`, Git revision [`46cf2df8302864d42edede56a37cdd76779bc53a`](https://github.com/dinglebear-ai/rust-sdk/commit/46cf2df8302864d42edede56a37cdd76779bc53a) |
+| Labby rmcp dependency | fork `3.17.1`, Git revision [`651a333f68c55eb9f6bc00486468eff1cd13d76b`](https://github.com/dinglebear-ai/rust-sdk/commit/651a333f68c55eb9f6bc00486468eff1cd13d76b) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
 | MCP conformance package | `0.2.0` |
@@ -348,7 +348,7 @@ against `expected-failures-production.yaml`, which lists `auth/dpop`,
 revision and runs after the stock client, preserving the stock server fixture
 and reporting both implementations separately.
 
-The fork is stock 3.16.0 plus two transport patches and one
+The fork is stock 3.17.1 plus two transport patches and one
 `subscriptions/listen` filter patch, so its conformance client
 fails `auth/wif-jwt-bearer` like stock does. Labby builds workload JWT-bearer
 grants itself in `machine_jwt_bearer.rs`. DPoP stays out because Labby never

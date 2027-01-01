@@ -412,6 +412,61 @@ async fn token_exchange_carries_canonical_resource_indicator() {
     );
 }
 
+/// A server whose sign-in page is on another origin than its issuer and sends
+/// no `iss` works only while the administrator lists that origin.
+#[tokio::test]
+async fn a_listed_sign_in_origin_may_answer_without_iss() {
+    let h = Harness::new().await;
+    h.mount_no_resource_metadata().await;
+    h.mount_metadata(
+        Some(&h.selected_issuer()),
+        Some(&["S256"]),
+        Some((
+            "https://login.example/authorize",
+            &format!("{}/token", h.as_url()),
+        )),
+    )
+    .await;
+    h.mount_token_endpoint().await;
+
+    let mut cfg = h.upstream_cfg(preregistered());
+    let unlisted = h.manager(cfg.clone());
+    assert!(matches!(
+        unlisted.begin_authorization("alice").await,
+        Err(OauthError::IssuerMismatch(_))
+    ));
+
+    cfg.oauth.as_mut().unwrap().additional_endpoint_origins = vec!["https://login.example".into()];
+    let begin = h
+        .manager(cfg.clone())
+        .begin_authorization("alice")
+        .await
+        .expect("begin");
+    let state = Url::parse(&begin.authorization_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .expect("state");
+    // A second manager, as after a restart.
+    let resumed = h.manager(cfg);
+    assert!(matches!(
+        resumed
+            .complete_authorization_callback_with_issuer(
+                "alice",
+                "fake-code",
+                &state,
+                Some("https://other.example"),
+            )
+            .await,
+        Err(OauthError::IssuerMismatch(_))
+    ));
+    resumed
+        .complete_authorization_callback("alice", "fake-code", &state)
+        .await
+        .expect("exchange");
+}
+
 #[tokio::test]
 async fn issuer_missing_returns_issuer_mismatch() {
     let h = Harness::new().await;
