@@ -552,7 +552,7 @@ test('Docs labels historical records and preserves current-document status', { c
   t.after(async () => { await browser.close() })
 
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
-  await page.goto(`${baseUrl}/docs/?doc=access-control%2FIMPLEMENTATION_PLAN.md`, { waitUntil: 'networkidle' })
+  await page.goto(`${baseUrl}/docs/?doc=plans%2Fagent-events%2Fdesign.md`, { waitUntil: 'networkidle' })
   await page.waitForTimeout(1_000)
   const historicalBody = await page.locator('body').innerText()
   assert.match(historicalBody, /Documentation/, historicalBody.slice(0, 4_000))
