@@ -232,6 +232,9 @@ where
             // A cursor that comes round again cannot lead anywhere new.
             next_cursor = next_cursor.filter(|next| !seen_cursors.contains(next));
         }
+        if page_index == MAX_CATALOG_PAGES && !page.is_empty() {
+            break; // the extra request found another page after all
+        }
 
         for item in page {
             if items.len() >= item_limit {

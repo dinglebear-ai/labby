@@ -136,23 +136,34 @@ async fn a_failure_after_an_empty_cursor_is_not_the_end_of_the_catalog() {
     assert!(result.is_err());
 }
 
+/// A catalog of the most pages allowed, and then `extra` after an empty cursor.
+async fn walk_most_pages(
+    extra: &'static [&'static str],
+) -> Result<Vec<&'static str>, CatalogPaginationError> {
+    collect_bounded(Duration::from_secs(1), 10, |params| {
+        let cursor = params.and_then(|params| params.cursor);
+        let answer = if cursor.as_deref() == Some("") {
+            page(extra, None)
+        } else {
+            let number = cursor.map_or(1, |cursor| cursor.parse().expect("a page number"));
+            let next = (number < MAX_CATALOG_PAGES).then(|| (number + 1).to_string());
+            page(&[], Some(&next.unwrap_or_default()))
+        };
+        async move { answer }
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_catalog_of_the_most_pages_may_end_in_an_empty_cursor() {
-    let result = walk(|cursor| match cursor {
-        Some("") => page(&[], Some("")),
-        cursor => {
-            let number = cursor.map_or(1, |cursor| cursor.parse::<usize>().expect("a page number"));
-            let next = if number == MAX_CATALOG_PAGES {
-                String::new()
-            } else {
-                (number + 1).to_string()
-            };
-            page(&[], Some(&next))
-        }
-    })
-    .await;
-
+    let result = walk_most_pages(&[]).await;
     assert_eq!(result.expect("the catalog is complete"), [""; 0]);
+
+    let result = walk_most_pages(&["one page too many"]).await;
+    assert!(matches!(
+        result,
+        Err(CatalogPaginationError::PageLimit { .. })
+    ));
 }
 
 /// Dropping repeated rows must not bring a page back under its limit.
