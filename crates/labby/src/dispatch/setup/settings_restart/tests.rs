@@ -93,6 +93,28 @@ fn a_start_that_fails_has_the_next_one_put_the_old_values_back() {
     assert_eq!(start::at(home.root(), UNIT).unwrap(), Start::Go, "no loop");
 }
 
+/// The SDK choice holds at once in config.toml, but not in a variable.
+#[test]
+fn a_setting_that_waits_only_as_a_variable_is_remembered_too() {
+    const KEY: &str = "setup.install_android_sdk";
+    const NAME: &str = "LABBY_ENABLE_ANDROID_SDK";
+    let home = Home::new();
+    let in_config = [ConfigScalarPatch::new(KEY, ConfigScalarValue::Bool(true))];
+    home.change(&in_config, Vec::new());
+    assert_eq!(home.phase(), None);
+
+    let path = home.root().join(".env");
+    std::fs::write(&path, format!("{}\n{NAME}=true\n", home.text(".env"))).unwrap();
+    let in_config = [ConfigScalarPatch::new(
+        KEY,
+        ConfigScalarValue::UnsetOptional,
+    )];
+    home.change(&in_config, vec![env(NAME, "false")]);
+    assert_eq!(home.phase(), Some(Phase::Saved));
+    let record = record::read(home.root()).unwrap().unwrap();
+    assert_eq!(record.changes.len(), 2);
+}
+
 #[test]
 fn a_restart_by_somebody_else_does_not_use_up_the_trial() {
     let home = Home::new();

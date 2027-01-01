@@ -146,7 +146,9 @@ pub(in crate::dispatch::setup) fn split(
                 }
                 Some(values.join(","))
             }
-        };
+        }
+        // Labby takes an empty variable for one that is not set.
+        .filter(|value| !value.is_empty());
         let previous = crate::config::config_json_value_for_path(cfg, field.key);
         if value.is_none() || ADD_UP.contains(&field.key) && !previous.is_null() {
             // Nothing in config.toml may take the place of a value that is

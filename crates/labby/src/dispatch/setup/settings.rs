@@ -1117,9 +1117,14 @@ fn value_for_field(
     ))
 }
 
-/// The config.toml keys and variables that hold fully only after a restart.
-pub(super) fn waits_for_restart() -> BTreeSet<&'static str> {
-    settings_fields()
+/// The config.toml keys and variables that hold fully only after a restart,
+/// with the values where they are now.
+pub(super) fn waits_for_restart(
+    env_path: &std::path::Path,
+) -> Result<BTreeSet<&'static str>, ToolError> {
+    let mut fields = settings_fields();
+    in_dotenv::mark_restarts(env_path, &mut fields)?;
+    Ok(fields
         .into_iter()
         .filter(|field| {
             matches!(
@@ -1128,7 +1133,7 @@ pub(super) fn waits_for_restart() -> BTreeSet<&'static str> {
             )
         })
         .flat_map(|field| std::iter::once(field.key).chain(field.env_override))
-        .collect()
+        .collect())
 }
 
 /// Whether only the operator may write this variable; see

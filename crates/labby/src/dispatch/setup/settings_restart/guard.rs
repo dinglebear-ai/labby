@@ -45,7 +45,7 @@ pub(in crate::dispatch::setup) fn before_write(
             value: Some(names),
         });
     }
-    let waits = settings::waits_for_restart();
+    let waits = settings::waits_for_restart(files.env_path)?;
     let explicit = settings::explicit_config_paths(&files.config_path.to_string_lossy())?;
     let mut changes = Vec::new();
     for change in env.iter().filter(|it| waits.contains(it.name.as_str())) {

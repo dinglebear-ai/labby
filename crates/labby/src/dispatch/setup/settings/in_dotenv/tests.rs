@@ -122,6 +122,29 @@ fn the_android_sdk_is_turned_off_in_both_files() {
     assert_eq!(changes[0].value.as_deref(), Some("false"));
 }
 
+/// An empty variable would let the list in config.toml count again.
+#[test]
+fn an_emptied_list_is_empty_in_both_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = dir.path().join(".env");
+    std::fs::write(&env, "LABBY_CORS_ORIGINS=https://b.example\n").unwrap();
+    let cfg: LabConfig = toml::from_str("[api]\ncors_origins = [\"https://a.example\"]\n").unwrap();
+    let (config, changes) = split(
+        SetupCaller::Delegated,
+        &cfg,
+        &env,
+        vec![update(
+            "api.cors_origins",
+            json!([]),
+            json!(["https://b.example"]),
+        )],
+    )
+    .unwrap();
+    assert!(config[0].unset);
+    assert_eq!(config[0].previous, json!(["https://a.example"]));
+    assert_eq!(changes[0].value, None);
+}
+
 /// Somebody else's change between the look at the old value and the write.
 #[test]
 fn a_file_that_changed_after_the_check_is_left_alone() {
