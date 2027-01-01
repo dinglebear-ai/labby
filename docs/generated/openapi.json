@@ -8428,13 +8428,6 @@
             "description": "OS process ID.",
             "minimum": 0
           },
-          "provider_protocol": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Private provider protocol accepted by the integrated profile."
-          },
           "status": {
             "type": "string",
             "description": "Status string: `\"ok\"` for liveness; `\"ready\"`, `\"degraded\"`, or\n`\"not_ready\"` for readiness."

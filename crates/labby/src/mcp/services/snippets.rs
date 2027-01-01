@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn authenticated_mcp_snippet_caller_preserves_identity_instead_of_becoming_trusted_local() {
         let scopes = vec!["lab:admin".to_string()];
-        let caller = execution_caller_for_mcp(Some(&scopes), Some("alice".to_string()), None, None);
+        let caller = execution_caller_for_mcp(Some(&scopes), Some("alice".to_string()), None);
 
         assert!(!matches!(
             caller,
@@ -165,19 +165,5 @@ mod tests {
         ));
         assert_eq!(caller.subject(), Some("alice"));
         assert!(caller.is_admin());
-    }
-
-    #[test]
-    fn authenticated_mcp_snippet_caller_preserves_host_provider_context() {
-        let scopes = vec!["lab:admin".to_string()];
-        let caller = execution_caller_for_mcp(
-            Some(&scopes),
-            Some("alice".to_string()),
-            Some(("provider-secret", "request-7")),
-            Some("scope-token"),
-        );
-
-        assert_eq!(caller.subject(), Some("alice"));
-        assert_eq!(caller.host_provider_token(), Some("provider-secret"));
     }
 }

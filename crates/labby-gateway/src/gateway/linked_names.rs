@@ -22,7 +22,6 @@ fn reserved() -> impl Iterator<Item = &'static str> {
         .copied()
         .chain([
             super::code_mode::native::NATIVE_NAMESPACE,
-            crate::core_provider::CORE_PROVIDER_NAMESPACE,
             "codemode",
             "lab",
             "snippet",

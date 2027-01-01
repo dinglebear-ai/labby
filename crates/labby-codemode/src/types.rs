@@ -10,8 +10,8 @@ mod history;
 mod source_store;
 
 pub use caller::{
-    CodeModeCaller, CodeModeCallerCapabilities, CodeModeHostContext, CodeModeProviderContext,
-    CodeModeSurface, destructive_permitted,
+    CodeModeCaller, CodeModeCallerCapabilities, CodeModeHostContext, CodeModeSurface,
+    destructive_permitted,
 };
 pub(crate) use catalog::CodeModeDiscoveryEntry;
 pub use catalog::{

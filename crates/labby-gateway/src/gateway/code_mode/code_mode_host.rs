@@ -66,76 +66,6 @@ struct CheckedDispatch {
     contract_hash: String,
 }
 
-struct CoreProviderCancelOnDrop {
-    provider: crate::core_provider::CoreProviderClient,
-    assertion: String,
-    request_id: String,
-    armed: bool,
-}
-
-impl CoreProviderCancelOnDrop {
-    fn new(
-        provider: crate::core_provider::CoreProviderClient,
-        assertion: String,
-        request_id: String,
-    ) -> Self {
-        Self {
-            provider,
-            assertion,
-            request_id,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for CoreProviderCancelOnDrop {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let provider = self.provider.clone();
-        let assertion = self.assertion.clone();
-        let request_id = self.request_id.clone();
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
-                surface = "dispatch",
-                service = "code_mode",
-                action = "core_provider.cancel",
-                "could not schedule Core provider cancellation without a Tokio runtime"
-            );
-            return;
-        };
-        runtime.spawn(async move {
-            match provider.cancel(&assertion, &request_id).await {
-                Ok(_) => tracing::info!(
-                    surface = "dispatch",
-                    service = "code_mode",
-                    action = "core_provider.cancel",
-                    "cancelled an abandoned Core provider call"
-                ),
-                Err(error) => tracing::warn!(
-                    surface = "dispatch",
-                    service = "code_mode",
-                    action = "core_provider.cancel",
-                    error = %error,
-                    "could not cancel an abandoned Core provider call"
-                ),
-            }
-        });
-    }
-}
-
-fn stable_request_tag(parent_request_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-
-    let digest = Sha256::digest(parent_request_id.as_bytes());
-    hex::encode(&digest[..6])
-}
-
 fn semantic_candidate_ids<'a>(
     entries: &'a [CatalogDescriptor],
     scope: &ToolScope,
@@ -441,7 +371,7 @@ impl GatewayManager {
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
         let allowed = self.scope_upstreams(scope).await;
-        let render = search::build_tools_render(
+        search::build_tools_render(
             self,
             allow_cold_connect,
             &owner,
@@ -453,38 +383,7 @@ impl GatewayManager {
             caller,
             surface,
         )
-        .await?;
-
-        let Some(provider) = self.core_provider_client.as_ref() else {
-            return Ok(render);
-        };
-        let Some(assertion) = caller.host_provider_token() else {
-            return Ok(render);
-        };
-        if scope
-            .allowed_namespaces()
-            .is_some_and(|allowed| !allowed.contains(crate::core_provider::CORE_PROVIDER_NAMESPACE))
-        {
-            return Ok(render);
-        }
-
-        match provider.code_mode_catalog(assertion).await {
-            Ok(core_tools) => crate::core_provider::merge_tools_render(render, core_tools, scope)
-                .map_err(|_| ToolError::Sdk {
-                    sdk_kind: "provider_incompatible".to_string(),
-                    message: "Unraid Core provider returned an incompatible catalog".to_string(),
-                }),
-            Err(error) => {
-                tracing::warn!(
-                    surface = "dispatch",
-                    service = "code_mode",
-                    action = "core_provider.catalog",
-                    error = %error,
-                    "Unraid Core provider catalog is unavailable"
-                );
-                Ok(render)
-            }
-        }
+        .await
     }
 
     pub(crate) async fn code_mode_metadata_entries(
@@ -767,23 +666,6 @@ impl GatewayManager {
             .map_err(|error| *error);
         }
 
-        if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
-            let intercept =
-                self.intercept_host_call(InterceptTarget::Server(upstream), id, tool, params);
-            let (params, mut intercepted) = Box::pin(intercept).await?;
-            let outcome = Box::pin(self.call_core_provider(
-                tool,
-                params,
-                caller,
-                surface,
-                scope,
-                ctx.clone(),
-                intercepted.as_mut(),
-            ))
-            .await
-            .map_err(|error| *error)?;
-            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
-        }
         if let Some(link) = linked::snippet_call_link(upstream) {
             *called = Some(link.to_owned());
             return Box::pin(
@@ -1400,7 +1282,7 @@ impl CodeModeHost for GatewayManager {
         {
             return Ok(Vec::new());
         }
-        // Match discovery, including the caller's Core provider, using already connected upstreams.
+        // Match discovery, using already connected upstreams.
         let (include_snippets, use_cache) = discovery_render_params(caller, surface, scope);
         let render = match self
             .code_mode_catalog_for_caller(
@@ -1978,132 +1860,6 @@ impl GatewayManager {
             )
             .with_tool(id),
         ))
-    }
-
-    async fn call_core_provider(
-        &self,
-        tool: &str,
-        params: Value,
-        caller: &CodeModeCaller,
-        surface: CodeModeSurface,
-        scope: &ToolScope,
-        ctx: labby_codemode::ExecCtx,
-        intercepted: Option<&mut InterceptedCall>,
-    ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
-        let provider = self
-            .core_provider_client
-            .as_ref()
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: "Unraid Core provider is not configured".to_string(),
-            })?;
-        let assertion = caller.host_provider_token().ok_or_else(|| ToolError::Sdk {
-            sdk_kind: "forbidden".to_string(),
-            message: "Unraid Core provider requires delegated actor context".to_string(),
-        })?;
-        let parent_request_id =
-            caller
-                .host_provider_request_id()
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "forbidden".to_string(),
-                    message: "Unraid Core provider requires request correlation".to_string(),
-                })?;
-        let tools = provider
-            .code_mode_catalog(assertion)
-            .await
-            .map_err(|error| ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: error.to_string(),
-            })?;
-        let core_tool = tools
-            .into_iter()
-            .find(|candidate| candidate.descriptor.name == tool)
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` was not found"),
-            })?;
-
-        if !discovery_entry_visible(&core_tool.descriptor, scope) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` is outside this scope"),
-            }
-            .into());
-        }
-        let safety = core_tool.descriptor.safety.unwrap_or_default();
-        if scope.is_read_only() && safety.read_only != Some(true) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` is not read-only"),
-            }
-            .into());
-        }
-        if safety.destructive == Some(true) && !destructive_permitted(surface, caller) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` requires execute scope"),
-            }
-            .into());
-        }
-        let Some(arguments) = params.as_object() else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "invalid_param".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` params must be an object"),
-            }
-            .into());
-        };
-        if let Some(rules) = LabelRules::current() {
-            let namespace = crate::core_provider::CORE_PROVIDER_NAMESPACE;
-            let id = format!("{namespace}::{tool}");
-            let input_prefix = format!("cm{}", ctx.seq);
-            let called = CalledTool::new(namespace, &id, tool);
-            super::labels::before_call(
-                &ctx.labels,
-                &rules,
-                &called,
-                rules.undo(&called).as_ref(),
-                arguments,
-                ctx.input
-                    .as_ref()
-                    .map(|input| (input, input_prefix.as_str())),
-            )
-            .await?;
-        }
-
-        if let Some(call) = intercepted {
-            call.commit();
-        }
-
-        let request_id = format!(
-            "core-tool-{}-{}-{}",
-            stable_request_tag(parent_request_id),
-            ctx.seq,
-            uuid::Uuid::new_v4()
-        );
-        let mut cancel_on_drop = CoreProviderCancelOnDrop::new(
-            provider.clone(),
-            assertion.to_string(),
-            request_id.clone(),
-        );
-        let result = provider
-            .execute(
-                assertion,
-                &request_id,
-                &core_tool.operation_id,
-                &params,
-                &core_tool.schema_version,
-            )
-            .await;
-        cancel_on_drop.disarm();
-        let value = result.map_err(|error| ToolError::Sdk {
-            sdk_kind: "provider_error".to_string(),
-            message: error.to_string(),
-        })?;
-        Ok(ToolCallOutcome {
-            full_result: None,
-            value,
-            ui: None,
-        })
     }
 
     /// Drain the `execution_id` step buffer and persist it in ONE bulk insert
@@ -3364,8 +3120,6 @@ mod tests {
     use labby_codemode::ExecCtx;
     use rmcp::model::{ContentBlock, ErrorCode, ErrorData, MetaObject};
     #[cfg(unix)]
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     #[test]
     fn checked_call_errors_preserve_dispatch_phase() {
         for (error, kind, risk) in [
@@ -3810,67 +3564,6 @@ mod tests {
         (manager, cfg_dir)
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn abandoned_core_provider_call_sends_correlated_cancel() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let directory = tempfile::tempdir().unwrap();
-        let socket_path = directory.path().join("provider.sock");
-        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            let expected_length = loop {
-                let read = stream.read(&mut buffer).await.unwrap();
-                assert!(read > 0);
-                request.extend_from_slice(&buffer[..read]);
-                if let Some(header_end) =
-                    request.windows(4).position(|window| window == b"\r\n\r\n")
-                {
-                    let headers = String::from_utf8_lossy(&request[..header_end]);
-                    let content_length = headers
-                        .lines()
-                        .find_map(|line| {
-                            line.strip_prefix("content-length: ")
-                                .and_then(|value| value.parse::<usize>().ok())
-                        })
-                        .unwrap();
-                    break header_end + 4 + content_length;
-                }
-            };
-            while request.len() < expected_length {
-                let read = stream.read(&mut buffer).await.unwrap();
-                assert!(read > 0);
-                request.extend_from_slice(&buffer[..read]);
-            }
-            let body = br#"{"outcome":"cancelled_before_attempt","request_id":"provider-call-1"}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-            stream.write_all(body).await.unwrap();
-            String::from_utf8(request).unwrap()
-        });
-
-        let provider = crate::core_provider::CoreProviderClient::new(&socket_path).unwrap();
-        let guard = CoreProviderCancelOnDrop::new(
-            provider,
-            "delegated-assertion".to_string(),
-            "provider-call-1".to_string(),
-        );
-        drop(guard);
-
-        let request = tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .expect("cancel request was sent")
-            .unwrap();
-        assert!(request.contains("authorization: Bearer delegated-assertion"));
-        assert!(request.contains("\"op\":\"cancel\""));
-        assert!(request.contains("\"request_id\":\"provider-call-1\""));
-    }
-
     async fn test_manager_with_journal() -> (GatewayManager, tempfile::TempDir, tempfile::TempDir) {
         let db_dir = tempfile::tempdir().unwrap();
         let store =
@@ -4005,43 +3698,6 @@ mod tests {
     }
 
     #[test]
-    fn combined_host_provider_and_skills_preserves_provider_but_not_skill_token() {
-        let caller = CodeModeCaller::Scoped {
-            host_context: labby_codemode::CodeModeHostContext {
-                skill_context_token: Some("skillctx_super_secret".to_string()),
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "provider_super_secret".to_string(),
-                    request_id: "req-123".to_string(),
-                }),
-                ..Default::default()
-            },
-
-            capabilities: labby_codemode::CodeModeCallerCapabilities {
-                can_read: true,
-                can_execute: true,
-                can_use_snippets: true,
-                is_admin: false,
-            },
-            sub: Some("alice".to_string()),
-        };
-
-        assert_eq!(caller.host_provider_token(), Some("provider_super_secret"));
-        assert_eq!(caller.host_provider_request_id(), Some("req-123"));
-
-        let auth = propagated_caller_auth(&caller);
-        assert_eq!(auth.sub.as_deref(), Some("alice"));
-        assert_eq!(auth.private_context_token, None);
-        let serialized = serde_json::to_string(&auth).expect("auth serializes");
-        assert!(!serialized.contains("skillctx_super_secret"));
-        assert!(!serialized.contains("provider_super_secret"));
-
-        let debug = format!("{caller:?}");
-        assert!(!debug.contains("skillctx_super_secret"));
-        assert!(!debug.contains("provider_super_secret"));
-        assert!(debug.contains("req-123"));
-    }
-
-    #[test]
     fn only_the_explicit_upstream_token_is_forwarded_from_combined_caller_context() {
         let caller = CodeModeCaller::Scoped {
             capabilities: labby_codemode::CodeModeCallerCapabilities::default(),
@@ -4049,10 +3705,6 @@ mod tests {
             host_context: labby_codemode::CodeModeHostContext {
                 upstream_private_token: Some("private-hop".into()),
                 skill_context_token: Some("local-skills".into()),
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "local-provider".into(),
-                    request_id: "request".into(),
-                }),
                 shared_subject: false,
                 installation_sign_ins: false,
                 goes_first: false,
@@ -4062,9 +3714,8 @@ mod tests {
         assert_eq!(auth.private_context_token.as_deref(), Some("private-hop"));
         let auth = serde_json::to_string(&auth).unwrap();
         assert!(!auth.contains("local-skills"));
-        assert!(!auth.contains("local-provider"));
         let debug = format!("{caller:?}");
-        for token in ["private-hop", "local-skills", "local-provider"] {
+        for token in ["private-hop", "local-skills"] {
             assert!(!debug.contains(token));
         }
     }

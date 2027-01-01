@@ -731,7 +731,6 @@ async fn run_server(
         registry.clone(),
         notifier.clone(),
         resource_registry.clone(),
-        integrated_trusted_host,
         oauth_theme,
         sign_in_page,
     )
@@ -2910,7 +2909,6 @@ async fn build_gateway_runtime(
     registry: ToolRegistry,
     notifier: PeerNotifier,
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
-    integrated_trusted_host: bool,
     oauth_theme: CliTheme,
     sign_in_page: Option<url::Url>,
 ) -> Result<Arc<GatewayManager>> {
@@ -3166,13 +3164,6 @@ async fn build_gateway_runtime(
     let mut gateway_manager = gateway_manager
         .with_openapi(openapi_registry, openapi_http_client)
         .with_client_registry(client_registry);
-    if integrated_trusted_host {
-        let socket_path = std::env::var("LABBY_CORE_PROVIDER_SOCKET_PATH")
-            .context("integrated trusted-host mode requires LABBY_CORE_PROVIDER_SOCKET_PATH")?;
-        let provider = labby_gateway::core_provider::CoreProviderClient::new(socket_path)
-            .map_err(|error| anyhow::anyhow!(error))?;
-        gateway_manager = gateway_manager.with_core_provider_client(provider);
-    }
     if let Some(store) = step_journal.clone() {
         gateway_manager = gateway_manager.with_step_journal(store);
     }

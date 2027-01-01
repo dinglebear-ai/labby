@@ -13,8 +13,8 @@ already-running Labby. It does not alter the existing standalone Labby Unraid
 plugin, its `.plg` lifecycle, or Labby's independently deployable management
 API. A future Core-bundled artifact is a separate packaging decision.
 
-The implementation status covers Labby's integrated feature slice, trusted-host
-verification, and Core provider adapter. Core ingress, audit admission, native
+The implementation status covers Labby's integrated feature slice and
+trusted-host verification. Core ingress, audit admission, native
 navigation, and packaging statements below specify counterpart obligations;
 they are not evidence that this checkout ships or qualifies those Core pieces.
 
@@ -45,18 +45,14 @@ systemd integration, API docs, and the standalone browser identity surface.
 Runtime trusted-host mode additionally
 requires `LABBY_INTEGRATED_TRUSTED_HOST=true`; startup rejects TCP, abstract
 socket, missing peer-policy, or mixed bearer/OAuth identity configuration.
-It also requires an absolute `LABBY_CORE_PROVIDER_SOCKET_PATH`; Core operations
-are injected into Labby's existing Code Mode host under `unraid::*` and are
-never registered as a second MCP upstream or implemented by a second sandbox.
 
 Core's authenticated `GET`, `POST`, and `DELETE /mcp` ingress streams to
-Labby's Unix socket. Labby calls Core in the opposite direction over the Core
-provider socket. The public Core credential, Core browser cookies, Labby
-management bearer, and upstream credentials never cross either private hop.
+Labby's Unix socket. The public Core credential, Core browser cookies, Labby
+management bearer, and upstream credentials never cross that private hop.
 The delegated assertion is the only actor credential Labby receives.
 
 Core supplies Labby's integrated environment as a non-secret profile: socket
-paths/mode/ownership, accepted peer UID or GID, provider path, authority
+paths/mode/ownership, accepted peer UID or GID, authority
 generation, and current/previous public verifier keys. Core signing material
 is never exported. A key-generation update requires an explicit Labby reload
 or restart while the previous verifier key provides the bounded overlap.
@@ -67,22 +63,7 @@ The integration has separate current (`2026-07-28`) and legacy
 (`2025-11-25`) MCP compatibility profiles. Their initialize/session,
 cancellation, and stream behavior are independently specified and tested.
 
-Core capability discovery may inform Labby Code Mode only through a bounded,
-actor-safe provider catalog and its search/describe/read execution contract.
-Labby does not accept schema reflection as a public-tool definition, and Core
-does not recreate Code Mode or expose generic GraphQL query/mutation tools.
-Every provider operation requires explicit safety metadata, actor scope,
-deadline, bounded result policy, and audit disposition. Core queries require an
-explicit safe-query classification; plugin roots and sensitive roots are
-hidden by default, and secret-shaped child fields are removed from generated
-documents. Mutations are absent until explicitly classified.
-
-The delegated assertion carries the parent MCP correlation ID. Each
-`unraid::*` dispatch carries a distinct provider request ID so calls from one
-Code Mode run can execute and cancel independently. When Labby's existing Code
-Mode runtime drops an in-flight host call on cancellation or timeout, Labby
-sends Core's matching `cancel` operation. Core distinguishes cancellation
-before and after resolver dispatch and retains durable mutation-attempt state.
+The delegated assertion carries the parent MCP correlation ID.
 
 ## Credentials and state
 

@@ -65,20 +65,6 @@ pub struct DelegatedActorContext {
     pub authority_generation: u64,
 }
 
-/// Opaque assertion retained only for the private Labby-to-Core provider hop.
-/// Debug output is deliberately redacted because the compact JWT is a bearer
-/// credential for its short lifetime.
-#[derive(Clone)]
-pub struct DelegatedActorCredential(pub Arc<str>);
-
-impl std::fmt::Debug for DelegatedActorCredential {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("DelegatedActorCredential")
-            .field(&"[redacted]")
-            .finish()
-    }
-}
-
 impl From<&DelegatedActorClaims> for DelegatedActorContext {
     fn from(claims: &DelegatedActorClaims) -> Self {
         Self {
@@ -338,10 +324,8 @@ pub async fn require_delegated_actor(mut request: Request, next: Next) -> Respon
         Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
     };
     let delegated_actor = DelegatedActorContext::from(&claims);
-    let delegated_credential = DelegatedActorCredential(Arc::from(token));
     request.extensions_mut().insert(identity);
     request.extensions_mut().insert(delegated_actor);
-    request.extensions_mut().insert(delegated_credential);
     request
         .extensions_mut()
         .insert(crate::auth_context::AuthContext {

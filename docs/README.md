@@ -116,8 +116,8 @@ Normative cross-surface contracts live under [contracts/](./contracts/):
 - [Unraid Core integration](./contracts/unraid-core-integration-v1.md) —
   implemented unbundled appliance boundary; not an authorization to package
   Labby.
-- [Core provider protocol](./contracts/core-provider-protocol-v1.md) —
-  implemented private Core capability boundary for Labby Code Mode.
+- [Delegated actor assertion](./contracts/delegated-actor-assertion-v1.md) —
+  how Labby checks who a trusted host acts for.
 
 ## Product Design
 
