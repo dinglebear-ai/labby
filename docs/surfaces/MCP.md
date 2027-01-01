@@ -962,8 +962,9 @@ server declares the extension itself. Labby checks the route, `proxy_resources`,
 `expose_resources` and the caller's scope, leaves children it does not expose out of
 listings, puts its own addresses in the answer and removes `ai.dinglebear.labby/` keys
 that the server set. A server each person signs in to with OAuth is asked under the
-caller's own sign-in (a Team route uses its Team's), and someone who has not signed in is
-refused. These things do not work there:
+caller's own sign-in. A Team route uses its Team's, and administrators and local use
+share Labby's own, as everywhere else. Someone who has not signed in is refused with
+`oauth_needs_reauth`. These things do not work there:
 
 - Writes and deletes when `expose_tools` limits the server to some tools. Changing its
   resources would get around that limit, so the answer is `notSupported`.

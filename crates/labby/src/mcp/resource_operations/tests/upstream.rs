@@ -91,6 +91,11 @@ impl ServerHandler for Disk {
                 .map(|n| json!({"uri": format!("mem://open/wide/{n}"), "name": "n"}))
                 .collect::<Vec<_>>()}),
             ("mem://", None) => json!({"resources": [{"uri": "mem://top.md", "name": "top"}]}),
+            ("mem://open/slow", None) => json!({"resources": [
+                {"uri": "mem://open/tree/docs/plan.md", "name": "plan.md"},
+                {"uri": "mem://open/slow/hangs", "name": "hangs"},
+                {"uri": "mem://open/tree/docs/plan.md", "name": "again.md"},
+            ]}),
             ("mem://open/failing", None) => json!({"resources": [
                 {"uri": "mem://open/tree/docs/plan.md", "name": "plan.md"},
                 {"uri": "mem://open/failing/down", "name": "down"},
@@ -109,6 +114,7 @@ impl ServerHandler for Disk {
         let text = match request.uri.as_str() {
             "mem://open/tree/docs/plan.md" => "A plan for\nthe  Walrus.",
             "mem://open/tree/b%20b.txt" => "No animals.",
+            "mem://open/slow/hangs" => std::future::pending().await,
             "mem://open/failing/down" => return Err(ErrorData::internal_error("down", None)),
             other => panic!("{other} is not text"),
         };
@@ -592,15 +598,14 @@ async fn a_server_with_sign_in_is_used_as_the_person_who_asks() {
         }
         // Someone who has not signed in gets nobody else's connection.
         let stranger = Some(("carol", "lab"));
-        gateway
-            .ask_as(
-                McpRouteScope::Root,
-                stranger,
-                Method::Stat,
-                json!({"uri": file}),
-            )
+        let write = json!({"uri": file, "contents": {"text": "x"}, "ifMatch": "1"});
+        let error = gateway
+            .ask_as(McpRouteScope::Root, stranger, Method::Write, write)
             .await
             .unwrap_err();
+        let data = error.data.as_ref().unwrap();
+        assert_eq!(data["kind"], "oauth_needs_reauth", "{mode}: {error:?}");
+        assert!(data.get("side_effects").is_none(), "nothing was sent");
         assert!(gateway.seen.lock().unwrap().is_empty(), "{mode}");
     }
 }
@@ -683,4 +688,20 @@ async fn code_mode_runs_keep_to_what_they_were_narrowed_to() {
     let error = ask("stat_resource", open()).await.unwrap_err();
     assert_eq!(error.kind(), "not_found");
     assert!(error.user_message().contains("mcp.extensions.filesystems"));
+}
+
+/// A file that never answers costs one call its time and is then passed over.
+#[tokio::test]
+async fn a_search_ends_in_time_and_gets_past_a_file_that_hangs() {
+    switch(true);
+    let gateway = gateway(true, json!({})).await;
+    let mut params = json!({"uri": uri("mem://open/slow"), "query": "walrus"});
+    let first = gateway.root(Method::Search, params.clone()).await.unwrap();
+    assert_eq!(first["resources"][0]["name"], "plan.md", "{first}");
+    assert_eq!(first["resources"].as_array().unwrap().len(), 1);
+    params["cursor"] = first["nextCursor"].clone();
+    let second = gateway.root(Method::Search, params).await.unwrap();
+    assert_eq!(second["resources"][0]["name"], "again.md", "{second}");
+    assert_eq!(second["_meta"]["ai.dinglebear.labby/unreadable"], 1);
+    assert!(second["nextCursor"].is_null());
 }

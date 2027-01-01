@@ -27,7 +27,9 @@ use crate::mcp::server::LabMcpServer;
 const UNREADABLE_META: &str = "ai.dinglebear.labby/unreadable";
 /// What one request asks of the server.
 const MAX_REQUESTS: usize = 48;
-const MAX_TIME: Duration = Duration::from_secs(20);
+const MAX_TIME: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
+/// What one request gets even when that leaves less.
+const MIN_STEP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 const MAX_RESULTS: usize = 50;
 /// How deep the walk goes below the directory that was named.
 const MAX_DEPTH: usize = 32;
@@ -229,6 +231,7 @@ impl LabMcpServer {
                 break;
             }
             just_listed = false;
+            let left = MAX_TIME.saturating_sub(started.elapsed()).max(MIN_STEP);
             let mut entry = match place.step() {
                 Step::Entry(entry) => entry,
                 Step::Leave => {
@@ -241,13 +244,32 @@ impl LabMcpServer {
                     if let Some(cursor) = &place.cursor {
                         list["cursor"] = cursor.as_str().into();
                     }
-                    let listed = Box::pin(self.upstream_resource_operation(
-                        Method::List,
-                        &place.uri,
-                        list,
-                        context,
-                    ))
+                    let listed = tokio::time::timeout(
+                        left,
+                        Box::pin(self.upstream_resource_operation(
+                            Method::List,
+                            &place.uri,
+                            list,
+                            context,
+                        )),
+                    )
                     .await;
+                    let Ok(listed) = listed else {
+                        // The next call comes to this directory first, and has
+                        // all its time for it.
+                        if requests > 1 {
+                            break;
+                        }
+                        if places.len() == 1 {
+                            return Err(ErrorData::internal_error(
+                                "the server took too long to list this directory",
+                                Some(json!({ "uri": uri, "kind": "timeout" })),
+                            ));
+                        }
+                        unreadable += 1;
+                        places.pop();
+                        continue;
+                    };
                     match listed {
                         Ok(mut listed) => {
                             place.page = Some(Page {
@@ -295,9 +317,26 @@ impl LabMcpServer {
                     continue;
                 }
                 requests += 1;
-                let read = self
-                    .read_resource_impl(ReadResourceRequestParams::new(address), context.clone())
-                    .await;
+                let read = tokio::time::timeout(
+                    left,
+                    Box::pin(self.read_resource_impl(
+                        ReadResourceRequestParams::new(address),
+                        context.clone(),
+                    )),
+                )
+                .await;
+                let Ok(read) = read else {
+                    // The next call lists this directory again and then comes to
+                    // this file. If that is what just happened, pass it over.
+                    if requests <= 2 {
+                        unreadable += 1;
+                        continue;
+                    }
+                    if let Some(place) = places.last_mut() {
+                        place.done -= 1;
+                    }
+                    break;
+                };
                 let contents = match read {
                     Ok(ReadResourceResponse::Complete(read)) => read.contents,
                     Err(error) if !says_no(&error) => {

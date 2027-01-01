@@ -484,7 +484,8 @@ impl UpstreamPool {
     /// and with it whether it lists directories. Labby owns that key while it
     /// serves the extension itself, so it is not among the declarations above.
     /// Connects the server when it is not connected. SUBJECT is whose sign-in to
-    /// use, and only for a server that needs one.
+    /// use, and only for a server that needs one: without a working one the
+    /// answer is `NotExposed`.
     pub async fn resource_operations_of(
         &self,
         config: &UpstreamConfig,
@@ -493,18 +494,36 @@ impl UpstreamPool {
         const KEY: &str = "io.modelcontextprotocol/resource-operations";
         const SKILLS_KEY: &str = "io.modelcontextprotocol/skills";
         let peer = if config.oauth.is_some() {
-            let Some(subject) = subject else {
-                // Never the shared connection, which is Labby's own sign-in.
-                return Err(super::CapabilityCallError::NotExposed {
-                    message: format!("upstream {} needs a sign-in for this caller", config.name),
-                });
+            let signed_out = || super::CapabilityCallError::NotExposed {
+                message: format!(
+                    "upstream {} needs this person to sign in first (gateway.oauth.start)",
+                    config.name
+                ),
             };
+            // Never the shared connection, which is Labby's own sign-in.
+            let subject = subject.ok_or_else(signed_out)?;
             self.acquire_subject_peer(config, subject)
                 .await
                 .map_err(|error| {
-                    let message = error.to_string();
-                    self.rate_limited_connect_error(config, subject, &message)
-                        .unwrap_or(super::CapabilityCallError::Transport { message })
+                    // The reason can quote the server's address or what its
+                    // sign-in page answered, so the caller is not told it.
+                    let reason = error.to_string();
+                    let kind = super::helpers::classify_upstream_error(&reason);
+                    tracing::warn!(
+                        surface = "gateway",
+                        service = "upstream",
+                        action = "extension.declared",
+                        upstream = %config.name,
+                        kind,
+                        "could not connect as the person who asked"
+                    );
+                    self.rate_limited_connect_error(config, subject, &reason)
+                        .unwrap_or_else(|| match kind {
+                            "auth_failed" | "auth_required" => signed_out(),
+                            _ => super::CapabilityCallError::Transport {
+                                message: format!("failed to connect upstream `{}`", config.name),
+                            },
+                        })
                 })?
         } else {
             match self

@@ -5,6 +5,7 @@
 //! own (see [`super::upstream_search`]). A server
 //! that people sign in to one by one is asked under the caller's own sign-in.
 
+use labby_gateway::upstream::pool::CapabilityCallError;
 use labby_gateway::upstream::pool::entries::{
     resolve_request_resource_exposure_policy, resource_exposed,
 };
@@ -19,6 +20,7 @@ use crate::mcp::bound_access::{ProjectExecutionBinding, project_execution_bindin
 use crate::mcp::context::{
     auth_context_from_extensions, code_mode_read_scope_allowed, tool_execute_scope_allowed,
 };
+use crate::mcp::extension_proxy::extension_call_error;
 use crate::mcp::handlers_resources::is_ui_resource_uri;
 use crate::mcp::server::LabMcpServer;
 
@@ -109,6 +111,10 @@ impl LabMcpServer {
         else {
             return refuse(ResourceOpError::NotFound);
         };
+        // One that is not in use is not read either, so none of this is offered.
+        if config.oauth.is_some() && self.oauth_upstream_config(name).await.is_none() {
+            return refuse(ResourceOpError::NotFound);
+        }
         let policy =
             resolve_request_resource_exposure_policy(name, config.expose_resources.clone());
         if !resource_exposed(&policy, native) {
@@ -125,33 +131,58 @@ impl LabMcpServer {
         let Some(pool) = manager.current_pool().await else {
             return refuse(ResourceOpError::NotFound);
         };
-        let call_error = |error| {
-            let mut error =
-                crate::mcp::extension_proxy::extension_call_error(name, method.name(), &error);
-            if let Some(Value::Object(data)) = &mut error.data {
+        let call_error = |error: CapabilityCallError| {
+            let sent = !matches!(
+                error,
+                CapabilityCallError::NotExposed { .. } | CapabilityCallError::RateLimited { .. }
+            );
+            let mut error = extension_call_error(name, method.name(), &error);
+            if let Some(Value::Object(data)) = &mut error.data
+                && data.contains_key("uri")
+            {
                 // The server knows its own address only, and must not name others.
-                if data.contains_key("uri") {
-                    data.insert("uri".into(), uri.into());
+                data.insert("uri".into(), uri.into());
+            }
+            // Without a reason from the server, a change may have happened.
+            if sent && method.changes() {
+                let data = error.data.get_or_insert(Value::Null);
+                if data.is_null() {
+                    *data = serde_json::json!({});
                 }
-                // Without a reason from the server, a change may have happened.
-                if method.changes() && !data.contains_key("reason") {
+                if let Value::Object(data) = data
+                    && !data.contains_key("reason")
+                {
                     data.entry("side_effects").or_insert("unknown".into());
                 }
             }
             error
         };
         let subject = self.extension_subject(context);
-        let directory_read = match pool
-            .resource_operations_of(&config, subject.as_deref())
-            .await
-        {
+        let cancel = crate::mcp::call_tool_upstream::request_cancellation_token(context);
+        let declared = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(CapabilityCallError::Cancelled {
+                message: "request cancelled while connecting".to_owned(),
+            }),
+            declared = pool.resource_operations_of(&config, subject.as_deref()) => declared,
+        };
+        let directory_read = match declared {
             Ok(Some(directory_read)) => directory_read,
             Ok(None) => {
                 return refuse(not_supported(
                     "this server does not offer operations on its resources",
                 ));
             }
-            Err(error) => return Err(call_error(error)),
+            // The request itself was not sent, so nothing changed.
+            Err(CapabilityCallError::NotExposed { message }) if config.oauth.is_some() => {
+                return Err(ErrorData::invalid_request(
+                    message,
+                    Some(serde_json::json!({
+                        "upstream": name, "method": method.name(), "kind": "oauth_needs_reauth",
+                    })),
+                ));
+            }
+            Err(error) => return Err(extension_call_error(name, method.name(), &error)),
         };
         if matches!(method, Method::List | Method::Search) && !directory_read {
             return refuse(not_supported("this server does not list directories"));
