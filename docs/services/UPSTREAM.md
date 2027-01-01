@@ -558,7 +558,9 @@ it logs a warning and the new sign-in keeps the kind of the last one.
   variable loses the stored tokens and their keys together.
 - Labby signs each request that carries such a token: MCP calls, Code Mode
   calls, file transfers, OpenAPI operations with `oauth_upstream`, protected
-  routes, linked Labbys and the signed-in CLI. It never sends one as a bearer.
+  routes, linked Labbys and the signed-in CLI. It remembers the 16,384 such
+  tokens used last. One it forgot goes out without a proof, which the server
+  refuses, until Labby reads the stored sign-in again.
 - A server may ask for its nonce; Labby then sends the refused request once
   more. A streamed upload cannot be sent again, so it fails once if the server
   wants a newer nonce. A WebSocket handshake uses the last nonce that MCP calls

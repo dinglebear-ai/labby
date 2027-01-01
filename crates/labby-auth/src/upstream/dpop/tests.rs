@@ -119,6 +119,9 @@ async fn mcp(
         .map(|(scheme, token)| (scheme.to_owned(), token.to_owned()));
     // Discovery also looks here, without a token.
     let Some((scheme, token)) = sent else {
+        if seen.broken.load(Ordering::SeqCst) {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
         let challenge = if seen.challenges {
             "Bearer scope=\"read\", DPoP algs=\"PS256 ES256\""
         } else {
@@ -200,7 +203,7 @@ async fn fixture(mut seen: Seen) -> Fixture {
             "/.well-known/oauth-protected-resource/mcp",
             get(move |State(seen): State<Arc<Seen>>| async move {
                 if seen.broken.load(Ordering::SeqCst) {
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    StatusCode::NOT_FOUND.into_response()
                 } else {
                     Json(resource).into_response()
                 }
@@ -414,7 +417,8 @@ async fn a_failed_lookup_changes_no_sign_in() {
         .unwrap();
     assert_eq!(fixture.proofs(), 1);
 
-    // The next sign-in keeps the kind of the last one.
+    // The next sign-in keeps the kind of the last one. A server that is too
+    // busy to answer the last question counts as a failed lookup too.
     drop(off);
     let _on = set(true);
     let again = fixture.sign_in("alice").await;

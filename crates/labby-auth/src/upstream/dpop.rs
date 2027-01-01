@@ -52,6 +52,8 @@ type NonceKey = (String, url::Origin, NonceSource);
 struct Bound {
     keys: HashMap<[u8; 32], (Arc<ProofKey>, u64)>,
     clock: u64,
+    /// The one warning that the limit was reached has been given.
+    warned: bool,
 }
 
 static BOUND: LazyLock<Mutex<Bound>> = LazyLock::new(Mutex::default);
@@ -118,10 +120,12 @@ pub(crate) fn remember(
                 .map(|(token, _)| *token);
             if let Some(oldest) = oldest {
                 bound.keys.remove(&oldest);
-                tracing::warn!(
-                    limit = MAX_BOUND_TOKENS,
-                    "upstream oauth: more bound tokens than Labby remembers, forgot the oldest"
-                );
+                if !std::mem::replace(&mut bound.warned, true) {
+                    tracing::warn!(
+                        limit = MAX_BOUND_TOKENS,
+                        "upstream oauth: more bound tokens than Labby remembers, forgetting the least recently used"
+                    );
+                }
             }
         }
         bound.keys.insert(token, (key, clock));
@@ -241,7 +245,7 @@ pub(crate) fn token_endpoint_asks_for_nonce(status: reqwest::StatusCode, body: &
 /// Send `request` with an OAuth access token: as a bearer, or with a proof when
 /// the server bound the token.
 ///
-/// A bound token is never sent as a bearer. Its request is sent again at most
+/// A bound token is not sent as a bearer while Labby remembers it. Its request is sent again at most
 /// twice, only after a 401: once when the server asks for its nonce, and once
 /// when a redirect led to another address of the same origin, which the first
 /// proof did not name. A body that cannot be replayed is sent once.

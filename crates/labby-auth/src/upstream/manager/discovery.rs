@@ -52,7 +52,7 @@ pub(super) async fn resource_takes_dpop(upstream_url: &str) -> Option<bool> {
             .unauthenticated_discover(upstream.clone())
             .await
             .ok()?;
-        if response.status().is_server_error() {
+        if response.status().is_server_error() || matches!(response.status().as_u16(), 408 | 429) {
             return None;
         }
         let challenges: Vec<&str> = if response.status() == oauth2::http::StatusCode::UNAUTHORIZED {

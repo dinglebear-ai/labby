@@ -45,6 +45,8 @@ from scripts.ci.mcp_extension_conformance import (  # noqa: E402
 
 CLIENT_SCENARIOS = ("auth/dpop", "auth/dpop-nonce")
 SERVER_SCENARIO = "auth/dpop-server-validation"
+# Labby asks clients for no nonce.
+NOT_APPLICABLE = {"sep-1932-server-nonce"}
 TOKEN = "mcp-dpop-conformance-token"
 SECRET = "mcp-dpop-conformance-secret"
 DPOP_ON = "[mcp.extensions.dpop]\nenabled = true\n"
@@ -188,7 +190,7 @@ def grade(runner: Path, output: Path, scenario: str, arguments: list[str], env=N
     shutil.rmtree(evidence, ignore_errors=True)
     evidence.mkdir(parents=True)
     with (evidence / "runner.log").open("w") as log:
-        subprocess.run(
+        finished = subprocess.run(
             ["node", str(runner / "dist/index.js"), *arguments,
              "--scenario", scenario, "--output-dir", str(evidence)],
             stdout=log, stderr=subprocess.STDOUT, check=False, env={**os.environ, **(env or {})},
@@ -196,7 +198,11 @@ def grade(runner: Path, output: Path, scenario: str, arguments: list[str], env=N
     reports = list(evidence.rglob("checks.json"))
     if len(reports) != 1:
         raise RuntimeError(f"{scenario}: expected one report, found {len(reports)}")
-    return json.loads(reports[0].read_text())
+    checks = json.loads(reports[0].read_text())
+    # The runner also fails when its client does, which no check records.
+    if finished.returncode != 0 and not any(c.get("status") == "FAILURE" for c in checks):
+        raise RuntimeError(f"{scenario}: the runner failed; see {evidence / 'runner.log'}")
+    return checks
 
 
 def main() -> int:
@@ -255,6 +261,11 @@ def main() -> int:
         print(f"{name}: {len(counts['SUCCESS'])} passed, {len(counts['FAILURE'])} failed, "
               f"warnings {counts['WARNING']}, skipped {counts['SKIPPED']}")
     problems = compare(results, {})
+    problems += [
+        f"{name}: {check['id']} ended as {check['status']}"
+        for name, checks in results.items() for check in checks
+        if check.get("status") in ("WARNING", "SKIPPED") and check["id"] not in NOT_APPLICABLE
+    ]
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1

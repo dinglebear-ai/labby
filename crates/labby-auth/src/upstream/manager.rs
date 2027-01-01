@@ -1622,16 +1622,19 @@ impl UpstreamOauthManager {
             &self.upstream.name,
             subject,
         );
-        rmcp::transport::auth::CredentialStore::load(&store)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|stored| stored.token_response)
-            .is_some_and(|token| {
-                oauth2::TokenResponse::token_type(&token)
-                    .as_ref()
-                    .eq_ignore_ascii_case("dpop")
-            })
+        match rmcp::transport::auth::CredentialStore::load(&store).await {
+            Ok(stored) => stored
+                .and_then(|stored| stored.token_response)
+                .is_some_and(|token| {
+                    oauth2::TokenResponse::token_type(&token)
+                        .as_ref()
+                        .eq_ignore_ascii_case("dpop")
+                }),
+            // Only an unreadable credential gets here. A server that takes no
+            // DPoP answers the bound request with a bearer token or an error;
+            // the other guess would quietly lose the binding.
+            Err(_) => true,
+        }
     }
 
     fn oauth_config(

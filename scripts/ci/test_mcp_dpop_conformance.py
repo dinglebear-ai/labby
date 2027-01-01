@@ -16,6 +16,7 @@ for (let i = 0; i < Number(process.env.REPORTS); i++) {
   fs.mkdirSync(directory, {recursive: true});
   fs.writeFileSync(path.join(directory, "checks.json"), '[{"id": "a", "status": "SUCCESS"}]');
 }
+process.exitCode = Number(process.env.EXIT || 0);
 """
 
 
@@ -36,6 +37,8 @@ class DpopConformanceTests(unittest.TestCase):
             stale.write_text("[]")
             checks = grade(runner, output, "auth/dpop", ["client"], {"REPORTS": "1"})
             self.assertEqual([check["id"] for check in checks], ["a"])
+            with self.assertRaises(RuntimeError):
+                grade(runner, output, "auth/dpop", ["client"], {"REPORTS": "1", "EXIT": "1"})
             for reports in ("0", "2"):
                 with self.assertRaises(RuntimeError):
                     grade(runner, output, "auth/dpop", ["client"], {"REPORTS": reports})
