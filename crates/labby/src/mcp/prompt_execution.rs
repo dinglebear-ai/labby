@@ -389,34 +389,11 @@ mod tests {
             upstream: ["alpha"]
                 .into_iter()
                 .map(|name| UpstreamConfig {
-                    secret_env: Default::default(),
-                    display_name: None,
-                    lifecycle: None,
-                    enabled: true,
                     name: name.into(),
-                    url: None,
-                    transport: None,
-                    socket_path: None,
-                    headers: Default::default(),
-                    headers_env: Default::default(),
-                    agent_host_url: None,
-                    bearer_token_env: None,
                     command: Some("node".into()),
-                    args: Vec::new(),
-                    env: Default::default(),
                     proxy_resources: false,
-                    proxy_prompts: true,
-                    expose_tools: None,
-                    expose_resources: None,
-                    expose_prompts: None,
-                    proxy_skills: false,
                     proxy_apps: false,
-                    share_with_members: false,
-                    expose_skills: None,
-                    code_mode_hint: None,
-                    oauth: None,
-                    imported_from: None,
-                    priority: 1.0,
+                    ..UpstreamConfig::default()
                 })
                 .collect(),
             loadouts: vec![GatewayLoadoutConfig {

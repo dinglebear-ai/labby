@@ -37,32 +37,11 @@ use crate::dispatch::gateway::config_store::test_gateway_manager;
 use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
 use crate::registry::{RegisteredService, ToolRegistry, build_default_registry};
 
-const TEST_ACTION_PARAMS: &[ParamSpec] = &[ParamSpec {
-    name: "name",
-    ty: "string",
-    required: true,
-    description: "Name to echo",
-}];
+const TEST_ACTION_PARAMS: &[ParamSpec] = &[ParamSpec::required("name", "string", "Name to echo")];
 
 const TEST_ACTIONS: &[ActionSpec] = &[
-    ActionSpec {
-        name: "echo.run",
-        description: "Echo params",
-        destructive: false,
-        requires_admin: false,
-        params: TEST_ACTION_PARAMS,
-        returns: "object",
-        output_schema: None,
-    },
-    ActionSpec {
-        name: "admin.run",
-        description: "Admin echo",
-        destructive: false,
-        requires_admin: true,
-        params: &[],
-        returns: "object",
-        output_schema: None,
-    },
+    ActionSpec::new("echo.run", "Echo params", "object").params(TEST_ACTION_PARAMS),
+    ActionSpec::new("admin.run", "Admin echo", "object").admin(),
 ];
 
 fn echo_dispatch(
@@ -149,34 +128,12 @@ fn palette_caller_requires_read_to_browse_and_write_plus_upstream_to_execute() {
 #[cfg(feature = "proxy-testkit")]
 fn test_upstream_config(name: &str) -> UpstreamConfig {
     UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: name.to_string(),
-        url: None,
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
-        bearer_token_env: None,
         command: Some("true".to_string()),
-        args: Vec::new(),
-        env: Default::default(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     }
 }
 

@@ -94,34 +94,13 @@ async fn manager_get_preserves_bearer_token_env_reference() {
 
     manager
         .replace_config_for_tests(vec![UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "fixture-http".to_string(),
             url: Some("http://127.0.0.1:9001".to_string()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
             bearer_token_env: Some("FIXTURE_HTTP_TOKEN".to_string()),
-            command: None,
-            args: Vec::new(),
-            env: BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         }])
         .await;
 
@@ -140,17 +119,7 @@ async fn manager_get_redacts_sensitive_stdio_arguments() {
 
     manager
         .replace_config_for_tests(vec![UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "fixture-stdio".to_string(),
-            url: None,
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
             bearer_token_env: Some("FIXTURE_HTTP_TOKEN".to_string()),
             command: Some("env".to_string()),
             args: vec![
@@ -159,20 +128,10 @@ async fn manager_get_redacts_sensitive_stdio_arguments() {
                 "--access_token=abc123".to_string(),
                 "--api-key=super-secret".to_string(),
             ],
-            env: BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         }])
         .await;
 
@@ -192,34 +151,13 @@ async fn manager_get_redacts_sensitive_stdio_arguments() {
 #[tokio::test]
 async fn server_view_redacts_sensitive_target_url_components() {
     let upstream = UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: "fixture-http".to_string(),
         url: Some("http://user:pass@127.0.0.1:9001/callback?token=secret&mode=1".to_string()),
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
         bearer_token_env: Some("FIXTURE_HTTP_TOKEN".to_string()),
-        command: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     };
 
     let view = server_view_from_upstream(None, &upstream).await;
@@ -233,34 +171,13 @@ async fn server_view_redacts_sensitive_target_url_components() {
 #[tokio::test]
 async fn server_view_redacts_invalid_target_urls() {
     let upstream = UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: "fixture-http".to_string(),
         url: Some("http://user:pass@[::1".to_string()),
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
         bearer_token_env: Some("FIXTURE_HTTP_TOKEN".to_string()),
-        command: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     };
 
     let view = server_view_from_upstream(None, &upstream).await;
@@ -274,17 +191,7 @@ async fn server_view_redacts_invalid_target_urls() {
 #[tokio::test]
 async fn server_view_redacts_stdio_env_targets() {
     let upstream = UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: "fixture-stdio".to_string(),
-        url: None,
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
         bearer_token_env: Some("FIXTURE_HTTP_TOKEN".to_string()),
         command: Some("env".to_string()),
         args: vec![
@@ -292,20 +199,10 @@ async fn server_view_redacts_stdio_env_targets() {
             "npx".to_string(),
             "--access_token=abc123".to_string(),
         ],
-        env: BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     };
 
     let view = server_view_from_upstream(None, &upstream).await;

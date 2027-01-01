@@ -799,15 +799,7 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send>> {
             Box::pin(async { Ok(Value::Null) })
         }
-        static ACTIONS: &[ActionSpec] = &[ActionSpec {
-            name: "probe.read",
-            description: "probe",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "null",
-            output_schema: None,
-        }];
+        static ACTIONS: &[ActionSpec] = &[ActionSpec::new("probe.read", "probe", "null")];
         let service = |name: &'static str| {
             RegisteredService::bootstrap_operator(name, "probe", "bootstrap", ACTIONS, dispatch)
         };
@@ -1058,45 +1050,13 @@ mod tests {
     }
 
     const ACTIONS_ONE: &[ActionSpec] = &[
-        ActionSpec {
-            name: "health.list",
-            description: "List health checks",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
-        ActionSpec {
-            name: "status.get",
-            description: "Get status",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
+        ActionSpec::new("health.list", "List health checks", "object"),
+        ActionSpec::new("status.get", "Get status", "object"),
     ];
 
     const ACTIONS_TWO: &[ActionSpec] = &[
-        ActionSpec {
-            name: "status.get",
-            description: "Get status again",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
-        ActionSpec {
-            name: "metrics.list",
-            description: "List metrics",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        },
+        ActionSpec::new("status.get", "Get status again", "object"),
+        ActionSpec::new("metrics.list", "List metrics", "object"),
     ];
 
     fn noop_dispatch(
@@ -1232,15 +1192,7 @@ mod tests {
 
     #[test]
     fn bootstrap_operator_constructor_sets_available_status_for_actions() {
-        static ACTIONS: &[ActionSpec] = &[ActionSpec {
-            name: "demo.list",
-            description: "Demo action",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "null",
-            output_schema: None,
-        }];
+        static ACTIONS: &[ActionSpec] = &[ActionSpec::new("demo.list", "Demo action", "null")];
 
         let service = RegisteredService::bootstrap_operator(
             "demo",

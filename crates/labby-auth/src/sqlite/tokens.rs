@@ -51,42 +51,38 @@ impl SqliteStore {
         let now = now_unix();
         let enc_key = self.enc_key.clone();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
-            let claimed = transaction
-                .execute(
-                    "UPDATE refresh_tokens
+            let transaction = conn.transaction()?;
+            let claimed = transaction.execute(
+                "UPDATE refresh_tokens
                      SET refresh_claim_id = ?2, refresh_claim_expires_at = ?3
                      WHERE refresh_token_hash = ?1
                        AND expires_at > ?4
                        AND (refresh_claim_id IS NULL OR refresh_claim_expires_at <= ?4)",
-                    params![hash, claim_id, lease_expires_at, now],
-                )
-                .map_err(sqlite_error)?;
+                params![hash, claim_id, lease_expires_at, now],
+            )?;
             if claimed == 0 {
                 return Ok(None);
             }
-            let mut row = transaction
-                .query_row(
-                    "SELECT client_id, subject, scope, provider_refresh_token,
+            let mut row = transaction.query_row(
+                "SELECT client_id, subject, scope, provider_refresh_token,
                             created_at, expires_at, resource
                      FROM refresh_tokens
                      WHERE refresh_token_hash = ?1 AND refresh_claim_id = ?2",
-                    params![hash, claim_id],
-                    |row| {
-                        Ok(RefreshTokenRow {
-                            refresh_token: plaintext,
-                            client_id: row.get(0)?,
-                            subject: row.get(1)?,
-                            scope: row.get(2)?,
-                            provider_refresh_token: row.get(3)?,
-                            created_at: row.get(4)?,
-                            expires_at: row.get(5)?,
-                            resource: row.get(6)?,
-                        })
-                    },
-                )
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+                params![hash, claim_id],
+                |row| {
+                    Ok(RefreshTokenRow {
+                        refresh_token: plaintext,
+                        client_id: row.get(0)?,
+                        subject: row.get(1)?,
+                        scope: row.get(2)?,
+                        provider_refresh_token: row.get(3)?,
+                        created_at: row.get(4)?,
+                        expires_at: row.get(5)?,
+                        resource: row.get(6)?,
+                    })
+                },
+            )?;
+            transaction.commit()?;
             if let Some(raw) = row.provider_refresh_token.as_deref() {
                 row.provider_refresh_token = Some(maybe_decrypt(enc_key.as_deref(), raw)?);
             }
@@ -107,14 +103,14 @@ impl SqliteStore {
         let now = now_unix();
         let enc_key = self.enc_key.clone();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = conn.transaction()?;
             let claimed = transaction.execute(
                 "UPDATE refresh_tokens SET refresh_claim_id = ?2, refresh_claim_expires_at = ?3
                  WHERE refresh_token_hash = ?1 AND expires_at > ?4
                    AND provider_generation = (SELECT generation FROM inbound_identity_provider WHERE singleton = 1)
                    AND (refresh_claim_id IS NULL OR refresh_claim_expires_at <= ?4)",
                 params![hash, claim_id, lease_expires_at, now],
-            ).map_err(sqlite_error)?;
+            )?;
             if claimed == 0 { return Ok(None); }
             let mut bound = transaction.query_row(
                 "SELECT client_id, subject, scope, provider_refresh_token, created_at, expires_at,
@@ -129,8 +125,8 @@ impl SqliteStore {
                         identity_issuer: row.get(7)?, provider_generation: row.get(8)?,
                     },
                 }),
-            ).map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+            )?;
+            transaction.commit()?;
             if let Some(raw) = bound.value.provider_refresh_token.as_deref() {
                 bound.value.provider_refresh_token = Some(maybe_decrypt(enc_key.as_deref(), raw)?);
             }
@@ -151,8 +147,7 @@ impl SqliteStore {
                  SET refresh_claim_id = NULL, refresh_claim_expires_at = NULL
                  WHERE refresh_token_hash = ?1 AND refresh_claim_id = ?2",
                 params![hash, claim_id],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -199,9 +194,8 @@ impl SqliteStore {
             .map(|raw| maybe_encrypt(self.enc_key.as_deref(), raw))
             .transpose()?;
         self.with_conn(move |conn| {
-            let count = conn
-                .execute(
-                    "INSERT INTO refresh_tokens (
+            let count = conn.execute(
+                "INSERT INTO refresh_tokens (
                         refresh_token_hash, client_id, subject, resource, scope,
                         provider_refresh_token, created_at, expires_at,
                         identity_issuer, provider_generation, grant_family)
@@ -218,20 +212,19 @@ impl SqliteStore {
                         expires_at = excluded.expires_at,
                         identity_issuer = excluded.identity_issuer,
                         provider_generation = excluded.provider_generation",
-                    params![
-                        hash,
-                        token.client_id,
-                        token.subject,
-                        token.resource,
-                        token.scope,
-                        encrypted_provider_rt,
-                        token.created_at,
-                        token.expires_at,
-                        binding.identity_issuer,
-                        binding.provider_generation,
-                    ],
-                )
-                .map_err(sqlite_error)?;
+                params![
+                    hash,
+                    token.client_id,
+                    token.subject,
+                    token.resource,
+                    token.scope,
+                    encrypted_provider_rt,
+                    token.created_at,
+                    token.expires_at,
+                    binding.identity_issuer,
+                    binding.provider_generation,
+                ],
+            )?;
             if count == 1 {
                 Ok(())
             } else {
@@ -268,7 +261,7 @@ impl SqliteStore {
         let replay_client_id = new_token.client_id.clone();
         let replay_resource = new_token.resource.clone();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = conn.transaction()?;
             let rotated: Option<(Option<String>, Option<String>)> = transaction
                 .query_row(
                     "DELETE FROM refresh_tokens
@@ -282,8 +275,7 @@ impl SqliteStore {
                     params![old_hash, claim_id, now, binding.identity_issuer, binding.provider_generation],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .optional()
-                .map_err(sqlite_error)?;
+                .optional()?;
             let Some((family, dpop_jkt)) = rotated else {
                 return Ok(None);
             };
@@ -308,8 +300,7 @@ impl SqliteStore {
                         family,
                         dpop_jkt,
                     ],
-                )
-                .map_err(sqlite_error)?;
+                )?;
             transaction
                 .execute(
                     "INSERT INTO refresh_token_replays (
@@ -326,9 +317,8 @@ impl SqliteStore {
                         replay_expires_at,
                         binding.provider_generation,
                     ],
-                )
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+                )?;
+            transaction.commit()?;
             Ok(Some(new_token))
         })
         .await
@@ -427,8 +417,7 @@ impl SqliteStore {
                    WHERE predecessor_token_hash = ?1 AND client_id = ?2
                  )",
                 params![predecessor_hash, client_id],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -446,8 +435,7 @@ impl SqliteStore {
                 "UPDATE refresh_token_replays SET expires_at = ?2
                  WHERE predecessor_token_hash = ?1",
                 params![predecessor_hash, expires_at],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -501,8 +489,7 @@ impl SqliteStore {
                         })
                     },
                 )
-                .optional()
-                .map_err(sqlite_error)?;
+                .optional()?;
 
             match row {
                 Some(mut row) => {
@@ -540,7 +527,7 @@ impl SqliteStore {
                         identity_issuer: row.get(7)?, provider_generation: row.get(8)?,
                     },
                 }),
-            ).optional().map_err(sqlite_error)?;
+            ).optional()?;
             match row {
                 Some(mut bound) => {
                     if let Some(raw) = bound.value.provider_refresh_token.as_deref() {
@@ -597,52 +584,42 @@ impl SqliteStore {
     ) -> Result<GoogleProviderInvalidation, AuthError> {
         let subject = subject.to_string();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
-            let invalidated = transaction
-                .execute(
-                    "DELETE FROM google_provider_credentials
+            let transaction = conn.transaction()?;
+            let invalidated = transaction.execute(
+                "DELETE FROM google_provider_credentials
                      WHERE subject = ?1 AND generation = ?2
                        AND COALESCE((SELECT epoch FROM google_provider_revocations
                                      WHERE subject = '*'), 0) = ?3",
-                    params![subject, generation, expected_revocation_epoch],
-                )
-                .map_err(sqlite_error)?;
+                params![subject, generation, expected_revocation_epoch],
+            )?;
             if invalidated == 0 {
                 return Ok(GoogleProviderInvalidation::default());
             }
-            transaction
-                .execute(
-                    "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
+            transaction.execute(
+                "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
                      VALUES (?1, 1, ?2)
                      ON CONFLICT(subject) DO UPDATE SET
                        epoch = google_provider_revocations.epoch + 1,
                        updated_at = excluded.updated_at",
-                    params![subject, now_unix()],
-                )
-                .map_err(sqlite_error)?;
-            transaction
-                .execute(
-                    "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
+                params![subject, now_unix()],
+            )?;
+            transaction.execute(
+                "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
                      VALUES ('*', 1, ?1)
                      ON CONFLICT(subject) DO UPDATE SET
                        epoch = google_provider_revocations.epoch + 1,
                        updated_at = excluded.updated_at",
-                    params![now_unix()],
-                )
-                .map_err(sqlite_error)?;
-            let revoked_authorization_codes = transaction
-                .execute(
-                    "DELETE FROM authorization_codes WHERE subject = ?1",
-                    params![subject],
-                )
-                .map_err(sqlite_error)?;
-            let revoked_refresh_tokens = transaction
-                .execute(
-                    "DELETE FROM refresh_tokens WHERE subject = ?1",
-                    params![subject],
-                )
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+                params![now_unix()],
+            )?;
+            let revoked_authorization_codes = transaction.execute(
+                "DELETE FROM authorization_codes WHERE subject = ?1",
+                params![subject],
+            )?;
+            let revoked_refresh_tokens = transaction.execute(
+                "DELETE FROM refresh_tokens WHERE subject = ?1",
+                params![subject],
+            )?;
+            transaction.commit()?;
             Ok(GoogleProviderInvalidation {
                 invalidated: true,
                 revoked_refresh_tokens: revoked_refresh_tokens as u64,
@@ -660,8 +637,7 @@ impl SqliteStore {
             conn.execute(
                 "DELETE FROM refresh_tokens WHERE refresh_token_hash = ?1",
                 params![hash],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await

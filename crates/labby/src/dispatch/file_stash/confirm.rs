@@ -7,30 +7,26 @@ use serde_json::json;
 const NAMED_FILES: usize = 5;
 
 pub(super) const DELETE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: false,
-        description: "One file to delete; give exactly one of file_id, file_ids and folder",
-    },
-    ParamSpec {
-        name: "file_ids",
-        ty: "string[]",
-        required: false,
-        description: "Files to delete together; all or nothing",
-    },
-    ParamSpec {
-        name: "folder",
-        ty: "string",
-        required: false,
-        description: "Delete every file you own in exactly this folder, not in folders below it",
-    },
-    ParamSpec {
-        name: "if_revision",
-        ty: "string",
-        required: false,
-        description: "With one file: delete it only while it is at this revision, as the filesystems extension gives it",
-    },
+    ParamSpec::optional(
+        "file_id",
+        "string",
+        "One file to delete; give exactly one of file_id, file_ids and folder",
+    ),
+    ParamSpec::optional(
+        "file_ids",
+        "string[]",
+        "Files to delete together; all or nothing",
+    ),
+    ParamSpec::optional(
+        "folder",
+        "string",
+        "Delete every file you own in exactly this folder, not in folders below it",
+    ),
+    ParamSpec::optional(
+        "if_revision",
+        "string",
+        "With one file: delete it only while it is at this revision, as the filesystems extension gives it",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

@@ -61,20 +61,11 @@ impl io::Write for SharedWriter {
     }
 }
 
-const ACTIONS: &[ActionSpec] = &[ActionSpec {
-    name: "thing.read",
-    description: "A non-destructive read action",
-    destructive: false,
-    requires_admin: false,
-    returns: "Value",
-    output_schema: None,
-    params: &[ParamSpec {
-        name: "id",
-        ty: "string",
-        required: true,
-        description: "Resource ID",
-    }],
-}];
+const ACTIONS: &[ActionSpec] =
+    &[
+        ActionSpec::new("thing.read", "A non-destructive read action", "Value")
+            .params(&[ParamSpec::required("id", "string", "Resource ID")]),
+    ];
 
 fn make_req(action: &str, params: Value) -> ActionRequest {
     ActionRequest {

@@ -311,31 +311,11 @@ fn register_transient_manager(
     };
 
     let config = UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: name.to_string(),
         url: Some(canonical_url.to_string()),
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
-        bearer_token_env: None,
-        command: None,
-        args: vec![],
-        env: std::collections::BTreeMap::new(),
         proxy_resources: false,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
         proxy_apps: false,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
         oauth: Some(UpstreamOauthConfig {
             mode: UpstreamOauthMode::AuthorizationCodePkce,
             registration,
@@ -346,8 +326,7 @@ fn register_transient_manager(
             additional_endpoint_origins: vec![],
             prefer_client_metadata_document: prefer_cimd,
         }),
-        imported_from: None,
-        priority: 1.0,
+        ..UpstreamConfig::default()
     };
 
     let new_manager = UpstreamOauthManager::new(

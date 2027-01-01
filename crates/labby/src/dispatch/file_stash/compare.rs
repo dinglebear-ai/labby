@@ -8,18 +8,12 @@ use super::*;
 use base64::Engine as _;
 
 pub(super) const COMPARE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "The picture from before; shown first",
-    },
-    ParamSpec {
-        name: "other_file_id",
-        ty: "string",
-        required: true,
-        description: "The picture from after; shown second",
-    },
+    ParamSpec::required("file_id", "string", "The picture from before; shown first"),
+    ParamSpec::required(
+        "other_file_id",
+        "string",
+        "The picture from after; shown second",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

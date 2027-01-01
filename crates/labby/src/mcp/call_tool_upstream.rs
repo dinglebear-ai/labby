@@ -2114,15 +2114,7 @@ mod tests {
         /// entry + live connection together from this crate).
         fn seam_registry() -> crate::registry::ToolRegistry {
             static ACTIONS: &[labby_primitives::action::ActionSpec] =
-                &[labby_primitives::action::ActionSpec {
-                    name: "probe.call",
-                    description: "Probe tool",
-                    destructive: false,
-                    requires_admin: false,
-                    params: &[],
-                    returns: "object",
-                    output_schema: None,
-                }];
+                &[ActionSpec::new("probe.call", "Probe tool", "object")];
             let mut registry = crate::registry::ToolRegistry::new();
             registry.register(crate::registry::RegisteredService {
                 name: "probe_seed",

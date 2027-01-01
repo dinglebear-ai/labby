@@ -84,8 +84,7 @@ impl FileStashStore {
                     [slug],
                     from_row,
                 )
-                .optional()
-                .map_err(FileStashStoreError::sqlite)?
+                .optional()?
                 .ok_or(FileStashStoreError::NotFound)
         })
         .await
@@ -100,11 +99,9 @@ impl FileStashStore {
     ) -> Result<Vec<PublicLink>> {
         self.with_read_connection(move |connection| {
             let mut statement = connection
-                .prepare(&format!("SELECT {LINK_COLUMNS} FROM {LINK_ROWS} AND l.owner_principal_id=?1 AND (?2 IS NULL OR l.file_id=?2) AND {visible_f} ORDER BY l.created_at DESC,l.link_id DESC",visible_f=visible_to("f.",3)))
-                .map_err(FileStashStoreError::sqlite)?;
+                .prepare(&format!("SELECT {LINK_COLUMNS} FROM {LINK_ROWS} AND l.owner_principal_id=?1 AND (?2 IS NULL OR l.file_id=?2) AND {visible_f} ORDER BY l.created_at DESC,l.link_id DESC",visible_f=visible_to("f.",3)))?;
             let rows = statement
-                .query_map(params![owner, file_id, reader.filter()], from_row)
-                .map_err(FileStashStoreError::sqlite)?;
+                .query_map(params![owner, file_id, reader.filter()], from_row)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(FileStashStoreError::sqlite)
         })
@@ -118,8 +115,7 @@ impl FileStashStore {
                 .execute(
                     "UPDATE public_links SET uses=uses+1 WHERE link_id=?1 AND (max_uses IS NULL OR uses<max_uses) AND (expires_at IS NULL OR expires_at>unixepoch())",
                     [link_id],
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+                )?;
             if changed == 1 {
                 Ok(())
             } else {
@@ -192,8 +188,7 @@ pub(super) fn create(
             &format!("SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE}),(SELECT COUNT(*) FROM public_links WHERE owner_principal_id=?1)"),
             params![owner, file_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(FileStashStoreError::sqlite)?;
+        )?;
     if !owns {
         return Err(FileStashStoreError::NotFound);
     }
@@ -229,12 +224,10 @@ pub(super) fn create(
 }
 
 pub(super) fn revoke(c: &Connection, owner: &str, file_id: &str, link_id: &str) -> Result<()> {
-    let changed = c
-        .execute(
-            "DELETE FROM public_links WHERE link_id=?1 AND file_id=?2 AND owner_principal_id=?3",
-            params![link_id, file_id, owner],
-        )
-        .map_err(FileStashStoreError::sqlite)?;
+    let changed = c.execute(
+        "DELETE FROM public_links WHERE link_id=?1 AND file_id=?2 AND owner_principal_id=?3",
+        params![link_id, file_id, owner],
+    )?;
     if changed == 1 {
         Ok(())
     } else {

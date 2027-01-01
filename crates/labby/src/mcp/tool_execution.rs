@@ -656,36 +656,15 @@ mod tests {
             upstream: ["alpha", "bravo"]
                 .into_iter()
                 .map(|name| UpstreamConfig {
-                    secret_env: Default::default(),
-                    display_name: None,
-                    lifecycle: None,
-                    enabled: true,
                     name: name.into(),
-                    url: None,
-                    transport: None,
-                    socket_path: None,
-                    headers: Default::default(),
-                    headers_env: Default::default(),
-                    agent_host_url: None,
-                    bearer_token_env: None,
                     command: Some("node".into()),
-                    args: Vec::new(),
                     env: [("MCP_UPSTREAM_RELAY_MODE".into(), "pooled".into())]
                         .into_iter()
                         .collect(),
                     proxy_resources: false,
                     proxy_prompts: false,
-                    expose_tools: None,
-                    expose_resources: None,
-                    expose_prompts: None,
-                    proxy_skills: false,
                     proxy_apps: false,
-                    share_with_members: false,
-                    expose_skills: None,
-                    code_mode_hint: None,
-                    oauth: None,
-                    imported_from: None,
-                    priority: 1.0,
+                    ..UpstreamConfig::default()
                 })
                 .collect(),
             loadouts: vec![GatewayLoadoutConfig {
@@ -783,15 +762,7 @@ mod tests {
 
     static DESTRUCTIVE_DISPATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
     static DESTRUCTIVE_ACTIONS: &[labby_primitives::action::ActionSpec] =
-        &[labby_primitives::action::ActionSpec {
-            name: "danger.delete",
-            description: "test destructive action",
-            destructive: true,
-            requires_admin: false,
-            params: &[],
-            returns: "object",
-            output_schema: None,
-        }];
+        &[ActionSpec::new("danger.delete", "test destructive action", "object").destructive()];
 
     fn destructive_dispatch(
         _action: String,

@@ -1541,40 +1541,12 @@ mod tests {
     #[test]
     fn atomic_input_schema_projects_action_params_without_router_wrapper() {
         static PARAMS: &[labby_primitives::action::ParamSpec] = &[
-            labby_primitives::action::ParamSpec {
-                name: "name",
-                ty: "string",
-                required: true,
-                description: "Human-readable name.",
-            },
-            labby_primitives::action::ParamSpec {
-                name: "tags",
-                ty: "string[]",
-                required: false,
-                description: "Optional tags.",
-            },
-            labby_primitives::action::ParamSpec {
-                name: "mode",
-                ty: "fast|safe",
-                required: false,
-                description: "Execution mode.",
-            },
-            labby_primitives::action::ParamSpec {
-                name: "cursor",
-                ty: "string|null",
-                required: false,
-                description: "Optional cursor.",
-            },
+            ParamSpec::required("name", "string", "Human-readable name."),
+            ParamSpec::optional("tags", "string[]", "Optional tags."),
+            ParamSpec::optional("mode", "fast|safe", "Execution mode."),
+            ParamSpec::optional("cursor", "string|null", "Optional cursor."),
         ];
-        let action = labby_primitives::action::ActionSpec {
-            name: "status.get",
-            description: "Get status",
-            destructive: false,
-            requires_admin: false,
-            params: PARAMS,
-            returns: "Status",
-            output_schema: None,
-        };
+        let action = ActionSpec::new("status.get", "Get status", "Status").params(PARAMS);
 
         let schema = atomic_action_input_schema(&action);
         assert_eq!(schema["type"], serde_json::json!("object"));
@@ -1620,15 +1592,7 @@ mod tests {
         }
 
         let service = service("doctor");
-        let missing = labby_primitives::action::ActionSpec {
-            name: "status.get",
-            description: "Get status",
-            destructive: false,
-            requires_admin: false,
-            params: &[],
-            returns: "Status",
-            output_schema: None,
-        };
+        let missing = ActionSpec::new("status.get", "Get status", "Status");
         assert!(
             PermanentToolRegistry::new()
                 .atomic_action_tool(&service, &missing)
