@@ -13,7 +13,7 @@ import { agentSettings, changeableSettings, reasonText, type PhoenixSetting, typ
 import { phoenixCompletions, type PhoenixCompletion } from './phoenix-completions.ts'
 import type { PhoenixMention } from './phoenix-mentions.ts'
 import { MOST_READ, PhoenixDiscardError, contentOf, type PhoenixContent, type PhoenixFolderChanges } from './phoenix-changes.ts'
-import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixApprovalOption, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
+import { projectAgentHostChat, projectAgentHostWaits, type AgentHostChat, type AgentHostSession, type AgentHostSummary, type PhoenixAnswers, type PhoenixAsker, type PhoenixChatView, type PhoenixApprovalOption, type PhoenixPendingApproval } from './phoenix-agent-host-projection.ts'
 
 const ROOT = 'ahp-root://'
 // SessionStatus is a bit set; this is its in-progress bit.
@@ -251,7 +251,7 @@ export class PhoenixAgentHost {
   private readonly configSeq = new Map<string, number>()
   private readonly settingViews = new Map<string, { config: unknown; view: PhoenixSettings }>()
   /** What each state of a chat reads as; the reducers never change a state in place. */
-  private readonly views = new WeakMap<ChatState, { view: PhoenixChatView; others?: AgentHostSession; session: PhoenixSession }>()
+  private readonly views = new WeakMap<ChatState, { view: PhoenixChatView; summary?: string; others?: AgentHostSession; session: PhoenixSession }>()
   /** One entry for each place that shows the file changes of a session. */
   private readonly followers = new Set<{ sessionId: string }>()
   /** Why a changeset could not be subscribed to. */
@@ -648,8 +648,8 @@ export class PhoenixAgentHost {
     return chat
   }
 
-  private view(chatUri: string) {
-    return projectAgentHostChat(this.chats.get(chatUri) as AgentHostChat | undefined)
+  private view(chatUri: string, summary?: AgentHostSummary) {
+    return projectAgentHostChat(this.chats.get(chatUri) as AgentHostChat | undefined, summary)
   }
 
   private session(sessionId: string, chatUri: string): PhoenixSession {
@@ -660,13 +660,17 @@ export class PhoenixAgentHost {
     const unread = unreadHistory(state?._meta)
     // The chat's own word on it counts, since the session can have others that work.
     const activity = chat?.activeTurn ? chat.activity ?? state?.activity : undefined
-    const known = chat && this.views.get(chat)
+    const summary = state?._meta?.labby as AgentHostSummary | undefined
+    // The session's `_meta` is a new object at each message of the agent's that changes nothing here.
+    const summed = summary && JSON.stringify(summary)
+    const seen = chat && this.views.get(chat)
+    const known = seen?.summary === summed ? seen : undefined
     if (known && known.others?.inputNeeded === others?.inputNeeded && known.others?.chats === others?.chats && known.session.unread === unread && known.session.activity === activity) return known.session
-    const view = known?.view ?? this.view(chatUri)
+    const view = known?.view ?? this.view(chatUri, summary)
     const provider = state?.provider
     const { approvals, inputs } = others ? projectAgentHostWaits(others, view) : view
     const session: PhoenixSession = { session_id: sessionId, status: 'ready', ...(provider ? { provider } : {}), messages: view.messages, events: view.events, approvals, inputs, running: view.running, ...(unread ? { unread } : {}), ...(activity ? { activity } : {}) }
-    if (chat) this.views.set(chat, { view, others, session })
+    if (chat) this.views.set(chat, { view, summary: summed, others, session })
     return session
   }
 

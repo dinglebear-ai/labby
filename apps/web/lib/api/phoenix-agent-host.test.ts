@@ -29,7 +29,6 @@ test('a finished turn reads as the user message, its streamed answer and its too
       startedAt,
       state: 'complete',
       message: { text: 'Which servers are offline?' },
-      usage: { inputTokens: 120, outputTokens: 30 },
       responseParts: [
         { kind: 'markdown', id: 'm1', content: 'Checking. ' },
         { kind: 'toolCall', toolCall: { toolCallId: 'call-1', toolName: 'gateway', displayName: 'gateway', status: 'completed', toolInput: '{"action":"server.list"}' } },
@@ -37,7 +36,7 @@ test('a finished turn reads as the user message, its streamed answer and its too
       ],
     }],
   }
-  const view = projectAgentHostChat(chat)
+  const view = projectAgentHostChat(chat, { usage: { input: 120, output: 30 } })
   assert.deepEqual(view.messages.map((message) => [message.role, message.text]), [
     ['user', 'Which servers are offline?'],
     ['assistant', 'Checking. None are offline.'],
@@ -66,7 +65,7 @@ test('a message reads as its writer wrote it, without the context an app added f
 })
 
 test('turns without a start time keep their place and claim no time', () => {
-  const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
+  const turn = (id: string, startedAt?: string) => ({ id, ...(startedAt ? { startedAt } : {}), state: 'complete', message: { text: id }, responseParts: [{ kind: 'markdown', content: `${id} done` }] })
   const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('old'), turn('now', startedAt), turn('elsewhere')] })
   const inOrder = [...view.messages].sort((a, b) => (a.created_at_ms ?? 0) - (b.created_at_ms ?? 0))
   assert.deepEqual(inOrder.map((message) => message.text), ['old', 'old done', 'now', 'now done', 'elsewhere', 'elsewhere done'])
@@ -75,7 +74,7 @@ test('turns without a start time keep their place and claim no time', () => {
 
 test('turns keep the order of the host when a start time is earlier than, equal to or close to the one before', () => {
   const at = (ms: number) => new Date(Date.parse(startedAt) + ms).toISOString()
-  const turn = (id: string, startedAt: string) => ({ id, startedAt, state: 'complete', message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: `${id} ` }, { kind: 'reasoning', id: `r-${id}`, content: 'hm' }, { kind: 'markdown', content: 'done' }] })
+  const turn = (id: string, startedAt: string) => ({ id, startedAt, state: 'complete', message: { text: id }, responseParts: [{ kind: 'markdown', content: `${id} ` }, { kind: 'reasoning', id: `r-${id}`, content: 'hm' }, { kind: 'markdown', content: 'done' }] })
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
     turns: [turn('one', at(0)), turn('behind', at(-300_000)), turn('tied', at(0)), turn('close', at(2)), turn('later', at(60_000))],
@@ -90,7 +89,7 @@ test('turns keep the order of the host when a start time is earlier than, equal 
 })
 
 test('a turn that starts in the millisecond of the last entry above it, a message or an event, goes below it', () => {
-  const turn = (id: string, ms: number, state: string) => ({ id, startedAt: new Date(Date.parse(startedAt) + ms).toISOString(), state, message: { text: id }, usage: undefined, responseParts: [{ kind: 'markdown', content: 'done' }] })
+  const turn = (id: string, ms: number, state: string) => ({ id, startedAt: new Date(Date.parse(startedAt) + ms).toISOString(), state, message: { text: id }, responseParts: [{ kind: 'markdown', content: 'done' }] })
   for (const state of ['complete', 'cancelled']) {
     const alone = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('above', 0, state)] })
     const last = Math.max(...alone.messages.map((message) => message.created_at_ms ?? 0), ...alone.events.map((event) => event.received_at_ms ?? 0))
@@ -108,7 +107,6 @@ test('a running turn exposes its pending approval and question, and no final ans
       id: 't2',
       startedAt,
       message: { text: '', attachments: [{ label: 'notes.md' }] },
-      usage: undefined,
       responseParts: [
         { kind: 'toolCall', toolCall: { toolCallId: 'call-2', toolName: 'shell', displayName: 'Run command', status: 'pending-confirmation', invocationMessage: 'rm -rf build', options: [{ id: 'allow_once', label: 'Allow', kind: 'approve' }, { id: 'reject_once', label: 'Deny', kind: 'deny' }] } },
         { kind: 'inputRequest', request: { id: 'q1', message: 'Which branch?' } },
@@ -129,7 +127,7 @@ test('a question that waits brings its choices and what was answered before', ()
   const inputs = (request: object, response?: string) => projectAgentHostChat({
     resource: 'ahp-chat:/c1',
     turns: [],
-    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request, response }] },
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, responseParts: [{ kind: 'inputRequest', request, response }] },
   }).inputs
   assert.deepEqual(inputs({ id: 'q1', questions }), [{ requestId: 'q1', message: '', questions }])
   assert.deepEqual(inputs({ id: 'q1#1', message: 'Please fix', questions, answers }), [{ requestId: 'q1#1', message: 'Please fix', questions, answers }])
@@ -140,7 +138,7 @@ test('only a web address that shows where it goes becomes a link', () => {
   const link = (url: string) => projectAgentHostChat({
     resource: 'ahp-chat:/c1',
     turns: [],
-    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'inputRequest', request: { id: 'q1', message: 'Sign in', url } }] },
+    activeTurn: { id: 't1', startedAt, message: { text: 'go' }, responseParts: [{ kind: 'inputRequest', request: { id: 'q1', message: 'Sign in', url } }] },
   }).inputs[0].link
   assert.deepEqual(link('HTTPS://Example.com:8443/sign-in'), { url: 'https://example.com:8443/sign-in', host: 'example.com:8443' })
   assert.equal(link('javascript:alert(1)')?.host, undefined)
@@ -154,7 +152,7 @@ test('only a web address that shows where it goes becomes a link', () => {
 test('a failed turn reports its error', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
-    turns: [{ id: 't3', startedAt, state: 'error', message: { text: 'go' }, usage: undefined, responseParts: [{ kind: 'error', error: { message: 'adapter exited' } }] }],
+    turns: [{ id: 't3', startedAt, state: 'error', message: { text: 'go' }, responseParts: [{ kind: 'error', error: { message: 'adapter exited' } }] }],
   })
   assert.equal(view.error, 'adapter exited')
 })
@@ -250,7 +248,7 @@ test('another signed-in identity gets its own agent host connection', async () =
 test('a tool that completes without success reads as failed, with its error', () => {
   const view = projectAgentHostChat({
     resource: 'ahp-chat:/c1',
-    turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, usage: undefined, responseParts: [
+    turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, responseParts: [
       { kind: 'toolCall', toolCall: { toolCallId: 'call-3', toolName: 'shell', displayName: 'Run command', status: 'completed', success: false, error: { message: 'exit 1' } } },
     ] }],
   })
@@ -264,7 +262,7 @@ test('a command that failed shows its output and its code, each once', () => {
     const content = texts.map((text) => ({ type: 'text', text }))
     const view = projectAgentHostChat({
       resource: 'ahp-chat:/c1',
-      turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, usage: undefined, responseParts: [
+      turns: [{ id: 't4', startedAt, state: 'complete', message: { text: 'go' }, responseParts: [
         { kind: 'toolCall', toolCall: { toolCallId: 'call-3', toolName: 'execute', displayName: 'cargo test', status: 'completed', success: false, content, error: { message } } },
       ] }],
     })
@@ -325,14 +323,29 @@ test('a server that refuses the socket and answers nothing else is not waited fo
   assert.match(String(await Promise.race([opened, still])), /did not answer within 0\.02 seconds/)
 })
 
-test('the context report from the host feeds the context meter', async () => {
+test('the usage the host worked out feeds the context meter, once for the whole chat', async () => {
   const { phoenixContextWindow, phoenixTotalTokens } = await import('../../components/console/phoenix-event-timeline.tsx')
-  const view = projectAgentHostChat({
-    resource: 'ahp-chat:/c1',
-    turns: [{ id: 't5', startedAt, state: 'complete', message: { text: 'go' }, usage: { _meta: { context: { used: 42000, size: 200000 } } }, responseParts: [] }],
-  })
+  // What the agent itself reported is on the turn, and is not read.
+  const turn = (id: string) => ({ id, startedAt, state: 'complete', message: { text: 'go' }, usage: { inputTokens: 9, _meta: { context: { used: 9, size: 10 } } }, responseParts: [] })
+  const chat = { resource: 'ahp-chat:/c1', turns: [turn('t1'), turn('t2')] }
+  const view = projectAgentHostChat(chat, { usage: { input: 130, cached: 100, output: 5, context: { used: 42000, size: 200000 } } })
+  assert.deepEqual(view.events.map((event) => event.method), ['thread/tokenUsage/updated'])
   assert.equal(phoenixTotalTokens(view.events), 42000)
   assert.equal(phoenixContextWindow(view.events), 200000)
+  // All that the chat used is no measure of how full its context is.
+  const unknown = projectAgentHostChat(chat, { usage: { input: 130, output: 5 } })
+  assert.equal(phoenixTotalTokens(unknown.events), undefined)
+  for (const summary of [undefined, {}, { usage: { limits: [{ window: 'PT5H', used_percent: 3 }] } }]) assert.deepEqual(projectAgentHostChat(chat, summary).events, [])
+})
+
+test('the notices of the session show where they came between the turns', () => {
+  const turn = (id: string, ms: number) => ({ id, startedAt: new Date(Date.parse(startedAt) + ms).toISOString(), state: 'complete', message: { text: id }, responseParts: [{ kind: 'markdown', content: id }] })
+  const notice = (level: 'info' | 'warning' | 'error', ms: number) => ({ id: level, level, text: `${level} text`, at: new Date(Date.parse(startedAt) + ms).toISOString() })
+  const view = projectAgentHostChat({ resource: 'ahp-chat:/c1', turns: [turn('t1', 0), turn('t2', 60_000)] }, { notices: [notice('info', -5_000), { ...notice('warning', 5_000), turn: 't1' }, notice('error', 70_000)] })
+  assert.deepEqual(view.events.map(({ method, params }) => [method, (params as { message?: string }).message]), [
+    ['status/notification', 'info text'], ['item/agentMessage/delta', undefined], ['warning', 'warning text'], ['item/agentMessage/delta', undefined], ['error', 'error text'],
+  ])
+  assert.deepEqual(view.events.map((event) => event.sequence), [0, 1, 2, 3, 4])
 })
 
 test('a session the host fails to start reports its error and is released', async () => {
@@ -744,6 +757,24 @@ test('an answer is done once its own chat has it, while another chat waits with 
   const late = new Promise((resolve) => { setTimeout(() => resolve('it waits for the other chat'), 200) })
   assert.notEqual(await Promise.race([Promise.all(answers), late]), 'it waits for the other chat')
   assert.deepEqual([...phoenix.watched(host.session)!.approvals!, ...phoenix.watched(host.session)!.inputs!].map(({ asker }) => asker?.chat), ['ahp-chat:/two', 'ahp-chat:/two'])
+  host.close()
+})
+
+test('usage and notices that the session alone tells of show without a change of the chat', async () => {
+  const host = await scriptedHost(() => ({}))
+  const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [])
+  await phoenix.read(host.session)
+  const before = phoenix.watched(host.session)
+  const labby = { notices: [{ id: 'n1', level: 'warning', text: 'The agent is signed out.', at: startedAt }] }
+  host.action(host.session, { type: 'session/metaChanged', _meta: { labby } })
+  await settle()
+  const after = phoenix.watched(host.session)
+  assert.notEqual(after, before)
+  assert.deepEqual(after?.events?.map(({ method, params }) => [method, params]), [['warning', { message: 'The agent is signed out.' }]])
+  // Another message of the agent's brings the same answer, so nothing is drawn again.
+  host.action(host.session, { type: 'session/metaChanged', _meta: { labby: structuredClone(labby), acp: { method: 'session/status' } } })
+  await settle()
+  assert.equal(phoenix.watched(host.session), after)
   host.close()
 })
 
