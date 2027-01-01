@@ -78,23 +78,26 @@ fn tokens(usage: &UsageInfo, cached_in_input: bool) -> [Option<u64>; 3] {
         None => meta.and_then(|meta| meta.get("acp")).into_iter().collect(),
     };
     let of = |call: &Value, name: &str| call[name].as_u64().unwrap_or(0);
+    // The counts are the agent's own, and may be too large to add.
+    let add = |counts: &[u64]| counts.iter().fold(0_u64, |sum, it| sum.saturating_add(*it));
     // A report's own total shows whether its input has the cached part in it.
     let shown = calls.iter().find_map(|call| {
-        let cached = of(call, "cachedReadTokens") + of(call, "cachedWriteTokens");
+        let cached = add(&[of(call, "cachedReadTokens"), of(call, "cachedWriteTokens")]);
         let total = call["totalTokens"].as_u64().filter(|_| cached > 0)?;
-        let sent = of(call, "inputTokens") + of(call, "outputTokens");
+        let sent = add(&[of(call, "inputTokens"), of(call, "outputTokens")]);
         let thought = of(call, "thoughtTokens");
-        if total == sent || total == sent + thought {
+        if total == sent || total == add(&[sent, thought]) {
             Some(true)
         } else {
-            (total == sent + cached || total == sent + cached + thought).then_some(false)
+            (total == add(&[sent, cached]) || total == add(&[sent, cached, thought]))
+                .then_some(false)
         }
     });
     let input = if shown.unwrap_or(cached_in_input) {
         input
     } else {
-        let wrote: u64 = calls.iter().map(|call| of(call, "cachedWriteTokens")).sum();
-        input.map(|input| input + read.unwrap_or(0) + wrote)
+        let wrote: Vec<u64> = calls.iter().map(|it| of(it, "cachedWriteTokens")).collect();
+        input.map(|input| add(&[input, read.unwrap_or(0), add(&wrote)]))
     };
     [input, read, output]
 }

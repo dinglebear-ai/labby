@@ -152,3 +152,12 @@ fn the_limits_are_the_plans_own_and_not_one_models() {
         );
     }
 }
+
+#[test]
+fn counts_too_large_to_add_do_not_stop_the_chat() {
+    let usage = json!({"inputTokens": i64::MAX, "outputTokens": 1, "cacheReadTokens": i64::MAX,
+        "_meta": {"acp": {"inputTokens": u64::MAX, "outputTokens": u64::MAX, "thoughtTokens": 1,
+            "cachedReadTokens": u64::MAX, "cachedWriteTokens": u64::MAX, "totalTokens": 7}}});
+    let used = total(&[usage], None, &json!({}), false);
+    assert_eq!(used["input"], json!(u64::MAX));
+}
