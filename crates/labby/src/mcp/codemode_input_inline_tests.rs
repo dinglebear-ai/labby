@@ -1,6 +1,4 @@
 //! Tests for inline Code Mode input delivery.
-use std::sync::atomic::Ordering;
-
 use super::*;
 use rmcp::model::ContentBlock;
 use serde_json::json;
@@ -262,9 +260,9 @@ async fn a_long_sign_in_does_not_hold_one_request() {
     let outside = Arc::clone(&input.outside);
     let run: RunFuture = Box::pin(async move {
         ask(&asks_tx, "k1").await.unwrap();
-        outside.calls.fetch_add(1, Ordering::SeqCst);
+        outside.finishing(true);
         tokio::time::sleep(SIGN_IN_ROUND * 3 / 2).await;
-        outside.calls.fetch_sub(1, Ordering::SeqCst);
+        outside.finishing(false);
         // Another question comes up while the client is between two requests
         // or waits: it is asked once.
         let second = ask(&asks_tx, "k2").await.unwrap();
@@ -320,9 +318,11 @@ async fn the_last_round_of_a_sign_in_ends_in_time() {
     let outside = Arc::clone(&input.outside);
     let run: RunFuture = Box::pin(async move {
         ask(&asks_tx, "k1").await.unwrap();
-        outside.calls.fetch_add(1, Ordering::SeqCst);
+        outside.finishing(true);
         outside.over.cancelled().await;
-        outside.calls.fetch_sub(1, Ordering::SeqCst);
+        outside.finishing(false);
+        // The rest of the script has a whole request too.
+        tokio::time::sleep(Duration::from_secs(20)).await;
         Ok(CallToolResult::success(vec![ContentBlock::text("went on")]))
     });
     let cancel = CancellationToken::new();
@@ -333,7 +333,7 @@ async fn the_last_round_of_a_sign_in_ends_in_time() {
         CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
     let mut rounds = 0;
     while let CallToolResponse::InputRequired(asked) = response {
-        let sent = Instant::now();
+        let sent = tokio::time::Instant::now();
         let state = asked.request_state.unwrap();
         response = resume(&cancel, &state, answers, "owner-last", "binding-last")
             .await
@@ -342,7 +342,40 @@ async fn the_last_round_of_a_sign_in_ends_in_time() {
         answers = CodeModeInputResponses::new();
         rounds += 1;
     }
-    assert_eq!(rounds, usize::from(MAX_RESTS) + 1);
+    assert_eq!(rounds, usize::from(MAX_RESTS) + 2);
+}
+
+/// The call after a sign-in does not have to fit in what is left of a request.
+#[tokio::test(start_paused = true)]
+async fn a_call_after_a_late_sign_in_gets_a_request_of_its_own() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let input = input(asks, "owner-after", "binding-after");
+    let outside = Arc::clone(&input.outside);
+    let run: RunFuture = Box::pin(async move {
+        ask(&asks_tx, "k1").await.unwrap();
+        outside.finishing(true);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        outside.finishing(false);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        Ok(CallToolResult::success(vec![ContentBlock::text("called")]))
+    });
+    let cancel = CancellationToken::new();
+    let mut response = run_with_inline_input(&cancel, CancellationToken::new(), run, input)
+        .await
+        .unwrap();
+    let mut answers =
+        CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
+    let mut took = Vec::new();
+    while let CallToolResponse::InputRequired(asked) = response {
+        let sent = tokio::time::Instant::now();
+        let state = asked.request_state.unwrap();
+        response = resume(&cancel, &state, answers, "owner-after", "binding-after")
+            .await
+            .unwrap();
+        took.push(sent.elapsed().as_secs());
+        answers = CodeModeInputResponses::new();
+    }
+    assert_eq!(took, [25, 10]);
 }
 
 /// A client that leaves during a sign-in does not leave its script running.
@@ -354,7 +387,7 @@ async fn a_client_that_does_not_come_back_ends_the_run() {
     let cancel = CancellationToken::new();
     let run: RunFuture = Box::pin(async move {
         ask(&asks_tx, "k1").await.unwrap();
-        outside.calls.fetch_add(1, Ordering::SeqCst);
+        outside.finishing(true);
         std::future::pending().await
     });
     let request_cancel = CancellationToken::new();

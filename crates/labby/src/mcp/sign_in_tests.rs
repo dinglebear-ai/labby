@@ -318,7 +318,9 @@ async fn an_app_without_links_gets_them_in_words() {
 #[tokio::test]
 async fn a_state_counts_only_for_its_own_call() {
     let fixture = Fixture::new(1).await;
-    let first = asked(fixture.call(request(json!({"url": {}}))).await);
+    let mut fresh = request(json!({"url": {}}));
+    fresh.request_state = None;
+    let first = asked(fixture.call(fresh).await);
     let mut other = retry(&first, Some("accept"));
     other.arguments = Some(JsonObject::new());
     assert_eq!(answer(fixture.call(other).await), (false, String::new()));
@@ -346,6 +348,26 @@ async fn a_state_counts_only_for_its_own_call() {
         .await;
     assert!(refused.unwrap_err().message.contains("not run"));
     assert_eq!(fixture.tried.load(Ordering::SeqCst), 3);
+}
+
+/// A call halfway through the upstream's questions does not start over when
+/// Labby has lost its place in them.
+#[tokio::test]
+async fn a_forgotten_call_that_was_under_way_does_not_run_again() {
+    let fixture = Fixture::new(1).await;
+    let first = asked(fixture.call(request(json!({"url": {}}))).await);
+    states()
+        .held
+        .remove(first.request_state.as_deref().unwrap())
+        .unwrap();
+    fixture.sign_in().await;
+    let error = fixture
+        .try_call_as(retry(&first, Some("accept")), &fixture.context())
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("may have run"), "{error}");
+    assert_eq!(error.data.unwrap()["side_effects"], "possible");
+    assert_eq!(fixture.tried.load(Ordering::SeqCst), 1);
 }
 
 /// A client or proxy may send the retry again. The call runs once.

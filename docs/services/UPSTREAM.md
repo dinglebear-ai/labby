@@ -606,7 +606,8 @@ Mode.
   retry waits up to 25 seconds per request and a little over 3 minutes in all, then
   the call goes upstream with the question state it had before. A sign-in that ends
   late in a request leaves the call to the next one, with that one's whole time.
-  One state lets one request go on; a copy of it is refused. In Code Mode the run asks once per
+  One state lets one request go on; a copy of it is refused. A state that Labby no
+  longer knows never restarts a call the server had already answered once. In Code Mode the run asks once per
   server, its budget rests meanwhile for up to 4 minutes after the person accepts,
   and a refusal, or a sign-in that did not help, holds for the whole run. A client
   that leaves during such a wait ends its run after 5 minutes. A client without tasks gets such a wait

@@ -42,7 +42,7 @@ const MAX_PARKED: usize = 64;
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
 /// How often a run lets its client's request go while the person finishes
 /// something outside the app. Clients stop after about ten rounds, so one round
-/// later the run goes on without it.
+/// later the run goes on without it, in a last request of its own.
 const MAX_RESTS: u8 = 7;
 /// The client calls again at once after such a round. One that does not has
 /// gone, and its run stops.
@@ -254,6 +254,7 @@ async fn next_response(
     mut run: ParkedRun,
     request_cancel: &CancellationToken,
 ) -> Result<CallToolResponse, ErrorData> {
+    run.outside.ended.store(false, Ordering::SeqCst);
     let event = loop {
         tokio::select! {
             biased;
@@ -263,12 +264,15 @@ async fn next_response(
             }
             event = run.events.recv() => break event,
             () = tokio::time::sleep(SIGN_IN_ROUND), if !run.outside.over.is_cancelled() => {
-                if run.outside.calls.load(Ordering::SeqCst) == 0 {
+                let waiting = run.outside.calls.load(Ordering::SeqCst) > 0;
+                let ended = run.outside.ended.swap(false, Ordering::SeqCst);
+                if !waiting && !ended {
                     continue;
                 }
                 if run.rests >= MAX_RESTS {
                     run.outside.over.cancel();
-                } else if let Some(state) = mint_state() {
+                }
+                if let Some(state) = mint_state() {
                     run.rests += 1;
                     run.resting = true;
                     run.expires = Instant::now() + REST_TTL;
