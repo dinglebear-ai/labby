@@ -742,9 +742,20 @@ form elicitation. The question names what it covers: the filename, size, and
 folder, or the count, total size, and first names for several files, and for a
 grant the recipient. An answer counts only for the very files it was asked about.
 If a file joined or left the folder in the meantime, nothing happens and the next call asks
-again. A call that cannot succeed fails without a question. A client without form
-elicitation cannot delete or share. HTTP callers and the web UI act for a
+again. A call that cannot succeed fails without a question. HTTP callers and the web UI act for a
 signed-in person and are not asked here.
+
+Some apps cannot show that question, or close it unseen. The call then does
+nothing and fails with `confirmation_required`, an `approval_url` and
+`expires_in_seconds`. The agent gives the address, `/approve/?id=<id>`, to the
+person, who signs in to Labby in a browser, reads the same question and approves
+or declines. After a yes, the agent makes the same call again and it goes ahead,
+once. Only the person whose Stash the agent acts in can open the question, and
+only a browser sign-in with a CSRF token answers it: an access token finds
+nothing at `GET` or `POST /v1/stash/approvals/{id}`. A question ends after 15
+minutes, and so does an answer that is not used. At most 8 wait per person. They
+are kept in memory, so a restart ends them. Without `LABBY_PUBLIC_URL` there is no
+address to give, and a client without form elicitation cannot delete or share.
 
 Grants are explicit, read-only, and bind one file to one grantee AccessStore
 `PrincipalId`. Revocation is effective for the next open, including an already
