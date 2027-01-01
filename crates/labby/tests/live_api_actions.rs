@@ -548,11 +548,11 @@ async fn every_api_action_reaches_live_http_or_proves_auth_denial() {
             insufficient.is_empty(),
             "API outcomes below declared minimum evidence: {insufficient:?}; {diagnostics}"
         );
-        // Every registered server-logs action is a valid read-only call and
-        // every relay action works on the disposable registry, so exercise
+        // Every registered server-logs and A2UI action is a valid read-only call
+        // and every relay action works on the disposable registry, so exercise
         // their adapters' unknown-action mapping explicitly instead of
         // misclassifying a valid catalog action as the negative case.
-        for service in ["server_logs", "oauth_relay"] {
+        for service in ["server_logs", "oauth_relay", "a2ui"] {
             let (status, body) = post_action(
                 &client,
                 &guard.connection().base_url,
