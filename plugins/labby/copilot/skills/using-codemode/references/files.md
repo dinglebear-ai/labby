@@ -36,8 +36,8 @@ return [...byName.data.files, ...byText.data.files].map(f => ({ id: f.file_id, n
 
 | To | Use |
 | --- | --- |
-| Read Markdown or plain text saved with `writeArtifact` or `stash.save_text` | `codemode.readResource(uri)`, then `contents[0].text`. For a long one, `stash.read_text` with `uri`, then again with `next_cursor` as `cursor` |
-| Read other text: HTML, JSON, CSV, code, and any file that came by `stash.upload_link`, `.md` too | It arrives as base64 in `contents[0].blob`, and a script has no `atob`. With a shell, use `stash.download_link` |
+| Read Markdown or plain text from `writeArtifact`, `stash.save_text` or a small `.md` or `.txt` upload | `codemode.readResource(uri)`, then `contents[0].text`. For a long one, `stash.read_text` with `uri`, then again with `next_cursor` as `cursor` |
+| Read other text: HTML, JSON, CSV, code, and a `.md` or `.txt` that is over 512 KiB or not UTF-8 | It arrives as base64 in `contents[0].blob`, and a script has no `atob`. With a shell, use `stash.download_link` |
 | Look at a picture, or at two side by side | `stash.view`; `stash.compare` with `other_file_id` for the one from after |
 | Put a file on your disk | `stash.download_link`, then run its `command`. Only for the person's own files |
 | Give it to a tool | `{ stash: file_id }`, without reading it |
@@ -69,8 +69,7 @@ return link.data.command; // curl -fsST FILE 'https://…'
 ```
 
 Run that command in your shell with the real path in place of `FILE`. It works once,
-for ten minutes, and prints the `file_id` and `uri` of the saved file. To get the
-`open_url` for the person, call `stash.metadata` with that `file_id`. Ask for one link
+for ten minutes, and prints the `file_id`, `uri` and `open_url` of the saved file. Ask for one link
 for each file, and keep the address to yourself: whoever has it can use it.
 
 A link never replaces a file. When the name is taken in that folder, `curl` fails with
@@ -90,10 +89,14 @@ return receipt.stash; // { file_id, uri, open_url, folder, display_name, expires
 - `stash: { folder }` keeps it in a folder of the person's, for good. Do this for
   anything they asked for.
 - Without `stash`, the copy goes to the agents' part of their Stash, under
-  `agents/<your app>/`, and is deleted after 30 days.
+  `agents/<your app>/`, and is deleted after 30 days. This copy never changes a file that
+  is shared, public, off for agents or kept for good: it gets a name such as
+  `report (2).html` instead, so go by the receipt's `display_name`.
 - `stash: { folder, expires_in_seconds }` sets a limit. It applies to the whole file
   with all its versions, so never set it when you save over a file that is there to stay.
 - `stash: false` keeps no copy. Use it for intermediate data.
+- In a chat on Labby's own page, `receipt.stash` may have only a `message` while the file
+  is still being saved. It says how to find the file.
 - `receipt.stash.error` says why no copy was kept. The artifact itself is still there.
 - One run can write each path once.
 - **The name decides which file you write.** Any later run, also from another chat in
