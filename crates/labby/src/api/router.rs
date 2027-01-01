@@ -1052,6 +1052,21 @@ pub(crate) fn build_router_with_external_auth(
         let browser_oauth = crate::api::upstream_oauth::browser_routes(state.clone());
         let well_known_oauth = crate::api::upstream_oauth::well_known_routes(state.clone());
         route_group = route_group.merge(browser_oauth).merge(well_known_oauth);
+        if credential_auth_configured {
+            use crate::api::upstream_oauth::sign_in;
+            route_group = route_group.merge(sign_in::routes().map_router(|router| {
+                router
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        platform_admin_elevation::elevate,
+                    ))
+                    .route_layer(make_auth_layer(true))
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        sign_in::explain_login,
+                    ))
+            }));
+        }
         route_group = route_group.merge(services::agent_host::webhooks::public_routes());
     }
     if !integrated_trusted_host {

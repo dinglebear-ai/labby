@@ -88,6 +88,8 @@ pub mod server;
 pub mod services;
 #[cfg(feature = "gateway")]
 pub(crate) mod session_messages;
+#[cfg(feature = "gateway")]
+pub(crate) mod sign_in;
 #[cfg(feature = "skills")]
 pub mod skills;
 #[cfg(feature = "skills")]

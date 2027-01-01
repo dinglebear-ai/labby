@@ -33,6 +33,7 @@ mod runtime;
 mod service_catalog;
 pub mod service_registry;
 pub mod shared;
+pub mod sign_in;
 pub mod types;
 pub mod view_models;
 

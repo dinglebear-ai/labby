@@ -118,7 +118,7 @@ pub use host::{
 };
 pub use input::{
     ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,
-    CodeModeInputResponses, LABBY_INPUT_KEY_PREFIX, RunClock, RunInput,
+    CodeModeInputResponses, LABBY_INPUT_KEY_PREFIX, OutsideWait, RunClock, RunInput, RunMark,
 };
 /// Re-export so hosts can name the config type from one crate path.
 pub use keeping::{ArtifactToKeep, StashChoice};

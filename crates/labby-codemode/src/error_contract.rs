@@ -354,6 +354,13 @@ Upstream transport error:
         &self.message
     }
 
+    /// Add one machine-readable field beside the contract's own.
+    #[must_use]
+    pub fn with_diagnostic(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.diagnostics.insert(key.to_owned(), value.into());
+        self
+    }
+
     /// Serialize every field except `kind` and `message` for a shared MCP/API
     /// error envelope.
     #[must_use]

@@ -713,6 +713,13 @@ async fn run_server(
     config
         .artifact_private_hosts()
         .map_err(anyhow::Error::msg)?;
+    // Only a server with a login of its own has the page a sign-in link opens:
+    // it must tell who is there.
+    #[cfg(feature = "gateway")]
+    let sign_in_page =
+        (!matches!(transport, Transport::Stdio) && !integrated_trusted_host && !peer_auth_enabled)
+            .then(|| crate::api::upstream_oauth::sign_in::sign_in_url(&auth_config, ""))
+            .flatten();
     #[cfg(feature = "gateway")]
     let gateway_manager = build_gateway_runtime(
         config,
@@ -726,6 +733,7 @@ async fn run_server(
         resource_registry.clone(),
         integrated_trusted_host,
         oauth_theme,
+        sign_in_page,
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -2904,6 +2912,7 @@ async fn build_gateway_runtime(
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
     integrated_trusted_host: bool,
     oauth_theme: CliTheme,
+    sign_in_page: Option<url::Url>,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
@@ -3119,6 +3128,10 @@ async fn build_gateway_runtime(
     ));
     let gateway_manager = gateway_manager
         .with_personal_oauth_return_origins(auth_config.personal_oauth_return_origins.clone());
+    let gateway_manager = match sign_in_page {
+        Some(page) => gateway_manager.with_sign_in_page(page),
+        None => gateway_manager,
+    };
 
     // Code Mode `openapi` provider: config-parse errors DO fail boot (bad TOML),
     // but spec-LOAD failures never do — `OpenApiRegistry::load` degrades + WARNs

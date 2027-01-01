@@ -434,7 +434,8 @@ Common error kinds:
 | `network_error` / `server_error` / `decode_error` / `upstream_error` | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. An error that starts with `Error: out of memory` means the script or its result did not fit in the 80 MiB JavaScript heap: do less work per run. It is usually a `server_error`; when another error ended the run, the message names both and the error keeps its own kind. `catch` and `finally` blocks around it do not run. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
 | `rate_limited` | Wait, then retry with less at once. |
 | `input_required_unsupported` / `input_timeout` | The upstream asked the person something that could not be shown or was not answered. See [Destructive Tools](#destructive-tools). |
-| `auth_failed` / `oauth_needs_reauth` | The upstream's sign-in is missing or was refused. Check `labby server auth status <upstream> --json`. |
+| `auth_failed` | The upstream refused its sign-in. Check `labby server auth status <upstream> --json`. |
+| `oauth_needs_reauth` | The call did not run. Give the person the link in `diagnostics.sign_in_url` whole, or follow the message if there is none. Make the same call again once they have signed in. |
 | `snippet_not_found` | Check the snippet name with `codemode.search()`. |
 
 ## Runtime And Limits

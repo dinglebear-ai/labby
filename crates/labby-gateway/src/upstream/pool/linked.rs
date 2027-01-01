@@ -341,7 +341,7 @@ fn names_after(
 }
 
 /// Whether the server at PEER is a Labby that lists what is behind it.
-fn declares_linked(peer: &Peer<RoleClient>) -> bool {
+pub(super) fn declares_linked(peer: &Peer<RoleClient>) -> bool {
     linked_instance(peer).is_some()
 }
 
