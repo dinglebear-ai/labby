@@ -8,6 +8,7 @@ use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use labby_runtime::catalog_notify::SOURCE_GATEWAY_TOOL_DISCOVERY;
 use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
+use tokio::sync::Semaphore;
 
 use super::GatewayManager;
 use super::code_mode_checks::UpstreamCheck;
@@ -23,6 +24,12 @@ fn shared_upstreams(config: &GatewayConfig) -> impl Iterator<Item = &UpstreamCon
         .upstream
         .iter()
         .filter(|upstream| upstream.enabled && upstream.oauth.is_none())
+}
+
+fn connect_permits(config: &GatewayConfig) -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(upstream_discovery_concurrency(
+        config.gateway.upstream_discovery_concurrency,
+    )))
 }
 
 impl GatewayManager {
@@ -87,9 +94,7 @@ impl GatewayManager {
         pool: &Arc<UpstreamPool>,
         config: &GatewayConfig,
     ) -> FuturesUnordered<UpstreamCheck> {
-        let connects = Arc::new(tokio::sync::Semaphore::new(upstream_discovery_concurrency(
-            config.gateway.upstream_discovery_concurrency,
-        )));
+        let connects = connect_permits(config);
         let first_contacts = FuturesUnordered::new();
         let retries = FuturesUnordered::new();
         for upstream in shared_upstreams(config) {
@@ -129,6 +134,8 @@ impl GatewayManager {
         allowed: Option<&BTreeSet<String>>,
     ) {
         let config = self.current_config().await;
+        // A check connects again where the connection is gone.
+        let connects = connect_permits(&config);
         let mut rechecks = FuturesUnordered::new();
         for upstream in shared_upstreams(&config) {
             if allowed.is_some_and(|allowed| !allowed.contains(&upstream.name))
@@ -137,9 +144,13 @@ impl GatewayManager {
                 continue;
             }
             let before = tool_contracts(pool, &upstream.name).await;
-            let (check, _) = self
-                .code_mode_upstream_checks
-                .start(pool, upstream, None, None, None);
+            let (check, _) = self.code_mode_upstream_checks.start(
+                pool,
+                upstream,
+                None,
+                None,
+                Some(Arc::clone(&connects)),
+            );
             let pool = Arc::clone(pool);
             let name = upstream.name.clone();
             rechecks.push(async move {

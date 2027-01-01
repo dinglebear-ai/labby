@@ -273,3 +273,11 @@ fn a_function_name_with_a_combining_mark_is_kept_whole() {
         json!("done"),
     );
 }
+
+#[test]
+fn a_string_that_goes_on_after_a_windows_line_end_is_one_string() {
+    assert_runs(
+        "await write('ran');\r\nconst text = 'do\\\r\nne';\r\ntext",
+        json!("done"),
+    );
+}

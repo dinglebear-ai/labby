@@ -38,7 +38,12 @@ pub(super) fn string_len(rest: &str, quote: char) -> usize {
     while let Some((index, ch)) = chars.next() {
         match ch {
             '\\' => {
-                chars.next();
+                // A line that goes on may end with two characters.
+                if chars.next().is_some_and(|(_, ch)| ch == '\r')
+                    && rest[index + 2..].starts_with('\n')
+                {
+                    chars.next();
+                }
             }
             '\n' => return index,
             _ if ch == quote => return index + 1,

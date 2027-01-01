@@ -249,3 +249,25 @@ async fn a_slow_change_of_annotations_is_announced() {
         .expect("notifier");
     assert!(change.diff.tools_changed);
 }
+
+/// Asking for changes may have to connect again, so it keeps to the limit too.
+#[tokio::test]
+async fn asking_servers_for_changes_keeps_to_the_connection_limit() {
+    let (first, alpha) = cold_server("alpha", "ping", Duration::ZERO).await;
+    let (second, beta) = cold_server("beta", "pong", Duration::ZERO).await;
+    let (manager, pool) = raw_manager(vec![alpha, beta], 30_000).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+    let mut config = manager.current_config().await;
+    config.gateway.upstream_discovery_concurrency = Some(1);
+    manager.seed_config_unchecked_for_tests(config).await;
+
+    serve_tool(&first, "ping", Duration::from_secs(5)).await;
+    serve_tool(&second, "pong", Duration::from_secs(5)).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+
+    let mut asked = 0;
+    for server in [&first, &second] {
+        asked += usize::from(!server.received_requests().await.unwrap().is_empty());
+    }
+    assert_eq!(asked, 1);
+}
