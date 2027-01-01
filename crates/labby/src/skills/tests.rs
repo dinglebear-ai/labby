@@ -58,7 +58,8 @@ fn bundled_skills_publish_a_complete_manifest() {
     assert!(
         skills["using-codemode"]
             .files
-            .contains_key("references/files.md")
+            .keys()
+            .any(|uri| uri.ends_with("/references/files.md"))
     );
 
     for (name, skill) in &skills {
