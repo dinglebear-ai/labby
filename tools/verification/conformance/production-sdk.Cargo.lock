@@ -2046,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.16.0"
+version = "3.17.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "rmcp-macros"
-version = "3.16.0"
+version = "3.17.1"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -3027,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "transport"
-version = "3.16.0"
+version = "3.17.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "wasi-mcp-example"
-version = "3.16.0"
+version = "3.17.1"
 dependencies = [
  "rmcp",
  "serde",
