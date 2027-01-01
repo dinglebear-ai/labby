@@ -38,6 +38,22 @@ mod reconnect;
 mod registration;
 const TASK_NOTIFICATION_DELIVERY_GRACE: Duration = Duration::from_millis(500);
 
+/// Whether a server's answer acknowledges `tasks/update` or `tasks/cancel`.
+/// An empty result may carry `_meta`, and rmcp then decodes it as a custom one.
+pub fn is_task_acknowledgement(result: &rmcp::model::ServerResult) -> bool {
+    use rmcp::model::ServerResult;
+    match result {
+        ServerResult::TaskAckResult(_) | ServerResult::EmptyResult(_) => true,
+        ServerResult::CustomResult(custom) => custom.0.as_object().is_some_and(|fields| {
+            fields.len() == 1
+                && fields
+                    .get("_meta")
+                    .is_some_and(serde_json::Value::is_object)
+        }),
+        _ => false,
+    }
+}
+
 pub(super) struct TaskRoute {
     pub(super) record: TaskRouteRecord,
     pub(super) companions: Vec<companion::TaskCompanion>,
@@ -432,7 +448,7 @@ impl UpstreamPool {
             event,
             start,
             async {
-                match self
+                let result = self
                     .send_task_request(
                         &peer,
                         &durable_route,
@@ -442,11 +458,11 @@ impl UpstreamPool {
                         ),
                         &dispatched,
                     )
-                    .await?
-                {
-                    rmcp::model::ServerResult::TaskAckResult(_)
-                    | rmcp::model::ServerResult::EmptyResult(_) => Ok(()),
-                    _ => Err(rmcp::ServiceError::UnexpectedResponse),
+                    .await?;
+                if is_task_acknowledgement(&result) {
+                    Ok(())
+                } else {
+                    Err(rmcp::ServiceError::UnexpectedResponse)
                 }
             },
             |_: &()| 0,
@@ -563,7 +579,7 @@ impl UpstreamPool {
             event,
             start,
             async {
-                match self
+                let result = self
                     .send_task_request(
                         &peer,
                         &durable_route,
@@ -573,11 +589,11 @@ impl UpstreamPool {
                         ),
                         &dispatched,
                     )
-                    .await?
-                {
-                    rmcp::model::ServerResult::TaskAckResult(_)
-                    | rmcp::model::ServerResult::EmptyResult(_) => Ok(()),
-                    _ => Err(rmcp::ServiceError::UnexpectedResponse),
+                    .await?;
+                if is_task_acknowledgement(&result) {
+                    Ok(())
+                } else {
+                    Err(rmcp::ServiceError::UnexpectedResponse)
                 }
             },
             |_: &()| 0,

@@ -850,7 +850,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             self.max_bytes,
             self.budgets.reservation(ResponseClass::Subscription),
         );
-        Ok(SseStream::from_bytes_stream(capped).boxed())
+        Ok(SseStream::from_bytes_stream(super::sse_fields::normalize(capped)).boxed())
     }
 
     async fn delete_session(
@@ -1033,7 +1033,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
                     self.budgets.reservation(response_class),
                 );
                 Ok(StreamableHttpPostResponse::Sse(
-                    SseStream::from_bytes_stream(capped).boxed(),
+                    SseStream::from_bytes_stream(super::sse_fields::normalize(capped)).boxed(),
                     response_session_id,
                 ))
             }
