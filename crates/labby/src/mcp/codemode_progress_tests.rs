@@ -168,3 +168,46 @@ async fn a_promoted_run_shows_its_step_in_the_task_status() {
     assert_eq!(message(&id).await.as_deref(), Some("Finished"));
     running.cancel().await.unwrap();
 }
+
+/// A script that throws completes its task with an error result.
+#[tokio::test(start_paused = true)]
+async fn a_promoted_run_that_ends_in_an_error_does_not_say_finished() {
+    let (_directory, server, _store, owner) = server_fixture().await;
+    let (transport, _client) = tokio::io::duplex(4096);
+    let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
+        server, transport, None,
+    );
+    let ctx = context(running.peer().clone(), &owner, true);
+    let run = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        Ok(CallToolResult::error(vec![]))
+    };
+    let response = running
+        .service()
+        .complete_or_promote_to_task(
+            &ctx,
+            CancellationToken::new(),
+            Duration::from_secs(2),
+            run,
+            None,
+        )
+        .await
+        .unwrap();
+    let CallToolResponse::Task(created) = response else {
+        panic!("a slow run must become a task")
+    };
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let task = running
+        .service()
+        .get_task(
+            GetTaskParams::new(created.task.task_id),
+            context(running.peer().clone(), &owner, true),
+        )
+        .await
+        .unwrap()
+        .task
+        .task;
+    assert_eq!(task.status, rmcp::model::TaskStatus::Completed);
+    assert_eq!(task.status_message.as_deref(), Some("Failed"));
+    running.cancel().await.unwrap();
+}

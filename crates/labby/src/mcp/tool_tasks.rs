@@ -364,8 +364,10 @@ mod promote {
                             }
                         };
                         task.set_status_message(match &outcome {
-                            Ok(Ok(_)) => "Finished",
-                            Ok(Err(_)) | Err(_) => "Failed",
+                            // A script that threw or timed out completes the
+                            // task, with an error as its result.
+                            Ok(Ok(result)) if result.is_error != Some(true) => "Finished",
+                            Ok(_) | Err(_) => "Failed",
                         });
                         let Ok(result) = outcome else {
                             tracing::error!(surface = "mcp", service = "codemode",
