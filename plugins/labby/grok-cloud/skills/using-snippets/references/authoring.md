@@ -15,13 +15,14 @@ inputs:
   topic:
     type: string
     required: true
-    description: Topic to search
+    description: Words to look for
   limit:
     type: integer
     default: 5
     required: false
 tools:
-  - axon::axon
+  - github::search_issues
+  - github::search_pull_requests
 ---
 
 ## Tutorial: How This Snippet Is Built
@@ -32,7 +33,6 @@ Explain the selected tools, params, validation, execution order, and output.
 async (input) => {
   const topic = input.topic;
   const limit = input.limit ?? 5;
-  const axon = (params) => callTool("axon::axon", params);
 
   const timed = async (label, fn) => {
     const started = Date.now();
@@ -45,8 +45,8 @@ async (input) => {
   };
 
   const results = await Promise.all([
-    timed("web-search", () => axon({ action: "search", query: topic, limit })),
-    timed("rag-query", () => axon({ action: "query", query: topic, limit }))
+    timed("issues", () => callTool("github::search_issues", { query: topic, perPage: limit })),
+    timed("pull-requests", () => callTool("github::search_pull_requests", { query: topic, perPage: limit }))
   ]);
 
   return { snippet: "my-workflow", input: { topic, limit }, results };
@@ -56,7 +56,7 @@ async (input) => {
 
 Raw JavaScript is allowed, but Markdown with frontmatter and a tutorial is preferred.
 
-The worked example is conditional on `axon::axon` appearing in the current live
+The worked example is conditional on both tools appearing in the current live
 catalog. Substitute only IDs and parameters returned by search/describe. The
 `tools` declaration narrows native saved-snippet execution by intersecting with
 the caller's existing Code Mode scope; it never grants authority. Omitting it

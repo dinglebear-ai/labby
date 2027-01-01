@@ -157,5 +157,7 @@ It uses the colors of the Labby app but is not the app, so small details differ.
 3. Change the page and draw it again. Two or three rounds are normal. Stop when a
    round finds nothing.
 
-Then show the picture with the finding in a sentence. If you could not draw the
+Then show the picture with the finding in a sentence. If you can't show a picture
+where you are, or the person wants to keep it, save `page.png` to their Stash with
+`stash.upload_link` and give them its `open_url`; the `using-codemode` skill says how. If you could not draw the
 page, say that you have not seen it.
