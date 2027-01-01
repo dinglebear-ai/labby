@@ -9,7 +9,7 @@ Use this skill for a live gateway call. For saved workflows, use `$using-snippet
 
 ## Discover before calling
 
-Use the active Labby connection. Search the live catalog with `codemode.search()` and inspect an exact match with `codemode.describe()` before calling it. Copy the returned tool ID, helper path, and input schema. Do not infer them from a skill example or an older session.
+Use the active Labby connection. Search the live catalog with `codemode.search()` and inspect an exact match with `codemode.describe()` before calling it. If nothing comes back, try one plain word such as `issue` instead of a phrase. Copy the returned tool ID, helper path, and input schema. Do not infer them from a skill example or an older session.
 
 ```js
 async () => {
@@ -50,6 +50,8 @@ return found.data.files.map(f => [f.display_name, f.folder, f.open_url]); // wha
 The name decides which file you write: the same name in the same folder replaces what another chat saved, also behind a public link. Use a specific name, never `report.html`. Use `codemode` for all of this, even to search or read, because `codemode_read` cannot reach the Stash.
 
 For a file on a disk, call `stash.upload_link` with `filename` and `folder`, and run the `data.command` it returns in your shell; `stash.metadata` with the printed `file_id` gives the `open_url`. Never read a file and paste it as base64. To attach a Stash file to a ticket or message, do not read it: pass `{ stash: file_id }` where the tool takes a file, or `{ stash: file_id, as: "base64" }` (or `as: "text"`) where it takes the contents as a string.
+
+Before you change a file that is already there, see who else sees it: `stash.public_links.list` and `stash.grants.list` with its `file_id`. Save over the same name and folder so that it stays one file, and if it is shared, tell the person that the change shows there too. Anything private gets a `password` on its public link.
 
 Read [references/files.md](references/files.md) before you share a file, make a public link, replace or delete one, or hand one over.
 

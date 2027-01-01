@@ -1,12 +1,17 @@
 ---
 name: making-pages
-description: Use when making, changing or judging a page, dashboard, report or status view from the data of Labby tools, as A2UI JSON; or when asked to show what a command, device or service says. Covers what to put first, which part fits which data, and drawing the page to look at it before showing it.
+description: Use when making, changing or judging a page, dashboard, report or status view to show someone, from the data of Labby tools or figures the person gives, as A2UI JSON or HTML; or when asked to show what a command, device or service says. Covers what to put first, which part fits which data, and drawing the page to look at it before showing it.
 ---
 
 # Making Pages
 
 A page answers one question with real data. It is not a tour of what a tool can
 print. Follow the four steps in order. Do not show a page you have not looked at.
+
+A page Labby shows is A2UI JSON, and steps 3 and 4 are about that. When the person asks
+for a web page or an HTML file, write one self-contained file instead: steps 1 and 2 hold
+as they are, and in step 4 draw it with a browser, wide and as narrow as a phone, and
+ask the same questions.
 
 ## 1. Find the one thing to say
 
@@ -28,8 +33,8 @@ print. Follow the four steps in order. Do not show a page you have not looked at
 | Storage usage | One disk is full in 9 days |
 | Certificate status | 2 of 31 certificates end this week |
 
-Every number on the page comes from a tool call in this session. Say so when one
-is worked out or a guess. Before you trust a figure:
+Every number on the page comes from a tool call in this session or from the person. Say
+so when one is worked out or a guess. Before you trust a figure:
 
 - **Is it what you think?** A "slowest" list can hold jobs that ran much later, and a total can count things twice.
 - **Is it all of it?** Output can be cut without a word. Compare the number of rows

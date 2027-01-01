@@ -87,7 +87,7 @@ Rules:
 5. Draft Markdown with frontmatter, tutorial text, declared inputs, and one `js`/`javascript` fenced block.
 6. Validate without saving: `labby snippet validate my-workflow --file draft.md`.
 7. Save as a user snippet: `labby snippet add my-workflow --file draft.md --description "..."`.
-8. Generate an editable synthetic fixture: `labby snippet fixture my-workflow --output ./my-workflow.test.json`, with `--param name=value` for each required input. Review responses, repeated calls, matching and assertions; generation readiness does not prove branch coverage. Use `--schemas ./schemas.json` for offline schema input and explicit synthetic `--results` for missing output contracts. Never save credentials or raw private production payloads.
+8. Generate an editable synthetic fixture: `labby snippet fixture my-workflow --output ./my-workflow.test.json`, with `--param name=value` for each required input. Review responses, repeated calls, matching and assertions; generation readiness does not prove branch coverage. Use `--schemas ./schemas.json` for offline schema input and explicit synthetic `--results` for missing output contracts: a tool without an output schema gets no fixture until you pass one, a JSON map such as `{ "github::search_issues": { "items": [] } }`. Never save credentials or raw private production payloads.
    Each entry in `calls` names a `tool`, a `match` object, and a `result` (or `error`). `match` compares only the top-level
    parameters it lists, and a rule is used once unless `times` says otherwise. Paths in `expect` start at the value the snippet
    returns: a snippet that returns `{ count: 2 }` is checked with `"/count": 2`, not `/result/count`.

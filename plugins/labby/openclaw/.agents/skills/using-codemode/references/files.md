@@ -6,7 +6,9 @@ it is in the [skill itself](../SKILL.md); this page is how.
 
 All `stash.*` actions go through one tool: `callTool("labby::stash", { action, params })`
 in Code Mode, or the `stash` tool with the same `{ action, params }` where your client
-lists one. `help` lists them by group, and `schema` gives the parameters of one. Without
+lists one. `{ action: "help" }` lists them by group, and
+`{ action: "schema", params: { action: "stash.move" } }` gives the parameters of one. Neither
+takes the `stash.` prefix itself. `help` is long, so pick from it in the script instead of returning it. Without
 either, this connection has no Stash: say so instead of pasting the file.
 Use `codemode` also just to search or read: `codemode_read` cannot reach the Stash.
 
@@ -97,7 +99,8 @@ return receipt.stash; // { file_id, uri, open_url, folder, display_name, expires
 - **The name decides which file you write.** Any later run, also from another chat in
   the same app, that uses the same name in the same place replaces that file. With
   `folder`, only the last part of the path counts: `a/summary.md` and `b/summary.md`
-  become one file. Use a specific name such as `acme-week-12.html`, never `report.html`.
+  become one file. Use a specific name such as `acme-week-12.html`, never `report.html`, and for
+  something new look first whether the name is taken, with `stash.search`.
 
 A picture, PDF or other binary comes from a tool, not from your script: a tool that
 returns a file gives `{ files: [{ artifactId, stash }] }`, already saved.
@@ -112,7 +115,8 @@ lists them and `stash.restore_version` brings one back. Pass `replace: false` to
 
 Everyone it is shared with, or who has a public link to it, sees the new content at
 once. Before you save over a file that you did not just make, check
-`stash.public_links.list` and `stash.grants.list` with its `file_id`, or use another name.
+`stash.public_links.list` and `stash.grants.list` with its `file_id`. If the person asked
+for the change to that file, make it and tell them who sees it. Otherwise use another name.
 
 ### Keep it tidy
 
@@ -148,6 +152,9 @@ seen outside. Say what it opens and when it ends: after 7 days unless you set
   `email_domains` in the answer before you give the link out. `max_uses` limits how
   often it opens, not who opens it. Leave out `slug`, since a chosen address can be
   guessed. Send the password apart from the link.
+- A link that starts with `127.0.0.1`, `localhost` or a private address opens only on that
+  computer or network, and so does such an `open_url`. Say so when you hand it out. Who
+  runs Labby can set a public address (`LABBY_PUBLIC_URL`).
 - A link cannot be changed. `stash.public_links.list` shows those that still work, and
   `stash.public_links.revoke` with `file_id` and `link_id` ends one at once.
 
@@ -160,10 +167,21 @@ as `grantee_principal_id`. They can read the file, not change it or pass it on.
 ### When the person has to say yes
 
 Sharing with a person and deleting wait for the person's yes. Labby asks in their app.
+Catch the error the first time, since a second call only to read it asks again:
+
+```js
+try {
+  return (await callTool("labby::stash", { action: "stash.delete", params: { file_id } })).data;
+} catch (e) {
+  return { failed: e.message };
+}
+```
+
 Where the app can't show the question, the call changes nothing and fails with
-`confirmation_required` and an `approval_url`. Give them that link. They sign in and
+`confirmation_required` and an approval address, in a script as part of the error's
+`message`. Give them that link. They sign in and
 approve there, and once they say so, make exactly the same call again. Both the question
-and the answer last 15 minutes. `confirmation_required` without an `approval_url` means
+and the answer last 15 minutes. `confirmation_required` without that address means
 that they said no or could not be asked: stop, tell them, and do not call again or look
 for another way.
 
