@@ -3,7 +3,7 @@
 
 # Labby
 
-Rust MCP gateway with Code Mode, authentication, setup, logs, CLI, HTTP API, and operator web UI.
+One gateway for your MCP servers, skills and files, plus Claude and Codex chats in its web UI.
 
 Canonical remote: `git@github.com:dinglebear-ai/labby.git`.
 
@@ -54,8 +54,9 @@ Labby is centered on the current gateway/operator surface:
 
 Use the generated service, action, and CLI catalogs below for the complete
 current product surface instead of copying inventories into hand-written
-documentation. Standalone ACP chat, Marketplace/MCP Registry browser, Fleet,
-Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract. The
+documentation. The old standalone ACP chat, Marketplace/MCP Registry browser, Fleet,
+Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract, and today's Claude and Codex chats run on the
+[agent host](./docs/services/AGENT_HOST.md). The
 [Discover service](./docs/services/DISCOVER.md) reads the MCP Registry, skills.sh
 and plugin marketplaces without bringing the old browser back. Bounded provider-backed discovery
 through the `artifacts` control-plane service does not restore those products.
@@ -548,7 +549,7 @@ JSON envelope on stderr; command results stay on stdout. Use `-v` or `-vv` for
 diagnostics. `--quiet` suppresses console logs but never hides the actual error.
 
 > **Removed surfaces.** Earlier releases documented `labby marketplace`,
-> `labby stash`, `labby nodes`, and `labby deploy`, along with ACP chat, the MCP
+> `labby stash`, `labby nodes`, and `labby deploy`, along with the old ACP chat, the MCP
 > Registry browser, and device/fleet runtimes. Those products have been deleted
 > from source, manifests, packaging, and CI — not merely feature-gated.
 > `scripts/check-retired-features.sh` guards against reintroduction, and the

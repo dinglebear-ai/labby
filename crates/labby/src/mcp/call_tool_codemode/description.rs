@@ -156,7 +156,7 @@ Never guess tool or parameter names.
 Rules:
 - Return little: select fields, slice arrays. Results over the budget \
 (24 KB default) are truncated.
-- Defaults: ~30 s and 512 tool calls per run. Fan out with `codemode.batch([() => ..., \
+- Defaults: 5 min and 512 tool calls per run. Fan out with `codemode.batch([() => ..., \
 () => ...])`, not `Promise.all`; it never rejects and resolves `{ ok, failed, all_ok }`.
 - A failed call rejects only its own promise. Catch it and return the error: its \
 `recovery.guidance` and `side_effects` say whether and how to retry.
