@@ -347,6 +347,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
 }
 
 mod dispatch;
+mod internal_calls;
 mod policy;
 mod proxy;
 use policy::*;
