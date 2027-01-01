@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use futures::TryFutureExt as _;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use rmcp::service::Peer;
 use rmcp::{RoleClient, ServiceError};
@@ -378,7 +379,7 @@ impl UpstreamPool {
         &self,
         config: &UpstreamConfig,
         subject: &str,
-        params: CallToolRequestParams,
+        mut params: CallToolRequestParams,
         cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<CallToolResponse, CapabilityCallError> {
         let start = Instant::now();
@@ -397,6 +398,8 @@ impl UpstreamPool {
                 self.rate_limited_connect_error(config, subject, &message)
                     .unwrap_or(CapabilityCallError::Transport { message })
             })?;
+        let links = ResourceLinks::for_config(config, &peer);
+        params.arguments = links.arguments(params.arguments);
         let timeout_ms = self.request_timeout.as_millis();
         timed_capability_call_with_timeout(
             self,
@@ -411,7 +414,8 @@ impl UpstreamPool {
                 &config.name,
                 params,
                 None,
-            ),
+            )
+            .map_ok(|response| links.tool_response(response)),
             estimate_call_tool_response_size,
             Some(subject),
             |error| format!("upstream call failed: {error}"),
@@ -419,7 +423,6 @@ impl UpstreamPool {
             cancel,
         )
         .await
-        .map(|response| ResourceLinks::for_config(config, &peer).tool_response(response))
     }
 
     /// Call an OAuth-subject-scoped tool for Code Mode while preserving the
@@ -429,7 +432,7 @@ impl UpstreamPool {
         &self,
         config: &UpstreamConfig,
         subject: &str,
-        params: CallToolRequestParams,
+        mut params: CallToolRequestParams,
     ) -> Result<CallToolResult, CapabilityCallError> {
         let start = Instant::now();
         let tool_name = params.name.to_string();
@@ -447,6 +450,8 @@ impl UpstreamPool {
                 self.rate_limited_connect_error(config, subject, &message)
                     .unwrap_or(CapabilityCallError::Transport { message })
             })?;
+        let links = ResourceLinks::for_config(config, &peer);
+        params.arguments = links.arguments(params.arguments);
         let timeout_ms = self.request_timeout.as_millis();
         timed_capability_call(
             self,
@@ -454,14 +459,14 @@ impl UpstreamPool {
             UpstreamCapability::Tools,
             event,
             start,
-            call_tool_with_header_recovery(self, &peer, &config.name, params),
+            call_tool_with_header_recovery(self, &peer, &config.name, params)
+                .map_ok(|result| links.tool_result(result)),
             estimate_response_size,
             Some(subject),
             |error| format!("upstream call failed: {error}"),
             format!("upstream call timed out after {timeout_ms}ms"),
         )
         .await
-        .map(|result| ResourceLinks::for_config(config, &peer).tool_result(result))
     }
 
     /// Call a tool on an OAuth-subject-scoped upstream.
@@ -473,7 +478,7 @@ impl UpstreamPool {
         &self,
         config: &UpstreamConfig,
         subject: &str,
-        params: CallToolRequestParams,
+        mut params: CallToolRequestParams,
     ) -> Result<CallToolResult, String> {
         let start = Instant::now();
         let tool_name = params.name.to_string();
@@ -505,6 +510,8 @@ impl UpstreamPool {
                 return Err(error.to_string());
             }
         };
+        let links = ResourceLinks::for_config(config, &peer);
+        params.arguments = links.arguments(params.arguments);
         let timeout_ms = self.request_timeout.as_millis();
         timed_capability_call_str(
             self,
@@ -512,14 +519,14 @@ impl UpstreamPool {
             UpstreamCapability::Tools,
             event,
             start,
-            call_tool_with_header_recovery(self, &peer, &config.name, params),
+            call_tool_with_header_recovery(self, &peer, &config.name, params)
+                .map_ok(|result| links.tool_result(result)),
             estimate_response_size,
             Some(subject),
             |e| format!("upstream call failed: {e}"),
             format!("upstream call timed out after {timeout_ms}ms"),
         )
         .await
-        .map(|result| ResourceLinks::for_config(config, &peer).tool_result(result))
     }
 
     /// Call a tool on an upstream server.
@@ -550,7 +557,7 @@ impl UpstreamPool {
     pub(crate) async fn call_tool_classified(
         &self,
         upstream_name: &str,
-        params: CallToolRequestParams,
+        mut params: CallToolRequestParams,
     ) -> Option<Result<CallToolResult, CapabilityCallError>> {
         let start = Instant::now();
         let tool_name = params.name.to_string();
@@ -562,6 +569,7 @@ impl UpstreamPool {
             return self.held_pool_error(upstream_name).map(Err);
         };
         let links = self.resource_links(upstream_name, &peer).await;
+        params.arguments = links.arguments(params.arguments);
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
         Some(
@@ -571,14 +579,14 @@ impl UpstreamPool {
                 UpstreamCapability::Tools,
                 event,
                 start,
-                call_tool_with_header_recovery(self, &peer, upstream_name, params),
+                call_tool_with_header_recovery(self, &peer, upstream_name, params)
+                    .map_ok(|result| links.tool_result(result)),
                 estimate_response_size,
                 None,
                 |e| format!("upstream call failed: {e}"),
                 format!("upstream call timed out after {timeout_ms}ms"),
             )
-            .await
-            .map(|result| links.tool_result(result)),
+            .await,
         )
     }
 
@@ -613,7 +621,7 @@ impl UpstreamPool {
     pub async fn call_tool_once_classified_with_capabilities(
         &self,
         upstream_name: &str,
-        params: CallToolRequestParams,
+        mut params: CallToolRequestParams,
         capabilities: Option<rmcp::model::ClientCapabilities>,
         cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Option<Result<CallToolResponse, CapabilityCallError>> {
@@ -637,6 +645,7 @@ impl UpstreamPool {
             return self.held_pool_error(upstream_name).map(Err);
         };
         let links = self.resource_links(upstream_name, &peer).await;
+        params.arguments = links.arguments(params.arguments);
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
         Some(
@@ -653,15 +662,15 @@ impl UpstreamPool {
                     upstream_name,
                     params,
                     meta,
-                ),
+                )
+                .map_ok(|response| links.tool_response(response)),
                 estimate_call_tool_response_size,
                 None,
                 |error| format!("upstream call failed: {error}"),
                 format!("upstream call timed out after {timeout_ms}ms"),
                 cancel,
             )
-            .await
-            .map(|response| links.tool_response(response)),
+            .await,
         )
     }
 }

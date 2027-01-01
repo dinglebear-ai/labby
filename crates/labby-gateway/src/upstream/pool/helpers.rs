@@ -704,8 +704,16 @@ pub(super) fn rewrite_resource_uri(resource: &mut Resource, upstream_name: &str)
 }
 
 /// The URI a client reads an upstream's resource by.
+/// [`native_resource_uri`] undoes it.
 pub(super) fn gateway_resource_uri(upstream_name: &str, native_uri: &str) -> String {
     format!("lab://upstream/{upstream_name}/{native_uri}")
+}
+
+/// The upstream's own URI, if `uri` is one that Labby gave its resource.
+pub(super) fn native_resource_uri<'a>(upstream_name: &str, uri: &'a str) -> Option<&'a str> {
+    uri.strip_prefix("lab://upstream/")?
+        .strip_prefix(upstream_name)?
+        .strip_prefix('/')
 }
 
 pub(super) fn bare_upstream_resource_uri(uri: &str) -> &str {

@@ -1894,7 +1894,7 @@ impl UpstreamPool {
         upstream_name: &str,
         native_name: &str,
         generation: ToolCatalogGeneration,
-        params: CallToolRequestParams,
+        mut params: CallToolRequestParams,
     ) -> Result<PreparedExactToolCall, ExactToolCallError> {
         if params.name != native_name {
             return Err(ExactToolCallError::Unavailable);
@@ -1919,6 +1919,8 @@ impl UpstreamPool {
         if remaining.is_zero() {
             return Err(ExactToolCallError::QueueUnavailable);
         }
+        let links = self.resource_links(upstream_name, &observed.peer).await;
+        params.arguments = links.arguments(params.arguments);
         let attempt = std::time::Instant::now();
         let mut shared_refresh = false;
         let first = tokio::time::timeout(
@@ -2044,6 +2046,10 @@ impl UpstreamPool {
         let header_recovery = prepared.header_recovery;
         match prepared.outcome {
             PreparedOutcome::Response(response) => {
+                let response = self
+                    .resource_links(&upstream, &prepared.observed.peer)
+                    .await
+                    .tool_response(response);
                 let response_bytes = estimate_call_tool_response_size(&response);
                 let too_large = response_bytes > max_response_bytes();
                 let elapsed_ms = prepared.elapsed_ms;
@@ -2079,10 +2085,7 @@ impl UpstreamPool {
                 } else if too_large {
                     Err(ExactToolCallError::TooLarge)
                 } else {
-                    let links = self
-                        .resource_links(&upstream, &prepared.observed.peer)
-                        .await;
-                    Ok(links.tool_response(response))
+                    Ok(response)
                 }
             }
             // Both are answers, so the connection works.

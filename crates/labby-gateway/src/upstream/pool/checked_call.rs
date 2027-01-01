@@ -191,6 +191,7 @@ impl UpstreamPool {
             self,
             &config.name,
             &peer,
+            &ResourceLinks::for_config(config, &peer),
             params,
             subject,
             event,
@@ -214,7 +215,7 @@ impl UpstreamPool {
             .map_err(|_| CheckedToolCallError::AuthorityChangedAfterDispatch)?;
 
         Ok(CheckedToolCall {
-            result: ResourceLinks::for_config(config, &peer).tool_result(result),
+            result,
             checked,
             catalog_revision: self.revision_label(),
         })

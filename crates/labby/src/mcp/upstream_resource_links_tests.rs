@@ -30,6 +30,22 @@ fn link() -> ContentBlock {
     ContentBlock::ResourceLink(Resource::new(NATIVE, "item"))
 }
 
+/// The upstream knows its item only by its own URI.
+fn check_uri_argument(
+    arguments: Option<serde_json::Map<String, serde_json::Value>>,
+) -> Result<(), ErrorData> {
+    match arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get("uri"))
+    {
+        Some(uri) if uri != NATIVE => Err(ErrorData::invalid_params(
+            format!("unknown item {uri}"),
+            None,
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl ServerHandler for LinkingUpstream {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -54,9 +70,10 @@ impl ServerHandler for LinkingUpstream {
 
     async fn call_tool(
         &self,
-        _: CallToolRequestParams,
+        request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        check_uri_argument(request.arguments)?;
         Ok(CallToolResult::success(vec![link()]).into())
     }
 
@@ -74,9 +91,10 @@ impl ServerHandler for LinkingUpstream {
 
     async fn get_prompt(
         &self,
-        _: GetPromptRequestParams,
+        request: GetPromptRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
+        check_uri_argument(request.arguments)?;
         Ok(GetPromptResult::new(vec![PromptMessage::new(Role::User, link())]).into())
     }
 
@@ -218,6 +236,19 @@ async fn a_client_can_open_the_links_it_receives() {
                 panic!("expected text");
             };
             assert_eq!((named, text.as_str()), (&uri, "found"));
+
+            // The same link is input for the upstream's own tools and prompts.
+            let arguments = serde_json::Map::from_iter([("uri".to_owned(), json!(uri))]);
+            peer.call_tool(
+                CallToolRequestParams::new(look.name.clone()).with_arguments(arguments.clone()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("tool takes {uri}, pooled={pooled}: {error:?}"));
+            peer.get_prompt(
+                GetPromptRequestParams::new(format!("{UPSTREAM}/greet")).with_arguments(arguments),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("prompt takes {uri}, pooled={pooled}: {error:?}"));
         }
         client.cancel().await.ok();
         serving.abort();

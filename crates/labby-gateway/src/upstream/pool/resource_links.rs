@@ -11,11 +11,15 @@
 //! declared) or need not (`ui://` keeps its native identity; `https://`,
 //! `http://` and `data:` are opened by the client itself). Structured content,
 //! text and `_meta` are never changed.
+//!
+//! The way back is undone: a tool or prompt argument that is exactly a URI
+//! Labby gave one of this upstream's resources reaches it as its own URI, so a
+//! link from one of its tools works as input for another.
 
 use labby_runtime::gateway_config::UpstreamConfig;
 use rmcp::RoleClient;
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ContentBlock, DetailedTask, GetPromptResult,
+    CallToolResponse, CallToolResult, ContentBlock, DetailedTask, GetPromptResult, JsonObject,
     ResourceContents, ServerResult, TaskPayload,
 };
 use rmcp::service::Peer;
@@ -25,7 +29,7 @@ use super::UpstreamPool;
 use super::capability::peer_declares_resources;
 use super::catalog_publication::is_ui_resource_uri;
 use super::entries::{resolve_request_resource_exposure_policy, resource_exposed};
-use super::helpers::gateway_resource_uri;
+use super::helpers::{gateway_resource_uri, native_resource_uri};
 use crate::upstream::types::ToolExposurePolicy;
 
 /// How one upstream's resource URIs are rewritten, if they are.
@@ -65,6 +69,42 @@ impl ResourceLinks {
         }
     }
 
+    /// The arguments to send upstream, with this upstream's own URIs in them.
+    /// A URI inside a longer text, or of another upstream, is left alone.
+    pub(super) fn arguments(&self, mut arguments: Option<JsonObject>) -> Option<JsonObject> {
+        if let Some(arguments) = &mut arguments {
+            arguments
+                .values_mut()
+                .for_each(|value| self.argument(value));
+        }
+        arguments
+    }
+
+    fn argument(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                // `resources/list` prefixes web URIs too, so only `ui://`, which
+                // it never does, is left out here.
+                let native = self
+                    .0
+                    .as_ref()
+                    .and_then(|readable| {
+                        native_resource_uri(&readable.upstream, text).filter(|native| {
+                            !is_ui_resource_uri(native)
+                                && resource_exposed(&readable.policy, native)
+                        })
+                    })
+                    .map(str::to_owned);
+                if let Some(native) = native {
+                    *text = native;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.argument(item)),
+            Value::Object(object) => object.values_mut().for_each(|value| self.argument(value)),
+            _ => {}
+        }
+    }
+
     fn block(&self, block: &mut ContentBlock) {
         match block {
             ContentBlock::ResourceLink(link) => self.uri(&mut link.uri),
@@ -77,6 +117,8 @@ impl ResourceLinks {
         }
     }
 
+    /// Callers that cap the response size measure the answer this returns: the
+    /// prefix makes it longer than what the upstream sent.
     pub(super) fn tool_result(&self, mut result: CallToolResult) -> CallToolResult {
         result
             .content

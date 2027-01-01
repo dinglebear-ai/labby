@@ -1222,7 +1222,7 @@ fn send_relay_tool_request_with_header_recovery<'a>(
     downstream: &'a Peer<RoleServer>,
     upstream_name: &'a str,
     cancellation_sender: Option<&'a HttpCancellationSender>,
-    params: CallToolRequestParams,
+    mut params: CallToolRequestParams,
     request_meta: Option<RequestMetaObject>,
     downstream_request_id: RequestId,
     downstream_cancel: CancellationToken,
@@ -1231,6 +1231,7 @@ fn send_relay_tool_request_with_header_recovery<'a>(
 ) -> RelayToolRequestFuture<'a> {
     Box::pin(async move {
         let attempt = Instant::now();
+        params.arguments = routes.resource_links().arguments(params.arguments);
         let retry_params = params.clone();
         let retry_request_meta = request_meta.clone();
         let retry_downstream_request_id = downstream_request_id.clone();
@@ -2155,6 +2156,7 @@ impl UpstreamPool {
                 let upstream_name = config.name.clone();
                 let cancellation_sender = cancellation_sender.clone();
                 let request_deadline = relay_input::bridged_request_deadline(timeout);
+                params.arguments = routes.resource_links().arguments(params.arguments);
                 async move {
                     send_relay_request(
                         &peer,

@@ -989,10 +989,14 @@ sent it when:
 The prefix grants nothing: each read still checks the caller's route, loadout
 and grants, so a route without resources refuses these URIs too.
 
-Labby never looks for URIs in text, `structuredContent` or `_meta`, and it does
-not take the prefix off tool arguments. To hand a resource back to one of the
-upstream's own tools, pass the upstream's URI, which is everything after
-`lab://upstream/{name}/`.
+Labby never looks for URIs in text, `structuredContent` or `_meta`.
+
+A link from one of an upstream's tools also works as input for another. When a
+tool or prompt argument, at any depth, is exactly a URI that Labby gave one of
+that upstream's resources, the upstream receives its own URI. Labby leaves
+another upstream's URI, and one inside a longer text, as they are. Code Mode
+checks arguments against the tool's schema before this, so a schema that accepts
+only the upstream's own form (a `pattern` such as `^demo://`) refuses the link.
 
 ### Operations
 
