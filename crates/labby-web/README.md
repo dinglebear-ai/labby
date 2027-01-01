@@ -17,7 +17,6 @@ selects a source, maps failures to 404, and removes bodies for `HEAD`.
 | --- | --- |
 | `AssetSource::Embedded` | Uses the bytes captured during this crate's build. |
 | `AssetSource::Directory(PathBuf)` | Resolves and reads files from the selected directory for each request. |
-| `AssetSource::from_configured_dir_or_embedded(dir)` | Selects `Directory` for `Some`; selects `Embedded` for `None`. |
 | `serve_asset(path, source).await` | Returns `AssetResponse` or `AssetError::NotFound`. |
 | `AssetResponse` | Owns `bytes: Vec<u8>`, plus static `content_type` and `cache_control` strings. |
 | `resolve_fs_asset` / `resolve_embedded_asset` | Expose lower-level path/byte resolution without transport responses. |

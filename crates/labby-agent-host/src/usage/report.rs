@@ -488,5 +488,3 @@ pub(super) fn starts(
     }
     Ok(starts)
 }
-
-impl Use {}

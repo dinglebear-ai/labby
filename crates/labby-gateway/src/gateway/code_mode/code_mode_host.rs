@@ -1141,7 +1141,7 @@ impl CodeModeHost for GatewayManager {
         // sandbox's own `__codemodeDiscovery` contains for this scope —
         // labby-codemode's `discovery_entry_visible`, the SAME function
         // `build_code_mode_proxy` filters with. This is the security
-        // invariant: `rank_by_similarity` is only ever given scope-allowed
+        // invariant: `rank_top_k_by_similarity_where` is only ever given scope-allowed
         // ids, so it is structurally impossible to return an id the sandbox
         // cannot see.
         let endpoint = config.tei_url.as_deref().expect("configured TEI endpoint");

@@ -3104,7 +3104,7 @@ async fn semantic_rank_never_returns_ids_outside_scope_filtered_catalog() {
     // filtered with the same shared discovery visibility predicate the
     // sandbox's own discovery catalog uses — so an id excluded by that scope
     // is structurally never present in the vectors handed to
-    // `rank_by_similarity` in the first place.
+    // `rank_top_k_by_similarity_where` in the first place.
     //
     // This unit test exercises the unconfigured (no TEI) path, which
     // already proves semantic_rank cannot fabricate ids independent of

@@ -303,3 +303,43 @@ pub fn pid_liveness(pid: u32) -> Result<ProcessLiveness, WinJobError> {
         }),
     }
 }
+
+/// Find the PID of the first child process whose parent is `parent_pid`.
+///
+/// Walks the system process snapshot via the ToolHelp API. Used by the Job
+/// Object reaping integration test to locate the grandchild (`ping.exe` under
+/// `cmd`). Returns `None` if the snapshot cannot be taken or no child is found.
+///
+/// The unsafe FFI is encapsulated here so the test (in `lab`) stays unsafe-free.
+#[cfg(windows)]
+#[must_use]
+pub fn find_first_child_pid(parent_pid: u32) -> Option<u32> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return None;
+    }
+
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    let Ok(size) = u32::try_from(size_of::<PROCESSENTRY32W>()) else {
+        unsafe { CloseHandle(snap) };
+        return None;
+    };
+    entry.dwSize = size;
+
+    let mut found: Option<u32> = None;
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) } != 0;
+    while more {
+        if entry.th32ParentProcessID == parent_pid {
+            found = Some(entry.th32ProcessID);
+            break;
+        }
+        more = unsafe { Process32NextW(snap, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snap) };
+    found
+}

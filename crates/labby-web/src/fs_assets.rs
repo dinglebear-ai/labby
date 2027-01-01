@@ -25,8 +25,6 @@ pub enum AssetSource {
     Embedded,
 }
 
-impl AssetSource {}
-
 /// Strip a request path down to a safe relative path, dropping any leading
 /// slashes and rejecting traversal (`..`), absolute, prefix, and root
 /// components by collapsing to an empty path.

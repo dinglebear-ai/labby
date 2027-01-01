@@ -475,8 +475,7 @@ impl UpstreamPool {
             .clone()
     }
 
-    /// Like [`find_tool_candidates`](Self::find_tool_candidates) but constrained
-    /// to the route's allowed upstreams.
+    /// Look up a tool within the route's allowed upstreams.
     ///
     /// Returns every exposed, routable, route-scope-allowed upstream that exposes
     /// `tool_name`, sorted by upstream name. The Code Mode MCP App callback gate
