@@ -1,7 +1,7 @@
 ---
 title: "MCP 2026-07-28 Conformance"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2027-01-01"
 ---
 
 # MCP 2026-07-28 Conformance
@@ -532,10 +532,9 @@ adopt version changes together only after reviewing the dated fixture baseline,
 and review the Labby-native matrix plus dated and extension baselines on every
 update.
 
-The separate `MCP upstream drift` workflow compares
-`tools/verification/conformance/upstream-baseline.json` with the current specification branch and
-latest rmcp release. Detected drift opens or updates one stable issue; advance
-the baseline only in the PR that adopts and verifies the upstream change.
+The separate `MCP upstream drift` workflow reports changes in the specification,
+rmcp and every extension Labby follows since their pinned revisions. See
+[CI/CD](../runtime/CICD.md) for where the pins live and when to move one.
 
 Primary references:
 

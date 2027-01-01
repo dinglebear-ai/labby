@@ -1,12 +1,12 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2026-12-28"
+updated: "2027-01-01"
 ---
 
 # CI/CD
 
-Last updated: 2026-12-27
+Last updated: 2027-01-01
 
 This document is the authoritative contract for CI, release, and artifact delivery in Labby. All pipeline implementations must conform to this spec.
 
@@ -310,7 +310,7 @@ A failure in an extended suite after merge blocks Release Please exactly as
 before, because the main-push CI run is still the one it waits for. The
 `merge-path-failures.yml` workflow makes those failures visible: when a push
 or scheduled run of `CI`, `Live E2E`, `Rust coverage`, the ARM64 package
-smoke, or `CodeQL` fails on main, it opens one issue per workflow (marked
+smoke, `CodeQL`, or `MCP upstream drift` fails on main, it opens one issue per workflow (marked
 `<!-- merge-path-failure:<workflow id> -->`), comments on it for each further
 failure, and closes it when a later main-branch run passes. It runs from the
 default branch with `actions: read` and `issues: write`, and never checks out
@@ -477,16 +477,26 @@ protocol compliance; the strict full-compliance command still fails while
 requirements remain unreviewed or uncovered. See
 [Testing: MCP specification oracles](../dev/TESTING.md#mcp-specification-oracles).
 
-The advisory `MCP upstream drift` workflow watches both the MCP specification
-repository and the latest rmcp release. Its pinned inputs live in
-`tools/verification/conformance/upstream-baseline.json`; `scripts/ci/mcp_upstream_drift.py`
-translates upstream file/release changes into the Labby modules and validation
-commands that must be reviewed. For a renamed upstream file the report lists the
-old and the new path, and both count for that mapping. On the Skills extension's
-branch only the baseline's `watched_paths` count as drift, and a rename from or
-to one of them does. The workflow updates a stable issue rather than creating
-notification spam. Never advance the baseline merely to silence the issue: land
-the required code/tests and the baseline update together.
+The advisory `MCP upstream drift` workflow checks every Monday whether a
+specification Labby follows has changed since Labby was last checked against it:
+the MCP specification and its release candidates, rmcp, each extension, and the
+proposals that are still open pull requests. Only the specification text, a
+release or a proposal's status counts; other commits in those repositories do
+not. `scripts/ci/mcp_upstream_drift.py` reads the pins from two places:
+
+- an extension with a setting of its own: `spec` and `revision` of its
+  `ExtensionSpec` in `crates/labby-runtime/src/mcp_extensions.rs`. A new
+  extension there is followed without further work;
+- everything else: `tools/verification/conformance/upstream-baseline.json`.
+
+The workflow keeps one issue with the full report. It comments on that issue only
+when something changed that it has not reported before, and closes it when every
+pin is current. A pin it cannot compare fails the run, which
+`merge-path-failures.yml` reports. Run it by hand with `dry_run` to get the
+report as an artifact without touching the issue.
+
+Move a pin in the PR that adopts the change, or that records why Labby needs
+nothing. Never move one merely to silence the issue.
 
 ## CI Platform
 

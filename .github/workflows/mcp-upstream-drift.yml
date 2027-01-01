@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "17 10 * * 1"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only build the report, without touching the alert issue
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,29 +28,29 @@ jobs:
           persist-credentials: false
       - name: Test ownership mapping
         run: python3 -m unittest scripts/ci/test_mcp_upstream_drift.py
-      - name: Compare pinned MCP and rmcp baselines
-        id: drift
+      - name: Compare followed specifications with Labby's pins
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: >-
-          python3 scripts/ci/mcp_upstream_drift.py
-          --github-output "$GITHUB_OUTPUT"
-      - name: Upload actionable report
+        run: python3 scripts/ci/mcp_upstream_drift.py
+      - name: Upload report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: mcp-upstream-drift
-          path: target/mcp-upstream-drift.md
-      - name: Open or update drift issue
-        if: steps.drift.outputs.drift == 'true'
+          path: |
+            target/mcp-upstream-drift.md
+            target/mcp-upstream-drift.json
+      - name: Update the alert issue
+        if: ${{ !inputs.dry_run }}
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
         with:
           script: |
             const fs = require("fs");
             const title = "MCP upstream drift requires Labby updates";
-            const body = fs.readFileSync("target/mcp-upstream-drift.md", "utf8");
+            const changes = JSON.parse(fs.readFileSync("target/mcp-upstream-drift.json", "utf8"));
+            const ids = Object.keys(changes);
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
             const issues = await github.paginate(github.rest.issues.listForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              ...repo,
               state: "open",
               per_page: 100,
             });
@@ -54,18 +59,35 @@ jobs:
               issue => !issue.pull_request && issue.user?.login === "github-actions[bot]"
                 && issue.title === title
             );
-            if (existing) {
-              await github.rest.issues.update({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: existing.number,
-                body,
-              });
-            } else {
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title,
-                body,
+            if (ids.length === 0) {
+              if (existing) {
+                const issue_number = existing.number;
+                await github.rest.issues.createComment({
+                  ...repo, issue_number, body: "Labby is up to date with every specification it follows.",
+                });
+                await github.rest.issues.update({ ...repo, issue_number, state: "closed" });
+              }
+              return;
+            }
+            // GitHub tells nobody that an issue's text was edited, so anything
+            // new is also a comment. The marker holds what was already told.
+            const marker = /<!-- told: (\{.*\}) -->/;
+            const told = JSON.parse(existing?.body?.match(marker)?.[1] ?? "{}");
+            const fresh = ids.filter(id => told[id] !== changes[id].fingerprint);
+            const now = Object.fromEntries(ids.map(id => [id, changes[id].fingerprint]));
+            const body = `${fs.readFileSync("target/mcp-upstream-drift.md", "utf8")}\n`
+              + `<!-- told: ${JSON.stringify(now)} -->\n`;
+            if (!existing) {
+              await github.rest.issues.create({ ...repo, title, body, assignees: ["jmagar"] });
+              return;
+            }
+            const issue_number = existing.number;
+            if (fresh.length > 0) {
+              // Comment first: if it fails, the next run still counts this as new.
+              await github.rest.issues.addAssignees({ ...repo, issue_number, assignees: ["jmagar"] });
+              await github.rest.issues.createComment({
+                ...repo, issue_number,
+                body: ["New since the last check:", "", ...fresh.map(id => `- ${changes[id].summary}`)].join("\n"),
               });
             }
+            await github.rest.issues.update({ ...repo, issue_number, body });
