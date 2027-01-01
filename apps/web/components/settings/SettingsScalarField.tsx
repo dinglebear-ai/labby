@@ -64,7 +64,7 @@ export function SettingsScalarField({
   const isProcessEnvOverride = field.backend === 'env' && Boolean(envOverride)
   const disabled = field.write_policy !== 'editable' || isEnvShadowedConfig || isProcessEnvOverride
   const sourceLabel = source?.source === 'env' ? 'service environment'
-    : source?.source === 'config_toml' ? 'saved gateway configuration'
+    : source?.source === 'config_toml' ? 'saved settings'
     : 'built-in default'
   const applyLabel = field.apply_mode === 'restart' ? 'Restart required'
     : field.apply_mode === 'partial' ? 'Some effects require restart'
@@ -169,7 +169,7 @@ export function SettingsScalarField({
             list={logFilter ? `${id}-levels` : undefined}
             required={field.required}
             value={inputValue}
-            placeholder={field.secret && secretConfigured ? 'Configured ••••••••' : field.example ?? undefined}
+            placeholder={field.secret && secretConfigured ? 'Saved ••••••••' : field.example ?? undefined}
             className={stacked ? 'w-full' : undefined}
             style={
               stacked
@@ -218,7 +218,7 @@ export function SettingsScalarField({
       <details className="text-[10.5px] text-aurora-text-muted">
         <summary className="cursor-pointer">Technical key</summary>
         <code>{field.key}</code>
-        {field.env_override ? <span> · Environment override: {field.env_override}</span> : null}
+        {field.env_override ? <span> · Set by the variable: {field.env_override}</span> : null}
       </details>
     </div>
     </>
@@ -244,7 +244,7 @@ export function SettingsScalarField({
         <span style={{ display: 'block', marginTop: 4, color: 'var(--aurora-warn)' }}>
           {isProcessEnvOverride
             ? `${envOverride} is set in the server's process environment, which takes precedence over .env. Change it where the server is started; edits here would have no effect.`
-            : `${envOverride} currently overrides this config.toml value. Edit the env var or remove the override first.`}
+            : `${envOverride} is set as an environment variable, and that wins over this setting. Change or remove it there first.`}
         </span>
       ) : null}
       {error ? (

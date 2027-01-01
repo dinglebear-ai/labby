@@ -310,7 +310,7 @@ test('an agent host that cannot be opened or never answers reports why', async (
   const refused = { status: async () => { throw new Error('socket closed') } }
   const failing = (status: number) => async () => { throw new PhoenixApiError(status, 'refused') }
   await assert.rejects(openPhoenixHost(refused, failing(404)), /does not run the agent host/)
-  await assert.rejects(openPhoenixHost(refused, failing(403)), /administrator sign-in: refused/)
+  await assert.rejects(openPhoenixHost(refused, failing(403)), /sign in as an admin: refused/)
   await assert.rejects(openPhoenixHost(refused, failing(503)), /could not reach the agent host: refused/)
   await assert.rejects(openPhoenixHost(refused, async () => []), /passes WebSocket connections.*socket closed/)
   await assert.rejects(openPhoenixHost({ status: () => new Promise(() => undefined) }, async () => [], 20), /did not answer within 0\.02 seconds/)

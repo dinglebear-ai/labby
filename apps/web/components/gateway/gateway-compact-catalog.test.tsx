@@ -13,11 +13,11 @@ test('compact catalog filters exposure and saves a precise per-tool allowlist', 
   const hidden = [...view.container.querySelectorAll('button')].find((button) => button.textContent === 'hidden')!
   await act(async () => hidden.click())
   assert.ok(view.container.querySelector('[aria-label="Hide search"]') === null)
-  const expose = view.container.querySelector<HTMLButtonElement>('[aria-label="Expose save"]')!
+  const expose = view.container.querySelector<HTMLButtonElement>('[aria-label="Share save"]')!
   assert.ok(expose)
   await act(async () => expose.click())
   assert.deepEqual(writes, [{ expose_tools: ['search', 'save'] }])
-  const run = view.container.querySelector<HTMLButtonElement>('[aria-label="Run save: browser execution unavailable"]')!
+  const run = view.container.querySelector<HTMLButtonElement>('[aria-label="Run save: not possible in the browser"]')!
   assert.equal(run.disabled, true)
   await view.unmount()
 })
@@ -31,12 +31,12 @@ test('compact tabs show observation availability rather than empty inventory len
   const view = await renderClient(<GatewayCompactCatalog gateway={scoped} onSave={async () => {}} onAdvanced={() => {}} />)
   try {
     const tab = (name: string) => [...view.container.querySelectorAll('button')].find(button => button.textContent?.startsWith(name))!
-    assert.match(tab('tools').textContent ?? '', /Not discovered/)
-    assert.match(tab('resources').textContent ?? '', /Discovery failed/)
-    assert.match(tab('prompts').textContent ?? '', /1\/2 · stale/)
+    assert.match(tab('tools').textContent ?? '', /Not read yet/)
+    assert.match(tab('resources').textContent ?? '', /Could not be read/)
+    assert.match(tab('prompts').textContent ?? '', /1\/2 · old/)
     assert.match(tab('skills').textContent ?? '', /0\/0/)
     await act(async () => tab('skills').click())
-    assert.match(view.container.textContent ?? '', /Nothing of this type discovered/)
+    assert.match(view.container.textContent ?? '', /Nothing of this kind was found/)
     assert.doesNotMatch(view.container.textContent ?? '', /reports a skill count/)
   } finally { await view.unmount() }
 })
@@ -45,6 +45,6 @@ test('catalog cannot imply a disabled resource proxy exposes a resource', async 
   const view = await renderClient(<GatewayCompactCatalog gateway={gateway} onSave={async () => assert.fail('must not save')} onAdvanced={() => {}} />)
   const resources = [...view.container.querySelectorAll('button')].find((button) => button.textContent?.startsWith('resources'))!
   await act(async () => resources.click())
-  assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Expose memory"]')?.disabled, true)
+  assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Share memory"]')?.disabled, true)
   await view.unmount()
 })

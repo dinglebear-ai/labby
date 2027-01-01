@@ -4,7 +4,7 @@ created: "2026-08-18"
 updated: "2027-01-01"
 version: alpha
 name: Labby Aurora
-description: "Dark-first, operator-focused design system for Labby's Gateway Admin control plane and its thin native shells."
+description: "Dark-first design system for Labby's web UI and desktop app, for anyone who runs their own Labby."
 colors:
   primary: "#29B6F6"
   primary-strong: "#67CBFA"
@@ -46,8 +46,8 @@ colors:
   light-primary: "#025F92"
   light-primary-strong: "#025A8C"
   light-primary-deep: "#01579B"
-  light-secondary: "#8E4463"
-  light-secondary-strong: "#78364F"
+  light-secondary: "#F9A8C4"
+  light-secondary-strong: "#F48FB2"
   light-secondary-deep: "#8B3F60"
   light-tertiary: "#8C4608"
   light-tertiary-strong: "#843F05"
@@ -209,7 +209,7 @@ components:
 
 ## Overview
 
-Aurora is Labby's visual language for the Gateway Admin control plane. It is designed for operators who spend long sessions managing gateways, MCP capabilities, authentication, Artifacts, logs, jobs, and other dense technical state. The interface should feel **premium, calm, precise, and capable** without turning operational data into a glossy dashboard or a neon developer toy.
+Aurora is Labby's visual language for the Gateway Admin control plane. It is for anyone who runs their own Labby, including people who have never run a server. They connect servers, see what their agents do and fix what needs them. The interface should feel **premium, calm, precise, and capable** without turning operational data into a glossy dashboard or a neon developer toy.
 
 The cross-product Aurora authority is the standalone `dinglebear-ai/aurora` repository and its shadcn registry. This file is Labby's self-contained DESIGN.md consumer profile: it records the visual contract agents should follow in this repository plus the current adoption/migration state. Where an existing Labby token or primitive differs from canonical Aurora, treat that as consumer drift to reconcile deliberately, not as a competing shared definition.
 
@@ -221,13 +221,14 @@ Aurora should feel:
 - modern, not flashy;
 - calm, not dull;
 - information-dense, not cramped;
-- technical, but approachable enough for long operator workflows.
+- plain: every word makes sense to someone who has never run a server.
 
 The product is a control plane, not a marketing surface. Functional hierarchy must beat decoration. State should be discoverable at a glance, but routine status should not shout.
 
 Implementation mapping today:
 
-- `apps/web/app/globals.css` maps Labby's current Aurora values into CSS and Tailwind v4 variables;
+- `docs/design/colors.json` holds every color once. `python3 scripts/colors.py` writes them into the web UI, the sign-in pages, the MCP cards, the command line and, with `--desktop`, the desktop app. `just lint` and CI run it with `--check`, which fails when a copy differs;
+- `apps/web/app/globals.css` maps those values into CSS and Tailwind v4 variables;
 - `apps/web/components/aurora/tokens.ts` contains local reusable typography and surface recipes;
 - `apps/web/components/ui/` is the pre-registry compatibility layer still used by existing pages;
 - `apps/web/components/ui/aurora/` is the intended destination for adopted registry components, not an existing directory in this checkout; current product primitives live in `apps/web/components/ui/`;
@@ -262,7 +263,7 @@ A selected row, tab or option is not a solid block. It takes `selected-bg`, a ne
 
 ### Secondary and identity colors
 
-- **Secondary pink (`secondary`, #F9A8C4):** the one main action of a view, as a filled button with navy text (white in light mode), and the current page's pill in the shell. Also authored content and agent or prompt identity. At most one filled pink button per decision area.
+- **Secondary pink (`secondary`, #F9A8C4):** the one main action of a view, as a filled button with navy text, in dark and light mode. Pink words and icons on a light surface are #8E4463, because the light pink is too pale to read there. It is also the current page's pill in the shell. Also authored content and agent or prompt identity. At most one filled pink button per decision area.
 - **Tertiary protocol orange (`tertiary`, #FF9645):** protocol identity for MCP-family concepts and async/heavy-operation identity. It is not the warning color.
 - **Marketplace green (`marketplace`, #86D68F):** stable Marketplace identity.
 
@@ -323,7 +324,7 @@ Do not hand-roll `text-xs uppercase tracking-*` labels. Eyebrow and badge typogr
 
 ## Layout
 
-Aurora uses a compact operator layout rather than spacious marketing composition.
+Aurora uses a compact layout rather than spacious marketing composition.
 
 The shell owns the global content measure and page padding. Product pages should not declare a second max-width or duplicate shell padding. Within a page, use a simple vertical frame with a 16px default gap and the spacing scale from frontmatter.
 
@@ -469,7 +470,7 @@ Registry rules for Labby:
 
 The hierarchy is primary, secondary, outline, ghost, link, and destructive.
 
-- **Primary:** pink fill with navy text, white in light mode. Reserve for the main action in a local decision area.
+- **Primary:** pink fill with navy text, the same in dark and light mode. Reserve for the main action in a local decision area.
 - **Outline:** control-surface background, strong border, normal primary text. This is the default toolbar/action workhorse.
 - **Secondary:** strong-panel family for supporting actions.
 - **Ghost:** transparent until hover, then reveal a quiet panel/control treatment.
@@ -539,7 +540,31 @@ Use the smallest feedback surface that matches the scope:
 - **Inline alert:** message belonging to one field, card, or section.
 - **Skeleton:** muted control/panel colors with subdued shimmer; never generic bright-white shimmer.
 
-Backend or environment failures should be translated into calm, direct operator copy. Raw transport errors are supporting detail, not the page headline.
+Backend or environment failures are told in calm, plain words: what does not work, and what to do next. The raw error may follow as a detail, never as the headline.
+
+### State of a server
+
+A server is in one of four states. Each has one word, one color and one icon, the same in the web UI, the MCP cards, the command line and the desktop app. `apps/web/components/gateway/server-state.tsx` holds them for the web UI.
+
+| Word | Color | Icon | When |
+| --- | --- | --- | --- |
+| Connected | success | check in a circle | It answers, and agents can use it. |
+| Needs attention | warning | triangle | The person has to do something, such as sign in. |
+| Offline | error | cross in a circle | It is on and does not answer. |
+| Off | muted | minus in a circle | The person turned it off. |
+
+Before Labby has asked a server for the first time, and only then, it says "Not checked" in the muted color.
+
+### Words
+
+Write for someone who has never run a server. If a friend would ask "what's that?", pick another word.
+
+- Say what happens for the person, then what they can do: "Gmail is offline. Your agents can't use it until it answers."
+- Use server, tool, agent, app, skill, snippet, artifact, Stash, key, address and admin.
+- Do not use operator, upstream, endpoint, credential, runtime, capability, expose, provision, bootstrap, invalid, diagnostics, degraded or execute in text that people read. Say admin, server, address, key or password, process, what it can do, share, set up, not right, what went wrong, needs attention and run.
+- Use short sentences with one idea each. A button is a verb: "Try again".
+- When a real name cannot be avoided, such as a command, a setting or a server's own message, set it in code type and say in plain words what it is.
+- Descriptions that only agents read, such as those of MCP tools, and the logs stay exact and technical.
 
 ### Shared Aurora patterns
 

@@ -63,7 +63,7 @@ export function devicePlatform(userAgents: readonly string[]): string | null {
 }
 
 export function deviceLabel(origin: string): string {
-  if (origin === 'local') return 'Gateway host'
+  if (origin === 'local') return 'This machine'
   if (origin === UNKNOWN_ORIGIN) return 'Unknown origin'
   return origin
 }
@@ -94,7 +94,7 @@ export function buildFleetModel(input: { clients: readonly ConnectedClient[]; ed
   for (const client of input.clients) {
     const agent = ensureAgent(
       { subject: client.subject, clientName: client.client_name, clientVersion: client.client_version, authorizedClientId: client.authorized_client_id, origin: client.network_origin },
-      client.client_name ?? 'Unknown client',
+      client.client_name ?? 'Unknown app',
     )
     const seen = client.last_seen_at ?? client.connected_at
     if (!agent.lastSeenAt || agent.lastSeenAt < seen) agent.lastSeenAt = seen
@@ -112,7 +112,7 @@ export function buildFleetModel(input: { clients: readonly ConnectedClient[]; ed
     // example after a restart) still becomes an agent.
     const agent = ensureAgent(
       { subject: edge.inboundActor, clientName: edge.clientName, clientVersion: edge.clientVersion, authorizedClientId: edge.authorizedClientId, origin: edge.networkOrigin },
-      edge.clientName ?? edge.agentId ?? 'Unknown client',
+      edge.clientName ?? edge.agentId ?? 'Unknown app',
     )
     agent.calls += edge.calls
     if (!known.has(edge.upstream)) continue

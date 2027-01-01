@@ -6,7 +6,7 @@ import { SWRConfig } from 'swr'
 
 import { isHostWithOptionalPort, ProtectedMcpRoutesPanel } from './protected-mcp-routes-panel'
 
-test('protected MCP routes panel renders management controls', () => {
+test('public addresses with sign-in panel renders management controls', () => {
   const markup = renderToStaticMarkup(
     <SWRConfig value={{ provider: () => new Map() }}>
       <ProtectedMcpRoutesPanel />
@@ -15,11 +15,11 @@ test('protected MCP routes panel renders management controls', () => {
 
   assert.match(markup, /Protected MCP routes/)
   assert.match(markup, /Add route/)
-  assert.match(markup, /Public host/)
+  assert.match(markup, /Public name/)
   assert.match(markup, /Loadout/)
-  assert.match(markup, /Backend URL/)
+  assert.match(markup, /Private address/)
   assert.match(markup, /Test/)
-  assert.match(markup, /Smoke/)
+  assert.match(markup, /Live test/)
 })
 
 

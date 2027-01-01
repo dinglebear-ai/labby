@@ -34,7 +34,7 @@ pub struct ClientsArgs {
 }
 #[derive(Debug, Subcommand)]
 pub enum ClientsCommand {
-    /// Serve stdio MCP using the protected saved connection for exactly this gateway.
+    /// Run the MCP connection for exactly this Labby, with the saved sign-in.
     Bridge {
         #[arg(long)]
         gateway_url: String,
@@ -43,7 +43,7 @@ pub enum ClientsCommand {
         #[arg(long, value_enum)]
         client: Option<ClientArg>,
     },
-    /// Verify the selected connection and register selected local clients with backups.
+    /// Check the connection, then add Labby to the apps you choose. Their files are backed up.
     Connect {
         #[arg(long, value_enum, value_delimiter = ',', required = true)]
         clients: Vec<ClientArg>,
@@ -54,9 +54,9 @@ pub enum ClientsCommand {
         #[arg(long)]
         state_root: Option<std::path::PathBuf>,
     },
-    /// Detect supported client executables and configuration files on this computer.
+    /// Find the supported apps and their settings files on this computer.
     List,
-    /// Review registration using protected saved CLI credentials or client-owned OAuth.
+    /// Look at what would be added, with your saved sign-in or the app's own.
     Plan {
         #[arg(long, value_enum)]
         client: ClientArg,
@@ -67,7 +67,7 @@ pub enum ClientsCommand {
         #[arg(long)]
         state_root: Option<std::path::PathBuf>,
     },
-    /// Register Labby using the exact reviewed config version. Client use remains unverified.
+    /// Add Labby exactly as you saw it. Whether the app can use it is not checked.
     Register {
         #[arg(long, value_enum)]
         client: ClientArg,

@@ -83,9 +83,9 @@ export function BrowsersPage() {
           ? `${label}: ${result.reason instanceof Error ? result.reason.message : 'request failed'}`
           : undefined
       const nextWarnings = [
-        issue('paired browsers unavailable', browserResult),
-        issue('pairing requests unavailable', pairingResult),
-        issue('browser sessions unavailable', sessionResult),
+        issue('your browsers can’t be shown', browserResult),
+        issue('new browsers can’t be shown', pairingResult),
+        issue('browser tabs in use can’t be shown', sessionResult),
         ...(sessionResult.status === 'fulfilled' ? sessionResult.value.detail_warnings : []),
       ].filter((message): message is string => Boolean(message))
       const allFailed = [browserResult, pairingResult, sessionResult].every(result => result.status === 'rejected')
@@ -102,7 +102,7 @@ export function BrowsersPage() {
         sessions: sessionResult.status === 'fulfilled' || current.sessions,
       }))
       setWarnings(allFailed ? [] : nextWarnings)
-      setError(allFailed ? `Browser bridge state could not be loaded. ${nextWarnings.join('; ')}` : undefined)
+      setError(allFailed ? `The browser connections could not be loaded. ${nextWarnings.join('; ')}` : undefined)
       return !allFailed
     } finally {
       if (!signal?.aborted && generation === loadGeneration.current) {
@@ -131,10 +131,10 @@ export function BrowsersPage() {
       await operation()
       toast.success(success)
       const refreshed = await load()
-      if (!refreshed) toast.warning('The operation succeeded, but refreshed browser state could not be loaded.')
+      if (!refreshed) toast.warning('It worked, but the list could not be refreshed.')
       return true
     } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : 'The browser operation failed.')
+      toast.error(cause instanceof Error ? cause.message : 'It did not work.')
       return false
     } finally {
       setBusyKey(undefined)
@@ -186,7 +186,7 @@ export function BrowsersPage() {
       return (
         <span className="gw-inline-form">
           <input
-            aria-label={`Pairing fingerprint for ${pairing.display_name}`}
+            aria-label={`Code for ${pairing.display_name}`}
             autoComplete="off"
             inputMode="text"
             maxLength={PAIRING_FINGERPRINT_LENGTH}
@@ -203,23 +203,23 @@ export function BrowsersPage() {
 
   return (
     <>
-      <AppHeader breadcrumbs={[{ label: 'Control Plane' }, { label: 'Browsers' }]} />
+      <AppHeader breadcrumbs={[{ label: 'Labby' }, { label: 'Browsers' }]} />
       <div className="orbit-page" data-orbit-gateway data-browsers-page>
         <OrbitPageHead
           eyebrow="Gateway"
           title="Browsers"
-          sub="Paired WebMCP browser bridges. Approve pairing with the fingerprint shown in the extension."
-          badge={{ tone: availability.browsers && connected.length > 0 ? 'success' : 'warn', label: availability.browsers ? `${connected.length} connected` : 'browser state unavailable' }}
+          sub="Browsers that are connected to Labby. To connect one, compare the code that the extension shows, and approve it."
+          badge={{ tone: availability.browsers && connected.length > 0 ? 'success' : 'warn', label: availability.browsers ? `${connected.length} connected` : 'browsers could not be read' }}
           actions={<OrbitButton tone="primary" icon={<Globe2 />} aria-expanded={pairHelp} onClick={() => setPairHelp((open) => !open)}>Pair a browser</OrbitButton>}
         />
         {pairHelp ? (
           <OrbitCard title="Pair a browser">
-            <p className="orbit-muted">Open the Labby extension in Chrome, point it at this gateway and choose Pair. The request appears under Pending below; type the fingerprint the extension shows and approve it.</p>
+            <p className="orbit-muted">Open the Labby extension in Chrome, give it the address of this Labby and choose Pair. It then appears under Pending below. Type the code that the extension shows, and approve it.</p>
           </OrbitCard>
         ) : null}
 
-        {error ? <OrbitBanner title="Browser bridge unavailable" action={<OrbitButton onClick={() => void load(undefined, true)}>Try again</OrbitButton>}>{error}</OrbitBanner> : null}
-        {warnings.length > 0 ? <OrbitBanner title="Browser bridge is partially degraded">Available browser data remains usable. {warnings.join('; ')}</OrbitBanner> : null}
+        {error ? <OrbitBanner title="Browsers can’t be shown right now" action={<OrbitButton onClick={() => void load(undefined, true)}>Try again</OrbitButton>}>{error}</OrbitBanner> : null}
+        {warnings.length > 0 ? <OrbitBanner title="Part of the browser connection needs attention">Available browser data remains usable. {warnings.join('; ')}</OrbitBanner> : null}
 
         <OrbitToolbar
           search={filter}
@@ -238,7 +238,7 @@ export function BrowsersPage() {
         {loading ? (
           <OrbitCard><LoadingPanel label="Loading paired browsers" /></OrbitCard>
         ) : !availability.browsers && !availability.pairings ? (
-          <OrbitCard><EmptyPanel icon={<Unplug />} title="Paired browser state unavailable" description="This part of Browser Bridge could not be loaded. Other bridge capabilities remain usable; retry when the browser identity service recovers." /></OrbitCard>
+          <OrbitCard><EmptyPanel icon={<Unplug />} title="Paired browsers could not be read" description="This part could not be loaded. The rest still works. Try again in a moment." /></OrbitCard>
         ) : (
           <OrbitTable
             columns={columns}
@@ -254,13 +254,13 @@ export function BrowsersPage() {
             minWidth={880}
           />
         )}
-        {!loading && availability.pairings && !availability.browsers ? <OrbitBanner title="Paired browser state unavailable">Pending pairing requests are shown; paired identities could not be loaded.</OrbitBanner> : null}
+        {!loading && availability.pairings && !availability.browsers ? <OrbitBanner title="Paired browsers could not be read">New requests are shown, but the connected browsers could not be loaded.</OrbitBanner> : null}
 
         <OrbitCard
-          title="Observed pages and tools"
-          actions={<span className="gw-meta">{availability.sessions ? `${activeSessions.length} pages shown · ${enabled.length} enabled` : 'Discovery is metadata-only until execution is enabled per page'}</span>}
+          title="Pages and tools seen"
+          actions={<span className="gw-meta">{availability.sessions ? `${activeSessions.length} pages shown · ${enabled.length} on` : "You can look at a page's tools, but not run them until you allow it for that page"}</span>}
         >
-          {loading ? <LoadingPanel label="Loading observed browser pages" /> : !availability.sessions ? <EmptyPanel icon={<Unplug />} title="Browser session state unavailable" description="Observed pages could not be loaded. Paired-browser and pairing controls remain usable if their services are available." /> : activeSessions.length === 0 ? <EmptyPanel icon={<Globe2 />} title={sessionCursors.length > 1 || data.sessionNextCursor ? "No active WebMCP pages on this session page" : "No WebMCP pages observed"} description={sessionCursors.length > 1 || data.sessionNextCursor ? "Use the session-page controls to review older or newer observed pages." : "Grant the extension access to a WebMCP-enabled page. Catalog metadata will appear after the next scan."} /> : (
+          {loading ? <LoadingPanel label="Loading pages" /> : !availability.sessions ? <EmptyPanel icon={<Unplug />} title="Can’t tell which browsers are connected" description="Observed pages could not be loaded. Paired-browser and pairing controls remain usable if their services are available." /> : activeSessions.length === 0 ? <EmptyPanel icon={<Globe2 />} title={sessionCursors.length > 1 || data.sessionNextCursor ? "No active WebMCP pages on this session page" : "No page with tools has been seen"} description={sessionCursors.length > 1 || data.sessionNextCursor ? "Use the buttons to see older or newer pages." : "Let the extension use a page that has WebMCP tools. They appear here after the next look."} /> : (
             <div>
               {activeSessions.map((session) => (
                 <div key={session.id} className="gw-session">
@@ -269,11 +269,11 @@ export function BrowsersPage() {
                       <h3 className="gw-tile-title">{pageLabel(session)}</h3>
                       <div className="gw-meta break-all">{session.origin}{session.sanitized_path} · {browserName(data.browsers, session.browser_id)}</div>
                     </div>
-                    <label className="flex items-center gap-[9px] text-xs font-semibold text-aurora-text-primary"><span>{session.enabled ? 'Execution enabled' : 'Execution disabled'}</span><Switch aria-label={`Enable tool execution for ${pageLabel(session)}`} checked={session.enabled} disabled={Boolean(busyKey)} onCheckedChange={(checked) => void mutate(`session:${session.id}`, () => browserApi.setSessionEnabled(session.id, checked, session.catalog_digest), `${pageLabel(session)} execution ${checked ? 'enabled' : 'disabled'}`)} /></label>
+                    <label className="flex items-center gap-[9px] text-xs font-semibold text-aurora-text-primary"><span>{session.enabled ? 'Running is on' : 'Running is off'}</span><Switch aria-label={`Allow running tools on ${pageLabel(session)}`} checked={session.enabled} disabled={Boolean(busyKey)} onCheckedChange={(checked) => void mutate(`session:${session.id}`, () => browserApi.setSessionEnabled(session.id, checked, session.catalog_digest), `running ${pageLabel(session)} is ${checked ? 'enabled' : 'disabled'}`)} /></label>
                   </div>
                   <div className="gw-tags">
                     <OrbitBadge tone="neutral">Tab {session.tab_id}</OrbitBadge>
-                    <OrbitBadge tone="neutral">Revision {session.catalog_revision}</OrbitBadge>
+                    <OrbitBadge tone="neutral">Version {session.catalog_revision}</OrbitBadge>
                     <OrbitBadge tone={session.enabled ? 'success' : 'neutral'}>{session.tools.length} tool{session.tools.length === 1 ? '' : 's'}</OrbitBadge>
                     <span className="gw-meta self-center">Seen {formatUiRelativeTime(session.last_seen_at * 1000)}</span>
                   </div>
@@ -291,7 +291,7 @@ export function BrowsersPage() {
           ) : null}
         </OrbitCard>
 
-        <ActionConfirmationDialog open={Boolean(revokeTarget)} title="Revoke browser identity?" description={`This disconnects ${revokeTarget?.display_name ?? 'the browser'}, disables its active page sessions, and requires a new pairing before it can reconnect.`} confirmLabel="Revoke browser" busy={Boolean(busyKey)} onOpenChange={(open) => { if (!open) setRevokeTarget(undefined) }} onConfirm={() => { if (!revokeTarget) return; const target = revokeTarget; void mutate(`revoke:${target.id}`, () => browserApi.revoke(target.id), `${target.display_name} revoked`).then((succeeded) => { if (succeeded) setRevokeTarget(undefined) }) }} />
+        <ActionConfirmationDialog open={Boolean(revokeTarget)} title="Disconnect this browser?" description={`This disconnects ${revokeTarget?.display_name ?? 'the browser'}, disables its active page sessions, and requires a new pairing before it can reconnect.`} confirmLabel="Revoke browser" busy={Boolean(busyKey)} onOpenChange={(open) => { if (!open) setRevokeTarget(undefined) }} onConfirm={() => { if (!revokeTarget) return; const target = revokeTarget; void mutate(`revoke:${target.id}`, () => browserApi.revoke(target.id), `${target.display_name} revoked`).then((succeeded) => { if (succeeded) setRevokeTarget(undefined) }) }} />
       </div>
     </>
   )

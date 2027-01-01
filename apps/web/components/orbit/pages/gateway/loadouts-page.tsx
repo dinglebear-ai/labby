@@ -35,7 +35,7 @@ export function filterLoadouts(loadouts: GatewayLoadout[], query: string): Gatew
 }
 
 const EXPORT_TARGETS: Array<[LoadoutExportTarget, string]> = [
-  ['apm', 'APM portable bundle'],
+  ['apm', 'Package for APM'],
   ['claude-code', 'Claude Code target'],
   ['codex', 'Codex target'],
   ['gemini-cli', 'Gemini CLI target'],
@@ -109,16 +109,16 @@ export function LoadoutsPage() {
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
         actions={canManage ? <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton> : null}
       />
-      {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">Editing and removal are disabled to prevent applying the wrong update mode. {getErrorMessage(protectedRoutesError, 'Protected routes failed to load')}</OrbitBanner> : null}
-      {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Running protected routes still use their startup projections.</OrbitBanner> : null}
+      {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">You can&apos;t edit or remove Loadouts until they load. {getErrorMessage(protectedRoutesError, 'The protected routes could not be loaded')}</OrbitBanner> : null}
+      {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Protected routes that are running still use the settings they started with.</OrbitBanner> : null}
       <OrbitToolbar search={query} onSearch={setQuery} placeholder="Filter loadouts">
         <OrbitButton tone="ghost" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()} />
         <CollectionViewToggle value={view} onChange={selectView} ariaLabel="Loadout view" />
       </OrbitToolbar>
       {isLoading ? <OrbitCard><p className="orbit-empty"><Loader2 className="mr-2 inline size-4 animate-spin" />Loading Loadouts…</p></OrbitCard>
-      : error ? <OrbitCard title="Could not load Loadouts"><p className="gw-card-body gw-meta">{getErrorMessage(error, 'Gateway Loadout request failed')}</p></OrbitCard>
-      : loadouts.length === 0 ? <OrbitCard title="No Loadouts configured"><p className="gw-card-body gw-meta">Add a Loadout to create a reusable gateway capability projection for protected MCP routes.</p></OrbitCard>
-      : visibleLoadouts.length === 0 ? <OrbitCard title="No matching Loadouts"><p className="gw-card-body gw-meta">No names, descriptions, upstreams, or services match “{query.trim()}”.</p></OrbitCard>
+      : error ? <OrbitCard title="Could not load Loadouts"><p className="gw-card-body gw-meta">{getErrorMessage(error, 'The Loadouts could not be read')}</p></OrbitCard>
+      : loadouts.length === 0 ? <OrbitCard title="No Loadouts yet"><p className="gw-card-body gw-meta">Add a Loadout to save a choice of servers and tools for protected routes.</p></OrbitCard>
+      : visibleLoadouts.length === 0 ? <OrbitCard title="No matching Loadouts"><p className="gw-card-body gw-meta">No names, descriptions, servers or services match “{query.trim()}”.</p></OrbitCard>
       : view === 'cards' ? <div className="gw-tiles">{visibleLoadouts.map((loadout) => {
         const mounts = mountedBy.get(loadout.name) ?? []
         const caps = LOADOUT_CAPABILITIES.filter(([key]) => loadout[key])
@@ -140,7 +140,7 @@ export function LoadoutsPage() {
           {caps.length ? <div className="gw-tags">{caps.map(([key, label]) => <OrbitBadge key={key} tone="accent">{label}</OrbitBadge>)}</div> : null}
           <p className="gw-meta">{loadout.upstreams.length ? loadout.upstreams.join(' · ') : 'No MCP servers'}{loadout.services.length ? ` · plugins: ${loadout.services.join(' · ')}` : ''}</p>
           <span className="gw-tile-foot">
-            <span title={mounts.join(', ') || undefined}>{protectedRoutesLoading || protectedRoutesError ? 'Route state unavailable' : mounts.length ? `Route ${mounts.join(', ')}` : 'Not hosted'}</span>
+            <span title={mounts.join(', ') || undefined}>{protectedRoutesLoading || protectedRoutesError ? 'Address state not known' : mounts.length ? `Route ${mounts.join(', ')}` : 'Not hosted'}</span>
             <span>{loadout.upstreams.length} servers · {loadout.services.length} plugins</span>
           </span>
         </article>
@@ -148,24 +148,24 @@ export function LoadoutsPage() {
       : <LoadoutProfileLayout view={view} loadouts={visibleLoadouts} routes={protectedRoutes} routeStateUnavailable={protectedRoutesLoading || Boolean(protectedRoutesError)}>{visibleLoadouts.map(loadout => {
         const mounts = mountedBy.get(loadout.name) ?? []
         const caps = LOADOUT_CAPABILITIES.filter(([key]) => loadout[key])
-        return <DashboardPanel variant={view === 'table' ? 'inline' : 'card'} key={loadout.name} title={loadout.name} icon={<Boxes className="size-4" />} meta={loadout.restart_required ? 'restart required' : `${loadout.upstreams.length + loadout.services.length} portable references`} action={loadoutActions(loadout)}>
+        return <DashboardPanel variant={view === 'table' ? 'inline' : 'card'} key={loadout.name} title={loadout.name} icon={<Boxes className="size-4" />} meta={loadout.restart_required ? 'restart required' : `${loadout.upstreams.length + loadout.services.length} references`} action={loadoutActions(loadout)}>
           {loadout.description && <p className={cn(AURORA_DENSE_META, 'text-aurora-text-muted')}>{loadout.description}</p>}
           <div className="flex flex-wrap gap-2">{loadout.restart_required && <Badge variant="outline" className="border-aurora-warn/50 text-aurora-warn">Restart · {loadout.pending_operation ?? 'update'}</Badge>}{caps.map(([key, label, , Icon]) => <Badge key={key} variant="secondary" className="gap-1"><Icon className="size-3" />{label}</Badge>)}</div>
-          <div className="grid gap-3 sm:grid-cols-2"><div><p className={AURORA_MUTED_LABEL}>MCP servers and their tools</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.upstreams.length ? loadout.upstreams.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div><div><p className={AURORA_MUTED_LABEL}>Lab plugins</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.services.length ? loadout.services.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div></div>
-          <div className="flex items-center justify-between gap-3 border-t border-aurora-border-subtle pt-2"><span className={AURORA_DENSE_META}>APM portable · Claude Code · Codex · Gemini CLI</span>{mounts.length > 0 ? <span className={AURORA_DENSE_META}>Also mounted on {mounts.length} route{mounts.length === 1 ? '' : 's'}</span> : null}</div>
+          <div className="grid gap-3 sm:grid-cols-2"><div><p className={AURORA_MUTED_LABEL}>MCP servers and their tools</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.upstreams.length ? loadout.upstreams.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div><div><p className={AURORA_MUTED_LABEL}>Labby&apos;s own tools</p><div className="mt-1 flex flex-wrap gap-1.5">{loadout.services.length ? loadout.services.map(name => <Badge key={name} variant="outline">{name}</Badge>) : <span className={AURORA_DENSE_META}>None</span>}</div></div></div>
+          <div className="flex items-center justify-between gap-3 border-t border-aurora-border-subtle pt-2"><span className={AURORA_DENSE_META}>APM portable · Claude Code · Codex · Gemini CLI</span>{mounts.length > 0 ? <span className={AURORA_DENSE_META}>Also used at {mounts.length} route{mounts.length === 1 ? '' : 's'}</span> : null}</div>
         </DashboardPanel>
       })}</LoadoutProfileLayout>}
       <details className="text-xs text-aurora-text-muted">
-        <summary className="w-fit cursor-pointer rounded px-1 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Publishing and hosted routes</summary>
+        <summary className="w-fit cursor-pointer rounded px-1 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Public addresses</summary>
         <div className="orbit-card mt-2 grid gap-3 p-4">
-          <p>Bundle MCP servers and tools, plugins, prompts, resources, Skills, and Code Mode into one portable unit. Export its APM source or a target request for Claude Code, Codex, or Gemini CLI.</p>
-          <p>A Loadout can also back a protected Labby route. Hosting is optional; it is not required for composing, sharing, or exporting a Loadout.</p>
+          <p>Put servers, tools, prompts, resources, skills and Code Mode together in one set. Use it here, or export it for Claude Code, Codex or Gemini CLI.</p>
+          <p>A Loadout can also back a protected Labby route. You don&apos;t need one to make, share or export a Loadout.</p>
           <div className="flex gap-3">{mayOpen('/create') ? <Link className="text-aurora-accent-strong hover:underline" href="/create">Publish in Labby</Link> : null}{mayOpen('/routes') ? <Link className="text-aurora-accent-strong hover:underline" href="/routes">Manage routes</Link> : null}</div>
         </div>
       </details>
     </div>
-    <LoadoutFormDialog open={formOpen} loadout={editing} gatewayOptions={gatewayOptions} gatewayOptionsLoading={gatewaysLoading} gatewayOptionsError={gatewaysError ? getErrorMessage(gatewaysError, 'Gateway options failed to load') : null} serviceOptions={serviceOptions} onOpenChange={setFormOpen} onSave={async (original, draft) => { if (original) { const current = loadouts.find((loadout) => loadout.name === original); const mounted = (mountedBy.get(original)?.length ?? 0) > 0; if (mounted || current?.restart_required) { await stageLoadoutUpdate(original, draft); toast.success('Loadout ' + draft.name + ' saved. Restart Labby to apply it to mounted routes.') } else { await patchLoadout(original, draft); toast.success('Loadout ' + draft.name + ' updated.') } } else { await addLoadout(draft); toast.success('Loadout ' + draft.name + ' added.') } }} />
-    <ActionConfirmationDialog open={deleting !== null} title="Remove Loadout?" description={deleting ? 'Remove ' + deleting.name + '? If a running protected route still uses it, first stage that route away from this Loadout; the Loadout removal can then be staged for the same restart.' : ''} confirmLabel="Remove Loadout" busy={deleteBusy} onOpenChange={open => !open && setDeleting(null)} onConfirm={async () => { if (!deleting) return; setDeleteBusy(true); try { const mounted = (mountedBy.get(deleting.name)?.length ?? 0) > 0; if (mounted || deleting.restart_required) { await stageLoadoutRemove(deleting.name); toast.success('Loadout removal saved. Restart Labby to apply it.') } else { await removeLoadout(deleting.name); toast.success('Loadout ' + deleting.name + ' removed.') } setDeleting(null) } catch (e) { toast.error(getErrorMessage(e, 'Failed to remove Loadout')) } finally { setDeleteBusy(false) } }} />
+    <LoadoutFormDialog open={formOpen} loadout={editing} gatewayOptions={gatewayOptions} gatewayOptionsLoading={gatewaysLoading} gatewayOptionsError={gatewaysError ? getErrorMessage(gatewaysError, 'The choices could not be loaded') : null} serviceOptions={serviceOptions} onOpenChange={setFormOpen} onSave={async (original, draft) => { if (original) { const current = loadouts.find((loadout) => loadout.name === original); const mounted = (mountedBy.get(original)?.length ?? 0) > 0; if (mounted || current?.restart_required) { await stageLoadoutUpdate(original, draft); toast.success('Loadout ' + draft.name + ' saved. Restart Labby to use it on its routes.') } else { await patchLoadout(original, draft); toast.success('Loadout ' + draft.name + ' updated.') } } else { await addLoadout(draft); toast.success('Loadout ' + draft.name + ' added.') } }} />
+    <ActionConfirmationDialog open={deleting !== null} title="Remove Loadout?" description={deleting ? 'Remove ' + deleting.name + '? If a route still uses it, first choose another Loadout for that route. Both changes can wait for the same restart.' : ''} confirmLabel="Remove Loadout" busy={deleteBusy} onOpenChange={open => !open && setDeleting(null)} onConfirm={async () => { if (!deleting) return; setDeleteBusy(true); try { const mounted = (mountedBy.get(deleting.name)?.length ?? 0) > 0; if (mounted || deleting.restart_required) { await stageLoadoutRemove(deleting.name); toast.success('Loadout removal saved. Restart Labby to apply it.') } else { await removeLoadout(deleting.name); toast.success('Loadout ' + deleting.name + ' removed.') } setDeleting(null) } catch (e) { toast.error(getErrorMessage(e, 'The Loadout could not be removed')) } finally { setDeleteBusy(false) } }} />
   </>
 }
 

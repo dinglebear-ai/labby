@@ -68,7 +68,7 @@ for (const [page, open] of [
     try {
       await open()
       assert.equal(writes.length, 0, 'nothing is removed before confirmation')
-      assert.match(dialog()?.textContent ?? '', /configuration of r1\b/)
+      assert.match(dialog()?.textContent ?? '', /settings of r1\b/)
       assert.match(dialog()?.textContent ?? '', /https:\/\/mcp\.example\.test\/alpha/)
       await click('Cancel', dialog()!)
       assert.ok(dialog() === null)
@@ -118,15 +118,15 @@ test('removing the route that was last edited does not reopen the editor', async
 const change = (base: typeof route | typeof subset, operation: 'add' | 'update' | 'remove') => ({ ...base, restart_required: true, pending_operation: operation })
 
 for (const [name, target, others, expected, denied] of [
-  ['a mounted direct route', route, [], /stops answering immediately/, /restart/],
-  ['a disabled route', { ...route, enabled: false }, [], /is disabled, so no client loses access/, /immediately/],
-  ['a mounted loadout route', subset, [], /stops answering after the next Labby restart/, /immediately/],
-  ['a direct route while another change waits', route, [change(subset, 'update')], /stops answering after the next Labby restart/, /immediately/],
-  ['an added route that never mounted', change({ ...subset, name: 'r1' }, 'add'), [], /was not mounted yet, so no client uses it/, /lose access/],
+  ['a mounted direct route', route, [], /stops working right away/, /restart/],
+  ['a disabled route', { ...route, enabled: false }, [], /is off, so no app loses anything/, /right away/],
+  ['a mounted loadout route', subset, [], /stops working after the next Labby restart/, /right away/],
+  ['a direct route while another change waits', route, [change(subset, 'update')], /stops working after the next Labby restart/, /right away/],
+  ['an added route that never mounted', change({ ...subset, name: 'r1' }, 'add'), [], /was not in use yet, so no app needs it/, /lose it/],
   // A staged rename shows the new name as added while the old one still answers.
-  ['an added route among other changes', change({ ...subset, name: 'r1' }, 'add'), [change(subset, 'remove')], /remaining route changes take effect immediately/, /no client uses it/],
+  ['an added route among other changes', change({ ...subset, name: 'r1' }, 'add'), [change(subset, 'remove')], /the other changes work right away/, /no app needs it/],
   // A direct route staged to a loadout goes offline at once when it is removed.
-  ['a route with its own change', change({ ...subset, name: 'r1' }, 'update'), [], /lose access immediately, or after the next Labby restart if/, /stops answering/],
+  ['a route with its own change', change({ ...subset, name: 'r1' }, 'update'), [], /lose it right away, or after the next restart if/, /stops working/],
 ] as const) {
   test(`the confirmation says when clients lose ${name}`, async () => {
     const { cleanup } = await mount('panel', [target, ...others])
@@ -146,8 +146,8 @@ test('the result of a staged removal says what happened to the route', async () 
     return last && 'title' in last ? String(last.title) : ''
   }
   for (const [operation, restart, expected] of [
-    ['add', false, /^Staged protected route change cancelled; no restart is required\.$/],
-    ['add', true, /^Staged protected route change cancelled\. Other route changes still wait/],
+    ['add', false, /^The saved change was taken back; no restart is required\.$/],
+    ['add', true, /^The saved change was taken back\. Other route changes still wait/],
     ['update', false, /^Protected route removed; no restart is required\.$/],
     ['update', true, /^Protected route removal saved\. Restart Labby/],
   ] as const) {
@@ -171,7 +171,7 @@ test('a removal refused because routes changed elsewhere can be confirmed again 
   try {
     await click('Actions for r1')
     await click('Remove protected route')
-    assert.match(dialog()?.textContent ?? '', /immediately/)
+    assert.match(dialog()?.textContent ?? '', /right away/)
     await click('Remove route', dialog()!)
     assert.match(dialog()?.querySelector('[role="alert"]')?.textContent ?? '', /already staged/)
     assert.match(dialog()?.textContent ?? '', /after the next Labby restart/)
@@ -237,8 +237,8 @@ test('a finished smoke check frees the editor controls again', async () => {
     ? Response.json({ findings: [{ service: 'proxy', check: 'proxy', severity: 'ok', message: 'public endpoint answers' }] }) : undefined)
   try {
     await click('Edit protected route r1')
-    await click('Smoke')
+    await click('Live test')
     assert.match(document.body.textContent ?? '', /public endpoint answers/)
-    for (const label of ['Test', 'Smoke', 'Save route']) assert.equal((find(label) as HTMLButtonElement).disabled, false, label)
+    for (const label of ['Test', 'Live test', 'Save route']) assert.equal((find(label) as HTMLButtonElement).disabled, false, label)
   } finally { await cleanup() }
 })

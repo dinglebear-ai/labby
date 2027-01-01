@@ -334,7 +334,7 @@ function gatewaySingleFlight<T>(key: string, fetch: () => Promise<T>): Promise<T
   const existing = gatewayFlights.get(identity)
   if (existing) return existing as Promise<T>
   const flight = fetch().then(result => {
-    if (generation !== gatewayMutationGeneration || epoch !== getBrowserSessionEpoch() || context !== getBrowserSessionContextIdentity() || base !== normalizeGatewayApiBase()) throw new DOMException('Gateway authority changed', 'AbortError')
+    if (generation !== gatewayMutationGeneration || epoch !== getBrowserSessionEpoch() || context !== getBrowserSessionContextIdentity() || base !== normalizeGatewayApiBase()) throw new DOMException('You signed in as someone else', 'AbortError')
     return result
   }).finally(() => { if (gatewayFlights.get(identity) === flight) gatewayFlights.delete(identity) })
   gatewayFlights.set(identity, flight)
@@ -367,7 +367,7 @@ export const fetchGateway = async (id: string, signal?: AbortSignal): Promise<Ga
   if (USE_MOCK_DATA) {
     await abortableMockDelay(500, signal)
     const gateway = getMockGatewayFallback(id)
-    if (!gateway) throw new Error('Gateway not found')
+    if (!gateway) throw new Error('This server was not found')
     return gateway
   }
   return gatewayApi.get(id, signal)
@@ -625,7 +625,7 @@ export function useGateway(id: string | null) {
   const detailRuntimeKey = id ? `/gateway-detail-runtime/${id}` : null
   const runtime = useSWR<{ source: Gateway; gateway: Gateway }>(detailRuntimeKey, id ? async () => {
     const source = cache.get(gatewayKey(id))?.data as Gateway | undefined
-    if (!source) throw new Error('Gateway snapshot is unavailable')
+    if (!source) throw new Error('The servers could not be loaded')
     return gatewaySingleFlight('detail-runtime:' + source.id, async () => ({
       source, gateway: await gatewayApi.refreshRuntime(source),
     }))
@@ -827,7 +827,7 @@ export function useGatewayMutations() {
     if (USE_MOCK_DATA) {
       await mockDelay()
       const gateway = getMockGatewayFallback(id)
-      if (!gateway) throw new Error('Gateway not found')
+      if (!gateway) throw new Error('This server was not found')
       const routes = mockRoutesAfterSave(input.protected_route,
         input.name && input.name !== gateway.name ? { from: gateway.name, to: input.name } : undefined)
       const updated = {
@@ -879,7 +879,7 @@ export function useGatewayMutations() {
     if (USE_MOCK_DATA) {
       await abortableMockDelay(1500, signal) // Longer delay for test
       const gateway = mockGateways.find(g => g.id === id)
-      if (!gateway) throw new Error('Gateway not found')
+      if (!gateway) throw new Error('This server was not found')
       if (!gateway.status.healthy) {
         return {
           success: false,
@@ -928,7 +928,7 @@ export function useGatewayMutations() {
       setMockGatewayOverride(id, { exposurePolicy: policy })
       const updatedGateway = getMockGatewayFallback(id)
       if (!updatedGateway) {
-        throw new Error('Gateway not found')
+        throw new Error('This server was not found')
       }
 
       await mutate(
@@ -954,7 +954,7 @@ export function useGatewayMutations() {
     if (USE_MOCK_DATA) {
       await abortableMockDelay(300, signal)
       const gateway = mockGateways.find(g => g.id === id)
-      if (!gateway) throw new Error('Gateway not found')
+      if (!gateway) throw new Error('This server was not found')
 
       // Use the shared pure matcher so mock and real preview paths are
       // semantically identical (lab-2oec.7).
@@ -1070,7 +1070,7 @@ export function useGatewayMutations() {
           pending_operation: view.pending_operation ?? null,
           restart_note: view.restart_required
             ? 'Saved for the next Labby restart.'
-            : 'Desired Loadout state matches the running projection; no restart is required.',
+            : 'The saved Loadout is already in use. No restart is needed.',
         }
       }
       const result = await gatewayApi.stageLoadoutUpdate(name, loadout)
@@ -1102,7 +1102,7 @@ export function useGatewayMutations() {
           loadout: current,
           restart_required: false,
           pending_operation: null,
-          restart_note: 'Desired Loadout state matches the running projection; no restart is required.',
+          restart_note: 'The saved Loadout is already in use. No restart is needed.',
         }
       }
       mockLoadouts = mockLoadouts.filter((item) => item.name !== name)
@@ -1113,7 +1113,7 @@ export function useGatewayMutations() {
           loadout: current,
           restart_required: false,
           pending_operation: null,
-          restart_note: 'Desired Loadout state matches the running projection; no restart is required.',
+          restart_note: 'The saved Loadout is already in use. No restart is needed.',
         }
       }
       await mutate(LOADOUTS_KEY, mockLoadoutStateRows(), false)
@@ -1123,7 +1123,7 @@ export function useGatewayMutations() {
         pending_operation: view.pending_operation ?? null,
         restart_note: view.restart_required
           ? 'Saved for the next Labby restart.'
-          : 'Desired Loadout state matches the running projection; no restart is required.',
+          : 'The saved Loadout is already in use. No restart is needed.',
       }
     }
     const result = await gatewayApi.stageLoadoutRemove(name)
@@ -1281,7 +1281,7 @@ export function useGatewayMutations() {
           throw new Error(`Protected route ${route.name} already exists`)
         }
         if (mockProtectedRoutesHaveRestartDebt()) {
-          throw new Error('Protected route changes are already staged; continue through staged actions or restart Labby first')
+          throw new Error('Other route changes wait for a restart. Save this one for the restart too, or restart Labby first')
         }
         const runtimeExisting = mockRuntimeProtectedRoutes.find((item) => item.name === route.name)
         if (mockRouteIsSubset(route) || mockRouteIsSubset(runtimeExisting)) {
@@ -1310,7 +1310,7 @@ export function useGatewayMutations() {
         const desiredExisting = mockProtectedRoutes.find((item) => item.name === name)
         const runtimeExisting = mockRuntimeProtectedRoutes.find((item) => item.name === name)
         if (mockProtectedRoutesHaveRestartDebt()) {
-          throw new Error('Protected route changes are already staged; continue through staged actions or restart Labby first')
+          throw new Error('Other route changes wait for a restart. Save this one for the restart too, or restart Labby first')
         }
         if (mockRouteIsSubset(desiredExisting) || mockRouteIsSubset(runtimeExisting) || mockRouteIsSubset(route)) {
           throw new Error(`Protected route ${name} involves a gateway subset; stage the update for restart`)
@@ -1337,7 +1337,7 @@ export function useGatewayMutations() {
         }
         const runtimeExisting = mockRuntimeProtectedRoutes.find((item) => item.name === name)
         if (mockProtectedRoutesHaveRestartDebt()) {
-          throw new Error('Protected route changes are already staged; continue through staged actions or restart Labby first')
+          throw new Error('Other route changes wait for a restart. Save this one for the restart too, or restart Labby first')
         }
         if (mockRouteIsSubset(removed) || mockRouteIsSubset(runtimeExisting)) {
           throw new Error(`Protected route ${name} involves a gateway subset; stage the removal for restart`)
@@ -1377,7 +1377,7 @@ export function useGatewayMutations() {
     if (USE_MOCK_DATA) {
       await mockDelay()
       const gateway = mockGateways.find((item) => item.id === id)
-      if (!gateway) throw new Error('Gateway not found')
+      if (!gateway) throw new Error('This server was not found')
       const result = { ...gateway, enabled: true }
       await mutate(gatewayKey(id), result, false)
       await mutate(GATEWAYS_KEY)
@@ -1392,7 +1392,7 @@ export function useGatewayMutations() {
     if (USE_MOCK_DATA) {
       await mockDelay()
       const gateway = mockGateways.find((item) => item.id === id)
-      if (!gateway) throw new Error('Gateway not found')
+      if (!gateway) throw new Error('This server was not found')
       const result = { ...gateway, enabled: false }
       await mutate(gatewayKey(id), result, false)
       await mutate(GATEWAYS_KEY)

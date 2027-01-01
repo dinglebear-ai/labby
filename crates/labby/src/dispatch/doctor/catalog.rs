@@ -110,7 +110,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "route",
                 ty: "string",
                 required: true,
-                description: "Protected MCP public route path, e.g. /telemetry",
+                description: "Path of a public MCP address, such as /telemetry",
             },
             ParamSpec {
                 name: "backend_url",

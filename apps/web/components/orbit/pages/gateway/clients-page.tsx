@@ -68,22 +68,22 @@ export function ClientsPage() {
     const target = setupTargetFor(client)
     if (target) bySetupTarget.set(target, [...(bySetupTarget.get(target) ?? []), client])
     else {
-      const name = client.client_name?.trim() || client.authorized_client_id || 'Unnamed client'
+      const name = client.client_name?.trim() || client.authorized_client_id || 'App without a name'
       others.set(name, [...(others.get(name) ?? []), client])
     }
   }
 
   return (
     <>
-      <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Clients' }]} />
+      <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Apps' }]} />
       <div className="orbit-page" data-orbit-gateway data-clients-page>
         <OrbitPageHead
           eyebrow="Gateway"
-          title="Clients"
-          sub="Connect any MCP client to this gateway. Each gets the same tools, scoped by its loadout."
-          badge={stale ? { tone: 'warn', label: `${connected.length} last read` } : unread ? { tone: 'warn', label: 'Client count unknown' } : connected.length ? { tone: 'accent', label: `${connected.length} live`, pulse: true } : undefined}
+          title="Apps"
+          sub="Connect any MCP app to this Labby. Each gets the same tools, or only those in its Loadout."
+          badge={stale ? { tone: 'warn', label: `${connected.length} last read` } : unread ? { tone: 'warn', label: 'Number of apps not known' } : connected.length ? { tone: 'accent', label: `${connected.length} live`, pulse: true } : undefined}
         />
-        {clients.error ? <OrbitBanner title="Connected clients could not be loaded." action={<OrbitButton disabled={clients.isValidating} onClick={() => void clients.mutate().catch(() => {})}>{clients.isValidating ? "Retrying…" : "Retry"}</OrbitButton>}>{getErrorMessage(clients.error, 'gateway.clients.list failed')} {stale ? 'Shown clients are from the last successful read; counts may have changed. ' : null}Setup commands below still work.</OrbitBanner> : null}
+        {clients.error ? <OrbitBanner title="The connected apps could not be loaded." action={<OrbitButton disabled={clients.isValidating} onClick={() => void clients.mutate().catch(() => {})}>{clients.isValidating ? "Retrying…" : "Retry"}</OrbitButton>}>{getErrorMessage(clients.error, 'gateway.clients.list failed')} {stale ? 'These are the apps Labby last saw. The numbers may have changed. ' : null}Setup commands below still work.</OrbitBanner> : null}
 
         <div className="gw-tiles">
           {SUPPORTED_EXTERNAL_CLIENTS.map((client) => {
@@ -110,7 +110,7 @@ export function ClientsPage() {
             const first = sessions[0]
             const details = [
               first.client_version ? `version   ${first.client_version}` : null,
-              `transport ${first.transport}`,
+              `connected by ${first.transport}`,
               first.network_origin ? `origin    ${first.network_origin}` : null,
               first.user_agent ? `agent     ${first.user_agent}` : null,
             ].filter(Boolean).join('\n')
@@ -130,8 +130,8 @@ export function ClientsPage() {
             )
           })}
         </div>
-        {clients.isLoading ? <OrbitCard><p className="orbit-empty">Loading connected clients…</p></OrbitCard> : null}
-        <p className="gw-meta">Run a setup command in a terminal on the computer where the client is installed. Labby registers the client with backups; this browser cannot edit local client configuration.</p>
+        {clients.isLoading ? <OrbitCard><p className="orbit-empty">Loading connected apps…</p></OrbitCard> : null}
+        <p className="gw-meta">Run a setup command in a terminal on the computer where the app is installed. Labby adds itself to the app and keeps a backup of its settings. The browser can&apos;t do that for you.</p>
       </div>
     </>
   )

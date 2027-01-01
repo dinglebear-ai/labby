@@ -31,6 +31,7 @@ Aurora is designed dark-first. A light remap of the same token system is also su
 Rules:
 
 - the canonical visual reference is dark; design and review work happens against dark first
+- color values come from `docs/design/colors.json`; change them there and run `python3 scripts/colors.py`, which writes every copy, and never edit a copy
 - the light remap lives in `app/globals.css` under `.light` and overrides only the raw Aurora variables; semantic tokens in `:root` already resolve correctly
 - both modes must stay on the same semantic-token surface — do not branch on `dark:` selectors with one-off colors when the Aurora system already provides a token
 - any new Aurora token added to dark mode must be paired with a light-mode value in the same commit
@@ -47,7 +48,7 @@ Aurora should feel:
 - premium, but not glossy
 - modern, but not flashy
 - calm, but not dull
-- dense enough for operator workflows, but not daunting
+- full of information, but not daunting, also for someone who has never run a server
 
 Aurora should avoid:
 
@@ -377,7 +378,7 @@ Rules:
 
 ## Spacing Contract
 
-Aurora uses a compact operator spacing system.
+Aurora uses a compact spacing system.
 
 Spacing is tokenized as CSS variables and Tailwind utilities:
 
@@ -563,7 +564,8 @@ Rules:
 Rules:
 
 - these states must feel like part of the same product, not separate illustration cards
-- empty states should stay concise and operational
+- text follows the Words section of `docs/DESIGN.md`: plain English, with no operator or server jargon
+- empty states should stay short and say what to do first
 - a list is called empty, and a count shows zero, only after its source was read. Until then the page says that it is loading or that it could not be read, and shows no count. A page built from several sources, such as Needs attention, says that all is clear only once every one of them was read
 - loading states should be understated
 - success/warning/error states should communicate clearly without breaking palette discipline
@@ -776,7 +778,7 @@ A page is not considered aligned with the design system unless it satisfies all 
 - follows the typography split correctly
 - uses the approved elevation hierarchy
 - uses restrained active states
-- preserves operator-first density and readability
+- stays compact and easy to read, and its text follows the Words section of `docs/DESIGN.md`
 - does not introduce an incompatible component language
 - has dark and light `/design-system` evidence for shared components, status colors, charts, forms, and feedback primitives it adds or changes
 - uses shared primitives (`StatCard`, `TonedIconBox`, `Eyebrow`, `Field`, `SearchInput`, `Banner`, etc.) where the contract defines them

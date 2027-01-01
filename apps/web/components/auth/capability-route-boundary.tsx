@@ -22,8 +22,8 @@ export function CapabilityRouteBoundary({ children }: { children: React.ReactNod
     <main className="mx-auto flex min-h-[60vh] max-w-xl items-center px-6">
       <section role="alert" className="w-full rounded-xl border border-aurora-border-default bg-aurora-panel-medium p-6">
         <p className={AURORA_MUTED_LABEL}>Workspace access</p>
-        <h1 className={`${AURORA_COMPACT_TITLE} mt-2 text-aurora-text-primary`}>This page is not available in the selected workspace</h1>
-        <p className="mt-2 text-sm text-aurora-text-secondary">Choose another Team, Project, or Personal workspace, or ask an owner to update your access.</p>
+        <h1 className={`${AURORA_COMPACT_TITLE} mt-2 text-aurora-text-primary`}>You can&apos;t open this page from where you are</h1>
+        <p className="mt-2 text-sm text-aurora-text-secondary">Switch to another team or project, or to your own space, or ask an owner to let you in.</p>
       </section>
     </main>
   )

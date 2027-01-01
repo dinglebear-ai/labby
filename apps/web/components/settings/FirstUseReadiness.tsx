@@ -11,9 +11,9 @@ import { Progress } from '@/components/ui/progress'
 import { SettingsCard } from './SettingsChrome'
 
 export const FIRST_USE_TASKS: Record<ReadinessCheckName, { label: string; description: string; href: string }> = {
-  gateway_authenticated: { label: 'Labby is running and authenticated', description: 'This server accepted your current identity and found your active Labby account.', href: '/settings/doctor/' },
-  selected_clients: { label: 'Connect your selected applications', description: 'Register Labby with the applications on your computer, finish their login, and verify their connection. Browser settings cannot configure applications on another computer.', href: '/settings/surfaces/' },
-  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Add a server, then open it and use Verify a tool call on its Catalog tab. It works with servers on an HTTPS address that need no OAuth sign-in.', href: '/gateways/' },
+  gateway_authenticated: { label: 'Labby is running and you are signed in', description: 'You are signed in, and your Labby account works.', href: '/settings/doctor/' },
+  selected_clients: { label: 'Connect your selected applications', description: "Add Labby to the apps on your computer, sign in there and check that it works. This page can't change apps on another computer.", href: '/settings/surfaces/' },
+  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Add a server, then open it and use Try a tool on its Catalog tab. It works with servers on an https:// address that need no sign-in.', href: '/gateways/' },
 }
 
 export function FirstUseReadiness(): React.ReactElement {
@@ -101,6 +101,6 @@ export function FirstUseReadiness(): React.ReactElement {
         </li>
       })}
     </ol>
-    <p className="border-t border-aurora-border-default/50 px-4 py-4 text-xs leading-relaxed text-aurora-text-muted sm:px-5">Configuration changes and expired evidence require another check. Refresh reads saved results and checks your sign-in; it does not invoke a tool.</p>
+    <p className="border-t border-aurora-border-default/50 px-4 py-4 text-xs leading-relaxed text-aurora-text-muted sm:px-5">Check again after you change settings or when a result is old. Refresh only reads saved results and checks your sign-in. It does not run a tool.</p>
   </SettingsCard>
 }

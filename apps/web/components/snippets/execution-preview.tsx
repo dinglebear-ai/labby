@@ -93,7 +93,7 @@ export function ExecutionPreview({
       try {
         parsed = JSON.parse(params)
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-          throw new Error('Inputs must be a JSON object')
+          throw new Error('The inputs have to be a JSON object')
       } catch (e) {
         setError(String(e))
         setLoading(false)
@@ -151,11 +151,10 @@ export function ExecutionPreview({
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
-            {executionId ? 'Replay' : 'Execution'} preview · {name}
+            {executionId ? 'Replay' : 'Run'} preview · {name}
           </DialogTitle>
           <DialogDescription>
-            Review current inputs, authority, and tool permissions. Run now
-            executes the current snippet. Receipts never retain raw inputs.
+            Check the inputs and what the tools may do. Run now runs the snippet as it is. The record never keeps your inputs.
             {executionId
               ? ' Starts a new run of the whole workflow; it does not resume the earlier run.'
               : null}
@@ -168,8 +167,7 @@ export function ExecutionPreview({
             (tool) => tool.annotations?.read_only !== true,
           )) ? (
           <p className="text-xs">
-            Previous successful writes may repeat because current tool behavior
-            may write or is unknown.
+            Things it already changed may be changed again, because a tool here can write or may be able to.
           </p>
         ) : null}
         {snippet &&
@@ -188,14 +186,14 @@ export function ExecutionPreview({
             . Enter fresh values before Run now.
           </p>
         ) : null}
-        <Label htmlFor="preview-inputs">Current run inputs (JSON)</Label>
+        <Label htmlFor="preview-inputs">Inputs for this run (JSON)</Label>
         <Textarea
           id="preview-inputs"
           value={params}
           onChange={(event) => setParams(event.target.value)}
           className="font-mono text-xs"
         />
-        <p className="text-xs">Redacted input preview</p>
+        <p className="text-xs">Inputs, secrets hidden</p>
         <pre className="overflow-auto text-xs">
           {JSON.stringify(
             plan && schemaReady && plan.steps.every((step) => schemas[step.id])
@@ -203,7 +201,7 @@ export function ExecutionPreview({
               : {
                   keys: Object.keys(merged),
                   values:
-                    'Unresolved: input sensitivity requires known target schemas',
+                    "Not known: Labby can't tell which inputs are secret until it knows the tools",
                 },
             null,
             2,
@@ -211,7 +209,7 @@ export function ExecutionPreview({
         </pre>
         {workflow && schemaReady ? (
           <>
-            <strong>Known builder parameter plan</strong>
+            <strong>What each step gets</strong>
             {workflow.steps.map((step) => (
               <div key={step.id} className="text-xs">
                 <p>
@@ -224,27 +222,25 @@ export function ExecutionPreview({
                       : {
                           keys: Object.keys(step.params),
                           values:
-                            'Unresolved sensitivity: tool schema unavailable',
+                            "Labby can't tell if this is secret, because the tool's inputs are not available",
                         },
                     null,
                     2,
                   )}
                 </pre>
                 {step.unresolved.map((reference) => (
-                  <p key={reference}>Unresolved until execution: {reference}</p>
+                  <p key={reference}>Known only when it runs: {reference}</p>
                 ))}
               </div>
             ))}
           </>
         ) : (
           <p className="text-xs">
-            Dynamic JavaScript: actual call parameters and order are unresolved
-            until execution. Declared tools do not prove which calls the script
-            makes.
+            This is a script, so what it calls, and in which order, is only known when it runs.
           </p>
         )}
         {loading ? (
-          <p role="status">Checking current execution authority…</p>
+          <p role="status">Checking what you may run…</p>
         ) : null}
         {error ? (
           <p role="alert" className="text-aurora-error">
@@ -256,7 +252,7 @@ export function ExecutionPreview({
             <div className="text-xs">
               {preview.declared_tools.map((tool) => (
                 <p key={tool.id}>
-                  {tool.id} · {tool.status} · parameters {tool.parameters} ·
+                  {tool.id} · {tool.status} · inputs {tool.parameters} ·
                   safety{' '}
                   {tool.annotations?.destructive === true
                     ? 'destructive'
@@ -281,7 +277,7 @@ export function ExecutionPreview({
                   onChange={(event) => setAck(event.target.checked)}
                 />
                 <span>
-                  I acknowledge current drift:{' '}
+                  I have seen what changed:{' '}
                   {preview.drift
                     .map((item) => `${item.field} (${item.status})`)
                     .join(', ')}

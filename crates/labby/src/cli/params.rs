@@ -31,7 +31,7 @@ pub fn parse_kv_params_as(params: Vec<String>, inputs: &Value) -> Result<Value> 
     let mut map = Map::new();
     for item in params {
         let Some((key, raw)) = item.split_once('=') else {
-            anyhow::bail!("invalid param `{item}`; expected key=value");
+            anyhow::bail!("`{item}` is not in the form key=value");
         };
         if map.contains_key(key) {
             anyhow::bail!("duplicate param key: `{key}`");

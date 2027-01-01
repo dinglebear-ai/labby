@@ -50,7 +50,7 @@ async function boundedJson(response: Response, maxBytes: number) {
   try {
     return JSON.parse(new TextDecoder().decode(bytes))
   } catch {
-    throw new GatewayApiError('Tools returned an invalid response', 502, 'invalid_response', response.headers.get('x-request-id') ?? undefined)
+    throw new GatewayApiError('The list of tools could not be read', 502, 'invalid_response', response.headers.get('x-request-id') ?? undefined)
   }
 }
 
@@ -107,14 +107,14 @@ async function post<T>(path: string, body: object, maxBytes: number, validate: (
     if (epoch !== getBrowserSessionEpoch()) throw new DOMException('Session changed', 'AbortError')
     if (!response.ok) {
       const requestId = response.headers.get('x-request-id') ?? undefined
-      const message = isRecord(payload) && typeof payload.message === 'string' ? payload.message : 'Tools unavailable'
+      const message = isRecord(payload) && typeof payload.message === 'string' ? payload.message : 'Tools can’t be shown'
       const kind = isRecord(payload) && typeof payload.kind === 'string'
         ? payload.kind
         : response.status === 401 ? 'auth_failed' : undefined
       throw new GatewayApiError(message, response.status, kind, requestId)
     }
     if (!validate(payload)) {
-      throw new GatewayApiError('Tools returned an invalid response', 502, 'invalid_response', response.headers.get('x-request-id') ?? undefined)
+      throw new GatewayApiError('The list of tools could not be read', 502, 'invalid_response', response.headers.get('x-request-id') ?? undefined)
     }
     return payload
   }

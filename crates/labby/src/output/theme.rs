@@ -6,7 +6,7 @@ use clap::ValueEnum;
 // Aurora palette — single source of truth for the CLI.
 //
 // Each entry pairs an Aurora dark-mode design token (see
-// `aurora-design-system/registry/aurora/styles/aurora.css` →
+// `docs/design/colors.json`, written here by `scripts/colors.py` →
 // `--aurora-*`) with its exact truecolor RGB and the closest ANSI-256 index.
 // `CliTheme` emits the truecolor triple on 24-bit terminals and falls back to
 // the ANSI-256 index otherwise; the log formatter (console crate, ANSI-256
@@ -14,22 +14,22 @@ use clap::ValueEnum;
 // ---------------------------------------------------------------------------
 pub mod aurora {
     // Text
-    pub const TEXT_PRIMARY: u8 = 255; // --aurora-text-primary  #e6f4fb (230,244,251)
-    pub const TEXT_MUTED: u8 = 250; // --aurora-text-muted    #a7bcc9 (167,188,201)
+    pub const TEXT_PRIMARY: u8 = 255; // --aurora-text-primary  #edf5fc (237,245,252)
+    pub const TEXT_MUTED: u8 = 152; // --aurora-text-muted    #bbcde0 (187,205,224)
     // Cyan accent (primary)
     pub const ACCENT_PRIMARY: u8 = 39; // --aurora-accent-primary #29b6f6 (41,182,246)
     pub const ACCENT_STRONG: u8 = 81; // --aurora-accent-strong  #67cbfa (103,203,250)
     // Rose accent (secondary)
-    pub const SERVICE_NAME: u8 = 217; // --aurora-accent-pink    #f9a8c4 (249,168,196)
+    pub const SERVICE_NAME: u8 = 218; // --aurora-accent-pink    #f9a8c4 (249,168,196)
     // Violet accent (AI / automation identity)
     pub const VIOLET: u8 = 141; // --aurora-accent-violet  #a78bfa (167,139,250)
     // Borders
-    pub const BORDER: u8 = 239; // --aurora-border-default #1d3d4e (29,61,78)
-    // Status families — muted, never neon
-    pub const INFO: u8 = 117; // --aurora-info          #72c8f5 (114,200,245)
-    pub const SUCCESS: u8 = 115; // --aurora-success       #7dd3c7 (125,211,199)
-    pub const WARN: u8 = 180; // --aurora-warn          #c6a36b (198,163,107)
-    pub const ERROR: u8 = 174; // --aurora-error         #c78490 (199,132,144)
+    pub const BORDER: u8 = 239; // --aurora-border-default #2c4a69 (44,74,105)
+    // Status families — calm, never neon
+    pub const INFO: u8 = 81; // --aurora-info          #72c8f5 (114,200,245)
+    pub const SUCCESS: u8 = 116; // --aurora-success       #7dd3c7 (125,211,199)
+    pub const WARN: u8 = 185; // --aurora-warn          #e8c66b (232,198,107)
+    pub const ERROR: u8 = 210; // --aurora-error         #ff8f7a (255,143,122)
     // --aurora-neutral       #91a8b6 (145,168,182)
 }
 
@@ -253,13 +253,13 @@ impl CliTheme {
     /// `--aurora-text-primary` — headings, body, control labels.
     #[must_use]
     pub fn primary(self, text: &str) -> String {
-        paint((230, 244, 251), aurora::TEXT_PRIMARY, text, self.ctx)
+        paint((237, 245, 252), aurora::TEXT_PRIMARY, text, self.ctx)
     }
 
     /// `--aurora-text-muted` — captions, meta, descriptions.
     #[must_use]
     pub fn secondary(self, text: &str) -> String {
-        paint((167, 188, 201), aurora::TEXT_MUTED, text, self.ctx)
+        paint((187, 205, 224), aurora::TEXT_MUTED, text, self.ctx)
     }
 
     /// `--aurora-accent-strong` — hover/active cyan emphasis.
@@ -271,13 +271,13 @@ impl CliTheme {
     /// `--aurora-border-default` — resting separators, dividers, table rules.
     #[must_use]
     pub fn border(self, text: &str) -> String {
-        paint((29, 61, 78), aurora::BORDER, text, self.ctx)
+        paint((44, 74, 105), aurora::BORDER, text, self.ctx)
     }
 
     /// `--aurora-text-muted` — captions, meta, descriptions, placeholders.
     #[must_use]
     pub fn muted<T: AsRef<str>>(self, text: T) -> String {
-        paint((167, 188, 201), aurora::TEXT_MUTED, text.as_ref(), self.ctx)
+        paint((187, 205, 224), aurora::TEXT_MUTED, text.as_ref(), self.ctx)
     }
 
     /// `--aurora-info` — informational status (muted cyan).
@@ -293,22 +293,22 @@ impl CliTheme {
         paint((125, 211, 199), aurora::SUCCESS, text, self.ctx)
     }
 
-    /// `--aurora-warn` — warning status (warm sand).
+    /// `--aurora-warn` — warning status (gold).
     #[must_use]
     pub fn warn(self, text: &str) -> String {
-        paint((198, 163, 107), aurora::WARN, text, self.ctx)
+        paint((232, 198, 107), aurora::WARN, text, self.ctx)
     }
 
-    /// `--aurora-error` — error status (rose-clay).
+    /// `--aurora-error` — error status (coral).
     #[must_use]
     pub fn error(self, text: &str) -> String {
-        paint((199, 132, 144), aurora::ERROR, text, self.ctx)
+        paint((255, 143, 122), aurora::ERROR, text, self.ctx)
     }
 
     #[must_use]
     #[allow(dead_code)]
     pub fn panel(self, text: &str) -> String {
-        paint_bg((16, 35, 48), 235, text, self.ctx)
+        paint_bg((23, 43, 66), 236, text, self.ctx)
     }
 
     #[must_use]
@@ -585,8 +585,8 @@ mod tests {
             (t.service_name("x"), "38;2;249;168;196"), // accent-pink    #f9a8c4
             (t.info("x"), "38;2;114;200;245"),  // info           #72c8f5
             (t.success("x"), "38;2;125;211;199"), // success        #7dd3c7
-            (t.warn("x"), "38;2;198;163;107"),  // warn           #c6a36b
-            (t.error("x"), "38;2;199;132;144"), // error          #c78490
+            (t.warn("x"), "38;2;232;198;107"),  // warn           #e8c66b
+            (t.error("x"), "38;2;255;143;122"), // error          #ff8f7a
         ];
         for (rendered, escape) in cases {
             assert!(

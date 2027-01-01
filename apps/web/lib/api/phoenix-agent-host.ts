@@ -1130,9 +1130,9 @@ async function unreachableReason(accounts: AgentHostAccounts, cause: unknown): P
     await accounts()
   } catch (reason) {
     const status = reason instanceof PhoenixApiError ? reason.status : undefined
-    if (status === 404) return 'This Labby does not run the agent host, which Phoenix needs. It starts when API authentication is configured and the build includes the gateway.'
+    if (status === 404) return 'This Labby does not run the agent host, which Phoenix needs. It starts once sign-in is set up and this version of Labby includes the gateway.'
     const detail = reason instanceof Error ? reason.message : String(reason)
-    if (status === 401 || status === 403) return `Phoenix needs a Labby administrator sign-in: ${detail}`
+    if (status === 401 || status === 403) return `Phoenix needs you to sign in as an admin: ${detail}`
     return `Phoenix could not reach the agent host: ${detail}`
   }
   // What the connection itself said, where Phoenix put it in plain words.

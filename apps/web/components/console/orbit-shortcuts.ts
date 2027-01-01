@@ -40,7 +40,7 @@ export const ORBIT_SHORTCUTS: ReadonlyArray<{ keys: string; label: string }> = [
   { keys: '⌘J', label: 'Phoenix' },
   { keys: '⌃`', label: 'Logs drawer' },
   { keys: 'J / K', label: 'Next / previous row' },
-  { keys: '⌘↵', label: 'Inspect from palette' },
+  { keys: '⌘↵', label: 'Details from search' },
   { keys: 'Esc', label: 'Back to the map' },
   { keys: '?', label: 'Shortcuts' },
 ]

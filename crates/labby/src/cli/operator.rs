@@ -19,30 +19,30 @@ pub struct AuthArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCommand {
-    /// Sign in to an explicitly selected Labby server.
+    /// Sign in to the Labby you name.
     Login(login::LoginArgs),
-    /// Inspect the saved OAuth session without refreshing credentials or contacting the server.
+    /// Show your saved sign-in without contacting the server.
     Status,
-    /// Remove only the local OAuth session for the selected destination.
+    /// Sign out on this machine only, for this address.
     Logout,
-    /// Prepare, consume, or recover the existing credential bootstrap workflow.
+    /// Make, send or recover the first key for a new Labby.
     Bootstrap(setup::AccessBootstrapArgs),
-    /// Approve an existing owner identity link while the gateway is stopped.
+    /// Approve a link between an owner and their login, while Labby is stopped.
     Owner {
         #[command(subcommand)]
         command: OwnerCommand,
     },
-    /// Move people to another login while the gateway is stopped.
+    /// Move people to another login while Labby is stopped.
     Identity {
         #[command(subcommand)]
         command: IdentityCommand,
     },
-    /// Operate OAuth callback relays and their registry.
+    /// Run sign-in helpers, and manage the list of them.
     Relay(oauth::OauthArgs),
     /// Manage your Claude and Codex accounts for agent sessions on the selected server.
     #[cfg(feature = "gateway")]
     Account(super::agent_accounts::AccountArgs),
-    /// Manage credentials shared across upstreams and dependent grants.
+    /// Manage a sign-in that several servers share.
     #[cfg(feature = "gateway")]
     Provider {
         #[command(subcommand)]
@@ -52,7 +52,7 @@ pub enum AuthCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum OwnerCommand {
-    /// Approve the protected identity-link manifest. Does not perform a login.
+    /// Approve the file that links a login to an owner. This does not sign anyone in.
     Link(setup::OwnerLinkPrepareArgs),
 }
 
@@ -70,7 +70,7 @@ pub enum IdentityCommand {
 #[cfg(feature = "gateway")]
 #[derive(Debug, Subcommand)]
 pub enum ProviderCommand {
-    /// Manage the central Google provider credential.
+    /// Manage the Google sign-in that servers share.
     Google {
         #[command(subcommand)]
         command: GoogleCommand,
@@ -80,7 +80,7 @@ pub enum ProviderCommand {
 #[cfg(feature = "gateway")]
 #[derive(Debug, Subcommand)]
 pub enum GoogleCommand {
-    /// Revoke the central credential AND every dependent Labby grant. Requires --confirm.
+    /// Take back the shared sign-in and everything that depends on it. Needs --confirm.
     Revoke(super::gateway::GatewayOauthRevokeArgs),
 }
 
@@ -130,11 +130,11 @@ pub struct HostArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum HostCommand {
-    /// Install this binary into the current user's executable directory.
+    /// Install this program for your user.
     Install,
-    /// Update the host binary.
+    /// Update Labby on this machine.
     Update(HostUpdateArgs),
-    /// Manage the host system service.
+    /// Manage Labby's service on this machine.
     Service(setup::HostServiceArgs),
 }
 
@@ -149,29 +149,29 @@ pub struct HostUpdateArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum HostUpdateCommand {
-    /// Manage the daily native macOS update schedule.
+    /// Manage the daily updates on macOS.
     Auto(AutoUpdateArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct AutoUpdateArgs {
-    /// Release stream to retain for scheduled and service updates.
+    /// Which releases to follow for updates.
     #[arg(long, value_enum, global = true)]
     pub channel: Option<crate::self_update::UpdateChannel>,
     #[command(subcommand)]
     pub command: AutoUpdateCommand,
-    /// Preview the schedule change without installing or changing it.
+    /// Show the change without making it.
     #[arg(long)]
     pub dry_run: bool,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum AutoUpdateCommand {
-    /// Enable daily native updates.
+    /// Turn on daily updates.
     Enable,
-    /// Disable daily native updates.
+    /// Turn off daily updates.
     Disable,
-    /// Report the native update schedule.
+    /// Show when updates run.
     Status,
 }
 
@@ -207,13 +207,13 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
-    /// Show the redacted host configuration snapshot without applying environment overrides.
+    /// Show this machine's settings as saved, with secrets hidden.
     Show,
-    /// Validate the host configuration without changing files or starting services.
+    /// Check this machine's settings without changing or starting anything.
     Check,
-    /// Manage the local setup draft.
+    /// Manage the draft of the setup.
     Draft(setup::DraftArgs),
-    /// Configure defaults for the ephemeral MCP proxy.
+    /// Set the usual choices for the short-lived proxy.
     Proxy {
         #[command(subcommand)]
         command: ProxyConfigCommand,
@@ -222,7 +222,7 @@ pub enum ConfigCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ProxyConfigCommand {
-    /// Set proxy defaults; --dry-run previews the changes.
+    /// Set the proxy's usual choices; --dry-run only shows the changes.
     Set(setup::SetupProxyArgs),
 }
 

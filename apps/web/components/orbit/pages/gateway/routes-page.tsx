@@ -22,7 +22,7 @@ export function routeTarget(route: ProtectedMcpRoute): string {
 
 function RouteState({ route }: { route: ProtectedMcpRoute }) {
   if (route.restart_required) return <OrbitBadge tone="warn">Restart · {route.pending_operation ?? 'update'}</OrbitBadge>
-  return route.enabled ? <OrbitBadge tone="success">Enabled</OrbitBadge> : <OrbitBadge tone="neutral">Disabled</OrbitBadge>
+  return route.enabled ? <OrbitBadge tone="success">On</OrbitBadge> : <OrbitBadge tone="neutral">Off</OrbitBadge>
 }
 
 /** The prototype's Protected routes page around the existing route editor and handlers. */
@@ -63,7 +63,7 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
     { id: 'route', label: 'Route', width: '1.2fr', render: (route) => <OrbitCellName icon={<RouteIcon />} tone="accent">{route.name}</OrbitCellName> },
     { id: 'path', label: 'Public path', width: '1.4fr', render: (route) => <span className="orbit-mono" title={`https://${route.public_host}${route.public_path}`}>{route.public_host}{route.public_path}</span> },
     { id: 'target', label: 'Target', width: '1fr', render: (route) => <span className="orbit-muted" title={routeTarget(route)}>{routeTarget(route)}</span> },
-    { id: 'scope', label: 'Scope', width: '.8fr', render: (route) => <span className="orbit-mono orbit-muted">{route.scopes.join(', ') || '—'}</span> },
+    { id: 'scope', label: 'Permission', width: '.8fr', render: (route) => <span className="orbit-mono orbit-muted">{route.scopes.join(', ') || '—'}</span> },
     { id: 'state', label: 'State', width: '1fr', render: (route) => <RouteState route={route} /> },
   ]
 
@@ -74,14 +74,14 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
         <OrbitPageHead
           eyebrow="Gateway"
           title="Protected routes"
-          sub="Public MCP endpoints behind OAuth, each pointing at a Loadout, a single upstream or a backend MCP URL."
+          sub="Public addresses that ask people to sign in. Each leads to a Loadout, one server or another MCP address."
           actions={<>
             <OrbitButton icon={smoking ? <Loader2 className="animate-spin" /> : <Zap />} disabled={smoking || routes.length === 0} onClick={() => void smokeAll()}>Smoke test all</OrbitButton>
             <OrbitButton tone="primary" icon={<Plus />} onClick={startCreate}>Add route</OrbitButton>
           </>}
         />
         {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} protected route change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>The running process is still serving its startup-mounted gateway-subset routes.</OrbitBanner> : null}
-        {error ? <OrbitBanner title="Protected routes could not be loaded.">{getErrorMessage(error, 'Failed to load protected routes')}</OrbitBanner> : null}
+        {error ? <OrbitBanner title="Protected routes could not be loaded.">{getErrorMessage(error, 'The protected routes could not be loaded')}</OrbitBanner> : null}
         <OrbitToolbar search={filter} onSearch={setFilter} placeholder="Filter routes" chips={[{ id: 'all', label: 'All', count: isLoading || unread ? undefined : routes.length }]} active="all" />
         {isLoading ? <OrbitCard><p className="orbit-empty">Loading protected routes…</p></OrbitCard> : (
           <OrbitTable
@@ -102,7 +102,7 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            empty={unread ? 'Protected routes could not be read.' : routes.length === 0 ? 'No protected routes configured.' : undefined}
+            empty={unread ? 'Protected routes could not be read.' : routes.length === 0 ? 'No protected routes yet.' : undefined}
           />
         )}
         {editorDialog}

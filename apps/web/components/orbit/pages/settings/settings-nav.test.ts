@@ -10,12 +10,12 @@ function authenticated(flags: { isAdmin?: boolean; isConfiguredAdmin?: boolean }
 
 test('settings pages follow the prototype groups in order', () => {
   const listed = SETTINGS_PAGES.filter((page) => !page.unlisted)
-  assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Lifecycle'])
+  assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Running Labby'])
   assert.deepEqual(listed.map((page) => page.label), [
-    'Overview', 'Core', 'Surfaces', 'Features', 'Advanced',
-    'People and admins', 'Teams', 'Credentials', 'Sign-in providers', 'Agent accounts',
+    'Overview', 'Core', 'Ways to connect', 'Features', 'Advanced',
+    'People and admins', 'Teams', 'Keys and passwords', 'Sign-in providers', 'Agent accounts',
     'Doctor', 'Notifications',
-    'Agent devices', 'OAuth relay', 'Extract',
+    'Agent devices', 'Sign-in helper', 'Extract',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
   ])
   assert.equal(new Set(SETTINGS_PAGES.map((page) => page.href)).size, SETTINGS_PAGES.length)
@@ -27,7 +27,7 @@ test('settings offers People and admins only to a configured admin', () => {
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent accounts'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent devices'), false)
-  assert.equal(labels(authenticated({ isAdmin: false })).includes('OAuth relay'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('Sign-in helper'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.
   const platformAdmin = labels(authenticated({ isAdmin: true, isConfiguredAdmin: false }))
   assert.equal(platformAdmin.includes('People and admins'), false)

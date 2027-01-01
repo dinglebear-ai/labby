@@ -274,7 +274,7 @@ const old = { name: 'old', ssh: 'old', state: 'ready', online: true, version: '3
 const claude = { id: 'id-1', provider: 'claude', label: 'work', is_default: false, created_at: '2026-12-01T09:00:00Z' }
 const signIn = { expires_at: new Date(Date.now() + 900_000).toISOString(), sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth', needs_code: true }
 
-test('every account action, and the token, goes to the open device and never to this gateway', async () => {
+test('every account action, and the token, goes to the open device and never to this Labby', async () => {
   let listed: unknown[] = []
   const answers: Record<string, () => unknown> = {
     'devices.list': () => ({ devices: [ready, old] }),

@@ -17,7 +17,7 @@ import { PluginServerRow } from './plugin-server-row'
 
 type View = 'have' | 'more'
 const KINDS: { kind: ItemKind; title: string; hint: string }[] = [
-  { kind: 'skill', title: 'Skills', hint: 'On: every client lists it. Off: agents still find it through Code Mode.' },
+  { kind: 'skill', title: 'Skills', hint: 'On: every app lists it. Off: agents still find it through Code Mode.' },
   { kind: 'agent', title: 'Subagents', hint: 'On: Claude and Codex chats that Labby starts can use it.' },
 ]
 
@@ -63,7 +63,7 @@ export function PluginsPage() {
       setSources(next)
       setError(null)
     } catch (cause) {
-      if (!signal?.aborted) setError(getErrorMessage(cause, 'Unable to load plugins.'))
+      if (!signal?.aborted) setError(getErrorMessage(cause, 'The plugins could not be loaded.'))
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
@@ -147,7 +147,7 @@ export function PluginsPage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Plugins"
-          sub="What your repositories hold, by plugin. Pick the skills that every client lists and the subagents that chats get. A plugin's server runs only after you turn it on here."
+          sub="What is in your repositories, by plugin. Choose the skills that every app sees and the subagents that chats get. A plugin's server runs only after you turn it on here."
           actions={<div className="orbit-chips" role="group" aria-label="View">
             <button type="button" className="orbit-filter-chip" aria-pressed={view === 'have'} onClick={() => setView('have')}>Yours<span className="orbit-chip-count">{plugins.length}</span></button>
             <button type="button" className="orbit-filter-chip" aria-pressed={view === 'more'} onClick={() => setView('more')}>More in your marketplaces<span className="orbit-chip-count">{remote.length}</span></button>

@@ -216,7 +216,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "snippets.exec",
-        description: "Execute a snippet through gateway Code Mode",
+        description: "Run a snippet with Code Mode",
         destructive: false,
         requires_admin: false,
         returns: "CodeModeExecutionResponse",
@@ -362,7 +362,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "force",
                 ty: "boolean",
                 required: false,
-                description: "Overwrite an existing user snippet",
+                description: "Replace your snippet of this name",
             },
             ParamSpec {
                 name: "expected_digest",
@@ -408,7 +408,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "force",
                 ty: "boolean",
                 required: false,
-                description: "Overwrite an existing user snippet",
+                description: "Replace your snippet of this name",
             },
             ParamSpec {
                 name: "shadow_builtin",
@@ -466,7 +466,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "snippets.remove",
-        description: "Remove a user snippet",
+        description: "Remove one of your snippets",
         destructive: true,
         requires_admin: true,
         returns: "SnippetRemoveResult",

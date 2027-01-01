@@ -3,7 +3,7 @@ import type { ArtifactKind } from '@/lib/editor/artifact-standards'
 const EXAMPLES: Partial<Record<ArtifactKind, string>> = {
   Skill: 'name: repo-triage\ndescription: Cluster open PRs by\n  subsystem and draft a note each.\n\n## When to use\nInvoke when asked to triage,\ngroup or summarize open work.',
   Agent: 'name: reviewer\ndescription: Review a proposed change.\n\n## Instructions\nInspect the diff and report\nactionable findings with evidence.',
-  Command: 'name: review\ndescription: Review the current diff.\n\n## Steps\n1. Inspect the changed files.\n2. Summarize concrete findings.',
+  Command: 'name: review\ndescription: Review the current diff.\n\n## Steps\n1. View the changed files.\n2. Summarize concrete findings.',
   Prompt: 'name: summarize\ndescription: Summarize supplied text.\n\n## Instructions\nReturn the main points and\nidentify unresolved questions.',
   Hook: '#!/bin/sh\n# Example hook body\nprintf \'%s\\n\' "Review the pending change"',
 }

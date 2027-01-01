@@ -676,16 +676,16 @@ fn render_doctor_report(
         theme.muted(format!("{total_services} services").as_str()),
         theme.muted(theme.dot()),
         theme.ok_badge(),
-        theme.muted(format!("{healthy} healthy").as_str()),
+        theme.muted(format!("{healthy} fine").as_str()),
         theme.muted(theme.dot()),
         theme.warn_badge(),
-        theme.muted(format!("{degraded} degraded").as_str()),
+        theme.muted(format!("{degraded} need attention").as_str()),
         if unhealthy > 0 {
             format!(
                 "{} {} {}",
                 theme.muted(theme.dot()),
                 theme.error_badge(),
-                theme.muted(format!("{unhealthy} unhealthy").as_str())
+                theme.muted(format!("{unhealthy} failed").as_str())
             )
         } else {
             String::new()
@@ -895,15 +895,14 @@ fn indent_str(level: usize) -> String {
 // Aurora CLI palette.
 //
 // Role             Truecolor     ANSI 256
-// text primary     #e6f4fb       255
-// text muted       #a7bcc9       250
+// text primary     #edf5fc       255
+// text muted       #bbcde0       152
 // accent primary   #29b6f6       39
 // accent strong    #67cbfa       81
-// accent deep      #1c7fac       31
-// border default   #1d3d4e       239
-// success          #7dd3c7       115
-// warning          #c6a36b       180
-// error            #c78490       174
+// border default   #2c4a69       239
+// success          #7dd3c7       116
+// warning          #e8c66b       185
+// error            #ff8f7a       210
 
 #[cfg(test)]
 #[path = "render_event_fields_tests.rs"]

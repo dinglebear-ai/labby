@@ -11,18 +11,18 @@ export function CredentialsSettingsPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <SettingsCard title="Credentials">
+      <SettingsCard title="Keys and passwords">
         <SettingsRow
-          label="Server credentials"
-          description="Bearer tokens, API keys and upstream OAuth sign-ins are set on each server’s connection."
+          label="Server keys and passwords"
+          description="Keys and sign-ins are set on each server’s own page."
           control={<Link href="/gateways" className="orbit-btn orbit-btn-outline">Open Servers</Link>}
         />
         <SettingsRow
-          label="Gateway environment"
+          label="Labby's variables"
           description="Secret settings in .env are write-only; the environment reference on Advanced shows which keys are secret."
           control={<Link href="/settings/advanced/" className="orbit-btn orbit-btn-outline">Open Advanced</Link>}
         />
-        <SettingsNotReported>This gateway does not list stored credentials in the browser.</SettingsNotReported>
+        <SettingsNotReported>Labby does not list saved keys and passwords in the browser.</SettingsNotReported>
       </SettingsCard>
     </>
   )

@@ -72,8 +72,7 @@ export function RejectedSkillsList({ rejected }: { rejected: UpstreamSkillsRow['
     >
       <div className="flex flex-col gap-3">
         <p className={cn(AURORA_DENSE_META, 'text-aurora-text-muted')}>
-          Labby validates manifests against the pinned SEP-2640 Agent Skills contract before exposure.
-          Rejections are grouped by the upstream change needed.
+          Labby checks every skill before it shares it. Skills that did not pass are grouped by what has to change.
         </p>
         {groups.map((group) => (
           <details key={group.reason} className="group rounded-lg border border-aurora-border-subtle bg-aurora-surface-muted/30 p-3" open={groups.length === 1}>
@@ -104,7 +103,7 @@ function statusPresentation(status: SkillsRowStatus) {
     case 'error':
       return { Icon: ShieldAlert, tone: 'text-destructive', label: 'Unreachable' }
     case 'disabled':
-      return { Icon: AlertTriangle, tone: 'text-muted-foreground', label: 'Disabled' }
+      return { Icon: AlertTriangle, tone: 'text-muted-foreground', label: 'Off' }
     case 'unsupported':
       return { Icon: Cable, tone: 'text-muted-foreground', label: 'Not advertised' }
     case 'unknown':
@@ -173,12 +172,12 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
 
   const stats: ConsoleHeroStat[] = [
     {
-      label: 'Discovered',
+      label: 'Found',
       value: rows ? totalSkillCount(rows) : '—',
       icon: <BookOpen size={12} strokeWidth={1.8} />,
     },
     {
-      label: 'Exposed',
+      label: 'Shared',
       value: rows ? totalExposedSkillCount(rows) : '—',
       icon: <BookOpen size={12} strokeWidth={1.8} />,
     },
@@ -213,7 +212,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
           }
         : rejectedTotal || truncatedCount || (supportedCount ?? 0) > (trustedCount ?? 0)
           ? { color: 'var(--aurora-warn)', label: 'skills need review' }
-          : { color: 'var(--aurora-success)', label: 'skills policy healthy' }
+          : { color: 'var(--aurora-success)', label: 'sharing of skills is connected' }
 
   return (
     <>
@@ -229,7 +228,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
           {/* Hero — the mock's eyebrow + title + action cluster with the stat
               strip welded to the card's bottom edge, not floating cards. */}
           <ConsoleHero
-            eyebrow={upstream ? "Labby · Library · Upstream" : "Labby · Library"}
+            eyebrow={upstream ? "Labby · Library · Servers" : "Labby · Library"}
             pulse={pulse}
             title={upstream ?? "Skills"}
             footer={<LibraryTabs active="skills" counts={{ skills: rows ? totalSkillCount(rows) : undefined }} />}
@@ -260,14 +259,12 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
             stats={stats}
           />
 
-          <DashboardPanel title="Skills trust and exposure" icon={<Info className="size-4" />}>
+          <DashboardPanel title="Trusting and sharing skills" icon={<Info className="size-4" />}>
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
               <div>
                 <span className={AURORA_CARD_TITLE}>Discover safely, then choose what agents can use</span>
                 <p className={cn(AURORA_DENSE_META, 'mt-1 max-w-3xl text-aurora-text-muted')}>
-                  Advertising the extension does not make its instructions trusted. Labby only reads catalogs
-                  from servers with <code>proxy_skills</code> enabled, validates every manifest against the pinned
-                  SEP-2640 contract, and republishes only the selection allowed by <code>expose_skills</code>.
+                  A server that has skills is not trusted by itself. Labby reads skills only from servers with <code>proxy_skills</code> turned on, checks every skill, and shares only the ones allowed by <code>expose_skills</code>.
                 </p>
               </div>
               {readiness ? (
@@ -281,7 +278,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
           </DashboardPanel>
 
           {state.kind === 'loading' && (
-            <DashboardPanel title="Upstreams" icon={<Cable className="size-4" />}>
+            <DashboardPanel title="Servers" icon={<Cable className="size-4" />}>
               <div className="flex items-center gap-3">
                 <Loader2 className="size-4 animate-spin" />
                 <span className={AURORA_MUTED_LABEL}>Loading skills…</span>
@@ -291,13 +288,12 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
 
           {state.kind === 'unavailable' && (
             <DashboardPanel
-              title="Skills unavailable"
+              title="Skills can’t be shown"
               icon={<AlertTriangle className="size-4 text-amber-500" />}
             >
               <span className={AURORA_CARD_TITLE}>This Labby build does not include Agent Skills</span>
               <p className={cn(AURORA_DENSE_META, 'text-aurora-text-muted')}>
-                Release builds include Skills. Rebuild this development binary with the <code>skills</code> feature
-                to enable this surface.
+                Release builds include Skills. Rebuild this development binary with the <code>skills</code> feature to turn this on.
               </p>
               <p className={AURORA_DENSE_META}>{state.detail}</p>
             </DashboardPanel>
@@ -305,7 +301,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
 
           {state.kind === 'error' && (
             <DashboardPanel
-              title="Upstreams"
+              title="Servers"
               icon={<ShieldAlert className="size-4 text-destructive" />}
             >
               <span className={AURORA_CARD_TITLE}>Could not load skills</span>
@@ -314,14 +310,14 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
           )}
 
           {state.kind === 'loaded' && state.rows.length === 0 && (
-            <DashboardPanel title="Upstreams" icon={<Cable className="size-4" />}>
+            <DashboardPanel title="Servers" icon={<Cable className="size-4" />}>
               <span className={AURORA_CARD_TITLE}>
-                {upstream ? `No gateway named ${upstream}` : 'No upstream gateways configured'}
+                {upstream ? `No server named ${upstream}` : 'No servers yet'}
               </span>
               <p className={cn(AURORA_DENSE_META, 'max-w-2xl text-aurora-text-muted')}>
                 {upstream
-                  ? 'Return to the full Skills catalog and choose another gateway.'
-                  : 'Add an MCP upstream to inspect whether it advertises Agent Skills.'}
+                  ? 'Go back to all skills and choose another server.'
+                  : 'Add an MCP server to see if it has skills.'}
               </p>
             </DashboardPanel>
           )}
@@ -333,7 +329,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
                 const { Icon, tone, label } = statusPresentation(status)
                 return (
                   <DashboardPanel
-                    title="Upstream status"
+                    title="Server status"
                     icon={<Icon className={cn('size-4', tone)} />}
                     action={mayOpenServer ? (
                       <Button
@@ -369,8 +365,8 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
 
               {selectedRow.trusted && selectedRow.supports_skills !== false ? (
                 <PrimitiveExposureTable
-                  title="Discovered Agent Skills"
-                  description="Search and manage which validated upstream skills are exposed through this gateway."
+                  title="Skills"
+                  description="Choose which skills from your servers this Labby shares."
                   searchPlaceholder="Search skills"
                   manageLabel="Manage skills"
                   emptyLabel="No skills listed"
@@ -387,25 +383,25 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
                       await updateGateway(gatewayIdForUpstream(selectedRow.upstream), {
                         config: { expose_skills: selectedNames },
                       })
-                      toast.success('Skill exposure updated.')
+                      toast.success('Skills saved.')
                       await load()
                     } catch (error) {
-                      toast.error(getErrorMessage(error, 'Failed to update skill exposure'))
+                      toast.error(getErrorMessage(error, 'The skills could not be saved'))
                       throw error
                     }
                   }}
                 />
               ) : (
-                <DashboardPanel title="Skill exposure" icon={<BookOpen className="size-4" />}>
+                <DashboardPanel title="Sharing skills" icon={<BookOpen className="size-4" />}>
                   <span className={AURORA_CARD_TITLE}>
                     {selectedRow.supports_skills === false
-                      ? 'This upstream does not advertise Agent Skills'
-                      : 'Trust Agent Skills before loading their instructions'}
+                      ? 'This server has no skills'
+                      : 'Trust its skills before loading their instructions'}
                   </span>
                   <p className={cn(AURORA_DENSE_META, 'text-aurora-text-muted')}>
                     {selectedRow.supports_skills === false
-                      ? 'No skill catalog will be requested from this server.'
-                      : 'The initialize handshake can advertise Skills without Labby executing or enumerating them. Enable trust in Server settings to load and manage the catalog.'}
+                      ? 'Labby does not ask this server for skills.'
+                      : 'The server says that it has skills. Trust it in its settings to see them here.'}
                   </p>
                 </DashboardPanel>
               )}
@@ -415,14 +411,14 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
           )}
 
           {state.kind === 'loaded' && !upstream && state.rows.length > 0 && (
-            <DashboardPanel title="Operator inventory" icon={<BookOpen className="size-4" />} meta={`${readiness?.participating ?? 0} participating`}>
+            <DashboardPanel title="All skills" icon={<BookOpen className="size-4" />} meta={`${readiness?.participating ?? 0} participating`}>
               <div className="flex flex-col gap-4">
                 <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
                   <div className="relative w-full lg:max-w-md">
                     <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-aurora-text-muted" />
-                    <Input aria-label="Search skills inventory" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search servers, skills, URIs, or validation errors" className="pl-9" />
+                    <Input aria-label="Search skills" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search servers, skills, addresses or problems" className="pl-9" />
                   </div>
-                  <div className="flex flex-wrap gap-1" role="group" aria-label="Filter skills inventory">
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="Filter skills">
                     {([
                       ['attention', `Needs action ${readiness?.needs_attention ?? 0}`],
                       ['ready', `Ready ${readiness?.ready ?? 0}`],
@@ -455,7 +451,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
                         size="sm"
                         onClick={() => router.push(`/skills?upstream=${encodeURIComponent(row.upstream)}`)}
                       >
-                        {status === 'ok' || status === 'empty' ? 'Manage exposure' : 'Review'}
+                        {status === 'ok' || status === 'empty' ? 'Choose what to share' : 'Review'}
                       </Button>
                     }
                   >

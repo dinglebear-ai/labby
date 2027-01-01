@@ -12,10 +12,10 @@ use std::process::ExitCode;
 #[derive(Debug, Args)]
 #[command(arg_required_else_help = true, args_conflicts_with_subcommands = true)]
 pub struct CompletionsArgs {
-    /// Generate a script for this shell.
+    /// The shell to make it for.
     #[arg(value_enum)]
     pub shell: Option<Shell>,
-    /// Include offline, authority-scoped cached resource-name suggestions.
+    /// Also suggest saved names, such as your servers.
     #[arg(long, requires = "shell")]
     pub resources: bool,
     #[command(subcommand)]
@@ -24,16 +24,16 @@ pub struct CompletionsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum CompletionCommand {
-    /// Suggest from the command graph and a valid local cache; never contacts a gateway.
+    /// Suggest words from the commands and saved names, without going online.
     Query {
         /// Words after labby, ending with the current partial word (which may be empty).
         #[arg(last = true)]
         words: Vec<String>,
     },
-    /// Explicitly refresh resource names for the selected gateway and authority.
+    /// Get the names again from the chosen Labby.
     #[cfg(feature = "gateway")]
     Refresh,
-    /// Remove only the selected authority's local resource-name cache.
+    /// Delete the saved names of the chosen Labby.
     #[cfg(feature = "gateway")]
     Clear,
 }

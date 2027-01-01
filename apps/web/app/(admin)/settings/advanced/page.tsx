@@ -28,7 +28,7 @@ export default function AdvancedPage(): React.ReactElement {
         .then((entries) => ({ entries }))
         .catch((err: unknown) => ({
           entries: [] as EnvSettingSpec[],
-          warning: `Environment inventory unavailable: ${err instanceof Error ? err.message : 'load failed'}`,
+          warning: `The list of variables is not available: ${err instanceof Error ? err.message : 'load failed'}`,
         })),
     ])
       .then(([schemaResponse, stateResponse, envResponse]) => {

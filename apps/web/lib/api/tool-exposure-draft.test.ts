@@ -102,11 +102,11 @@ test('filterToolsForExposureView narrows tools by exposure state and search quer
 test('getDraftChangeDescription describes pending changes against the current exposure set', () => {
   assert.equal(
     getDraftChangeDescription(['alpha', 'gamma'], ['gamma', 'beta']),
-    '1 tool will be enabled, 1 tool will be hidden.',
+    '1 tool will be turned on, 1 tool will be hidden.',
   )
 
   assert.equal(
     getDraftChangeDescription(['alpha', 'beta'], ['alpha', 'beta']),
-    'No unsaved exposure changes.',
+    'Nothing to save.',
   )
 })

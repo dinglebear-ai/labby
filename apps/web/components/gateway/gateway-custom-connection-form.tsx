@@ -18,10 +18,10 @@ const inputClassName =
 type ConnectionKind = 'http' | 'stdio' | GatewayRegistrationAdapter['kind']
 
 const connectionOptions: Record<ConnectionKind, { label: string; description: string; icon: typeof Globe2 }> = {
-  http: { label: 'HTTP', description: 'Remote MCP endpoint.', icon: Globe2 },
-  stdio: { label: 'stdio', description: 'Local process launched over stdin/stdout.', icon: TerminalSquare },
-  cli: { label: 'CLI', description: 'Expose approved CLI commands as MCP tools.', icon: TerminalSquare },
-  openapi: { label: 'OpenAPI', description: 'Expose selected API operations as MCP tools.', icon: Braces },
+  http: { label: 'HTTP', description: 'The web address of an MCP server.', icon: Globe2 },
+  stdio: { label: 'stdio', description: 'A program on this machine.', icon: TerminalSquare },
+  cli: { label: 'CLI', description: 'Use chosen commands as tools.', icon: TerminalSquare },
+  openapi: { label: 'OpenAPI', description: 'Use chosen operations of a web API as tools.', icon: Braces },
 }
 
 interface GatewayCustomConnectionFormProps {
@@ -146,7 +146,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
         <Field>
           <FieldLabel htmlFor="display_name">Display name</FieldLabel>
           <Input id="display_name" value={displayName} onChange={(event) => onDisplayNameChange(event.target.value)} placeholder="My Gateway" maxLength={80} className={cn(inputClassName, errors.display_name && 'border-destructive')} />
-          {errors.display_name ? <p className="text-sm text-destructive">{errors.display_name}</p> : <FieldDescription>Any label you like. Shown in Labby only.</FieldDescription>}
+          {errors.display_name ? <p className="text-sm text-destructive">{errors.display_name}</p> : <FieldDescription>Any name you like. Only Labby shows it.</FieldDescription>}
         </Field>
 
         <Field>
@@ -155,7 +155,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
           {errors.name ? <p className="text-sm text-destructive">{errors.name}</p> : <FieldDescription>
             {props.lockedByRoute
               ? `Protected route ${props.lockedByRoute} uses this ID. Change Display name to rename the server in Labby. To change the ID, update the route and restart Labby first.`
-              : 'Stable identifier used in tool names and routes. Lowercase letters, digits, hyphens. Filled from the display name or host.'}
+              : 'A short name that stays the same, used in tool names and routes. Small letters, numbers and hyphens.'}
           </FieldDescription>}
         </Field>
 
@@ -168,7 +168,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
               {isProbing && <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 animate-spin text-aurora-text-muted" />}
               {!isProbing && oauthDiscovered && <CheckCircle2 className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-aurora-success" />}
             </div>
-            {errors.url ? <p className="text-sm text-destructive">{errors.url}</p> : <FieldDescription>Labby probes this endpoint and detects OAuth support automatically.</FieldDescription>}
+            {errors.url ? <p className="text-sm text-destructive">{errors.url}</p> : <FieldDescription>Labby checks this address and finds out by itself whether you need to sign in.</FieldDescription>}
           </Field>
         ) : (
           <div className="space-y-4">
@@ -180,10 +180,10 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
                 onChange={(event) => selectSshHost(event.target.value)}
                 className={cn('h-9 w-full rounded-aurora-1 border px-3 text-sm text-aurora-text-primary', inputClassName)}
               >
-                <option value="local">Custom command on Labby host</option>
+                <option value="local">Your own command, on the machine that runs Labby</option>
                 {sshHosts.map((host) => <option key={host} value={host}>{host} (SSH)</option>)}
               </select>
-              {sshHostsError ? <p className="text-sm text-destructive">{sshHostsError}</p> : <FieldDescription>SSH devices come from the Labby gateway account&apos;s SSH config.</FieldDescription>}
+              {sshHostsError ? <p className="text-sm text-destructive">{sshHostsError}</p> : <FieldDescription>These come from the SSH settings of the account that runs Labby.</FieldDescription>}
             </Field>
             {sshHost !== 'local' && (
               <Field>
@@ -195,13 +195,13 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
                   placeholder="/usr/local/bin/remote-mcp mcp"
                   className={inputClassName}
                 />
-                <FieldDescription>The command must start an MCP server over standard input and output on that device.</FieldDescription>
+                <FieldDescription>The command has to start an MCP server on that device.</FieldDescription>
               </Field>
             )}
             <Field>
               <FieldLabel htmlFor="command">Command line</FieldLabel>
               <Input id="command" value={command} readOnly={sshHost !== 'local'} onChange={(event) => onCommandChange(event.target.value)} placeholder="npx -y @modelcontextprotocol/server-filesystem /path" className={cn(inputClassName, errors.command && 'border-destructive')} />
-              {errors.command ? <p className="text-sm text-destructive">{errors.command}</p> : <FieldDescription>{sshHost === 'local' ? 'Enter the full launch command. Quoted arguments with spaces are preserved.' : 'Generated SSH launch command. Choose Custom command to edit it directly.'}</FieldDescription>}
+              {errors.command ? <p className="text-sm text-destructive">{errors.command}</p> : <FieldDescription>{sshHost === 'local' ? 'Enter the whole command. Put quotes around parts that have a space in them.' : 'Labby made this SSH command. Choose Custom command to change it.'}</FieldDescription>}
             </Field>
           </div>
         )}
@@ -209,14 +209,14 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
         <details className="group rounded-aurora-1 border border-aurora-border-default bg-aurora-panel-medium/50 p-3">
           <summary className="flex cursor-pointer select-none list-none items-center justify-between gap-3 text-sm font-semibold text-aurora-text-primary [&::-webkit-details-marker]:hidden">
             <span className="flex min-w-0 items-center gap-2"><ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90" /><Settings2 className="size-4 shrink-0 text-aurora-accent-primary" />Environment</span>
-            <span className="text-[12px] font-medium text-aurora-text-muted">{envCount ? `${envCount} vars` : 'Optional'}</span>
+            <span className="text-[12px] font-medium text-aurora-text-muted">{envCount ? `${envCount} variables` : 'Optional'}</span>
           </summary>
           <div className="mt-3 space-y-2">
             <textarea aria-label="Environment variables" className={cn('min-h-[112px] w-full resize-none rounded-aurora-1 px-3 py-2 font-mono text-xs text-aurora-text-primary outline-none focus:border-aurora-accent-primary focus:ring-2 focus:ring-aurora-accent-primary/34', inputClassName)} placeholder={'GOOGLE_APPLICATION_CREDENTIALS=/path/to/creds.json\nMCP_LOG_LEVEL=info'} value={envText} onChange={(event) => onEnvTextChange(event.target.value)} />
             <p className="text-[12px] leading-5 text-aurora-text-muted">
               {sshHost === 'local'
-                ? <>One <code>KEY=VALUE</code> per line. Saved with this server config.</>
-                : 'These variables apply to SSH on the Labby host. Configure the remote server environment on the selected device.'}
+                ? <>One <code>KEY=VALUE</code> per line. Saved with this server.</>
+                : "These are for the SSH connection. Set the server's own variables on the device itself."}
             </p>
           </div>
         </details>

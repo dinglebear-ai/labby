@@ -12,7 +12,7 @@ const DESCRIPTIONS: Record<ArtifactKind, string> = {
   Hook: 'Lifecycle guard around a session.',
   Prompt: 'A reusable, parameterized prompt.',
   MCP: 'A server config and its scoped tools.',
-  Plugin: 'An editable plugin JSON document.',
+  Plugin: 'A plugin file (JSON) that you can edit.',
   Loadout: 'An editable loadout JSON document.',
 }
 

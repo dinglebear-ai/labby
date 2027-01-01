@@ -72,9 +72,9 @@ export function UsageCallDetailContent({
             ),
             tone: call.outcome === 'failed' ? 'error' : 'success',
           },
-          { label: 'Latency', value: formatDuration(call.elapsed_ms) },
+          { label: 'Response time', value: formatDuration(call.elapsed_ms) },
           { label: 'Response', value: formatBytes(call.response_bytes) },
-          ...(surfacesCollected ? [{ label: 'Surface', value: <SurfaceTag surface={call.surface} /> }] : []),
+          ...(surfacesCollected ? [{ label: 'Came in through', value: <SurfaceTag surface={call.surface} /> }] : []),
         ]}
       />
 
@@ -83,7 +83,7 @@ export function UsageCallDetailContent({
         action={(
           <Button asChild size="sm" variant="outline" className="h-8 text-xs">
             <Link href={usageTraceHref(call.tool)}>
-              View traces <ExternalLink className="size-3.5" />
+              View the steps <ExternalLink className="size-3.5" />
             </Link>
           </Button>
         )}
@@ -91,11 +91,11 @@ export function UsageCallDetailContent({
         <div className="rounded-aurora-2 border border-aurora-border-default bg-aurora-panel-medium px-4">
           <DetailRow label="Target" mono>{call.tool}</DetailRow>
           <DetailRow label="Operation" mono>{call.action ?? '—'}</DetailRow>
-          <DetailRow label="Capability" mono>{call.capability ?? '—'}</DetailRow>
+          <DetailRow label="Feature" mono>{call.capability ?? '—'}</DetailRow>
           {call.agent_kind === 'agent' ? <DetailRow label="Labby Agent">{call.agent_label}</DetailRow> : null}
-          {call.agent_kind === 'client' && !/^(?:rmcp|unattributed)$/i.test(call.agent_label) ? <DetailRow label="Self-reported client">{call.agent_label}</DetailRow> : null}
-          <DetailRow label="OAuth scope">
-            {call.subject_scoped ? 'Subject-scoped' : 'Shared / not subject-scoped'}
+          {call.agent_kind === 'client' && !/^(?:rmcp|unattributed)$/i.test(call.agent_label) ? <DetailRow label="App, by its own account">{call.agent_label}</DetailRow> : null}
+          <DetailRow label="Permission">
+            {call.subject_scoped ? 'Subject-scoped' : 'Shared by everyone'}
           </DetailRow>
           {ipsCollected && call.ip ? <DetailRow label="Source IP" mono>{call.ip}</DetailRow> : null}
           {call.error_kind ? <DetailRow label="Failure kind" mono>{call.error_kind}</DetailRow> : null}
@@ -145,7 +145,7 @@ export function UsageCallDetail({
         open={false}
         onClose={onClose}
         icon={<Activity className="size-4" />}
-        title="Upstream call"
+        title="Call"
         subtitle=""
       >
         <span />

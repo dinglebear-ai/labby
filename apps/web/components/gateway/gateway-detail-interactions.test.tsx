@@ -88,9 +88,9 @@ for (const routeFails of [false, true]) {
       await wait(() => assert.ok(document.querySelector('[aria-label="Edit server"]')))
       await act(async () => (document.querySelector('[aria-label="Edit server"]') as HTMLElement).click())
       await wait(() => assert.ok(document.querySelector('#name')))
-      const auth = [...document.querySelectorAll<HTMLElement>('[role="combobox"]')].find(item => item.textContent?.includes('OAuth (MCP)'))!
+      const auth = [...document.querySelectorAll<HTMLElement>('[role="combobox"]')].find(item => item.textContent?.includes('Sign in'))!
       await act(async () => auth.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event))
-      const noAuth = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.trim() === 'No auth')!
+      const noAuth = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.trim() === 'No sign-in')!
       await act(async () => {
         noAuth.dispatchEvent(new window.PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event)
         noAuth.click()
@@ -115,7 +115,7 @@ for (const routeFails of [false, true]) {
         assert.equal(currentId, 'new-id')
       }
       assert.equal(requests.some(row => row.action === 'gateway.protected_route.add'), false)
-      assert.doesNotMatch(view.container.textContent ?? '', /Failed to load server/)
+      assert.doesNotMatch(view.container.textContent ?? '', /The server could not be loaded/)
     } finally {
       await view.unmount()
       globalThis.fetch = originalFetch

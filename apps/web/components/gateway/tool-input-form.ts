@@ -122,7 +122,7 @@ export function operationParams(
     }
     if (property.minLength !== undefined && value.length < property.minLength) throw new Error(`${name} must contain at least ${property.minLength} characters.`)
     if (property.maxLength !== undefined && value.length > property.maxLength) throw new Error(`${name} must contain at most ${property.maxLength} characters.`)
-    if (property.pattern !== undefined && !new RegExp(property.pattern).test(value)) throw new Error(`${name} has an invalid format.`)
+    if (property.pattern !== undefined && !new RegExp(property.pattern).test(value)) throw new Error(`${name} is not in the right form.`)
     if (property.enum && !property.enum.includes(value)) throw new Error(`${name} is not an allowed value.`)
     params[name] = value
   }
@@ -141,7 +141,7 @@ function coerceArrayItem(name: string, index: number, value: unknown, property: 
     if (typeof value !== 'string') throw new Error(`${name} item ${index + 1} must be a string.`)
     if (property.minLength !== undefined && value.length < property.minLength) throw new Error(`${name} item ${index + 1} is too short.`)
     if (property.maxLength !== undefined && value.length > property.maxLength) throw new Error(`${name} item ${index + 1} is too long.`)
-    if (property.pattern !== undefined && !new RegExp(property.pattern).test(value)) throw new Error(`${name} item ${index + 1} has an invalid format.`)
+    if (property.pattern !== undefined && !new RegExp(property.pattern).test(value)) throw new Error(`${name} item ${index + 1} is not in the right form.`)
   } else if (type === 'number' || type === 'integer') {
     parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
     if (!Number.isFinite(parsed) || (type === 'integer' && !Number.isInteger(parsed))) throw new Error(`${name} item ${index + 1} must be ${type === 'integer' ? 'an integer' : 'a number'}.`)

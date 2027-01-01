@@ -15,8 +15,8 @@ import { useReadinessState } from './use-readiness'
 type Pending = 'commit' | 'finalize' | null
 
 const CONFIRM: Record<Exclude<Pending, null>, { title: string; description: string; label: string }> = {
-  commit: { title: 'Commit the setup draft?', description: 'Labby runs the setup audit, then merges .env.draft into .env. The previous file is backed up.', label: 'Commit draft' },
-  finalize: { title: 'Finalize setup?', description: 'Finalize is the last step of labby setup: it runs the audit and merges .env.draft into .env, the same as Commit.', label: 'Finalize' },
+  commit: { title: 'Save the setup?', description: 'Labby runs the setup audit, then merges .env.draft into .env. The previous file is backed up.', label: 'Save setup' },
+  finalize: { title: 'Finalize setup?', description: 'This is the last step of labby setup. It checks everything, then puts .env.draft into .env, as Save does.', label: 'Finalize' },
 }
 
 function describeOutcome(outcome: CommitOutcome): string {
@@ -57,7 +57,7 @@ export function SetupSettingsPage(): React.ReactElement {
       setPending(null)
       load()
     } catch (reason) {
-      setActionError({ title: `${CONFIRM[pending].label} failed`, detail: reason instanceof Error ? reason.message : 'The gateway refused the request.' })
+      setActionError({ title: `${CONFIRM[pending].label} failed`, detail: reason instanceof Error ? reason.message : 'Labby said no to this.' })
     } finally {
       setBusy(false)
     }
@@ -99,7 +99,7 @@ export function SetupSettingsPage(): React.ReactElement {
           control={readiness ? <OrbitBadge tone={readiness.ready ? 'success' : 'warn'}>{readiness.ready ? 'OK' : 'Review'}</OrbitBadge> : <SettingsValue>Not reported</SettingsValue>}
         />
         <SettingsRow
-          label="Commit draft"
+          label="Save setup"
           description="Runs the setup audit and merges .env.draft into .env."
           control={<OrbitButton disabled={!snapshot?.has_draft || busy} onClick={() => { setActionError(undefined); setPending('commit') }}>Commit</OrbitButton>}
         />

@@ -41,17 +41,17 @@ export default function SurfacesPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <h2 className="sr-only">Surface settings</h2>
+      <h2 className="sr-only">Ways to connect</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">
-          <Loader2 className="h-4 w-4 animate-spin" /> loading surface settings
+          <Loader2 className="h-4 w-4 animate-spin" /> loading ways to connect
         </div>
       ) : null}
       {error ? <p className="text-[11.5px] text-destructive">{error}</p> : null}
       <div className="hs-stack">
         {settings ? (
           <SettingsScalarSection
-            title="Surfaces"
+            title="Ways to connect"
             description="Set the public app and MCP addresses, accepted request hosts, and browser origins. Changes that could bypass authentication are shown for inspection and require a separate security flow."
             section="surfaces"
             state={settings}

@@ -74,6 +74,6 @@ test('operation forms enforce typed array members and collection constraints', (
 
 test('operation forms enforce string and object constraints', () => {
   assert.throws(() => operationParams({ slug: { type: 'string', minLength: 3 } }, [], { slug: 'ab' }), /at least 3 characters/)
-  assert.throws(() => operationParams({ slug: { type: 'string', pattern: '^[a-z]+$' } }, [], { slug: 'ABC' }), /invalid format/)
+  assert.throws(() => operationParams({ slug: { type: 'string', pattern: '^[a-z]+$' } }, [], { slug: 'ABC' }), /not in the right form/)
   assert.throws(() => operationParams({ data: { type: 'object', maxProperties: 1 } }, [], { data: '{"a":1,"b":2}' }), /at most 1 properties/)
 })

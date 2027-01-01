@@ -576,7 +576,7 @@ impl OwnedAppRegistration {
 
     /// Inline the shared host bridge into this registration's fallback HTML.
     fn inline_html(self, descriptor: &AppResourceDescriptor) -> Result<String, String> {
-        inline_app_host_script(self.html, descriptor)
+        inline_app_host_script(&crate::app_assets::with_fonts(self.html), descriptor)
     }
 }
 
@@ -2911,7 +2911,7 @@ fn code_mode_app_html(uri: &str, history: Option<&Value>) -> Result<String, Stri
 }
 
 fn code_mode_app_html_for_descriptor(history: Option<&Value>) -> String {
-    let mut html = CODE_MODE_APP_FALLBACK_HTML.to_string();
+    let mut html = crate::app_assets::with_fonts(CODE_MODE_APP_FALLBACK_HTML);
     if let Some(snapshot) = history {
         let injected = format!(
             "window.__LAB_CODE_MODE_INITIAL_TRACE__ = {};",
@@ -7183,6 +7183,14 @@ for (const value of [
         // An un-tabled URI is still rejected even with a cache-bust suffix.
         let bogus = versioned_app_uri("ui://lab/code-mode/nope");
         assert!(code_mode_app_html(&bogus, None).is_err());
+    }
+
+    #[test]
+    fn every_card_carries_its_font() {
+        let html = code_mode_app_html(CODE_MODE_APP_URI, None).expect("known resource");
+        assert!(html.contains("@font-face{font-family:\"IBM Plex Sans\""));
+        let html = server_logs_app_html(SERVER_LOGS_APP_URI).expect("server logs resource");
+        assert!(html.contains("@font-face{font-family:\"IBM Plex Sans\""));
     }
 
     #[test]

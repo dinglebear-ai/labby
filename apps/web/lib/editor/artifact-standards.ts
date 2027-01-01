@@ -36,23 +36,23 @@ export interface ArtifactIssue extends EditorDiagnostic {
 const MARKDOWN_KINDS = new Set<ArtifactKind>(['Skill', 'Agent', 'Command', 'Prompt'])
 
 const SKILL_FIELDS: ArtifactFrontmatterFieldSpec[] = [
-  { key: 'license', label: 'License', frontmatterKey: 'license', ecosystem: 'Portable', description: 'License metadata from the Agent Skills specification.' },
+  { key: 'license', label: 'License', frontmatterKey: 'license', ecosystem: 'Portable', description: 'The license of the skill.' },
   { key: 'compatibility', label: 'Compatibility', frontmatterKey: 'compatibility', ecosystem: 'Portable', description: 'Environment or product compatibility notes. Agent Skills limits this to 500 characters.' },
   { key: 'allowed-tools', label: 'Allowed tools', frontmatterKey: 'allowed-tools', ecosystem: 'Portable', description: 'Tools pre-approved for the skill.' },
-  { key: 'metadata', label: 'Metadata', frontmatterKey: 'metadata', ecosystem: 'Portable', format: 'json', placeholder: '{"team":"platform"}', description: 'Free-form metadata map. Enter a JSON object.' },
+  { key: 'metadata', label: 'Metadata', frontmatterKey: 'metadata', ecosystem: 'Portable', format: 'json', placeholder: '{"team":"platform"}', description: 'Extra details of your own, as a JSON object.' },
   { key: 'when_to_use', label: 'When to use', frontmatterKey: 'when_to_use', ecosystem: 'Claude', description: 'Additional Claude Code invocation guidance appended to the description.' },
   { key: 'argument-hint', label: 'Argument hint', frontmatterKey: 'argument-hint', ecosystem: 'Claude', description: 'Autocomplete hint for expected skill arguments.' },
   { key: 'arguments', label: 'Arguments', frontmatterKey: 'arguments', ecosystem: 'Claude', description: 'Named positional arguments used by Claude Code string substitution.' },
   { key: 'disable-model-invocation', label: 'Manual only', frontmatterKey: 'disable-model-invocation', ecosystem: 'Claude', format: 'boolean', placeholder: 'true', description: 'Prevent Claude from automatically invoking this skill.' },
-  { key: 'user-invocable', label: 'User invocable', frontmatterKey: 'user-invocable', ecosystem: 'Claude', format: 'boolean', placeholder: 'true', description: 'Whether the skill appears in Claude Code slash-command surfaces.' },
+  { key: 'user-invocable', label: 'User invocable', frontmatterKey: 'user-invocable', ecosystem: 'Claude', format: 'boolean', placeholder: 'true', description: 'Whether you can start the skill with a slash command in Claude Code.' },
   { key: 'disallowed-tools', label: 'Disallowed tools', frontmatterKey: 'disallowed-tools', ecosystem: 'Claude', description: 'Tools removed from Claude while the skill is active.' },
-  { key: 'model', label: 'Model', frontmatterKey: 'model', ecosystem: 'Claude', description: 'Claude model override for the current turn, or inherit.' },
-  { key: 'effort', label: 'Effort', frontmatterKey: 'effort', ecosystem: 'Claude', description: 'Claude effort override: low, medium, high, xhigh, or max.' },
+  { key: 'model', label: 'Model', frontmatterKey: 'model', ecosystem: 'Claude', description: 'Claude model to use for this turn, or inherit.' },
+  { key: 'effort', label: 'Effort', frontmatterKey: 'effort', ecosystem: 'Claude', description: 'How hard Claude should think: low, medium, high, xhigh or max.' },
   { key: 'context', label: 'Context', frontmatterKey: 'context', ecosystem: 'Claude', placeholder: 'fork', description: 'Set to fork to run the skill in a forked subagent context.' },
   { key: 'agent', label: 'Agent', frontmatterKey: 'agent', ecosystem: 'Claude', description: 'Subagent type to use when context is fork.' },
   { key: 'background', label: 'Background', frontmatterKey: 'background', ecosystem: 'Claude', format: 'boolean', description: 'Whether a forked skill runs in the background.' },
-  { key: 'hooks', label: 'Hooks', frontmatterKey: 'hooks', ecosystem: 'Claude', format: 'json', placeholder: '{"PreToolUse":[]}', description: 'Skill-scoped lifecycle hooks. Enter the hooks map as JSON.' },
-  { key: 'paths', label: 'Paths', frontmatterKey: 'paths', ecosystem: 'Claude', description: 'Glob patterns that constrain automatic activation.' },
+  { key: 'hooks', label: 'Hooks', frontmatterKey: 'hooks', ecosystem: 'Claude', format: 'json', placeholder: '{"PreToolUse":[]}', description: 'Commands that run at set moments while the skill is in use. Enter JSON.' },
+  { key: 'paths', label: 'Paths', frontmatterKey: 'paths', ecosystem: 'Claude', description: 'File patterns. The skill is only used by itself for these files.' },
   { key: 'shell', label: 'Shell', frontmatterKey: 'shell', ecosystem: 'Claude', placeholder: 'bash', description: 'Shell for dynamic context commands: bash or powershell.' },
 ]
 
@@ -64,11 +64,11 @@ const AGENT_FIELDS: ArtifactFrontmatterFieldSpec[] = [
   { key: 'maxTurns', label: 'Max turns', frontmatterKey: 'maxTurns', ecosystem: 'Claude', format: 'integer', description: 'Maximum number of agentic turns.' },
   { key: 'skills', label: 'Preloaded skills', frontmatterKey: 'skills', ecosystem: 'Claude', format: 'list', description: 'Skills injected into the subagent context at startup.' },
   { key: 'mcpServers', label: 'MCP servers', frontmatterKey: 'mcpServers', ecosystem: 'Claude', format: 'json', placeholder: '["github"]', description: 'Server names or inline MCP definitions. Enter JSON.' },
-  { key: 'hooks', label: 'Hooks', frontmatterKey: 'hooks', ecosystem: 'Claude', format: 'json', description: 'Lifecycle hooks scoped to this subagent. Enter JSON.' },
-  { key: 'memory', label: 'Memory', frontmatterKey: 'memory', ecosystem: 'Claude', description: 'Persistent memory scope: user, project, or local.' },
+  { key: 'hooks', label: 'Hooks', frontmatterKey: 'hooks', ecosystem: 'Claude', format: 'json', description: 'Commands that run at set moments while this subagent works. Enter JSON.' },
+  { key: 'memory', label: 'Memory', frontmatterKey: 'memory', ecosystem: 'Claude', description: 'Where it remembers things: user, project or local.' },
   { key: 'background', label: 'Background', frontmatterKey: 'background', ecosystem: 'Claude', format: 'boolean', description: 'Keep this subagent in the background.' },
   { key: 'omitClaudeMd', label: 'Omit CLAUDE.md', frontmatterKey: 'omitClaudeMd', ecosystem: 'Claude', format: 'boolean', description: 'Launch without user/project/local CLAUDE.md files.' },
-  { key: 'effort', label: 'Effort', frontmatterKey: 'effort', ecosystem: 'Claude', description: 'Effort override: low, medium, high, xhigh, or max.' },
+  { key: 'effort', label: 'Effort', frontmatterKey: 'effort', ecosystem: 'Claude', description: 'How hard to think: low, medium, high, xhigh or max.' },
   { key: 'isolation', label: 'Isolation', frontmatterKey: 'isolation', ecosystem: 'Claude', placeholder: 'worktree', description: 'Set to worktree for a temporary isolated git worktree.' },
   { key: 'color', label: 'Color', frontmatterKey: 'color', ecosystem: 'Claude', description: 'red, blue, green, yellow, purple, orange, pink, or cyan.' },
   { key: 'initialPrompt', label: 'Initial prompt', frontmatterKey: 'initialPrompt', ecosystem: 'Claude', description: 'First user turn when this agent runs as the main session agent.' },
@@ -78,7 +78,7 @@ const AGENT_FIELDS: ArtifactFrontmatterFieldSpec[] = [
 const COMMAND_FIELDS: ArtifactFrontmatterFieldSpec[] = [
   { key: 'argument-hint', label: 'Argument hint', frontmatterKey: 'argument-hint', ecosystem: 'Claude', description: 'Autocomplete hint for legacy .claude/commands files. Claude recommends skills for new commands.' },
   { key: 'allowed-tools', label: 'Allowed tools', frontmatterKey: 'allowed-tools', ecosystem: 'Claude', description: 'Tools pre-approved while the command runs.' },
-  { key: 'model', label: 'Model', frontmatterKey: 'model', ecosystem: 'Claude', description: 'Model override while this command executes.' },
+  { key: 'model', label: 'Model', frontmatterKey: 'model', ecosystem: 'Claude', description: 'Model to use while this command runs.' },
 ]
 
 const PROMPT_FIELDS: ArtifactFrontmatterFieldSpec[] = [
@@ -228,16 +228,16 @@ export function validateArtifactDraft(kind: ArtifactKind, metadata: ArtifactMeta
     issues.push(issue('content', 'error', `${kind} content cannot be empty.`, content))
   } else if (MARKDOWN_KINDS.has(kind)) {
     if (!/^#{1,3}\s+\S/m.test(content)) issues.push(issue('content', 'warning', 'Add at least one heading so readers can scan this artifact.', content))
-    if (/\b(TODO|TBD|FIXME)\b/i.test(content)) issues.push(issue('content', 'warning', 'Resolve placeholder text before publishing.', content))
+    if (/\b(TODO|TBD|FIXME)\b/i.test(content)) issues.push(issue('content', 'warning', 'Replace the placeholder text before you publish.', content))
   } else if (artifactLanguage(kind) === 'json') {
     try {
       const parsed = JSON.parse(content) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) issues.push(issue('content', 'error', `${kind} JSON must be an object.`, content))
     } catch (error) {
-      issues.push(issue('content', 'error', `Invalid JSON: ${error instanceof Error ? error.message : 'unable to parse document'}`, content))
+      issues.push(issue('content', 'error', `This JSON has a mistake in it: ${error instanceof Error ? error.message : 'unable to parse document'}`, content))
     }
   } else if (kind === 'Hook' && !content.startsWith('#!')) {
-    issues.push(issue('content', 'warning', 'Hooks should begin with a portable shebang.', content))
+    issues.push(issue('content', 'warning', 'A hook starts with a line like #!/usr/bin/env bash.', content))
   }
 
   return issues

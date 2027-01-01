@@ -60,28 +60,28 @@ use std::process::ExitCode;
 #[derive(Debug, Parser)]
 #[command(name = "labby", version, about, long_about = None, styles = style::AURORA_STYLES, disable_help_subcommand = true, arg_required_else_help = true, after_help = "Examples:\n  labby help --all\n  labby help --search oauth\n  labby host service status\n\nHelp is offline and never starts services. Use labby help <resource> --all for a complete subtree.")]
 pub struct Cli {
-    /// Emit machine-readable JSON. Diagnostics never enter stdout.
+    /// Print JSON for other programs. Messages and errors stay out of it.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Control human-readable CLI styling.
+    /// Choose how text is colored.
     #[arg(long, global = true, value_enum, default_value_t = ColorPolicy::Auto)]
     pub color: ColorPolicy,
-    /// Include diagnostic events on stderr. Repeat for trace-level detail.
+    /// Show more about what happens. Repeat for even more.
     #[arg(short = 'v', long, global = true, action = clap::ArgAction::Count, conflicts_with = "quiet")]
     pub verbose: u8,
-    /// Suppress console logs, but always report command errors.
+    /// Show less. Errors are still shown.
     #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
     pub quiet: bool,
-    /// Never prompt for missing input or confirmation.
+    /// Never ask questions. Stop when an answer is missing.
     #[arg(long, global = true)]
     pub no_input: bool,
-    /// Select a saved destination for a daemon-backed command. Never falls back locally.
+    /// Use a saved Labby address for this command. It never falls back to this machine.
     #[arg(long, global = true, conflicts_with = "server")]
     pub context: Option<String>,
-    /// Explicit Labby server URL; uses credentials bound to that destination.
+    /// The address of the Labby to use, with the sign-in saved for it.
     #[arg(long, global = true, conflicts_with = "context")]
     pub server: Option<String>,
-    /// Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+    /// Work as this team, where a command can (sent to Labby as the x-labby-team-id header)
     #[arg(long, global = true, value_name = "TEAM_ID", value_parser = parse_team_id)]
     #[cfg_attr(
         feature = "proxy-testkit",
@@ -116,59 +116,59 @@ fn parse_team_id(value: &str) -> Result<String, String> {
 /// Public resource groups. Skipped variants are internal adapter targets, not aliases.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Discover commands, expand an entire subtree, or search offline help.
+    /// Find a command, list everything under it, or search the help without a connection.
     Help(help::HelpArgs),
-    /// Save and select non-secret destinations in the existing host configuration.
+    /// Save the Labby addresses you use, and pick one. Passwords are not stored here.
     Context(context::ContextArgs),
-    /// Authenticate to Labby and manage credential bootstrap or OAuth relays.
+    /// Sign in to Labby, and manage first-time keys and sign-in helpers.
     Auth(operator::AuthArgs),
-    /// Inspect the selected Labby gateway, its sessions, URLs, and usage.
+    /// See how this Labby is doing: who is connected, its addresses and its use.
     #[cfg(feature = "gateway")]
     Gateway(gateway::GatewayArgs),
-    /// Manage upstream MCP servers: configuration, testing, lifecycle, and authentication.
+    /// Manage your MCP servers: add, test, restart and sign in.
     #[cfg(feature = "gateway")]
     Server(server::ServerArgs),
-    /// Manage public protected MCP routes. Use replace for full configuration replacement.
+    /// Manage public MCP addresses that need a sign-in. replace changes all settings of one.
     #[cfg(feature = "gateway")]
     Route(gateway::GatewayProtectedRouteArgs),
-    /// Manage reusable capability loadouts. set patches supplied fields only.
+    /// Manage Loadouts: saved sets of tools you can use again. set changes only what you give.
     #[cfg(feature = "gateway")]
     Loadout(gateway::GatewayLoadoutArgs),
-    /// Execute Code Mode and manage its settings, UI, and upstream hints.
+    /// Run Code Mode, and manage its settings, card and server hints.
     #[cfg(feature = "gateway")]
     Code(server::CodeArgs),
-    /// Manage saved executable snippets: on the configured Labby server, or else in the local installation.
+    /// Manage saved scripts (snippets): on the Labby you chose, or else on this machine.
     #[cfg(feature = "gateway")]
     #[command(name = "snippet")]
     Snippets(snippets::SnippetsArgs),
-    /// Read locally visible skills and manage daemon-backed upstream skill policy.
+    /// See the skills on this machine, and choose which skills from your servers to share.
     #[cfg(any(feature = "skills", feature = "gateway"))]
     #[command(
-        long_about = "Read locally visible skills and manage daemon-backed upstream skill policy. Local reads do not grant access to shared or private artifact-backed skills; use an authenticated HTTP or MCP client for those."
+        long_about = "Read the skills on this machine, and choose which servers' skills to trust. Shared and private skills of your library are not shown here; open those in an app that is signed in to Labby."
     )]
     Skill(skill::SkillArgs),
-    /// Audit configuration and dependencies without automatically repairing them.
+    /// Look for problems in your setup, without changing anything.
     Doctor(doctor::DoctorArgs),
-    /// Query bounded local process logs, or explicitly select the deployment journal.
+    /// Read Labby's logs on this machine, or the system's log of the service.
     Logs(logs::LogsArgs),
-    /// Guide onboarding, check prerequisites, or explicitly repair local setup.
+    /// Set up Labby, check what it needs, or repair it.
     Setup(setup::SetupArgs),
-    /// Install, update, or operate the host service.
+    /// Install, update or run Labby as a service.
     Host(operator::HostArgs),
-    /// Inspect setup state and manage drafts or proxy defaults.
+    /// Look at the setup, and manage its draft and the proxy's usual choices.
     Config(operator::ConfigArgs),
-    /// Migrate, export, verify, or restore durable installation state offline.
+    /// Move, back up, check or restore Labby's data while it is stopped.
     State(state::StateArgs),
-    /// Run the Labby HTTP runtime in the foreground.
+    /// Run Labby here until you stop it.
     Serve(serve::ServeArgs),
-    /// Run the Labby stdio MCP transport. stdout contains protocol bytes only.
+    /// Run Labby for one app over standard input and output. Nothing else is printed there.
     Mcp(serve::McpServeArgs),
-    /// Serve explicitly configured CLI tools over standard MCP stdio.
+    /// Offer command line programs you chose as MCP tools.
     #[cfg(target_os = "linux")]
     Cli(CliMcpArgs),
-    /// Proxy a stdio upstream to Streamable HTTP.
+    /// Put a server that runs on this machine on a web address.
     Proxy(proxy::ProxyArgs),
-    /// Generate shell completions offline from the same command tree.
+    /// Make tab completion for your shell.
     Completions(completions::CompletionsArgs),
     /// Repository documentation generator. Not an operator command.
     #[command(hide = true)]
@@ -207,9 +207,9 @@ pub struct CliMcpArgs {
 #[cfg(target_os = "linux")]
 #[derive(Debug, Subcommand)]
 pub enum CliMcpCommand {
-    /// Launch a standalone MCP server from an approved CLI tool manifest.
+    /// Start an MCP server from a file that lists the allowed programs.
     Serve {
-        /// Absolute path of a trusted local TOML manifest.
+        /// Full path of that file (TOML). Use only one you trust.
         #[arg(long)]
         manifest: std::path::PathBuf,
     },

@@ -58,7 +58,7 @@ export function GatewayAdapterFields({
   if (kind === 'cli') {
     return (
       <Field>
-        <FieldLabel htmlFor="adapter-manifest-path">Manifest path on the gateway host</FieldLabel>
+        <FieldLabel htmlFor="adapter-manifest-path">File on the machine that runs Labby</FieldLabel>
         <Input
           id="adapter-manifest-path"
           aria-describedby="adapter-manifest-help"
@@ -70,9 +70,7 @@ export function GatewayAdapterFields({
           spellCheck={false}
         />
         <FieldDescription id="adapter-manifest-help">
-          Linux gateway hosts only. Enter the absolute path to an approved CLI manifest already on the Labby host.
-          An operator must configure the approved manifest directory.
-          This does not upload a file.
+          Only when Labby runs on Linux. Enter the full path of a description file that is already on the machine that runs Labby. The person who runs Labby has to allow its folder first. Nothing is uploaded.
         </FieldDescription>
       </Field>
     )
@@ -81,7 +79,7 @@ export function GatewayAdapterFields({
   return (
     <>
       <Field>
-        <FieldLabel htmlFor="adapter-spec-path">Specification path on the gateway host</FieldLabel>
+        <FieldLabel htmlFor="adapter-spec-path">File on the machine that runs Labby</FieldLabel>
         <Input
           id="adapter-spec-path"
           aria-describedby="adapter-spec-help"
@@ -93,13 +91,11 @@ export function GatewayAdapterFields({
           spellCheck={false}
         />
         <FieldDescription id="adapter-spec-help">
-          Enter an absolute path to an OpenAPI JSON file already on the Labby host.
-          An operator must configure its allowed directory and permit the OpenAPI adapter executable.
-          This does not upload a file.
+          Enter the full path of an OpenAPI JSON file that is already on the machine that runs Labby. The person who runs Labby has to allow its folder and the OpenAPI program first. Nothing is uploaded.
         </FieldDescription>
       </Field>
       <Field>
-        <FieldLabel htmlFor="adapter-base-url">API base URL</FieldLabel>
+        <FieldLabel htmlFor="adapter-base-url">Address of the API</FieldLabel>
         <Input
           id="adapter-base-url"
           type="url"
@@ -112,11 +108,11 @@ export function GatewayAdapterFields({
           spellCheck={false}
         />
         <FieldDescription id="adapter-base-url-help">
-          Use a public HTTPS URL without credentials, a query, or a fragment.
+          Use a public https:// address with no password, no ? and no # in it.
         </FieldDescription>
       </Field>
       <Field>
-        <FieldLabel htmlFor="adapter-operations">Allowed operation IDs</FieldLabel>
+        <FieldLabel htmlFor="adapter-operations">Operations to allow</FieldLabel>
         <Textarea
           id="adapter-operations"
           aria-describedby="adapter-operations-help"
@@ -128,13 +124,13 @@ export function GatewayAdapterFields({
           spellCheck={false}
         />
         <FieldDescription id="adapter-operations-help">
-          Enter at least one exact operationId from the spec, one per line or separated by commas. No duplicates.
+          Enter at least one operationId, exactly as in the file. One per line, or with commas between them.
         </FieldDescription>
       </Field>
       <Field orientation="horizontal">
         <div className="flex-1">
-          <FieldLabel htmlFor="adapter-allow-write">Allow write operations</FieldLabel>
-          <FieldDescription id="adapter-write-help">Off by default. Write operations must also be listed above.</FieldDescription>
+          <FieldLabel htmlFor="adapter-allow-write">Allow operations that change things</FieldLabel>
+          <FieldDescription id="adapter-write-help">Off at first. List them above too.</FieldDescription>
         </div>
         <Switch
           id="adapter-allow-write"

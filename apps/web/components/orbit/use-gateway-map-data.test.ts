@@ -12,7 +12,7 @@ test('servers join to usage by name and disabled servers count as offline', () =
     [gateway('1', 'github', true), gateway('2', 'plex', true, false)],
     [{ name: 'github', calls: 4, failed: 1, avgMs: 80 }],
   )
-  assert.deepEqual(servers[0], { id: '1', name: 'github', connected: true, healthy: true, calls: 4, failed: 1, avgMs: 80 })
+  assert.deepEqual(servers[0], { id: '1', name: 'github', connected: true, healthy: true, state: 'Connected', calls: 4, failed: 1, avgMs: 80 })
   assert.equal(servers[1].connected, false)
   assert.equal('avgMs' in servers[1], false)
 })
@@ -23,7 +23,7 @@ test('client rows fold into one node per identity, newest first, counting sessio
     { subject: 's', authorized_client_id: null, client_name: 'Claude Code', client_version: '2', transport: 'http', connected_at: '2026-01-01T00:00:00Z', last_seen_at: '2026-01-01T03:00:00Z', network_origin: '100.64.0.8' },
     { subject: 't', authorized_client_id: null, client_name: null, client_version: null, transport: 'stdio', connected_at: '2026-01-01T02:00:00Z' },
   ])
-  assert.deepEqual(nodes.map((node) => [node.name, node.lastSeenAt, node.sessions]), [['Claude Code', '2026-01-01T03:00:00Z', 2], ['Unknown client', '2026-01-01T02:00:00Z', 1]])
+  assert.deepEqual(nodes.map((node) => [node.name, node.lastSeenAt, node.sessions]), [['Claude Code', '2026-01-01T03:00:00Z', 2], ['Unknown app', '2026-01-01T02:00:00Z', 1]])
 })
 
 test('slowest rows split into upstream and tool, dropping qualifiers', () => {

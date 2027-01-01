@@ -48,7 +48,7 @@ export function skillAuthoringChecks(metadata: ArtifactMetadata, content: string
     },
     {
       id: 'tags', field: 'tags', label: 'At least two tags',
-      description: 'Tags scope team access and drive Bazaar filtering.',
+      description: 'Tags help people find it, and say which teams can use it.',
       passing: tags.length >= 2,
     },
     {

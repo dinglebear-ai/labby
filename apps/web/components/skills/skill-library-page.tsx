@@ -47,7 +47,7 @@ function lifecycle(item: SkillLibraryItem, libraryPublished: boolean) {
 function LifecycleRail({ selected, validation, libraryPublished = false }: { selected?: SkillLibraryItem; validation?: SkillValidation | null; libraryPublished?: boolean }) {
   const states = [
     ['Stored', Boolean(selected)],
-    ['Validated', validation?.valid === true || Boolean(selected)],
+    ['Checked', validation?.valid === true || Boolean(selected)],
     ['Active', Boolean(selected?.active_revision_id)],
     ['Published', Boolean(selected?.active_revision_id) && libraryPublished],
   ] as const
@@ -76,9 +76,9 @@ export function SkillLibraryPageContent({ initialAction }: { initialAction?: 'cr
     <div className="grid gap-4">
       <div>
         <h2 className="font-display text-xl font-semibold">Artifact Library</h2>
-        <p className={cn(AURORA_DENSE_META, 'mt-1 text-aurora-text-muted')}>Durable, revisioned artifacts owned by Labby. Agent Skills are the first supported kind.</p>
+        <p className={cn(AURORA_DENSE_META, 'mt-1 text-aurora-text-muted')}>Things you save in Labby, with every older version kept. Skills are the first kind.</p>
       </div>
-      <ProjectWorkspaceRequired description="The Artifact Library is project-scoped. Select an eligible project workspace to continue." />
+      <ProjectWorkspaceRequired description="The Library belongs to a project. Choose a project to go on." />
     </div>
   )
 }
@@ -125,7 +125,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       setPage(next)
       setSelectedId(current => current && next.items.some(item => item.artifact_id === current) ? current : next.items[0]?.artifact_id ?? null)
     } catch (cause) {
-      if (!isAbortError(cause) && !signal?.aborted && generation === listGeneration.current) setError(getErrorMessage(cause, 'Unable to load the Artifact Library.'))
+      if (!isAbortError(cause) && !signal?.aborted && generation === listGeneration.current) setError(getErrorMessage(cause, 'The library could not be loaded.'))
     } finally {
       if (!signal?.aborted && generation === listGeneration.current) setLoading(false)
     }
@@ -143,7 +143,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       if (generation !== listGeneration.current) return
       setPage(current => current?.next_cursor === cursor ? { ...next, items: [...current.items, ...next.items] } : current)
     } catch (cause) {
-      if (!isAbortError(cause) && generation === listGeneration.current) setError(getErrorMessage(cause, 'Unable to load more Artifacts.'))
+      if (!isAbortError(cause) && generation === listGeneration.current) setError(getErrorMessage(cause, 'More could not be loaded.'))
     } finally {
       if (generation === listGeneration.current) setLoading(false)
     }
@@ -206,7 +206,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       setValidation(null)
       setEditing(true)
     } catch (cause) {
-      if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) toast.error(getErrorMessage(cause, 'Unable to load the latest revision.'))
+      if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) toast.error(getErrorMessage(cause, 'The latest version could not be loaded.'))
     } finally {
       if (editorOperationIsCurrent(generation, contextIdentity)) setBusy(null)
     }
@@ -222,7 +222,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       setValidation(result)
       if (result.valid) toast.success('Skill is valid')
     } catch (cause) {
-      if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) toast.error(getErrorMessage(cause, 'Unable to validate this Skill.'))
+      if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) toast.error(getErrorMessage(cause, 'The skill could not be checked.'))
     } finally {
       if (editorOperationIsCurrent(generation, contextIdentity)) setBusy(null)
     }
@@ -251,7 +251,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
             idempotencyKey: requestKey('create'),
           })
       if (!editorOperationIsCurrent(generation, contextIdentity)) return
-      toast.success('Immutable revision saved', { description: 'Activate it when you are ready to publish.' })
+      toast.success('Version saved', { description: 'Turn it on when it is ready.' })
       setEditing(false)
       setEditingArtifact(null)
       await load(undefined, appliedQuery)
@@ -259,7 +259,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       setSelectedId(receipt.artifact_id)
     } catch (cause) {
       if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) {
-        toast.error(getErrorMessage(cause, 'Unable to save this Skill.'))
+        toast.error(getErrorMessage(cause, 'The skill could not be saved.'))
         await load(undefined, appliedQuery)
       }
     } finally {
@@ -284,7 +284,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       await load(undefined, appliedQuery)
     } catch (cause) {
       if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) {
-        toast.error(getErrorMessage(cause, 'Unable to activate this Skill.'))
+        toast.error(getErrorMessage(cause, 'The skill could not be turned on.'))
         await load(undefined, appliedQuery)
       }
     } finally {
@@ -308,7 +308,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
       await load(undefined, appliedQuery)
     } catch (cause) {
       if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) {
-        toast.error(getErrorMessage(cause, 'Unable to archive this Artifact.'))
+        toast.error(getErrorMessage(cause, 'This could not be archived.'))
         await load(undefined, appliedQuery)
       }
     } finally {
@@ -322,7 +322,7 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
     const artifactId = importArtifactId.trim()
     const revisionId = importRevisionId.trim()
     if (!connectionId || !artifactId || !revisionId) {
-      toast.error('Connection, Artifact ID, and revision ID are required.')
+      toast.error('Fill in the connection, the Artifact ID and the version ID.')
       return
     }
     const generation = editorGeneration.current
@@ -341,14 +341,14 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
         idempotencyKey: requestKey('import'),
       })
       if (!editorOperationIsCurrent(generation, contextIdentity)) return
-      toast.success('Artifact imported', { description: 'The exact repository revision is now stored in this Labby library.' })
+      toast.success('Artifact imported', { description: 'That version is now saved in your library.' })
       setImporting(false)
       await load(undefined, appliedQuery)
       if (!editorOperationIsCurrent(generation, contextIdentity)) return
       setSelectedId(receipt.artifact_id)
     } catch (cause) {
       if (!isAbortError(cause) && editorOperationIsCurrent(generation, contextIdentity)) {
-        toast.error(getErrorMessage(cause, 'Unable to import this Artifact.'))
+        toast.error(getErrorMessage(cause, 'This could not be imported.'))
         await load(undefined, appliedQuery)
       }
     } finally {
@@ -359,11 +359,11 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h2 className="font-display text-xl font-semibold">Artifact Library</h2><p className={cn(AURORA_DENSE_META, 'mt-1 text-aurora-text-muted')}>Durable, revisioned artifacts owned by Labby. Agent Skills are the first supported kind.</p></div>
+        <div><h2 className="font-display text-xl font-semibold">Artifact Library</h2><p className={cn(AURORA_DENSE_META, 'mt-1 text-aurora-text-muted')}>Things you save in Labby, with every older version kept. Skills are the first kind.</p></div>
         <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => void load(undefined, appliedQuery)} disabled={loading}><RefreshCw className={cn('size-4', loading && 'animate-spin')} />Refresh</Button><Button variant="outline" size="sm" onClick={() => { invalidateEditorLoad(); setImporting(true); setEditing(false) }} disabled={!page || editorContextLocked}><Download className="size-4" />Import</Button><Button size="sm" onClick={newSkill} disabled={!page?.can_create || editorContextLocked}><Plus className="size-4" />Create skill</Button></div>
       </div>
 
-      {error ? <DashboardPanel title="Library unavailable"><p className="text-sm text-destructive">{error}</p></DashboardPanel> : null}
+      {error ? <DashboardPanel title="The library can’t be shown"><p className="text-sm text-destructive">{error}</p></DashboardPanel> : null}
       {loading && !page ? <div className="flex min-h-56 items-center justify-center"><Loader2 className="size-5 animate-spin" /></div> : null}
 
       {page ? <div className="grid min-h-[520px] gap-3 lg:grid-cols-[260px_minmax(0,1fr)]">
@@ -378,21 +378,21 @@ function ProjectScopedSkillLibraryPageContent({ initialAction }: { initialAction
           {page.next_cursor ? <Button className="mt-3 w-full" variant="outline" size="sm" onClick={() => void loadMore()} disabled={loading}>{loading ? <Loader2 className="size-4 animate-spin" /> : null}Load more</Button> : null}
         </DashboardPanel>
 
-        <DashboardPanel title={importing ? 'Import exact Artifact' : editing ? editingArtifact ? `Revise ${name}` : 'Create a Skill' : selected?.name ?? 'Select a Skill'}>
+        <DashboardPanel title={importing ? 'Import one version' : editing ? editingArtifact ? `Revise ${name}` : 'Create a Skill' : selected?.name ?? 'Select a Skill'}>
           {importing ? <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void importArtifact() }}>
-            <p className="text-sm text-aurora-text-muted">Import an immutable revision from a repository configured by the Labby operator. Endpoints and credentials never enter the browser.</p>
+            <p className="text-sm text-aurora-text-muted">Import one version from a repository that the person who runs Labby set up. Its address and passwords never reach the browser.</p>
             <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Repository connection</span><Input aria-label="Import connection" value={importConnection} disabled={busy !== null} onChange={event => setImportConnection(event.target.value)} placeholder="team-skills" /></label>
             <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Artifact ID</span><Input aria-label="Import artifact ID" value={importArtifactId} disabled={busy !== null} onChange={event => setImportArtifactId(event.target.value)} /></label>
-            <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Exact object ID</span><Input aria-label="Import revision ID" className="font-mono text-xs" value={importRevisionId} disabled={busy !== null} onChange={event => setImportRevisionId(event.target.value)} placeholder="sha256:…" /></label>
-            <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => { invalidateEditorLoad(); setImporting(false) }} disabled={busy !== null}>Cancel</Button><Button type="submit" disabled={busy !== null || !importConnection.trim() || !importArtifactId.trim() || !importRevisionId.trim()}>{busy === 'import' ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}Import exact revision</Button></div>
+            <label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Exact object ID</span><Input aria-label="Version ID to import" className="font-mono text-xs" value={importRevisionId} disabled={busy !== null} onChange={event => setImportRevisionId(event.target.value)} placeholder="sha256:…" /></label>
+            <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => { invalidateEditorLoad(); setImporting(false) }} disabled={busy !== null}>Cancel</Button><Button type="submit" disabled={busy !== null || !importConnection.trim() || !importArtifactId.trim() || !importRevisionId.trim()}>{busy === 'import' ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}Import this version</Button></div>
           </form> : editing ? <div className="grid gap-4">
             <LifecycleRail validation={validation} />
             {validation && !validation.valid ? <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3"><p className="text-sm font-medium text-amber-500">Validation needs attention</p><ul className={cn(AURORA_DENSE_META, 'mt-2 list-disc pl-4 text-aurora-text-muted')}>{validation.rejections.map((item, index) => <li key={`${item.code}-${index}`}>{item.path ? `${item.path}: ` : ''}{item.field} · {item.code}</li>)}</ul></div> : null}
             <div className="grid gap-4 sm:grid-cols-2"><label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Skill name</span><Input aria-label="Skill name" value={name} disabled={editingArtifact !== null || busy !== null} onChange={event => setName(event.target.value)} /></label><fieldset className="grid gap-1.5" disabled={editingArtifact !== null || busy !== null}><legend className={AURORA_MUTED_LABEL}>Save to</legend><RadioGroup value={visibility} onValueChange={value => setVisibility(value as SkillVisibility)} className="flex min-h-9 items-center gap-5">{page.create_visibilities.map(value => <label key={value} className="flex items-center gap-2 text-sm"><RadioGroupItem value={value} />{value === 'shared' ? 'Shared library' : 'Personal library'}</label>)}</RadioGroup></fieldset></div>
             <div className="flex flex-wrap items-center gap-2">{files.map((item, index) => <Button key={`${item.path}-${index}`} variant={activeFile === index ? 'secondary' : 'ghost'} size="sm" disabled={busy !== null} onClick={() => setActiveFile(index)}>{item.path}</Button>)}<Button variant="outline" size="sm" disabled={busy !== null} onClick={() => { setFiles(current => [...current, { path: 'references/notes.md', content: '' }]); setActiveFile(files.length) }}><FilePlus2 className="size-4" />Supporting file</Button>{files.length > 1 ? <Button variant="ghost" size="icon-sm" aria-label="Remove current file" disabled={busy !== null} onClick={() => { setFiles(current => current.filter((_, index) => index !== activeFile)); setActiveFile(0) }}><Trash2 className="size-4" /></Button> : null}</div>
             {file ? <><label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Logical file name</span><Input value={file.path} disabled={busy !== null} onChange={event => setFiles(current => current.map((item, index) => index === activeFile ? { ...item, path: event.target.value } : item))} /></label><label className="grid gap-1.5"><span className={AURORA_MUTED_LABEL}>Contents</span><Textarea aria-label="Contents" className="min-h-72 font-mono text-xs leading-relaxed" value={file.content} disabled={busy !== null} onChange={event => setFiles(current => current.map((item, index) => index === activeFile ? { ...item, content: event.target.value } : item))} /></label></> : null}
-            <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => { invalidateEditorLoad(); setEditing(false) }} disabled={busy !== null}>Cancel</Button><Button variant="secondary" onClick={() => void validate()} disabled={busy !== null}>{busy === 'validate' ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}Validate</Button><Button onClick={() => void save()} disabled={busy !== null || !name.trim()}>{busy === 'save' ? <Loader2 className="size-4 animate-spin" /> : null}Save immutable revision</Button></div>
-          </div> : selected ? <div className="grid gap-5"><LifecycleRail selected={selected} libraryPublished={page.library_version === page.published_library_version} /><div className="flex flex-wrap gap-2"><Badge variant="outline">{selected.visibility === 'shared' ? 'Shared' : 'Personal'}</Badge><Badge variant="outline">{selected.provenance.source}</Badge><Badge variant="outline">{selected.latest_revision_files.length} files</Badge></div><div className="grid gap-3 sm:grid-cols-2"><div><p className={AURORA_MUTED_LABEL}>Published URI</p><code className="mt-1 block break-all text-xs">{selected.canonical_uri ?? 'Not published'}</code></div><div><p className={AURORA_MUTED_LABEL}>Latest revision</p><code className="mt-1 block break-all text-xs">{selected.latest_revision_id}</code></div></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => void editLatest()} disabled={busy !== null || !selected.allowed_actions.includes('artifacts.save')}><Pencil className="size-4" />Edit latest</Button><Button variant="destructive" onClick={() => void archive()} disabled={busy !== null || !selected.allowed_actions.includes('artifacts.archive')}><Archive className="size-4" />Archive</Button><Button onClick={() => void activate()} disabled={busy !== null || selected.active_revision_id === selected.latest_revision_id || !selected.allowed_actions.includes('artifacts.activate')}><Rocket className="size-4" />{busy === 'activate' ? 'Publishing…' : 'Activate latest revision'}</Button></div></div> : <div className="flex min-h-72 items-center justify-center text-sm text-aurora-text-muted">Select a Skill or create a new one.</div>}
+            <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => { invalidateEditorLoad(); setEditing(false) }} disabled={busy !== null}>Cancel</Button><Button variant="secondary" onClick={() => void validate()} disabled={busy !== null}>{busy === 'validate' ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}Check</Button><Button onClick={() => void save()} disabled={busy !== null || !name.trim()}>{busy === 'save' ? <Loader2 className="size-4 animate-spin" /> : null}Save version</Button></div>
+          </div> : selected ? <div className="grid gap-5"><LifecycleRail selected={selected} libraryPublished={page.library_version === page.published_library_version} /><div className="flex flex-wrap gap-2"><Badge variant="outline">{selected.visibility === 'shared' ? 'Shared' : 'Personal'}</Badge><Badge variant="outline">{selected.provenance.source}</Badge><Badge variant="outline">{selected.latest_revision_files.length} files</Badge></div><div className="grid gap-3 sm:grid-cols-2"><div><p className={AURORA_MUTED_LABEL}>Published URI</p><code className="mt-1 block break-all text-xs">{selected.canonical_uri ?? 'Not published'}</code></div><div><p className={AURORA_MUTED_LABEL}>Latest version</p><code className="mt-1 block break-all text-xs">{selected.latest_revision_id}</code></div></div><div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={() => void editLatest()} disabled={busy !== null || !selected.allowed_actions.includes('artifacts.save')}><Pencil className="size-4" />Edit latest</Button><Button variant="destructive" onClick={() => void archive()} disabled={busy !== null || !selected.allowed_actions.includes('artifacts.archive')}><Archive className="size-4" />Archive</Button><Button onClick={() => void activate()} disabled={busy !== null || selected.active_revision_id === selected.latest_revision_id || !selected.allowed_actions.includes('artifacts.activate')}><Rocket className="size-4" />{busy === 'activate' ? 'Publishing…' : 'Turn on the latest version'}</Button></div></div> : <div className="flex min-h-72 items-center justify-center text-sm text-aurora-text-muted">Select a Skill or create a new one.</div>}
         </DashboardPanel>
       </div> : null}
     </div>

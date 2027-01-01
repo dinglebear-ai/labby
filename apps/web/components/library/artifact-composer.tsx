@@ -218,7 +218,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
     const controller = new AbortController()
     const gatewayRequest = USE_MOCK_DATA
       ? Promise.resolve(getMockGatewayFallback(gatewayId)).then((gateway) => {
-          if (!gateway) throw new Error('Gateway not found')
+          if (!gateway) throw new Error('This server was not found')
           return gateway
         })
       : gatewayApi.get(gatewayId, controller.signal)
@@ -271,8 +271,8 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
   )
   const saveAvailability = (nextKind: ArtifactKind, nextIssues: ReturnType<typeof validateArtifactDraft>) => {
     if (nextKind !== 'Skill') return { available: false, reason: 'Only Skill drafts can be saved to your library from the Create page.' }
-    if (nextIssues.some((entry) => entry.severity === 'error')) return { available: false, reason: 'Fix validation errors before saving.' }
-    if (!projectScope) return { available: false, reason: 'Select a project workspace to save to your library.' }
+    if (nextIssues.some((entry) => entry.severity === 'error')) return { available: false, reason: 'Fix the problems before you save.' }
+    if (!projectScope) return { available: false, reason: 'Choose a project first to save to your library.' }
     return { available: true, reason: null }
   }
   const currentSaveAvailability = saveAvailability(kind, issues)
@@ -442,9 +442,9 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
 
   const draftStatusText = draftStatus === 'saved' ? 'Saved locally'
     : draftStatus === 'unsaved' ? 'Unsaved changes'
-      : draftStatus === 'credential' ? 'Not saved — credential detected'
+      : draftStatus === 'credential' ? 'Not saved: this has a key or password in it'
         : draftStatus === 'error' ? 'Draft could not be saved on this device'
-          : draftStatus === 'session' ? 'Not saved — authenticated workspace required'
+          : draftStatus === 'session' ? 'Not saved: sign in first'
             : 'Local draft'
 
   const sourceFormat = artifactLanguage(kind) === 'markdown' ? 'Markdown' : artifactLanguage(kind) === 'bash' ? 'Shell' : 'JSON'
@@ -460,7 +460,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
             <DropdownMenuLabel>Artifact actions</DropdownMenuLabel><DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => void copySource()}><Clipboard />Copy complete source</DropdownMenuItem>
             <DropdownMenuItem onSelect={downloadSource}><Download />Download {kind.toLowerCase()} file</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setFrontmatterOpen(true)}><Settings2 />Edit frontmatter</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setFrontmatterOpen(true)}><Settings2 />Edit the top of the file</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setTipsOpen(open => !open)}><CircleHelp />{tipsOpen ? 'Hide writing tips' : 'Show writing tips'}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={reset}><RotateCcw />Restore starter</DropdownMenuItem>
@@ -474,7 +474,7 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
       {renderHead?.({ actions: headerActions, badge: validationBadge, kind, sourceFormat })}
       {saveError || savedName || (sessionState.status === 'authenticated' && !projectScope) ? (
         <div className="orbit-banner text-aurora-text-muted" aria-live="polite">
-          {saveError ? <p role="alert" className="text-aurora-error">{saveError}</p> : savedName ? <p>{savedName} is saved to your library. <a className="underline" href="/library/">Open Artifacts</a> to activate it.</p> : <p>Select a project workspace to save to your library.</p>}
+          {saveError ? <p role="alert" className="text-aurora-error">{saveError}</p> : savedName ? <p>{savedName} is saved to your library. <a className="underline" href="/library/">Open Artifacts</a> to turn it on.</p> : <p>Choose a project first to save to your library.</p>}
         </div>
       ) : null}
       <div id="create-composer" className="w-full min-w-0">
@@ -482,13 +482,13 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
           <section className="min-w-0 overflow-hidden rounded-aurora-3 border border-[color-mix(in_srgb,var(--aurora-border-default)_45%,var(--aurora-page-bg))] bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-aurora-strong">
             <div aria-label="Document controls" className="flex flex-wrap items-center gap-2 border-b border-aurora-border-default/55 bg-[var(--gw0-0_38)] py-[9px] pl-3.5 pr-3">
               <ArtifactKindPicker value={kind} onChange={value => { markDraftDirty(); setKind(value) }} />
-              {renaming ? <input autoFocus aria-label="Artifact name" value={metadata.name} onChange={event => updateMetadata('name')(event.target.value)} onBlur={() => setRenaming(false)} onKeyDown={event => { if (!isComposing(event) && (event.key === 'Enter' || event.key === 'Escape')) { event.preventDefault(); setRenaming(false) } }} className="h-8 min-w-0 flex-1 rounded-lg border border-aurora-accent-primary bg-aurora-control-surface px-2 font-display text-base font-bold text-aurora-text-primary outline-none shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]" /> : <button type="button" aria-label="Show artifact metadata" title="Click for metadata · double-click to rename" onClick={() => setFrontmatterOpen(open => !open)} onDoubleClick={() => { setFrontmatterOpen(false); setRenaming(true) }} className="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left font-display text-base font-bold text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{metadata.name || 'untitled-artifact'}</button>}
-              <span aria-label="Draft save status" aria-live="polite" className={cn('ml-auto text-[11px]', draftStatus === 'error' || draftStatus === 'credential' ? 'text-aurora-warn' : 'text-aurora-text-muted')} title="Drafts are stored only in this browser and only for the current authenticated authority workspace.">{draftStatusText}</span>
+              {renaming ? <input autoFocus aria-label="Artifact name" value={metadata.name} onChange={event => updateMetadata('name')(event.target.value)} onBlur={() => setRenaming(false)} onKeyDown={event => { if (!isComposing(event) && (event.key === 'Enter' || event.key === 'Escape')) { event.preventDefault(); setRenaming(false) } }} className="h-8 min-w-0 flex-1 rounded-lg border border-aurora-accent-primary bg-aurora-control-surface px-2 font-display text-base font-bold text-aurora-text-primary outline-none shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]" /> : <button type="button" aria-label="Show details" title="Click for details · double-click to rename" onClick={() => setFrontmatterOpen(open => !open)} onDoubleClick={() => { setFrontmatterOpen(false); setRenaming(true) }} className="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left font-display text-base font-bold text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{metadata.name || 'untitled-artifact'}</button>}
+              <span aria-label="Draft save status" aria-live="polite" className={cn('ml-auto text-[11px]', draftStatus === 'error' || draftStatus === 'credential' ? 'text-aurora-warn' : 'text-aurora-text-muted')} title="Drafts are kept only in this browser, for your account.">{draftStatusText}</span>
             <div role="group" aria-label="Document view" className="flex w-fit shrink-0 gap-0.5 rounded-lg border border-aurora-border-default/55 bg-[var(--gw0-0_40)] p-0.5">
               {([['source', Code2], ['preview', Eye]] as const).map(([mode, Icon]) => <button key={mode} type="button" aria-label={mode === 'source' ? 'Source' : 'Preview'} title={mode === 'source' ? 'Source' : 'Preview'} aria-pressed={documentView === mode} onClick={() => setDocumentView(mode)} className={cn('grid size-7 place-items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary', documentView === mode ? 'bg-aurora-selected-bg text-aurora-accent-strong' : 'text-aurora-text-muted hover:text-aurora-text-primary')}><Icon className="size-3.5" /></button>)}
             </div>
             </div>
-            {frontmatterOpen ? <div aria-label="Artifact metadata" className="border-b border-aurora-border-subtle bg-aurora-panel-low px-5 py-4 sm:px-[34px]">
+            {frontmatterOpen ? <div aria-label="Details" className="border-b border-aurora-border-subtle bg-aurora-panel-low px-5 py-4 sm:px-[34px]">
             <div className="grid grid-cols-[6px_minmax(0,1fr)] items-start gap-x-3">
             <ArtifactFieldIndicator field="description" issues={issues} className="mt-[17px]" />
             <ArtifactDescriptionField value={metadata.description} onChange={updateMetadata('description')} />
@@ -505,13 +505,13 @@ export function ArtifactComposer({ renderHead }: { renderHead?: (head: ArtifactC
               </div>
             </div>
             {artifactFrontmatterFields(kind).length ? <fieldset className="mt-4 grid gap-3 rounded-lg border border-aurora-border-default bg-aurora-control-surface p-4 sm:grid-cols-2 xl:grid-cols-3">
-              <legend className="px-1 text-xs font-semibold text-aurora-text-muted">Official frontmatter fields</legend>
+              <legend className="px-1 text-xs font-semibold text-aurora-text-muted">Official fields</legend>
               {artifactFrontmatterFields(kind).map(field => <label key={field.frontmatterKey} className="grid content-start gap-1.5 text-xs text-aurora-text-muted">
                 <span className="flex min-w-0 items-center gap-1.5"><span className="font-semibold text-aurora-text-primary">{field.label}</span><span className={cn('rounded-full border px-1.5 py-px text-[8.5px] font-bold uppercase tracking-[.08em]', field.ecosystem === 'Claude' ? 'border-aurora-accent-pink/35 text-aurora-accent-pink' : field.ecosystem === 'Codex' ? 'border-aurora-accent-primary/35 text-aurora-accent-primary' : 'border-aurora-success/35 text-aurora-success')}>{field.ecosystem}</span></span>
                 <input aria-label={field.label} title={field.description} placeholder={field.placeholder ?? field.frontmatterKey} value={artifactFrontmatterValue(metadata, field.frontmatterKey)} onChange={event => updateFrontmatter(field.frontmatterKey)(event.target.value)} className="h-8 min-w-0 rounded border border-aurora-border-default bg-aurora-page-bg px-2 font-mono text-[11px] text-aurora-text-primary placeholder:text-aurora-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary" />
                 <span className="line-clamp-2 text-[9.5px] leading-[1.35] text-aurora-text-muted">{field.description}</span>
               </label>)}
-            </fieldset> : <div className="mt-4 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-4 py-3 text-[11px] text-aurora-text-muted">{kind} is not a frontmatter-backed format. Its provider metadata lives in the artifact body.</div>}
+            </fieldset> : <div className="mt-4 rounded-lg border border-aurora-border-default bg-aurora-control-surface px-4 py-3 text-[11px] text-aurora-text-muted">{kind} has no separate fields. Write them in the text itself.</div>}
             </div> : null}
             <div data-artifact-source="1" hidden={documentView !== 'source'} className="border-t border-aurora-border-subtle [&[hidden]]:hidden">
             {artifactLanguage(kind) === 'markdown' ? <ArtifactFormattingToolbar indicator={<ArtifactFieldIndicator field="content" issues={issues} className="mr-2" />} onSection={section => append(`## ${section}`)} onFormat={format => {

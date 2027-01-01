@@ -59,6 +59,16 @@ pub(crate) const OPENAI_APP_URI: &str = "ui://lab/openai/home";
 #[cfg(feature = "gateway")]
 pub(crate) const OPENAI_APP_HTML: &str = include_str!("mcp/assets/openai_app.html");
 
+/// A page with Labby's own text font in it. Without it a page shows whatever
+/// font the app it opens in falls back to.
+pub(crate) fn with_fonts(html: &str) -> String {
+    html.replacen(
+        "<style>",
+        &format!("<style>\n{}", labby_auth::pages::FONTS),
+        1,
+    )
+}
+
 pub(crate) const LABBY_APP_HOST_JS: &str = r#"(() => {
   "use strict";
   if (window.LabbyAppHost) return;
@@ -326,7 +336,7 @@ pub(crate) const APPS_LAUNCHER_HTML: &str = r#"<!doctype html>
 <title>Labby Apps</title>
 <style>
 :root{color-scheme:dark;--bg:#0d1c2f;--panel:#1b304c;--panel2:#1f3857;--border:#2c4a69;--text:#edf5fc;--muted:#bbcde0;--accent:#29b6f6;--ok:#7dd3c7;--action:#f9a8c4;--action2:#fbc4d6;--on-action:#0d1c2f;font-family:"IBM Plex Sans",Inter,"Segoe UI",system-ui,sans-serif;color:var(--text)}
-html.light{color-scheme:light;--bg:#e6f2fb;--panel:#ffffff;--panel2:#f3f9fe;--border:#bed5e9;--text:#171e25;--muted:#445767;--accent:#025f92;--ok:#205f52;--action:#8e4463;--action2:#78364f;--on-action:#ffffff}
+html.light{color-scheme:light;--bg:#e6f2fb;--panel:#ffffff;--panel2:#f3f9fe;--border:#bed5e9;--text:#171e25;--muted:#445767;--accent:#025f92;--ok:#205f52;--action:#f9a8c4;--action2:#f48fb2;--on-action:#0d1c2f}
 
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:var(--bg);padding:24px}

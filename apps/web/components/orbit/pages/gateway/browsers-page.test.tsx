@@ -98,10 +98,10 @@ test('partial browser session detail failures stay visible without blanking the 
   const root = createRoot(container)
   try {
     await act(async () => root.render(<BrowsersPage />))
-    assert.ok(document.body.textContent?.includes('Browser bridge is partially degraded'))
+    assert.ok(document.body.textContent?.includes('Part of the browser connection needs attention'))
     assert.ok(document.body.textContent?.includes('stale-session'))
     assert.ok(document.body.textContent?.includes('Operator Chrome'))
-    assert.equal(document.body.textContent?.includes('Browser bridge unavailable'), false)
+    assert.equal(document.body.textContent?.includes('Browsers can’t be shown right now'), false)
   } finally {
     await act(async () => root.unmount())
     container.remove()
@@ -148,7 +148,7 @@ test('session pagination exposes older bounded pages instead of hiding them', as
 })
 
 for (const scenario of [
-  { name: 'three detail warnings with healthy sections', rejectedSections: 0, detailWarnings: 3, totalFailure: false },
+  { name: 'three detail warnings with connected sections', rejectedSections: 0, detailWarnings: 3, totalFailure: false },
   { name: 'two failed sections with one detail warning', rejectedSections: 2, detailWarnings: 1, totalFailure: false },
   { name: 'three failed top-level sections', rejectedSections: 3, detailWarnings: 0, totalFailure: true },
 ]) {
@@ -174,8 +174,8 @@ for (const scenario of [
     const root = createRoot(container)
     try {
       await act(async () => root.render(<BrowsersPage />))
-      assert.equal(container.textContent?.includes('Browser bridge unavailable'), scenario.totalFailure)
-      assert.equal(container.textContent?.includes('Browser bridge is partially degraded'), !scenario.totalFailure)
+      assert.equal(container.textContent?.includes('Browsers can’t be shown right now'), scenario.totalFailure)
+      assert.equal(container.textContent?.includes('Part of the browser connection needs attention'), !scenario.totalFailure)
     } finally {
       await act(async () => root.unmount())
       container.remove()

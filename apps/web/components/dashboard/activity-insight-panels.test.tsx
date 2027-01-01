@@ -6,7 +6,7 @@ import { MostActivePanel, LeastUsedPanel } from './activity-insight-panels.tsx'
 
 test('least-used panel shows four compact supplied rows and the authoritative distinct count', () => {
   const html = renderToStaticMarkup(<LeastUsedPanel tools={Array.from({ length: 6 }, (_, index) => ({ name: `tool-${index}`, label: `Tool ${index}`, calls: index + 1, failed: 0 }))} distinct={481}/>)
-  assert.match(html, /of 481 distinct/)
+  assert.match(html, /of 481/)
   assert.match(html, /Tool 3/)
   assert.doesNotMatch(html, /Tool 4/)
   assert.match(html, /4 calls/)
@@ -44,18 +44,18 @@ test('persisted usage labels actors as subjects', () => {
     />,
   )
 
-  assert.match(subjects, /Most active subjects/)
+  assert.match(subjects, /Most active people/)
   assert.doesNotMatch(subjects, /Devices/)
 })
 
-test('known client and unknown identity facets use truthful names and expose provenance', () => {
+test('known client and not known who facets use truthful names and expose provenance', () => {
   const html = renderToStaticMarkup(
     <MostActivePanel
       actors={{
         agent: { active: 1, top: [] },
         device: { active: 0, top: [] },
         ip: { active: 0, top: [] },
-        client: { active: 1, top: [{ id: 'client-row', filter_id: 'sub:123', label: 'Codex CLI', kind: 'client', calls: 3, detail: 'sub:123 · Self-reported MCP client' }] },
+        client: { active: 1, top: [{ id: 'client-row', filter_id: 'sub:123', label: 'Codex CLI', kind: 'client', calls: 3, detail: 'sub:123 · App, by its own account' }] },
         subject: { active: 1, top: [] },
         unknown: { active: 1, top: [] },
       }}
@@ -64,9 +64,9 @@ test('known client and unknown identity facets use truthful names and expose pro
     />,
   )
 
-  assert.match(html, /Most active clients/)
-  assert.match(html, /Self-reported MCP client/)
-  for (const facet of ['Subjects', 'Clients', 'Agents', 'Unknown']) {
+  assert.match(html, /Most active apps/)
+  assert.match(html, /App, by its own account/)
+  for (const facet of ['People', 'Apps', 'Agents', 'Unknown']) {
     assert.match(html, new RegExp(`>${facet}<`))
   }
   assert.doesNotMatch(html, />Devices</)
@@ -76,9 +76,9 @@ test('known client and unknown identity facets use truthful names and expose pro
 test('overview ranking names the population actually displayed', () => {
   const html = renderToStaticMarkup(<MostActivePanel overviewMode actors={{
     agent: { active: 0, top: [] }, device: { active: 0, top: [] }, ip: { active: 0, top: [] },
-    client: { active: 1, top: [{ id: 'sdk', label: 'Unidentified MCP client', kind: 'client', calls: 2 }] },
+    client: { active: 1, top: [{ id: 'sdk', label: 'App without a name', kind: 'client', calls: 2 }] },
     subject: { active: 0, top: [] }, unknown: { active: 0, top: [] },
   }} window="24h" onSelectActor={() => {}} />)
-  assert.match(html, /Most active clients/)
+  assert.match(html, /Most active apps/)
   assert.doesNotMatch(html, /Most active agents/)
 })

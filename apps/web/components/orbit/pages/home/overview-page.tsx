@@ -127,7 +127,7 @@ export function OverviewSheetPage() {
           />
         ) : null}
         {metrics?.warnings?.length ? (
-          <OrbitBanner title="Usage analytics are partially degraded.">{metrics.warnings.join(' ')}</OrbitBanner>
+          <OrbitBanner title="Some of the usage numbers are missing.">{metrics.warnings.join(' ')}</OrbitBanner>
         ) : null}
 
         {metrics?.sampleProvenance ? <p className="hs-note orbit-muted">{metrics.sampleProvenance}</p> : null}
@@ -137,7 +137,7 @@ export function OverviewSheetPage() {
         <ReorderableOverview cards={[
           { id: 'Chart', wide: true, content: <DashboardPanel title="Calls by server" elevation="strong" headerStyle={{ padding: '12px 18px' }} bodyStyle={{ padding: '16px 18px 12px' }} titleControl={<OverviewChartMenu value={chartMode} onChange={setChartMode} />} meta={<span className="flex items-center gap-3">{chartMode === 'servers' ? <ServerVolumeLegend names={serverVolume.data?.names ?? []} /> : metrics ? <ToolVolumeLegend data={metrics.timeseries} mode={chartMode} /> : null}{WINDOW_LABELS[activeWindow]}</span>}>
               {metrics && chartMode === 'servers' ? (
-                serverVolume.error ? <ErrorNotice message="Calls by server could not be reconciled for this window." onRetry={() => { reloadMetrics(); serverVolume.mutate() }} /> : serverVolume.data ? <ServerVolumeChart data={serverVolume.data} onSelectBucket={openUsage && ((from, to) => openUsage(`from=${Math.round(from)}&to=${Math.round(to)}`))} /> : <div role="status" className="grid h-[232px] place-items-center text-xs text-aurora-text-muted">Loading calls by server…</div>
+                serverVolume.error ? <ErrorNotice message="The calls by server could not be added up for this time." onRetry={() => { reloadMetrics(); serverVolume.mutate() }} /> : serverVolume.data ? <ServerVolumeChart data={serverVolume.data} onSelectBucket={openUsage && ((from, to) => openUsage(`from=${Math.round(from)}&to=${Math.round(to)}`))} /> : <div role="status" className="grid h-[232px] place-items-center text-xs text-aurora-text-muted">Loading calls by server…</div>
               ) : metrics ? (
                 <ToolVolumeChart
                   data={metrics.timeseries}
@@ -148,7 +148,7 @@ export function OverviewSheetPage() {
               ) : metricsLoading ? (
                 <Skeleton className="h-[200px] w-full" />
               ) : (
-                <MetricsUnavailable message="Upstream-call history is unavailable." />
+                <MetricsUnavailable message="The call history is not available." />
               )}
             </DashboardPanel> },
           { id: 'Top Tools', wide: true, content: <DashboardPanel title="Top tools" icon={<Wrench />} meta={`top_tools · ${WINDOW_LABELS[activeWindow]}`} headerStyle={{ padding: '10px 16px' }} bodyStyle={{ padding: '13px 16px' }}>
@@ -177,8 +177,8 @@ export function OverviewSheetPage() {
             ) : (
               ['Call outcomes','Least Used Tools','Most Active Agents','Most Active Servers'].map((id) => ({ id, rail: id === 'Most Active Agents' || id === 'Most Active Servers', content: <MetricsUnavailable message="Usage insights are unavailable." /> }))
             )),
-          { id: 'Connected clients', rail: true, content: <ConnectedClientsPanel clients={runtime.clients.data} unavailable={Boolean(runtime.clients.error)} loading={runtime.clients.isLoading} onRetry={() => runtime.clients.mutate()} /> },
-          { id: 'Gateway host', rail: true, content: <GatewayHostPanel metrics={runtime.host.data} health={runtime.health.data} clients={runtime.clients.error ? undefined : runtime.clients.data} loading={runtime.host.isLoading} /> },
+          { id: 'Connected clients', label: 'Connected apps', rail: true, content: <ConnectedClientsPanel clients={runtime.clients.data} unavailable={Boolean(runtime.clients.error)} loading={runtime.clients.isLoading} onRetry={() => runtime.clients.mutate()} /> },
+          { id: 'Gateway host', label: 'This machine', rail: true, content: <GatewayHostPanel metrics={runtime.host.data} health={runtime.health.data} clients={runtime.clients.error ? undefined : runtime.clients.data} loading={runtime.host.isLoading} /> },
           { id: 'Recent servers', rail: true, content: <RecentServers gateways={gateways ?? []} loading={gatewaysLoading} error={Boolean(gatewaysError)}/> },
         ]} />
       </div>

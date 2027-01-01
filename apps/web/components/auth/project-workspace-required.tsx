@@ -36,7 +36,7 @@ export function ProjectWorkspaceRequired({ description }: { description: string 
   if (session.status === 'loading' && shouldBypassBrowserSessionAuth()) {
     return (
       <DashboardPanel title="Project required">
-        <p className="text-sm text-aurora-text-muted">Mock data mode does not project an authenticated project. Use a live project-bound session to continue.</p>
+        <p className="text-sm text-aurora-text-muted">This is a demo, so there is no project to open. Use a real Labby to go on.</p>
       </DashboardPanel>
     )
   }
@@ -44,7 +44,7 @@ export function ProjectWorkspaceRequired({ description }: { description: string 
   if (!session.authority) {
     return (
       <DashboardPanel title="Project required">
-        <p className="text-sm text-aurora-text-muted">This session carries no workspace authority projection, so no project can be selected. Sign in again.</p>
+        <p className="text-sm text-aurora-text-muted">Your sign-in does not say which projects you can use. Sign in again.</p>
       </DashboardPanel>
     )
   }
@@ -69,7 +69,7 @@ export function ProjectWorkspaceRequired({ description }: { description: string 
           ))}
         </div>
       ) : (
-        <p className={cn(AURORA_DENSE_META, 'mt-3 text-aurora-text-muted')}>No eligible project is available for this session. Ask an administrator for access to the project, then reload the page.</p>
+        <p className={cn(AURORA_DENSE_META, 'mt-3 text-aurora-text-muted')}>You have no project to open here. Ask an admin to add you to one, then reload the page.</p>
       )}
     </DashboardPanel>
   )

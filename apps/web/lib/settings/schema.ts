@@ -103,10 +103,10 @@ export function parseFieldInput(field: SettingsFieldSpec, raw: string | boolean)
       .filter(Boolean)
     if (field.required && entries.length === 0) return invalidFieldInput(text, 'Enter at least one value.')
     if (field.key === 'api.cors_origins' && entries.some((entry) => !isHttpOrigin(entry))) {
-      return invalidFieldInput(text, 'Enter full HTTP or HTTPS origins without a path, credentials, query, or fragment.')
+      return invalidFieldInput(text, 'Enter the start of a web address, such as https://example.com, with nothing after it.')
     }
     if (field.key === 'mcp.allowed_hosts' && entries.some((entry) => !isAllowedHost(entry))) {
-      return invalidFieldInput(text, 'Enter host names or IP addresses, optionally with a port. Wildcards and URLs are not allowed.')
+      return invalidFieldInput(text, 'Enter host names or IP addresses, optionally with a port. No * and no whole web address.')
     }
     return entries
   }
@@ -117,7 +117,7 @@ export function parseFieldInput(field: SettingsFieldSpec, raw: string | boolean)
     try {
       const parsed = new URL(text)
       if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
-        return invalidFieldInput(text, 'Enter an HTTP or HTTPS URL without credentials, query, or fragment.')
+        return invalidFieldInput(text, 'Enter a web address with no password, no ? and no # in it.')
       }
     } catch {
       return invalidFieldInput(text, 'Enter a valid HTTP or HTTPS URL.')

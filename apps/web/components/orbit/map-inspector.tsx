@@ -1,5 +1,6 @@
 'use client'
 
+import { serverStatus } from '@/components/gateway/server-state'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import useSWR from 'swr'
@@ -32,16 +33,16 @@ import { useFleetMapData } from './use-fleet-map-data'
 /** How a server authenticates upstream, from its config. */
 export function serverAuthLabel(gateway: Pick<Gateway, 'transport' | 'config'>): { badge: string; field: string } {
   if (gateway.config.oauth_enabled) return { badge: 'OAuth', field: 'OAuth' }
-  if (gateway.config.bearer_token_env) return { badge: 'Bearer', field: `Bearer token · ${gateway.config.bearer_token_env}` }
+  if (gateway.config.bearer_token_env) return { badge: 'Bearer', field: `Access token · ${gateway.config.bearer_token_env}` }
   if (gateway.transport === 'stdio') return { badge: 'Local', field: 'Local process' }
-  return { badge: 'None', field: 'No authentication' }
+  return { badge: 'None', field: 'No sign-in' }
 }
 
 /** Where the server came from: an imported client config or the console. */
 export function serverOriginLabel(gateway: Pick<Gateway, 'config' | 'source'>): string {
   const imported = gateway.config.imported_from
   if (imported) return `Imported from ${imported.client}`
-  return gateway.source && gateway.source !== 'config' ? gateway.source : 'Added in console'
+  return gateway.source && gateway.source !== 'config' ? gateway.source : 'Added in Labby'
 }
 
 /** Inspector for something the map does not have: gone only once `from` was read, unknown until then. */
@@ -51,7 +52,7 @@ function Gone({ icon, title, detail, reads = ALL_READ, from, onClose }: { icon: 
   const loading = !unread && from.some((source) => reads[source] === 'loading')
   return (
     <OrbitInspector icon={icon} title={unread ? 'Not known' : loading ? 'Loading' : title} onClose={onClose}>
-      <p className="orbit-muted">{unread ? `${unread}.` : loading ? 'Reading from the gateway…' : detail}</p>
+      <p className="orbit-muted">{unread ? `${unread}.` : loading ? 'Reading…' : detail}</p>
     </OrbitInspector>
   )
 }
@@ -91,7 +92,7 @@ export function CoreInspector({ onClose }: { onClose: () => void }) {
       meta={[health.data?.mode, metrics?.hostname, metrics?.platform].filter(Boolean).join(' · ') || undefined}
       badges={[
         { tone: serving ? 'success' : 'warn', label: serving ? 'Serving' : health.error ? 'Unreachable' : 'Checking' },
-        ...(degraded ? [{ tone: 'warn' as const, label: `${degraded} degraded` }] : []),
+        ...(degraded ? [{ tone: 'warn' as const, label: `${degraded} ${degraded === 1 ? 'needs' : 'need'} attention` }] : []),
         ...(offline ? [{ tone: 'error' as const, label: `${offline} offline` }] : []),
       ]}
       big={day.data ? day.data.tool_calls.total.toLocaleString() : '—'}
@@ -99,16 +100,16 @@ export function CoreInspector({ onClose }: { onClose: () => void }) {
       fields={[
         { label: 'Servers', value: data.reads && data.reads.servers !== 'ready' ? 'Unknown' : `${data.servers.length - offline} of ${data.servers.length} connected` },
         { label: 'p50 / p95', value: day.data ? `${formatLatency(day.data.latency.p50)} / ${formatLatency(day.data.latency.p95)}` : '—' },
-        { label: 'CPU / mem', value: metrics?.available ? `${metrics.cpu_percent === null ? '—' : `${Math.round(metrics.cpu_percent)}%`} · ${metrics.memory_used_bytes === null ? '—' : formatHostBytes(metrics.memory_used_bytes)}${metrics.memory_total_bytes ? ` of ${formatHostBytes(metrics.memory_total_bytes)}` : ''}` : '—' },
+        { label: 'Processor / memory', value: metrics?.available ? `${metrics.cpu_percent === null ? '—' : `${Math.round(metrics.cpu_percent)}%`} · ${metrics.memory_used_bytes === null ? '—' : formatHostBytes(metrics.memory_used_bytes)}${metrics.memory_total_bytes ? ` of ${formatHostBytes(metrics.memory_total_bytes)}` : ''}` : '—' },
         { label: 'Uptime', value: typeof health.data?.uptime_s === 'number' ? connectionAge(health.data.uptime_s) : '—' },
         ...(health.data?.pid ? [{ label: 'PID', value: String(health.data.pid), mono: true }] : []),
       ]}
       actions={[
         { label: 'Run full audit', icon: ShieldCheck, action: 'doctor.audit.full', busy: busy === 'doctor.audit.full', run: () => void audit() },
-        ...(mayOpen('/imports') ? [{ label: 'Find local MCP configs', icon: ScanSearch, action: 'gateway.discover', run: () => router.push('/imports') }] : []),
+        ...(mayOpen('/imports') ? [{ label: 'Find servers on this machine', icon: ScanSearch, action: 'gateway.discover', run: () => router.push('/imports') }] : []),
       ]}
-      secondary={{ label: 'Diagnostics', href: '/settings/doctor' }}
-      primary={{ label: 'Host', href: '/host' }}
+      secondary={{ label: 'Troubleshooting', href: '/settings/doctor' }}
+      primary={{ label: 'This machine', href: '/host' }}
       onClose={onClose}
     />
   )
@@ -132,7 +133,6 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
   const status = gateway.status
   const u = usage.data
   const usageUnknown = usage.error ? CALLS_UNREAD : 'Loading…'
-  const tone: OrbitTone = operational.kind === 'healthy' ? 'success' : operational.kind === 'disconnected' ? 'error' : operational.kind === 'disabled' ? 'neutral' : 'warn'
   const run = async (action: string, task: () => Promise<string>) => {
     setBusy(action)
     try {
@@ -152,7 +152,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
       await reloadGateway(gateway.id)
       return `Restarted ${gateway.name}`
     }) },
-    { label: 'Enrich descriptions', icon: WandSparkles, action: 'gateway.enrich.preview', busy: busy === 'gateway.enrich.preview', run: () => void run('gateway.enrich.preview', async () => {
+    { label: 'Improve descriptions', icon: WandSparkles, action: 'gateway.enrich.preview', busy: busy === 'gateway.enrich.preview', run: () => void run('gateway.enrich.preview', async () => {
       const preview = await gatewayAction<{ proposals?: unknown[] }>('gateway.enrich.preview', { upstreams: [gateway.name] })
       const count = preview.proposals?.length ?? 0
       return count ? `${count} ${count === 1 ? 'description' : 'descriptions'} ready` : 'No descriptions to improve'
@@ -167,15 +167,15 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         tone="protocol"
         title={gateway.name}
         mono
-        meta={`${gateway.transport} · ${status.exposed_tool_count} of ${status.discovered_tool_count} tools exposed`}
-        badges={[{ tone, label: operational.label === 'Healthy' ? 'Connected' : operational.label }, { tone: 'neutral', label: auth.badge }]}
+        meta={`${gateway.transport} · ${status.exposed_tool_count} of ${status.discovered_tool_count} tools shared`}
+        badges={[serverStatus(gateway), { tone: 'neutral', label: auth.badge }]}
         big={u && u.calls ? formatLatency(u.p95Ms) : '—'}
-        bigTone={operational.kind === 'healthy' ? 'accent' : 'warn'}
-        bigLabel={u ? `p95 · ${u.calls.toLocaleString()} calls in 24 h` : usage.error ? 'p95 · calls could not be read' : 'p95 · loading'}
+        bigTone={operational.label === 'Connected' ? 'accent' : 'warn'}
+        bigLabel={u ? `slowest 5% · ${u.calls.toLocaleString()} calls in 24 h` : usage.error ? 'calls could not be read' : 'loading'}
         spark={u?.series}
         fields={[
-          { label: 'Endpoint', value: gateway.config.url ?? ([gateway.config.command, ...(gateway.config.args ?? [])].filter(Boolean).join(' ') || '—'), mono: true },
-          { label: 'Auth', value: auth.field },
+          { label: 'Address', value: gateway.config.url ?? ([gateway.config.command, ...(gateway.config.args ?? [])].filter(Boolean).join(' ') || '—'), mono: true },
+          { label: 'Sign-in', value: auth.field },
           { label: 'p50 / p95', value: !u ? usageUnknown : u.calls ? `${formatLatency(u.p50Ms)} / ${formatLatency(u.p95Ms)}` : 'No calls in 24 h' },
           { label: 'Last check', value: status.reconciled_at ? formatUiRelativeTime(status.reconciled_at) : '—' },
           { label: 'Origin', value: serverOriginLabel(gateway) },
@@ -222,7 +222,7 @@ export function ClientInspector({ clientKey, onClose }: { clientKey: string; onC
       await navigator.clipboard.writeText(command)
       toast.success(`Copied the ${client.name} setup command`)
     } catch {
-      toast.error('Could not copy. Open Clients to copy the command.')
+      toast.error('Could not copy. Open Apps to copy the command.')
     }
   }
   return (
@@ -235,12 +235,12 @@ export function ClientInspector({ clientKey, onClose }: { clientKey: string; onC
       fields={[
         { label: 'Sessions', value: String(sessions) },
         ...(client.raw?.client_version ? [{ label: 'Version', value: client.raw.client_version, mono: true }] : []),
-        ...(client.raw?.transport ? [{ label: 'Transport', value: client.raw.transport }] : []),
-        ...(client.raw?.authorized_client_id ? [{ label: 'OAuth client', value: client.raw.authorized_client_id, mono: true }] : []),
+        ...(client.raw?.transport ? [{ label: 'Connection type', value: client.raw.transport }] : []),
+        ...(client.raw?.authorized_client_id ? [{ label: 'Signed-in app', value: client.raw.authorized_client_id, mono: true }] : []),
         ...(client.raw?.network_origin ? [{ label: 'Origin', value: client.raw.network_origin, mono: true }] : []),
         ...(client.lastSeenAt ? [{ label: 'Last seen', value: formatUiRelativeTime(client.lastSeenAt) }] : []),
       ]}
-      secondary={command ? { label: 'Copy config', run: () => void copy() } : { label: 'Connect clients', href: '/clients' }}
+      secondary={command ? { label: 'Copy settings', run: () => void copy() } : { label: 'Connect apps', href: '/clients' }}
       primary={{ label: 'Show devices', href: '/devices' }}
       onClose={onClose}
     />
@@ -273,8 +273,8 @@ export function DeviceInspector({ id, onClose }: { id: string; onClose: () => vo
       big={callsKnown ? device.calls.toLocaleString() : '—'}
       bigLabel="calls this hour"
       fields={[
-        { label: 'Network origin', value: device.origin, mono: true },
-        ...(oauth.length ? [{ label: 'OAuth clients', value: oauth.join(', '), mono: true }] : []),
+        { label: 'Network address', value: device.origin, mono: true },
+        ...(oauth.length ? [{ label: 'Sign-ins', value: oauth.join(', '), mono: true }] : []),
         { label: 'Reaching', value: reaching.length ? reaching.join(', ') : callsKnown && reads.servers === 'ready' ? 'No calls' : 'Not known', mono: true },
       ]}
       list={{ title: 'Agents on this device', rows: agents.map((agent) => ({ a: `${agent.label}${agent.version ? ` ${agent.version}` : ''}`, b: callsKnown ? String(agent.calls) : '—' })) }}
@@ -303,8 +303,8 @@ export function AgentInspector({ id, onClose }: { id: string; onClose: () => voi
       big={callsKnown ? agent.calls.toLocaleString() : '—'}
       bigLabel="calls this hour"
       fields={[
-        ...(agent.subjectTag ? [{ label: 'Subject', value: agent.subjectTag, mono: true }] : []),
-        ...(agent.authorizedClientId ? [{ label: 'OAuth client', value: agent.authorizedClientId, mono: true }] : []),
+        ...(agent.subjectTag ? [{ label: 'Signed-in account', value: agent.subjectTag, mono: true }] : []),
+        ...(agent.authorizedClientId ? [{ label: 'Signed-in app', value: agent.authorizedClientId, mono: true }] : []),
         ...(agent.lastSeenAt ? [{ label: 'Last seen', value: formatUiRelativeTime(agent.lastSeenAt) }] : []),
       ]}
       list={{ title: 'Calling', rows: agent.servers.map((server) => ({ a: server.upstream, b: `${server.calls}/h` })), empty: callsKnown && reads.servers === 'ready' ? 'No calls in the last hour.' : 'Calls are not known.' }}

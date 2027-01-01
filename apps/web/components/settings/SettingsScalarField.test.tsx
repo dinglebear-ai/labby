@@ -8,7 +8,7 @@ import type { SettingsFieldSpec, SettingsState } from '@/lib/api/setup-client'
 const field: SettingsFieldSpec = {
   key: 'LABBY_LOG',
   label: 'Log filter',
-  description: 'Tracing filter directive.',
+  description: 'What Labby writes to its logs, and how much.',
   section: 'core',
   backend: 'env',
   control: 'text',
@@ -75,7 +75,7 @@ test('SettingsScalarField disables config values shadowed by env overrides', () 
     <SettingsScalarField field={configField} value={9000} state={configState} onChange={() => undefined} />,
   )
   assert.match(html, /disabled/)
-  assert.match(html, /Edit the env var or remove the override first/)
+  assert.match(html, /Change or remove it there first/)
 })
 
 test('SettingsScalarField labels a control only where there is one', () => {

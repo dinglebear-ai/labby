@@ -47,9 +47,9 @@ async function saveWithExamples(inputs: Record<string, SnippetInputSpec>, edit: 
     await act(async () => (field as unknown as Record<string, { onChange: (event: unknown) => void }>)[props].onChange({ target: { value } }))
     // The step's schema decides which new defaults may be saved.
     const shows = (text: string) => document.body.textContent!.includes(text)
-    await until(() => tool === 'loading' ? shows('Loading schema') : shows(tool === 'failed' ? 'describe failed' : 'Output schema unknown') && !shows('Loading schema'), 'the tool schema')
+    await until(() => tool === 'loading' ? shows('Loading inputs') : shows(tool === 'failed' ? 'describe failed' : 'does not say what it returns') && !shows('Loading inputs'), 'the tool schema')
     await press('Build draft')
-    await press('Validate and save')
+    await press('Check and save')
     await until(() => saved, 'the save')
     return saved
   } finally { await view.unmount() }

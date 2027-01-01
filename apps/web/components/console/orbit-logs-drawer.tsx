@@ -89,7 +89,7 @@ function LogsDrawerPanel({ onClose }: { onClose: () => void }) {
             </SelectContent>
           </Select>
         ) : null}
-        {tab === 'logs' ? <span className="orbit-logs-drawer-live" title="Polling every 5 s"><OrbitBadge tone="accent" pulse>Live</OrbitBadge></span> : null}
+        {tab === 'logs' ? <span className="orbit-logs-drawer-live" title="New lines every 5 s"><OrbitBadge tone="accent" pulse>Live</OrbitBadge></span> : null}
         <button type="button" className="orbit-icon-btn" aria-label="Close logs" title="Close — Ctrl+`" onClick={onClose}>
           <ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
@@ -108,7 +108,7 @@ function DrawerLogLines({ upstream }: { upstream?: string }) {
   const keys = React.useMemo(() => logRowKeys(entries), [entries])
   if (error) return <p role="alert" className="orbit-logs-drawer-note orbit-logs-drawer-error">{error}</p>
   if (loading && rows.length === 0) return <p role="status" className="orbit-logs-drawer-note">Loading logs…</p>
-  if (rows.length === 0) return <p className="orbit-logs-drawer-note">{upstream ? `No lines from ${upstream} in the latest sample.` : 'No log lines yet.'}</p>
+  if (rows.length === 0) return <p className="orbit-logs-drawer-note">{upstream ? `No lines from ${upstream} lately.` : 'No log lines yet.'}</p>
   return (
     <div role="log" aria-label="Recent log lines">
       {rows.map((entry, index) => {
@@ -155,7 +155,7 @@ function DrawerCodeRuns() {
 
   if (state.kind === 'loading') return <p role="status" className="orbit-logs-drawer-note">Loading Code Mode runs…</p>
   if (state.kind === 'error') return <p role="alert" className="orbit-logs-drawer-note">Code Mode run history is unavailable: <span className="orbit-logs-drawer-error">{state.message}</span>. <Link href="/code-mode">Open Code Mode</Link></p>
-  if (state.kind === 'disabled') return <p className="orbit-logs-drawer-note">Run receipts are disabled on this gateway. <Link href="/code-mode">Open Code Mode</Link></p>
+  if (state.kind === 'disabled') return <p className="orbit-logs-drawer-note">Keeping a record of runs is turned off. <Link href="/code-mode">Open Code Mode</Link></p>
   if (state.receipts.length === 0) return <p className="orbit-logs-drawer-note">No Code Mode snippet runs yet. <Link href="/code-mode">Open Code Mode</Link></p>
   return (
     <div role="log" aria-label="Recent Code Mode runs">

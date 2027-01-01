@@ -130,7 +130,7 @@ test('tools filters combine search with gateway and exposure filters', () => {
   assert.deepEqual(rows.map((row) => row.toolName), ['unifi'])
 })
 
-test('gateway status facets map configured healthy disconnected enabled and disabled correctly', () => {
+test('gateway status facets map configured connected disconnected enabled and disabled correctly', () => {
   assert.equal(matchesGatewayStatusFacet(configuredHealthyGateway, ['configured']), true)
   assert.equal(matchesGatewayStatusFacet(configuredHealthyGateway, ['healthy']), true)
   assert.equal(matchesGatewayStatusFacet(disconnectedGateway, ['disconnected']), true)

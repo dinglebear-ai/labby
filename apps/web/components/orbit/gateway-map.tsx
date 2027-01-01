@@ -1,5 +1,6 @@
 'use client'
 
+import type { ServerStateLabel } from '@/lib/gateway-operational-state'
 import * as React from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
@@ -37,7 +38,14 @@ export type MapNote = {
   serverId?: string
 }
 
-export function serverTone(server: { connected: boolean; healthy: boolean }): 'ok' | 'warn' | 'off' {
+/** The word for a server's state, as every list says it. */
+export function serverWord(server: { connected: boolean; healthy?: boolean; state?: ServerStateLabel }): ServerStateLabel {
+  return server.state ?? (!server.connected ? 'Offline' : server.healthy === false ? 'Needs attention' : 'Connected')
+}
+
+/** `off` has no connection, and `out` has none because nobody wants one: turned off, or not checked yet. */
+export function serverTone(server: { connected: boolean; healthy: boolean; state?: ServerStateLabel }): 'ok' | 'warn' | 'off' | 'out' {
+  if (server.state === 'Off' || server.state === 'Not checked') return 'out'
   if (!server.connected) return 'off'
   return server.healthy ? 'ok' : 'warn'
 }
@@ -47,11 +55,13 @@ export function serverLatency(server: { avgMs?: number; p50Ms?: number }): numbe
   return typeof server.p50Ms === 'number' ? server.p50Ms : server.avgMs
 }
 
-export function serverLabel(server: { name: string; calls: number; avgMs?: number; p50Ms?: number; connected: boolean }, callsKnown = true): string {
-  if (!server.connected) return `${server.name}, offline`
-  if (!callsKnown) return `${server.name}, call count unknown`
+export function serverLabel(server: { name: string; calls: number; avgMs?: number; p50Ms?: number; connected: boolean; healthy?: boolean; state?: ServerStateLabel }, callsKnown = true): string {
+  const word = serverWord(server)
+  if (!server.connected) return `${server.name}, ${word.toLowerCase()}`
+  const state = word === 'Connected' ? '' : `, ${word.toLowerCase()}`
+  if (!callsKnown) return `${server.name}${state}, call count unknown`
   const latency = serverLatency(server)
-  return `${server.name}, ${server.calls} ${server.calls === 1 ? 'call' : 'calls'}${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
+  return `${server.name}${state}, ${server.calls} ${server.calls === 1 ? 'call' : 'calls'}${typeof latency === 'number' ? `, ${formatLatency(latency)}` : ''}`
 }
 
 /** Calls per minute over the one-hour window, one decimal below ten. */
@@ -78,8 +88,8 @@ export function MapReadNotice({ reads, error, onRetry, corner, stale = [] }: { r
   )
 }
 
-/** Packet timing from the prototype: steady servers 1.5–2.1 s staggered, degraded ones 4 s. */
-function serverPacket(index: number, tone: 'ok' | 'warn' | 'off') {
+/** Packet timing from the prototype: steady servers 1.5–2.1 s staggered, ones that need attention 4 s. */
+function serverPacket(index: number, tone: ReturnType<typeof serverTone>) {
   return { dur: tone === 'warn' ? 4 : 1.5 + (index % 3) * 0.3, begin: index * 0.27 }
 }
 
@@ -320,7 +330,7 @@ export function GatewayMap({
         )))}
         {layout.servers.map((server, index) => {
           const tone = serverTone(server)
-          if (tone === 'off') return null
+          if (!server.connected) return null
           const packet = serverPacket(index, tone)
           return <MapParticle key={server.id} path={curvePath(layout.core, server)} tone={tone} kind="server" dur={packet.dur} begin={packet.begin} glow={glow} />
         })}
@@ -425,11 +435,11 @@ export function GatewayMap({
               <span
                 className={`orbit-ripple ${tone}`}
                 data-ripple
-                style={tone === 'off' ? { animationDuration: '3s' } : { animationDuration: `${packet.dur}s`, animationDelay: `${packet.begin}s` }}
+                style={!server.connected ? { animationDuration: '3s' } : { animationDuration: `${packet.dur}s`, animationDelay: `${packet.begin}s` }}
               />
             </span>
             {server.name}
-            <small>{!callsKnown ? (server.connected ? '—' : 'offline') : labels === 'rate' ? `${server.calls}/h` : !server.connected ? 'offline' : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} ${server.calls === 1 ? 'call' : 'calls'}`}</small>
+            <small>{!callsKnown ? (server.connected ? '—' : serverWord(server).toLowerCase()) : labels === 'rate' ? `${server.calls}/h` : !server.connected ? serverWord(server).toLowerCase() : typeof latency === 'number' ? formatLatency(latency) : `${server.calls} ${server.calls === 1 ? 'call' : 'calls'}`}</small>
           </button>
         )
       })}
@@ -472,7 +482,7 @@ export function GatewayMap({
       <MapReadNotice reads={reads} error={data.error} onRetry={data.retry} stale={data.staleReads} corner={reads.servers !== 'failed'} />
       {!data.loading && reads.servers === 'ready' && data.servers.length === 0 ? (
         <div className="orbit-map-empty">
-          <strong>No servers configured</strong>
+          <strong>No servers yet</strong>
           {mayOpen('/gateways') ? <Link href="/gateways">Add a server</Link> : null}
         </div>
       ) : null}
@@ -481,7 +491,7 @@ export function GatewayMap({
         <div className="orbit-hero" aria-live="polite" style={zoom < 1 ? { transform: `scale(${zoom})`, transformOrigin: '0 100%' } : undefined}>
           <span className="orbit-hero-num" key={totalKnown ? total : 'unknown'}>{totalKnown ? total.toLocaleString() : '—'}</span>
           <span className="orbit-hero-meta">
-            {totalKnown && total === 1 ? 'call' : 'calls'} in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} ${data.servers.length === 1 ? 'server' : 'servers'} healthy` : 'server health unknown'}{totalKnown ? ` · ${callsPerMinute(total)}/min` : ''}
+            {totalKnown && total === 1 ? 'call' : 'calls'} in the last hour · {reads.servers === 'ready' ? `${healthy} of ${data.servers.length} ${data.servers.length === 1 ? 'server' : 'servers'} connected` : 'servers not checked'}{totalKnown ? ` · ${callsPerMinute(total)}/min` : ''}
           </span>
           {callsKnown && (data.unlistedServerCalls ?? 0) > 0 ? (
             <span className="orbit-hero-meta">Includes {data.unlistedServerCalls!.toLocaleString()} {data.unlistedServerCalls === 1 ? 'call' : 'calls'} to servers not in this list</span>

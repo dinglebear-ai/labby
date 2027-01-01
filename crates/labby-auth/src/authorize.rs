@@ -313,8 +313,8 @@ pub async fn authorize(
             .and_then(|url| url.host_str().map(str::to_string))
             .unwrap_or_else(|| "local application".to_string());
         Ok(crate::pages::consent(
-            "Authorize Client",
-            &format!("After authorization, Labby will redirect you to {redirect_host}."),
+            "Let this app in?",
+            &format!("If you continue, you sign in first and then go back to {redirect_host}."),
             &location,
         ))
     } else {
@@ -1110,8 +1110,8 @@ async fn finish_local_authorization(
         let mut response = crate::pages::response(
             StatusCode::OK,
             crate::pages::OAuthPage::Success,
-            "Signed In to Labby",
-            "You can close this tab and return to the app.",
+            "You are signed in",
+            "You can close this tab and go back to the app.",
         );
         response
             .headers_mut()
@@ -1167,8 +1167,8 @@ pub async fn native_callback(
     let mut response = crate::pages::response(
         StatusCode::GONE,
         crate::pages::OAuthPage::Expired,
-        "Sign-In Link Expired",
-        "Return to the app and start sign-in again.",
+        "This link is too old",
+        "Go back to the app and sign in again.",
     );
     response
         .headers_mut()
@@ -2155,7 +2155,7 @@ pub mod tests {
             .await
             .unwrap();
         let body = String::from_utf8_lossy(&body);
-        assert!(body.contains("Signed In to Labby"));
+        assert!(body.contains("You are signed in"));
 
         let attacker_poll = app
             .clone()

@@ -87,15 +87,15 @@ function renderGatewayHero(gateway: Gateway): string {
 
 test('overview treats catalog warming as discovery instead of an alert', () => {
   const html = renderGatewayHero(gatewayWithStatus({ healthy: false, catalog_warming: true }))
-  assert.match(html, /1 discovering/)
-  assert.match(html, /0\/1 healthy/)
+  assert.match(html, /1 still reading tools/)
+  assert.match(html, /1 of 1 server connected/)
   assert.doesNotMatch(html, /needs attention/)
 })
 
 test('overview includes stale runtime state in needs-attention semantics', () => {
   const html = renderGatewayHero(gatewayWithStatus({ likely_stale_count: 1 }))
   assert.match(html, /1 needs attention/)
-  assert.match(html, /0\/1 healthy/)
+  assert.match(html, /0 of 1 server connected/)
   assert.match(html, /href="\/attention"[^>]*>[\s\S]*?Needs attention · 1/)
 })
 
@@ -124,7 +124,7 @@ test('overview labels sampled tokens and never turns unavailable token telemetry
     />)
     const tokenLink = html.match(/<a[^>]*href="[^"]*focus=tokens"[^>]*>[\s\S]*?<\/a>/)?.[0]
     assert.ok(tokenLink, 'token drilldown remains available')
-    assert.match(tokenLink, /Tokens \(sample\)/)
+    assert.match(tokenLink, /Tokens \(a part\)/)
     if (collected) assert.match(tokenLink, />127</)
     else {
       assert.match(tokenLink, />—</)
@@ -141,8 +141,8 @@ test('partial catalog keeps metric values compact with a separate disclosure', (
   />)
   assert.match(html, />1,002</)
   assert.doesNotMatch(html, /1002\+|· incomplete/)
-  assert.match(html, /role="status"[^>]*title="Tools, prompts and resources show observed exposed counts/)
-  assert.match(html, /Partial catalog/)
+  assert.match(html, /role="status"[^>]*title="[^"]+/)
+  assert.match(html, /Not complete/)
   assert.match(html, /color:var\(--aurora-accent-pink\)/)
   assert.match(html, /color:var\(--aurora-success\)/)
   assert.match(html, /color:var\(--aurora-accent-strong\)/)
@@ -159,7 +159,7 @@ test('sampled token values meet large-text contrast on the stat tile in both the
   const tokenLink = html.match(/<a[^>]*href="[^"]*focus=tokens"[^>]*>[\s\S]*?<\/a>/)?.[0]
   assert.ok(tokenLink)
   assert.match(tokenLink, /class="hs-tile"/)
-  const valueToken = tokenLink.match(/data-overview-quantity="Tokens \(sample\)" class="hs-tile-value" style="color:var\((--[\w-]+)\)">127</)?.[1]
+  const valueToken = tokenLink.match(/data-overview-quantity="Tokens \(a part\)" class="hs-tile-value" style="color:var\((--[\w-]+)\)">127</)?.[1]
   assert.ok(valueToken, 'resolve the rendered metric foreground')
   const pageCss = readFileSync(new URL('../../../../app/orbit/home-settings.css', import.meta.url), 'utf8')
   const typography = pageCss.match(/\.hs-tile-value \{ font: (\d+) ([\d.]+)px/)

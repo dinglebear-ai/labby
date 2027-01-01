@@ -28,43 +28,44 @@ pub struct DoctorArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DoctorCheck {
-    /// Check auth/OAuth configuration (env vars, files, permissions)
+    /// Check the sign-in settings (variables, files, who may read them)
     Auth(DoctorAuthArgs),
-    /// Check public OAuth callback relay registry and optionally target sockets
+    /// Check the list of public sign-in helpers, and their machines if you want
     #[command(name = "relay")]
     OauthRelay(DoctorOauthRelayArgs),
-    /// Check public Lab and protected MCP proxy endpoints from caller-visible URLs
+    /// Check that Labby's public addresses work from outside
     Proxy(DoctorProxyArgs),
-    /// Run local system checks (env vars, disk, toolchain)
+    /// Check this machine (variables, disk, programs)
     System,
 }
 
 #[derive(Debug, Args)]
 pub struct DoctorAuthArgs {
-    /// Explicitly probe the configured provider's discovery and JWKS endpoints
+    /// Also ask the login provider whether its addresses work
     #[arg(long)]
     pub live: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct DoctorProxyArgs {
-    /// Public Lab app URL, e.g. <https://lab.example.com> (default: LABBY_PUBLIC_URL)
+    /// Labby's public address, such as <https://lab.example.com> (default: LABBY_PUBLIC_URL)
     #[arg(long)]
     pub app_url: Option<String>,
-    /// Public MCP gateway URL, e.g. <https://mcp.example.com> (default: LABBY_MCP_GATEWAY_URL)
+    /// Public MCP address, such as <https://mcp.example.com> (default: LABBY_MCP_GATEWAY_URL)
     #[arg(long)]
     pub mcp_url: Option<String>,
-    /// Protected MCP public route path, e.g. /telemetry
+    /// Path of a public MCP address, such as /telemetry
     #[arg(long)]
     pub route: Option<String>,
-    /// Optional private backend origin for backend-leak probe, e.g. `http://mcp-backend:3100`
+    /// Private address behind it, to check that it can't be seen from outside, such as
+    /// `http://mcp-backend:3100`
     #[arg(long)]
     pub backend_url: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct DoctorOauthRelayArgs {
-    /// Probe registered target sockets in addition to registry readiness
+    /// Also check whether the machines themselves answer
     #[arg(long)]
     pub probe_targets: bool,
 }

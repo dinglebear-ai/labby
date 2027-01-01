@@ -216,7 +216,7 @@ jobs:
             --code 'async () => ({ ok: true, sum: 1 + 1 })' \
             | grep -q '"sum":2'
           ./dist/${{ matrix.binary }} skill --help \
-            | grep -q 'Read locally visible skills'
+            | grep -q 'See the skills on this machine'
           candidate="$PWD/dist/${{ matrix.binary }}"
           smoke_home="$(mktemp -d)"
           (cd "$smoke_home" && LABBY_HOME="$smoke_home" "$candidate" --json snippet list) > "$smoke_home/snippets.json"

@@ -50,7 +50,7 @@ test('AuthBootstrap renders the auth_error login screen instead of the generic e
     ),
   )
 
-  assert.match(markup, /Authentication Error/)
+  assert.match(markup, /You could not sign in/)
   assert.match(markup, /auth store unavailable/)
   assert.match(markup, /Request ID: req-auth-123/)
   assert.match(markup, /Sign In Again/)
@@ -94,24 +94,24 @@ test('AuthBootstrap shows owner setup instead of the app while owner bootstrap i
     ...signedIn,
     authorityState: 'transport',
     ownerBootstrapAvailable: true,
-    remediation: 'Complete owner bootstrap to enable multi-user authority.',
+    remediation: 'Finish setup to enable multi-user authority.',
   })
 
   const markup = renderGate()
   assert.match(markup, /Finish setting up Labby/)
-  assert.match(markup, /Complete owner bootstrap to enable multi-user authority\./)
+  assert.match(markup, /Finish setup to enable multi-user authority\./)
   assert.match(markup, /owner@example\.com/)
   assert.match(markup, /name="organization_name"/)
   assert.match(markup, /name="project_name"/)
-  assert.match(markup, /Complete owner bootstrap/)
+  assert.match(markup, /Finish setup/)
   assert.equal(markup.includes('children'), false)
-  assert.equal(markup.includes('Authentication Error'), false)
+  assert.equal(markup.includes('You could not sign in'), false)
 })
 
 function assertNoBootstrapForm(markup: string) {
   assert.equal(markup.includes('name="organization_name"'), false)
   assert.equal(markup.includes('name="project_name"'), false)
-  assert.equal(markup.includes('Complete owner bootstrap'), false)
+  assert.equal(markup.includes('Finish setup'), false)
   assert.match(markup, /Sign out/)
   assert.equal(markup.includes('children'), false)
 }
@@ -123,7 +123,7 @@ test('AuthBootstrap never offers owner bootstrap to an unprovisioned identity', 
 
   const markup = renderGate()
   assert.match(markup, /No access yet/)
-  assert.match(markup, /Ask an administrator/)
+  assert.match(markup, /Ask an admin/)
   assertNoBootstrapForm(markup)
 })
 
@@ -131,7 +131,7 @@ test('AuthBootstrap withholds owner bootstrap from an ineligible caller before s
   __setBrowserSessionStateForTests({
     ...signedIn,
     authorityState: 'transport',
-    remediation: 'Complete owner bootstrap to enable multi-user authority.',
+    remediation: 'Finish setup to enable multi-user authority.',
   })
 
   const markup = renderGate()
@@ -139,7 +139,7 @@ test('AuthBootstrap withholds owner bootstrap from an ineligible caller before s
   // Signing in worked, so the notice says which kind of account is needed and
   // where the operator lists it.
   assert.match(markup, /You are signed in, but this Labby is not ready for use yet/)
-  assert.match(markup, /an administrator account listed in its configuration \(LABBY_AUTH_ADMIN_EMAIL\)/)
+  assert.match(markup, /an administrator account listed in its settings \(LABBY_AUTH_ADMIN_EMAIL\)/)
   assert.match(markup, /sign out and sign in with it/)
   assert.match(markup, /If you had access here before/)
   assertNoBootstrapForm(markup)
@@ -166,7 +166,7 @@ test('AuthBootstrap sends a token session to setup on the host where there is no
   const tokenOnly = renderGate()
   assert.match(tokenOnly, /No access yet/)
   // `labby setup` is refused while an offline bootstrap is pending.
-  assert.match(tokenOnly, /labby doctor.*pending bootstrap or a store migration.*otherwise run labby setup --role server, as the account that runs Labby.*then restart/)
+  assert.match(tokenOnly, /labby doctor.*setup or an update is not finished.*otherwise run labby setup --role server, as the account that runs Labby.*then restart/)
   assert.doesNotMatch(tokenOnly, /LABBY_AUTH_ADMIN_EMAIL|sign in with it/)
   assertNoBootstrapForm(tokenOnly)
 

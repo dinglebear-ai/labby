@@ -22,8 +22,8 @@ type CreateChoice = {
 
 /** The prototype's Create cards, each wired to the place that really makes it. */
 export const CREATE_CHOICES: readonly CreateChoice[] = [
-  { id: 'skill', icon: <Sparkles />, tone: 'pink', title: 'Skill', badge: 'Composer', description: 'Frontmatter, markdown and validation as you type. The composer also writes agents, commands, hooks, MCP and prompts.', foot: 'Opens the composer below', href: '#create-composer' },
-  { id: 'snippet', icon: <FileCode2 />, tone: 'accent', title: 'Snippet', badge: 'Workflow builder', description: 'Chain tool calls with parameter forms, or save a Code Mode run.', foot: 'Opens Snippets', href: '/snippets/' },
+  { id: 'skill', icon: <Sparkles />, tone: 'pink', title: 'Skill', badge: 'Composer', description: 'Write it, and Labby checks it as you type. You can also make agents, commands, hooks, MCP settings and prompts.', foot: 'Opens the composer below', href: '#create-composer' },
+  { id: 'snippet', icon: <FileCode2 />, tone: 'accent', title: 'Snippet', badge: 'Workflow builder', description: 'Put tool calls in a row, or save a Code Mode run.', foot: 'Opens Snippets', href: '/snippets/' },
   { id: 'loadout', icon: <Layers />, tone: 'accent', title: 'Loadout', badge: 'Pick tools', description: 'Choose the tools a caller gets, from every server at once.', foot: 'Opens Loadouts', href: '/loadouts/' },
 ]
 
@@ -46,11 +46,11 @@ export function CatalogCreatePage() {
             <OrbitPageHead
               eyebrow="Catalog"
               title="Create"
-              sub="Author something new. Drafts validate as you type and save to your library."
+              sub="Make something new. Labby checks it while you type, and saves it to your library."
             />
             <OrbitToolbar search={filter} onSearch={setFilter} placeholder="What do you want to make?" />
             {choices.length ? (
-              <CatalogTiles label="Creation workspace">
+              <CatalogTiles label="Editor">
                 {choices.map(choice => (
                   <CatalogTile
                     key={choice.id}

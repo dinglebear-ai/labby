@@ -12,23 +12,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { connectionAge } from '@/components/dashboard/runtime-panels'
 import { gatewayDetailHref } from '@/lib/api/gateway-config'
 import { useDashboardMetrics } from '@/lib/hooks/use-dashboard-metrics'
-import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
+import { serverStatus } from './server-state'
 import type { Gateway } from '@/lib/types/gateway'
 import type { UpstreamUsage } from '@/lib/types/metrics'
 import { REMOVE_GATEWAY_CONFIRM_LABEL, REMOVE_GATEWAY_TITLE, removeGatewayDescription } from './gateway-confirmations'
 
 export type ServerStatusChip = 'all' | 'connected' | 'degraded' | 'offline'
-
-/** One label and tone per server, as the prototype's status column shows it. */
-export function serverStatus(gateway: Gateway): { label: string; tone: OrbitTone } {
-  const state = describeGatewayOperationalState(gateway)
-  if (state.kind === 'disabled') return { label: 'Disabled', tone: 'neutral' }
-  if (state.kind === 'disconnected') return { label: 'Offline', tone: 'error' }
-  if (state.kind === 'healthy') return { label: 'Connected', tone: 'success' }
-  if (state.kind === 'discovering') return { label: 'Discovering', tone: 'accent' }
-  if (state.kind === 'idle') return { label: 'Idle', tone: 'neutral' }
-  return { label: 'Degraded', tone: 'warn' }
-}
 
 type ServerRow = { gateway: Gateway; usage?: UpstreamUsage; status: ReturnType<typeof serverStatus> }
 
@@ -78,8 +67,8 @@ export function ServersOrbitTable({
 
   const columns: OrbitColumn<ServerRow>[] = [
     { id: 'server', label: 'Server', width: '1.5fr', render: (row) => <OrbitCellName icon={<Server />} tone="warn" mono>{serverName(row.gateway)}</OrbitCellName> },
-    { id: 'transport', label: 'Transport', width: '.7fr', render: (row) => <span className="orbit-muted">{row.gateway.transport}</span> },
-    { id: 'status', label: 'Status', width: '1fr', render: (row) => <OrbitBadge tone={row.status.tone} pulse={row.status.label === 'Discovering'}>{row.status.label}</OrbitBadge> },
+    { id: 'transport', label: 'Connection type', width: '.7fr', render: (row) => <span className="orbit-muted">{row.gateway.transport}</span> },
+    { id: 'status', label: 'Status', width: '1fr', render: (row) => <OrbitBadge tone={row.status.tone} icon={row.status.icon} pulse={row.status.pulse}>{row.status.label}</OrbitBadge> },
     { id: 'tools', label: 'Tools', width: '.7fr', render: (row) => `${row.gateway.status?.exposed_tool_count ?? 0} / ${row.gateway.status?.discovered_tool_count ?? 0}` },
     { id: 'traffic', label: 'Calls 1h', width: '1fr', render: (row) => (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
@@ -122,19 +111,19 @@ export function ServersOrbitTable({
                   {canOpenDetails ? <DropdownMenuItem asChild><Link href={gatewayDetailHref(gateway.id)}><Eye className="mr-2 size-4" />View details</Link></DropdownMenuItem> : null}
                   <DropdownMenuItem onClick={() => onEdit(gateway)}><Pencil className="mr-2 size-4" />Edit server</DropdownMenuItem>
                   <DropdownMenuItem onClick={() => requestToggleEnabled(gateway)}>
-                    {gateway.enabled ?? true ? <><Trash2 className="mr-2 size-4" />Disable server</> : <><Play className="mr-2 size-4" />Enable server</>}
+                    {gateway.enabled ?? true ? <><Trash2 className="mr-2 size-4" />Turn off server</> : <><Play className="mr-2 size-4" />Turn on server</>}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => onTest(gateway)}><Play className="mr-2 size-4" />Test connection</DropdownMenuItem>
                   <DropdownMenuItem onClick={() => onReload(gateway)}><RefreshCw className="mr-2 size-4" />Reload server</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />Preview cleanup</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Cleanup runtime</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />Preview aggressive cleanup</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Aggressive cleanup</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />See what a clean-up would stop</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Clean up processes</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />See what a full clean-up would stop</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Full clean-up</DropdownMenuItem>
                   {cleanupSummary ? (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear cleanup history</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear clean-up history</DropdownMenuItem>
                     </>
                   ) : null}
                   <DropdownMenuSeparator />
@@ -150,9 +139,9 @@ export function ServersOrbitTable({
       />
       <ActionConfirmationDialog
         open={disableTarget !== null}
-        title="Disable server?"
-        description="Connected clients should no longer have access to this server. Existing sessions may fail until the gateway is enabled again."
-        confirmLabel="Disable server"
+        title="Turn off server?"
+        description="Your apps can no longer use this server. Chats that were using it may fail until you turn it on again."
+        confirmLabel="Turn off server"
         onOpenChange={(open) => { if (!open) setDisableTarget(null) }}
         onConfirm={() => {
           const gateway = disableTarget

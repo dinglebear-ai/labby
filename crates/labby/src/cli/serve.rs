@@ -79,13 +79,13 @@ pub enum Transport {
 
 #[derive(Debug, Subcommand)]
 pub enum ServeCommand {
-    /// Run the MCP server over stdio instead of the default HTTP transport.
+    /// Run MCP over standard input and output instead of HTTP.
     Mcp(McpArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct McpArgs {
-    /// Confirm that MCP should run over stdio.
+    /// Confirm that MCP should run over standard input and output.
     #[arg(long)]
     pub stdio: bool,
 }
@@ -93,24 +93,22 @@ pub struct McpArgs {
 /// `labby mcp` arguments.
 #[derive(Debug, Args)]
 pub struct McpServeArgs {
-    /// Enable private session messaging on this stdio connection.
+    /// Let sessions send each other private messages on this connection.
     #[arg(long)]
     pub agent_messages: bool,
-    /// Push this connection's Labby notices through Claude Code Channels.
+    /// Send Labby's messages for this connection through Claude Code Channels.
     #[arg(long)]
     pub claude_channel: bool,
-    /// Leave Labby's bundled skills out of `skills/list` because this client
-    /// already has them installed locally (for example from the Labby plugin).
-    /// They stay readable by URI. Plugins set the environment variable, which
-    /// older binaries ignore.
+    /// Leave Labby's own skills out of `skills/list`, because this app already has them (for
+    /// example from the Labby plugin). They can still be read by address. Plugins set the
+    /// environment variable, which older versions ignore.
     #[arg(long, env = "LABBY_MCP_NO_BUNDLED_SKILLS", value_parser = clap::builder::BoolishValueParser::new())]
     pub no_bundled_skills: bool,
-    /// Comma- or space-separated list of services to enable. Empty = all.
+    /// Services to turn on, separated with commas or spaces. Empty means all.
     #[arg(long, value_delimiter = ',')]
     pub services: Vec<String>,
-    /// Override the log filter level for this process.
-    /// Sets `LABBY_LOG=labby=<level>,warn` before tracing init.
-    /// Example: `--log-level debug`
+    /// How much to log in this run. Sets `LABBY_LOG=labby=<level>,warn`. Example: `--log-level
+    /// debug`
     #[arg(long)]
     pub log_level: Option<String>,
 }
@@ -118,35 +116,35 @@ pub struct McpServeArgs {
 /// `labby serve` arguments.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
-    /// Enable private session messaging on authenticated TCP MCP.
+    /// Let sessions send each other private messages, over signed-in MCP connections.
     #[arg(long)]
     pub agent_messages: bool,
-    /// Enable MCP Events webhook subscriptions on the HTTP MCP route. Poll and
-    /// push streams are on for any authenticated HTTP daemon without it.
+    /// Let apps subscribe to MCP Events with webhooks. Polling and push work for everyone who is
+    /// signed in, also without it.
     #[arg(long)]
     pub mcp_events: bool,
     #[arg(skip)]
     pub(crate) claude_channel: bool,
     #[arg(skip)]
     pub(crate) no_bundled_skills: bool,
-    /// Check daily for verified updates and exit after installation so a supervisor can restart Labby (macOS Apple Silicon).
+    /// Look for updates daily, and stop after installing one so that the system can start the new
+    /// version (macOS Apple Silicon).
     #[arg(long)]
     pub auto_update: bool,
-    /// Comma- or space-separated list of services to enable. Empty = all.
+    /// Services to turn on, separated with commas or spaces. Empty means all.
     #[arg(long, value_delimiter = ',')]
     pub services: Vec<String>,
     /// Legacy transport selector. Prefer `labby serve` for HTTP and `labby mcp` for stdio.
     #[arg(long, value_enum, hide = true)]
     pub transport: Option<Transport>,
-    /// Bind host for the HTTP transport.
+    /// Address to listen on.
     #[arg(long)]
     pub host: Option<String>,
-    /// Bind port for the HTTP transport.
+    /// Port to listen on.
     #[arg(long)]
     pub port: Option<u16>,
-    /// Override the log filter level for this process.
-    /// Sets `LABBY_LOG=labby=<level>,warn` before tracing init.
-    /// Example: `--log-level debug`
+    /// How much to log in this run. Sets `LABBY_LOG=labby=<level>,warn`. Example: `--log-level
+    /// debug`
     #[arg(long)]
     pub log_level: Option<String>,
     #[command(subcommand)]
@@ -882,7 +880,7 @@ async fn run_server(
                 );
                 eprintln!("  For guided configuration, stop this server and run `labby setup`.");
                 if matches!(transport, Transport::Http) {
-                    eprintln!("  The operator UI is available at the configured HTTP / endpoint.");
+                    eprintln!("  Open Labby's address in a browser to use it.");
                 }
                 eprintln!(
                     "  For remote clients, read the token from that file (e.g. `grep LABBY_MCP_HTTP_TOKEN {}`).\n",

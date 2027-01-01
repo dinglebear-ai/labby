@@ -7,7 +7,7 @@ import { Bot, MonitorSmartphone, Server } from 'lucide-react'
 import { useOptionalConsoleShell } from '@/components/console/console-shell-context'
 import { devicePlatform, fleetHighlight, type FleetSelection } from '@/lib/fleet/fleet-model'
 import { layoutFleetMap, type FleetEdge, type FleetLayers } from './fleet-map-layout'
-import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, MapReadNotice, callsPerMinute, serverLabel, serverLatency, serverTone, useGlowId } from './gateway-map'
+import { DONUT_COLORS, MapCoreBackdrop, MapCoreDisc, MapParticle, MapReadNotice, callsPerMinute, serverLabel, serverLatency, serverTone, serverWord, useGlowId } from './gateway-map'
 import { ORBIT_OFFLINE, curvePath, formatLatency, mapZoom, polar } from './map-geometry'
 import { AgentInspector, DeviceInspector, ServerInspector } from './map-inspector'
 import type { FleetMapData } from './use-fleet-map-data'
@@ -116,7 +116,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         </g>
         {layout.edges.map((edge, index) => {
           const tone = edgeTone(edge)
-          if (!(edge.weight > 0) || tone === 'off' || !edgeLit(edge, lit)) return null
+          if (!(edge.weight > 0) || tone === 'off' || tone === 'out' || !edgeLit(edge, lit)) return null
           return <MapParticle key={edge.id} path={curvePath(edge.from, edge.to)} tone={tone} kind={edge.kind} dur={1.5 + (index % 3) * 0.3} begin={index * 0.27} glow={glow} />
         })}
         <MapCoreDisc
@@ -200,11 +200,11 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
             <span
               className={`orbit-ripple ${serverTone(server)}`}
               data-ripple
-              style={serverTone(server) === 'off' ? { animationDuration: '3s' } : { animationDuration: `${1.5 + (index % 3) * 0.3}s`, animationDelay: `${index * 0.27}s` }}
+              style={!server.connected ? { animationDuration: '3s' } : { animationDuration: `${1.5 + (index % 3) * 0.3}s`, animationDelay: `${index * 0.27}s` }}
             />
           </span>
           {server.name}
-          <small>{server.connected ? (!serverCallsKnown ? '—' : typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : 'offline'}</small>
+          <small>{server.connected ? (!serverCallsKnown ? '—' : typeof serverLatency(server) === 'number' ? formatLatency(serverLatency(server)!) : `${server.calls} calls`) : serverWord(server).toLowerCase()}</small>
         </button>
       ))}
 
@@ -234,7 +234,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
         </div>
       ) : null}
 
-      {shell?.phoenixDocked ? null : <div className="orbit-map-modes" role="group" aria-label="Fleet layers" style={{ top: 140 }}>
+      {shell?.phoenixDocked ? null : <div className="orbit-map-modes" role="group" aria-label="What the map shows" style={{ top: 140 }}>
         {LAYER_CHIPS.map((chip) => {
           const Icon = chip.icon
           return (
@@ -257,15 +257,15 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
       <MapReadNotice reads={{ ...reads, calls: mapReadBoth(reads.calls, serverCalls) }} error={data.error} onRetry={data.retry} stale={data.staleReads} corner={counts.devices > 0 || counts.servers > 0 || agentsKnown} />
       {!data.loading && agentsKnown && counts.devices === 0 ? (
         <div className="orbit-map-empty">
-          <strong>{data.clientsStale ? 'No clients in the last available read' : 'No clients in the last hour'}</strong>
-          <span>Devices appear when an MCP client calls this gateway.</span>
+          <strong>{data.clientsStale ? 'No apps when Labby last looked' : 'No apps in the last hour'}</strong>
+          <span>Devices appear when an app on them uses Labby.</span>
         </div>
       ) : null}
 
       <div className="orbit-hero" aria-live="polite">
         <span className="orbit-hero-num" key={agentsKnown ? counts.agents : 'unknown'}>{agentsKnown ? counts.agents : '—'} {counts.agents === 1 ? 'agent' : 'agents'}</span>
         <span className="orbit-hero-meta">
-          on {agentsKnown ? counts.devices : '—'} {counts.devices === 1 ? 'device' : 'devices'} · reaching {callsKnown && reads.servers === 'ready' ? new Set(data.model.links.map((link) => link.upstream)).size : '—'} servers · {callsKnown ? totalCalls.toLocaleString() : '—'} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}{data.clientsStale ? ' · client counts from last read' : ''}
+          on {agentsKnown ? counts.devices : '—'} {counts.devices === 1 ? 'device' : 'devices'} · reaching {callsKnown && reads.servers === 'ready' ? new Set(data.model.links.map((link) => link.upstream)).size : '—'} servers · {callsKnown ? totalCalls.toLocaleString() : '—'} calls in the last hour{data.truncated ? ' · busiest 500 shown' : ''}{data.clientsStale ? ' · app counts from the last read' : ''}
         </span>
       </div>
       {shell?.inspector || shell?.phoenixDocked ? null : <span className="orbit-map-hint">Bigger = busier · closer = faster · click anything to trace it</span>}

@@ -292,7 +292,7 @@ function restoreWorkspaceChoice(state: BrowserSessionState): BrowserSessionState
 }
 
 export function selectSessionWorkspace(selection: { teamId?: string | null; projectId?: string | null }) {
-  if (currentState.status !== 'authenticated' || !currentState.authority) throw new WorkspaceSelectionError('Authority is unavailable')
+  if (currentState.status !== 'authenticated' || !currentState.authority) throw new WorkspaceSelectionError('Labby does not know what you may do')
   const authority = selectAuthorityWorkspace(currentState.authority, selection)
   const { activeProjectId: projectId, activeTeamId: teamId } = authority
   rememberWorkspaceChoice(workspaceChoiceOwner ?? choiceOwner(currentState.user.sub, currentState.authority), {
@@ -375,7 +375,7 @@ export class BearerTokenRefusedError extends Error {}
 
 export async function exchangeBearerBrowserSession(token: string) {
   const credential = token.trim()
-  if (!credential) throw new Error('Enter the bearer token generated during Labby setup.')
+  if (!credential) throw new Error('Enter the access token that Labby made during setup.')
   const response = await fetch('/auth/bearer-session', {
     method: 'POST',
     cache: 'no-store',
@@ -387,7 +387,7 @@ export async function exchangeBearerBrowserSession(token: string) {
   }).catch(() => { throw new Error(SESSION_ERROR_MESSAGE) })
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as SessionErrorPayload | null
-    if (response.status === 401) throw new BearerTokenRefusedError(payload?.message || 'Labby rejected that bearer token.')
+    if (response.status === 401) throw new BearerTokenRefusedError(payload?.message || 'Labby did not accept that access token.')
     throw new Error(payload?.message || `Labby could not complete the token sign-in (HTTP ${response.status}). Try again.`)
   }
   return loadBrowserSession()
@@ -395,7 +395,7 @@ export async function exchangeBearerBrowserSession(token: string) {
 
 /** Consume the installer capability once; never retain it in application state. */
 export async function redeemSetupBrowserHandoff(token: string) {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('This local setup link is invalid. Run setup again.')
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('This setup link does not work. Run setup again.')
   const response = await fetch('/auth/setup-handoff/redeem', {
     method: 'POST', cache: 'no-store', credentials: 'include',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -453,4 +453,4 @@ export function __setBrowserSessionStateForTests(state: BrowserSessionState) {
   workspaceChoiceOwner = undefined
   __reloadWorkspaceChoiceForTests()
 }
-const SESSION_ERROR_MESSAGE = 'Unable to reach the authentication service. Try again.'
+const SESSION_ERROR_MESSAGE = 'The sign-in page could not be reached. Try again.'

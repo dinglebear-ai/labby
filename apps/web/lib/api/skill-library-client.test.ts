@@ -31,7 +31,7 @@ test('skill library client sends project-bound create semantics', async () => {
 
   await skillLibrary.create({
     name: 'fleet-health',
-    files: [{ path: 'SKILL.md', content: '# Fleet health' }],
+    files: [{ path: 'SKILL.md', content: '# Your servers' }],
     visibility: 'private',
     expectedLibraryVersion: 1,
     idempotencyKey: 'request-1',
@@ -43,7 +43,7 @@ test('skill library client sends project-bound create semantics', async () => {
     action: 'artifacts.create',
     params: {
       name: 'fleet-health',
-      files: [{ path: 'SKILL.md', content: '# Fleet health' }],
+      files: [{ path: 'SKILL.md', content: '# Your servers' }],
       visibility: 'private',
       expected_library_version: 1,
       idempotency_key: 'request-1',

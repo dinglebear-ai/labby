@@ -16,7 +16,7 @@ export function firstToolCheckEndpoint(gateway: Pick<Gateway, 'enabled' | 'sourc
 export type FirstUseTool = { name: string; description: string; reviewFingerprint: string; inputSchema: { properties?: Record<string, OperationProperty>; required?: string[] } }
 export async function listFirstUseTools(name: string, expectedUrl: string, signal?: AbortSignal): Promise<FirstUseTool[]> {
   const result = await verificationAction<{ tools: FirstUseTool[] }>('mcp.verification.tools', { name, expected_url: expectedUrl }, signal)
-  if (!Array.isArray(result.tools) || result.tools.length > 20 || result.tools.some(tool => typeof tool.name !== 'string' || typeof tool.description !== 'string' || typeof tool.reviewFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(tool.reviewFingerprint))) throw new Error('Labby returned an invalid verification tool list.')
+  if (!Array.isArray(result.tools) || result.tools.length > 20 || result.tools.some(tool => typeof tool.name !== 'string' || typeof tool.description !== 'string' || typeof tool.reviewFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(tool.reviewFingerprint))) throw new Error("Labby's list of tools could not be read.")
   return result.tools
 }
 export async function verifyFirstUseTool(name: string, expectedUrl: string, tool: string, fingerprint: string, arguments_: Record<string, unknown> = {}) {

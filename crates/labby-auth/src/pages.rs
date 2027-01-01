@@ -14,7 +14,8 @@ pub use shared_file::{
 const CSS: &str = include_str!("pages/aurora/oauth.css");
 /// What makes the Aurora page look like Labby: its colors, corners and text font.
 const LABBY_CSS: &str = include_str!("pages/labby.css");
-const FONTS: &str = include_str!("pages/shared/fonts.css");
+/// IBM Plex Sans as inline styles, for the pages here and for the MCP cards.
+pub const FONTS: &str = include_str!("pages/shared/fonts.css");
 
 /// Presentation state only; callers retain ownership of OAuth validation.
 #[derive(Clone, Copy, Debug)]
@@ -51,8 +52,8 @@ pub fn consent(title: &str, message: &str, provider: &url::Url) -> Response {
         return response(
             StatusCode::BAD_GATEWAY,
             OAuthPage::Error,
-            "Authorization Unavailable",
-            "The sign-in provider is unavailable. Return to the app and try again.",
+            "Sign-in does not work right now",
+            "Go back to the app and try again.",
         );
     }
     document_response(

@@ -174,7 +174,7 @@ export function DevicesSettingsPage(): React.ReactElement {
     } catch (reason) {
       if (signal?.aborted || turn !== latestLoad.current || isAbortError(reason)) return
       setLoadError(reason instanceof AgentAccountsApiError && reason.status === 404
-        ? 'This gateway does not run agent sessions, so it has no devices.'
+        ? 'This Labby does not run agent sessions, so it has no devices.'
         : getErrorMessage(reason, 'Could not load your devices.'))
     }
   }, [])

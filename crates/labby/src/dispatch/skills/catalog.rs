@@ -11,7 +11,7 @@ const URI_PARAM: ParamSpec = ParamSpec {
     name: "uri",
     ty: "string",
     required: true,
-    description: "Published skill or skill-file URI",
+    description: "Address of a skill or of one of its files",
 };
 
 pub(crate) const ACTIONS: &[ActionSpec] = &[

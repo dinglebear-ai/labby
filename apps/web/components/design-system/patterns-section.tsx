@@ -77,7 +77,7 @@ export function PatternsSection() {
                 <Button variant="outline" size="sm" className={cn(controlTone(), 'rounded-full hover:bg-aurora-hover-bg hover:text-aurora-text-primary')}>
                   HTTP
                 </Button>
-                <Button className="ml-auto rounded-aurora-1 bg-primary text-primary-foreground hover:bg-aurora-accent-pink-strong">
+                <Button className="ml-auto rounded-aurora-1 bg-primary text-primary-foreground hover:bg-aurora-action-hover">
                   Add gateway
                 </Button>
               </div>

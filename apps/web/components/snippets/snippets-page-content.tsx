@@ -439,7 +439,7 @@ export function SnippetsPageContent() {
       setActionState(snippet, { kind: 'error', label, detail: errorMessage(err) })
     } finally {
       setRunningActions((current) => current.filter((other) => other !== action))
-      if (label === 'Execute' || label === 'Test') setHistoryRevision((value) => value + 1)
+      if (label === 'Run' || label === 'Test') setHistoryRevision((value) => value + 1)
     }
   }
 
@@ -455,7 +455,7 @@ export function SnippetsPageContent() {
       setSelectedKey(snippetKey(snippet))
       return
     }
-    if (label === 'Execute') { setExecutionPreview({name:snippet.name,params:built.params,epoch:authorityEpoch}); return }
+    if (label === 'Run') { setExecutionPreview({name:snippet.name,params:built.params,epoch:authorityEpoch}); return }
     void runAction(snippet, label, () => fn(built.params))
   }
 
@@ -510,7 +510,7 @@ export function SnippetsPageContent() {
     let exampleInput: Record<string, unknown>
     try {
       const parsed = JSON.parse(createInputJson) as unknown
-      if (!isObject(parsed) || Array.isArray(parsed)) throw new Error('Inputs must be a JSON object.')
+      if (!isObject(parsed) || Array.isArray(parsed)) throw new Error('The inputs have to be a JSON object.')
       for (const name of Object.keys(parsed)) {
         if (!/^[A-Za-z0-9_-]{1,128}$/.test(name)) {
           throw new Error(`Input name "${name}" must contain 1–128 letters, digits, underscores, or hyphens.`)
@@ -751,9 +751,9 @@ export function SnippetsPageContent() {
 
   const historyRead = runHistory.kind === 'ready'
   const statusCount = (chip: Exclude<SnippetStatusChip, 'all'>) => !historyRead ? undefined : snippets.filter((snippet) => runStats.get(snippet.name)?.status === chip).length
-  const noTelemetry = runHistory.kind === 'ready' ? `No run among the last ${SNIPPET_HISTORY_WINDOW} receipts`
+  const noTelemetry = runHistory.kind === 'ready' ? `Not in the last ${SNIPPET_HISTORY_WINDOW} runs`
     : runHistory.kind === 'loading' ? 'Reading run history'
-    : runHistory.kind === 'disabled' ? 'Run receipts are disabled on this gateway'
+    : runHistory.kind === 'disabled' ? 'Keeping a record of runs is turned off'
     : 'Run history could not be read'
 
   return (
@@ -763,20 +763,20 @@ export function SnippetsPageContent() {
         <OrbitPageHead
           eyebrow="Catalog · Library"
           title="Snippets"
-          sub="Saved Code Mode workflows you run by name, with receipts and replay."
+          sub="Scripts you saved. Run them by name, see earlier runs and run them again."
           actions={<OrbitButton tone="primary" icon={<Plus />} aria-label="New snippet" title="New snippet" onClick={() => setCreateOpen(true)}>New snippet</OrbitButton>}
         />
 
         {diagnostics?.length || diagnosticsOmitted > 0 ? <div role="alert" className="orbit-banner block text-sm text-aurora-error">
           <strong>Some snippet files could not be loaded</strong>
           {diagnostics?.map((diagnostic, index) => <p key={index}>{diagnostic.path}: {diagnostic.message}</p>)}
-          {diagnosticsOmitted > 0 ? <p>{diagnosticsOmitted} additional diagnostics omitted. Fix the reported files and refresh to inspect more.</p> : null}
+          {diagnosticsOmitted > 0 ? <p>{diagnosticsOmitted} more problems are not shown. Fix these files, then refresh to see the rest.</p> : null}
         </div> : null}
 
         {runHistory.kind === 'error' ? (
           <OrbitBanner title="Run history could not be read." action={<OrbitButton onClick={() => setHistoryRevision((value) => value + 1)}>Retry</OrbitButton>}>{runHistory.message}</OrbitBanner>
         ) : runHistory.kind === 'disabled' ? (
-          <OrbitBanner title="Run receipts are disabled on this gateway.">Runs, last run and status cannot be shown.</OrbitBanner>
+          <OrbitBanner title="Keeping a record of runs is turned off.">Runs, last run and status cannot be shown.</OrbitBanner>
         ) : null}
 
         <OrbitToolbar
@@ -805,14 +805,14 @@ export function SnippetsPageContent() {
                 </button>
               </span>
               <span title="Tool calls made by the most recent run">Calls</span>
-              <span title={`Runs among the last ${SNIPPET_HISTORY_WINDOW} receipts`}>Runs</span>
+              <span title={`Runs, out of the last ${SNIPPET_HISTORY_WINDOW}`}>Runs</span>
               <span>Last run</span>
               <span>Status</span>
               <span aria-hidden="true" />
             </div>
 
             {error ? (
-              <div className="orbit-empty text-aurora-error">Failed to load snippets: {error}</div>
+              <div className="orbit-empty text-aurora-error">The snippets could not be loaded: {error}</div>
             ) : loading && snippets.length === 0 ? (
               Array.from({ length: 5 }, (_, index) => (
                 <div key={index} className="orbit-tr animate-pulse" style={{ gridTemplateColumns: SNIPPET_COLUMNS, cursor: 'default' }}>
@@ -822,7 +822,7 @@ export function SnippetsPageContent() {
             ) : visible.length === 0 ? (
               <div className="orbit-empty">
                 {snippets.length === 0
-                  ? 'No executable snippets found.'
+                  ? 'No snippets to run yet.'
                   : statusChip !== 'all' && !historyRead
                     ? `${noTelemetry}, so snippets cannot be filtered by status.`
                     : 'No snippets match this filter.'}
@@ -861,10 +861,10 @@ export function SnippetsPageContent() {
                         <button
                           type="button"
                           className="orbit-icon-btn"
-                          title="Execute now"
-                          aria-label={`Execute ${snippet.name}`}
+                          title="Run now"
+                          aria-label={`Run ${snippet.name}`}
                           onClick={() =>
-                            withParams(snippet, 'Execute', (params) =>
+                            withParams(snippet, 'Run', (params) =>
                               snippetsApi.exec(snippet.name, params),
                             )
                           }
@@ -917,15 +917,15 @@ export function SnippetsPageContent() {
                               {tag}
                             </span>
                           ))}
-                          <span className="text-xs text-aurora-text-muted">{snippet.source} · {snippet.path}{snippet.source === 'user' && overriddenNames.includes(snippet.name) ? ' · overrides built-in' : ''}</span>
+                          <span className="text-xs text-aurora-text-muted">{snippet.source} · {snippet.path}{snippet.source === 'user' && overriddenNames.includes(snippet.name) ? " · used instead of Labby's own" : ''}</span>
                           <div style={{ flex: '1 1 0%' }} />
                           <DetailButton
-                            label="Validate"
+                            label="Check"
                             icon={<ShieldCheck size={11} />}
-                            busy={runningHere === 'Validate'}
+                            busy={runningHere === 'Check'}
                             disabled={running !== null}
                             onClick={() =>
-                              void runAction(snippet, 'Validate', () => snippetsApi.validate(snippet.name))
+                              void runAction(snippet, 'Check', () => snippetsApi.validate(snippet.name))
                             }
                           />
                           <DetailButton
@@ -936,7 +936,7 @@ export function SnippetsPageContent() {
                             onClick={() => withParams(snippet, 'Test offline', (params) => {
                               const raw = fixtureJson[key]?.trim()
                               const fixture: unknown = raw ? JSON.parse(raw) : undefined
-                              if (fixture !== undefined && (!isObject(fixture) || Array.isArray(fixture))) throw new Error('Fixture must be a JSON object.')
+                              if (fixture !== undefined && (!isObject(fixture) || Array.isArray(fixture))) throw new Error('The saved answers have to be a JSON object.')
                               return snippetsApi.testOffline(snippet.name, params, fixture as Record<string, unknown> | undefined)
                             })}
                           />
@@ -952,13 +952,13 @@ export function SnippetsPageContent() {
                             }
                           />
                           <DetailButton
-                            label="Execute"
+                            label="Run"
                             icon={<Play size={11} fill="currentColor" strokeWidth={0} />}
-                            busy={runningHere === 'Execute'}
+                            busy={runningHere === 'Run'}
                             disabled={running !== null}
                             primary
                             onClick={() =>
-                              withParams(snippet, 'Execute', (params) =>
+                              withParams(snippet, 'Run', (params) =>
                                 snippetsApi.exec(snippet.name, params),
                               )
                             }
@@ -1001,7 +1001,7 @@ export function SnippetsPageContent() {
                             <SectionLabel>Tools called</SectionLabel>
                             {detailError ? (
                               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--aurora-error)' }}>
-                                Failed to load snippet body: {detailError}
+                                The snippet could not be loaded: {detailError}
                               </p>
                             ) : !selectedDetailLoaded ? (
                               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--aurora-text-muted)' }}>
@@ -1042,7 +1042,7 @@ export function SnippetsPageContent() {
                             <SectionLabel>Inputs</SectionLabel>
                             {inputEntries(snippet).length === 0 ? (
                               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--aurora-text-muted)' }}>
-                                This snippet does not declare typed inputs.
+                                This snippet does not say what inputs it takes.
                               </p>
                             ) : (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -1096,9 +1096,9 @@ export function SnippetsPageContent() {
                           </div>
 
                           <div className="grid gap-2">
-                            <Label htmlFor={`fixture-${key}`}>Offline fixture (JSON, optional)</Label>
+                            <Label htmlFor={`fixture-${key}`}>Saved answers for the test (JSON, optional)</Label>
                             <Textarea id={`fixture-${key}`} value={fixtureJson[key] ?? ''} onChange={(event) => setFixtureJson((current) => ({ ...current, [key]: event.target.value }))} className="min-h-28 font-mono text-xs" placeholder="Leave blank to use this snippet's adjacent .test.json fixture" />
-                            <p className="text-xs text-aurora-text-muted">Offline tests use mocked responses and report assertions and budgets. They never call live tools.</p>
+                            <p className="text-xs text-aurora-text-muted">An offline test uses saved answers instead of real tools. It shows what passed and how much it used.</p>
                           </div>
                           <SnippetHistory key={snippetKey(snippet)} name={snippet.name} revision={historyRevision} onReplay={receipt=>setExecutionPreview({name:receipt.snippet_name,executionId:receipt.execution_id,params:{},epoch:authorityEpoch})} />
                           {/* Deliberate addition: the mock has no tutorial region,
@@ -1128,7 +1128,7 @@ export function SnippetsPageContent() {
                             <SectionLabel>Source</SectionLabel>
                             {detailError ? (
                               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--aurora-error)' }}>
-                                Failed to load snippet body: {detailError}
+                                The snippet could not be loaded: {detailError}
                               </p>
                             ) : !selectedDetailLoaded ? (
                               <p style={{ margin: 0, fontSize: 11.5, color: 'var(--aurora-text-muted)' }}>
@@ -1203,7 +1203,7 @@ export function SnippetsPageContent() {
           <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2"><WandSparkles className="size-5 text-cyan-400" /> Build a snippet</DialogTitle>
             <DialogDescription>
-              Turn an intent into a reusable workflow. You can inspect and edit every generated line before saving.
+              Say what you want, and get steps you can use again. You can read and change every line before you save.
             </DialogDescription>
           </DialogHeader>
           <ol className="flex shrink-0 gap-2" aria-label="Builder progress">
@@ -1217,9 +1217,9 @@ export function SnippetsPageContent() {
             {createStep === 0 ? (
               <div className="grid grid-cols-2 gap-3">
                 {([
-                  ['inspect', 'Inspect one system', 'Run one tool and return a clear, reusable result.'],
-                  ['transform', 'Run a sequence', 'Call tools in order when each step contributes to the final result.'],
-                  ['fanout', 'Gather in parallel', 'Ask several independent tools at once and collect every result.'],
+                  ['inspect', 'Look at one system', 'Run one tool and return a clear, reusable result.'],
+                  ['transform', 'One after another', 'Call tools in order when each step contributes to the final result.'],
+                  ['fanout', 'All at once', 'Use several tools at the same time and get every result.'],
                   ['custom', 'Start from code', 'Skip the guide and open the full expert editor.'],
                 ] as const).map(([id, title, copy]) => (
                   <button key={id} type="button" aria-pressed={createIntent === id} onClick={() => { setCreateIntent(id); if (id === 'custom') setExpertCreate(true) }} className={`rounded-aurora-2 border p-4 text-left transition ${createIntent === id ? 'border-aurora-accent-primary/60 bg-aurora-accent-primary/10' : 'border-aurora-border-subtle bg-aurora-panel-low hover:border-aurora-accent-primary/30'}`}>
@@ -1238,18 +1238,18 @@ export function SnippetsPageContent() {
                 <div className="grid gap-2">
                   <strong className="text-sm leading-none font-medium">{createIntent === 'custom' ? 'Custom source' : 'Selected tools'}</strong>
                   <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Continue to edit your async JavaScript source. Tools are optional for custom code.' : 'Choose tools below. Each addition creates a separate named step.'}</p>
-                  <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Validation checks source syntax and metadata before saving.' : 'Search the current authorized catalog. Add distinct steps, map values, and review dependencies before building.'}</p>
+                  <p className="text-xs text-aurora-text-muted">{createIntent === 'custom' ? 'Labby checks the code and its details before it saves.' : 'Search the tools you may use. Add steps, pass values from one to the next, and check the order.'}</p>
                 </div>
                 {createIntent !== 'custom' ? <WorkflowStepEditor key={authorityEpoch} plan={workflowPlan} sequential={createIntent === 'transform'} onChange={setWorkflowPlan} inputs={(() => { try { const parsed = JSON.parse(createInputJson); return isObject(parsed) && !Array.isArray(parsed) ? parsed : {} } catch { return {} } })()} onInputsChange={inputs => setCreateInputJson(JSON.stringify(inputs,null,2))} schemas={toolSchemas} onValidationError={setBuilderMappingError} onUncommittedText={setBuilderUncommittedText} declaredInputs={builderInputSpecsState} onInputSchema={(name,schema)=>setBuilderInputSpecsState(current=>({...current,...Object.prototype.hasOwnProperty.call(current,name)?{}:{[name]:inputSpecFromSchema(schema)}}))} onSchema={(id,schema)=>setToolSchemas(current=>{const next={...current};if(schema)next[id]=schema;else delete next[id];return next})} /> : null}
                 <div className="grid gap-2">
                   <Label htmlFor="snippet-inputs">Example inputs</Label>
                   <Textarea id="snippet-inputs" value={createInputJson} onChange={(event) => setCreateInputJson(event.target.value)} placeholder={'{"query":"unhealthy services","limit":10}'} className="min-h-20 font-mono text-xs" />
-                  <p className="text-xs text-aurora-text-muted">These values are used for the first run. Non-sensitive examples become defaults; newly declared required inputs and credentials remain required without saved defaults.</p>
+                  <p className="text-xs text-aurora-text-muted">These values are used for the first run. Ordinary ones are saved for next time. Secrets and new required inputs are not, so you type them each time.</p>
                 </div>
               </div>
             ) : (
               <div className="grid gap-3">
-                <div className="flex items-center justify-between"><div><strong className="text-sm">Runnable draft</strong><p className="text-xs text-aurora-text-muted">Validation checks the real Labby snippet parser. Runtime errors remain visible after save.</p></div><Button type="button" size="sm" variant="outline" disabled={creating} onClick={() => setExpertCreate((value) => !value)}>{expertCreate ? 'Guided view' : 'Edit code'}</Button></div>
+                <div className="flex items-center justify-between"><div><strong className="text-sm">Runnable draft</strong><p className="text-xs text-aurora-text-muted">This checks that Labby can read the snippet. Mistakes that only show when it runs are shown after you save.</p></div><Button type="button" size="sm" variant="outline" disabled={creating} onClick={() => setExpertCreate((value) => !value)}>{expertCreate ? 'Guided view' : 'Edit code'}</Button></div>
                 {expertCreate ? <Textarea id="snippet-body" aria-label="Snippet source" disabled={creating} value={createBody} onChange={(event) => typeCode(event.target.value)} className="min-h-64 font-mono text-[12px] leading-5" spellCheck={false} /> : <pre className="max-h-64 overflow-auto rounded-aurora-2 border border-aurora-border-subtle bg-aurora-page-bg/60 p-4 font-mono text-xs leading-5 text-aurora-text-muted whitespace-pre-wrap">{createBody}</pre>}
               </div>
             )}
@@ -1258,7 +1258,7 @@ export function SnippetsPageContent() {
           <DialogFooter className="shrink-0">
             {createStep > 0 ? <Button variant="outline" onClick={() => { setCreateError(null); setCreateStep((step) => step - 1) }} disabled={creating}><ChevronLeft className="size-4" /> Back</Button> : <Button variant="outline" onClick={() => requestCloseDraft('create')}>Cancel</Button>}
             <div className="flex-1" />
-            {createStep === 0 ? <Button onClick={() => setCreateStep(1)}>Use this pattern <ChevronRight className="size-4" /></Button> : createStep === 1 ? <Button onClick={applyBuilderDraft} disabled={!createName.trim()}>{createIntent === 'custom' ? 'Review code' : 'Build draft'} <ChevronRight className="size-4" /></Button> : <><Button variant="outline" onClick={() => void createSnippet(false)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Validate and save</Button><Button onClick={() => void createSnippet(true)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />} Save and run</Button></>}
+            {createStep === 0 ? <Button onClick={() => setCreateStep(1)}>Use this pattern <ChevronRight className="size-4" /></Button> : createStep === 1 ? <Button onClick={applyBuilderDraft} disabled={!createName.trim()}>{createIntent === 'custom' ? 'Review code' : 'Build draft'} <ChevronRight className="size-4" /></Button> : <><Button variant="outline" onClick={() => void createSnippet(false)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />} Check and save</Button><Button onClick={() => void createSnippet(true)} disabled={creating}>{creating ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />} Save and run</Button></>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1267,7 +1267,7 @@ export function SnippetsPageContent() {
           <DialogHeader>
             <DialogTitle>Edit {selected?.name ?? 'snippet'}</DialogTitle>
             <DialogDescription>
-              Validate and overwrite this user snippet in your Labby home.
+              Check this snippet and save it over the old one.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
@@ -1300,12 +1300,12 @@ export function SnippetsPageContent() {
             </Button>
             <Button onClick={() => void saveSnippet()} disabled={saving}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}
-              Validate and save
+              Check and save
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {executionPreview?.epoch === authorityEpoch ? <ExecutionPreview key={`${authorityEpoch}:${executionPreview.executionId??executionPreview.name}`} name={executionPreview.name} executionId={executionPreview.executionId} initialParams={executionPreview.params} onClose={()=>setExecutionPreview(undefined)} onRun={run=>{const snippet=snippets.find(({name})=>name===executionPreview.name)??{source:'user' as const,name:executionPreview.name};void runAction(snippet,'Execute',run)}} /> : null}
+      {executionPreview?.epoch === authorityEpoch ? <ExecutionPreview key={`${authorityEpoch}:${executionPreview.executionId??executionPreview.name}`} name={executionPreview.name} executionId={executionPreview.executionId} initialParams={executionPreview.params} onClose={()=>setExecutionPreview(undefined)} onRun={run=>{const snippet=snippets.find(({name})=>name===executionPreview.name)??{source:'user' as const,name:executionPreview.name};void runAction(snippet,'Run',run)}} /> : null}
       <ActionConfirmationDialog
         open={discardDraft !== null}
         title="Discard changes?"

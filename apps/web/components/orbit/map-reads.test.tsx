@@ -77,7 +77,7 @@ const press = (element: Element | undefined) => act(async () => {
 test('Home says the server list could not be read, never that no servers are configured', async () => {
   const page = await mount(mapHost('gateway', false), () => undefined)
   assert.match(page.query('[role="alert"]')?.textContent ?? '', /server list.*could not be read/i)
-  assert.doesNotMatch(page.text(), /No servers configured|Add a server|0 of 0|0 calls/)
+  assert.doesNotMatch(page.text(), /No servers yet|Add a server|0 of 0|0 calls/)
   const before = page.actions.filter((action) => action === 'gateway.list').length
   await press(page.button('Retry'))
   assert.ok(page.actions.filter((action) => action === 'gateway.list').length > before, 'Retry reads the list again')
@@ -85,8 +85,8 @@ test('Home says the server list could not be read, never that no servers are con
 
 test('Home still shows a really empty gateway as empty', async () => {
   const page = await mount(mapHost('gateway', false), (action) => (action === 'gateway.list' ? [] : undefined))
-  assert.match(page.text(), /No servers configured/)
-  assert.match(page.text(), /0 of 0 servers healthy/)
+  assert.match(page.text(), /No servers yet/)
+  assert.match(page.text(), /0 of 0 servers connected/)
 })
 
 test('Home keeps its servers and shows unknown call counts when only usage fails', async () => {
@@ -101,7 +101,7 @@ test('Home keeps its servers and shows unknown call counts when only usage fails
 test('Devices says clients could not be read instead of counting none', async () => {
   const page = await mount(mapHost('fleet', false), () => undefined)
   assert.match(page.query('[role="alert"]')?.textContent ?? '', /could not be read/)
-  assert.doesNotMatch(page.text(), /No clients in the last hour|reaching 0 servers|0 agents/)
+  assert.doesNotMatch(page.text(), /No apps in the last hour|reaching 0 servers|0 agents/)
   assert.ok(page.button('Retry'))
 })
 
@@ -110,14 +110,14 @@ test('the Devices sheet does not claim an unread registry is empty', async () =>
     const { FleetSheet } = await import('./fleet-sheet.tsx')
     return <FleetSheet />
   }, () => undefined)
-  assert.doesNotMatch(page.text(), /No clients have called this gateway/)
+  assert.doesNotMatch(page.text(), /No clients have called this Labby/)
   assert.match(page.text(), /could not be read/)
 })
 
 test('Activity shows an unknown total and asks for each source only once when reads fail', { timeout: 20_000 }, async () => {
   const page = await mount(mapHost('gateway', true), () => undefined)
   assert.equal(page.query('.orbit-timeline-total')?.textContent, '—')
-  assert.doesNotMatch(page.text(), /No servers configured|Add a server/)
+  assert.doesNotMatch(page.text(), /No servers yet|Add a server/)
   // Without hours there is nothing to scrub to, and no hour may stay selected.
   const slider = page.query('[role="slider"]')!
   await act(async () => { slider.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }) as unknown as Event) })
@@ -143,7 +143,7 @@ test('the Overview sheet does not count servers it could not read', async () => 
     const { OverviewSheetPage } = await import('./pages/home/overview-page.tsx')
     return <OverviewSheetPage />
   }, () => undefined)
-  assert.doesNotMatch(page.text(), /no servers|0 of 0|0\/0 healthy/)
+  assert.doesNotMatch(page.text(), /no servers|0 of 0|0\/0 connected/)
   assert.equal(page.query('[data-overview-quantity="Connected"]')?.textContent, '—')
   assert.match(page.text(), /server list could not be read/i)
 })
@@ -153,7 +153,7 @@ test('Sessions does not claim no agent called while its sources are unreadable',
     const { SessionsPage } = await import('./pages/workspace/sessions-page.tsx')
     return <SessionsPage />
   }, () => undefined)
-  assert.match(page.text(), /Sessions unavailable/)
+  assert.match(page.text(), /Sessions can’t be shown/)
   assert.doesNotMatch(page.text(), /No agent has called|0 live|All0|Live0/)
 })
 
@@ -174,11 +174,11 @@ const never = () => new Promise(() => {})
 test('Needs attention is only all clear once every source has been read', async () => {
   const failing = await mount(attention, () => undefined)
   assert.match(failing.text(), /The server list is unavailable/)
-  assert.doesNotMatch(failing.text(), /Nothing needs attention|All0|Offline0|Degraded0|Review0/)
+  assert.doesNotMatch(failing.text(), /Nothing needs attention|All0|Offline0|Needs attention0|Review0/)
   await failing.close()
 
   const partly = await mount(attention, (action) => (action === 'gateway.list' ? [] : undefined))
-  assert.doesNotMatch(partly.text(), /Nothing needs attention|Degraded0|Review0/)
+  assert.doesNotMatch(partly.text(), /Nothing needs attention|Needs attention0|Review0/)
   assert.match(partly.text(), /Offline0/)
   await press(partly.button('Offline0'))
   assert.doesNotMatch(partly.text(), /Nothing needs attention/, 'a filter that was read says nothing about the sources that were not')
@@ -186,7 +186,7 @@ test('Needs attention is only all clear once every source has been read', async 
 
   const clear = await mount(attention, calm())
   assert.match(clear.text(), /Nothing needs attention/)
-  assert.match(clear.text(), /All0Offline0Degraded0Review0/)
+  assert.match(clear.text(), /All0Offline0Needs attention0Review0/)
 })
 
 test('Needs attention lists and counts what it could read when another source fails', async () => {
@@ -194,7 +194,7 @@ test('Needs attention lists and counts what it could read when another source fa
   const finding = { severity: 'warn', check: 'browser', message: 'Browser is degraded.' }
   const event = { id: 'e1', createdAtUnixMs: 1, level: 'error', title: 'Disk is full', body: '', source: 'host', dedupeKey: 'e1' }
   const all = await mount(attention, calm({ 'gateway.list': () => [offline], doctor: () => ({ findings: [finding, { severity: 'ok', message: 'fine' }] }), notifications: () => ({ notifications: [event] }) }))
-  assert.match(all.text(), /All3Offline1Degraded1Review1/)
+  assert.match(all.text(), /All3Offline1Needs attention1Review1/)
   assert.match(all.text(), /is offline/)
   assert.match(all.text(), /browser is degraded/)
   assert.match(all.text(), /Disk is full/)
@@ -204,34 +204,34 @@ test('Needs attention lists and counts what it could read when another source fa
   assert.match(partly.text(), /is offline/)
   assert.match(partly.text(), /Offline1/)
   assert.match(partly.text(), /Review1/)
-  assert.doesNotMatch(partly.text(), /All\d|Degraded\d/)
+  assert.doesNotMatch(partly.text(), /All\d|Needs attention\d/)
 })
 
 test('Needs attention stays open while server processes are unread, since stale ones come from there', async () => {
   const page = await mount(attention, calm({ 'gateway.list': () => [gatewayRow], 'gateway.mcp.list': () => undefined }))
   assert.match(page.text(), /Server processes: /)
   assert.match(page.text(), /Offline\d/)
-  assert.doesNotMatch(page.text(), /Nothing needs attention|Degraded\d|All\d/)
+  assert.doesNotMatch(page.text(), /Nothing needs attention|Needs attention\d|All\d/)
   await page.close()
 
   const waiting = await mount(attention, calm({ 'gateway.list': () => [gatewayRow], 'gateway.mcp.list': never }))
-  assert.doesNotMatch(waiting.text(), /Nothing needs attention|Degraded\d|All\d|could not be read/)
+  assert.doesNotMatch(waiting.text(), /Nothing needs attention|Needs attention\d|All\d|could not be read/)
 })
 
 test('Needs attention reports each source on its own, without waiting for the others', async () => {
   const page = await mount(attention, calm({ doctor: () => undefined, notifications: never }))
-  assert.match(page.text(), /Capability health: /)
+  assert.match(page.text(), /Servers and features: /)
   assert.doesNotMatch(page.text(), /Review0|Nothing needs attention/)
   await page.close()
 
   const other = await mount(attention, calm({ doctor: never, notifications: () => undefined }))
   assert.match(other.text(), /Notifications: /)
-  assert.doesNotMatch(other.text(), /Degraded0|Nothing needs attention/)
+  assert.doesNotMatch(other.text(), /Needs attention0|Nothing needs attention/)
 })
 
 test('Needs attention treats an answer it cannot use as unread, not as still loading', async () => {
   const page = await mount(attention, calm({ doctor: () => ({ unexpected: true }) }))
-  assert.match(page.text(), /Capability health: /)
+  assert.match(page.text(), /Servers and features: /)
   assert.match(page.text(), /Not everything could be read/)
   assert.doesNotMatch(page.text(), /Loading…|Nothing needs attention/)
 })
@@ -257,7 +257,7 @@ test('Protected routes says it could not read the routes, not that none are conf
     return <RoutesPage />
   }, () => undefined)
   assert.match(page.text(), /could not be loaded/)
-  assert.doesNotMatch(page.text(), /No protected routes configured|All0/)
+  assert.doesNotMatch(page.text(), /No protected routes yet|All0/)
   await page.close()
 
   const waiting = await mount(async () => {
@@ -275,11 +275,11 @@ test('the protected routes panel in Settings does not call unread routes unconfi
   }
   const page = await mount(panel, () => undefined)
   assert.match(page.text(), /Protected routes could not be read/)
-  assert.doesNotMatch(page.text(), /No protected routes configured/)
+  assert.doesNotMatch(page.text(), /No protected routes yet/)
   await page.close()
 
   const empty = await mount(panel, () => [])
-  assert.match(empty.text(), /No protected routes configured/)
+  assert.match(empty.text(), /No protected routes yet/)
 })
 
 test('Stash says it could not read the files, not that it is empty', async () => {

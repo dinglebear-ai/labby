@@ -94,15 +94,13 @@ export default function ExtractPanel(): React.ReactElement {
         title="Extract"
         description={
           <>
-            Scan local + SSH hosts for existing service credentials and apply
-            the discovered URLs to your draft. Secret values are redacted in
-            transit; re-enter them in each service&apos;s settings page.
+            Look on this machine and your SSH machines for services you already use, and fill in their addresses. Labby never sends the keys and passwords it finds, so type those on each service&apos;s settings page.
           </>
         }
       >
         <SettingsRow
-          label="Scan this host and SSH hosts"
-          description="Find service URLs and credentials and apply them to a draft."
+          label="Look on this machine and your SSH machines"
+          description="Find addresses and keys on your machines and put them in a draft."
           control={
             <OrbitButton onClick={() => void rescan()} disabled={loading} icon={<RefreshCw className={loading ? 'animate-spin' : undefined} />}>
               {report ? 'Re-scan' : 'Scan'}
@@ -125,7 +123,7 @@ export default function ExtractPanel(): React.ReactElement {
         {report && report.creds.length === 0 ? (
           <SettingsRowStrip>
             <span style={{ fontSize: 11.5, color: 'var(--aurora-text-muted)' }}>
-              No credentials discovered.
+              Nothing found.
             </span>
           </SettingsRowStrip>
         ) : null}
@@ -140,7 +138,7 @@ export default function ExtractPanel(): React.ReactElement {
                   <>
                     {cred.url ? <span style={{ display: 'block' }}>URL: {cred.url}</span> : null}
                     <span style={{ display: 'block' }}>
-                      {cred.secret_present ? 'Secret present (redacted)' : 'No secret'}
+                      {cred.secret_present ? 'Has a secret, not shown' : 'No secret'}
                       {cred.source_host ? ` — host: ${cred.source_host}` : ''}
                     </span>
                   </>
@@ -157,7 +155,7 @@ export default function ExtractPanel(): React.ReactElement {
             <SettingsRow
               layout="stacked"
               label="Draft preview"
-              description="Redacted secrets are not written by extract; enter them on each service page."
+              description="Hidden passwords and keys are not copied. Type them in on each service’s page."
               control={
                 previewEntries.length > 0 ? (
                   <ul style={{ display: 'grid', gap: 2 }}>
@@ -174,7 +172,7 @@ export default function ExtractPanel(): React.ReactElement {
                   </ul>
                 ) : (
                   <p style={{ margin: 0, fontSize: 11, color: 'var(--aurora-text-muted)' }}>
-                    Selected credentials do not include writable URL values.
+                    The ones you chose have no address to fill in.
                   </p>
                 )
               }

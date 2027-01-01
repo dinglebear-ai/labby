@@ -17,5 +17,5 @@ test('client names map to their brand icon', () => {
 
 test('a client without a known brand gets no icon', () => {
   assert.equal(clientLogoSlug('Zed ACP'), undefined)
-  assert.equal(clientLogoSlug('Unknown client'), undefined)
+  assert.equal(clientLogoSlug('Unknown app'), undefined)
 })

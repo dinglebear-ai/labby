@@ -48,12 +48,12 @@ test('Create renders the prototype head and cards above the composer without ena
   for (const title of ['Skill', 'Snippet', 'Loadout']) assert.match(html, new RegExp(`class="catalog-tile-title">${title}<`))
   // Snippet and Loadout open the pages that own them; Skill jumps to the composer.
   for (const href of ['#create-composer', '/snippets/', '/loadouts/']) assert.match(html, new RegExp(`href="${href}" class="catalog-tile"`))
-  assert.match(html, /aria-label="Creation workspace"/)
+  assert.match(html, /aria-label="Editor"/)
   assert.match(html, /id="create-composer"/)
   assert.doesNotMatch(html, /data-console-hero/)
-  assert.match(html, /aria-label="Show artifact metadata"/)
-  assert.match(html, /Click for metadata · double-click to rename/)
-  assert.doesNotMatch(html, /aria-label="Artifact metadata"/)
+  assert.match(html, /aria-label="Show details"/)
+  assert.match(html, /Click for details · double-click to rename/)
+  assert.doesNotMatch(html, /aria-label="Details"/)
   // Saving stays disabled until the session is bound to a project.
   assert.match(html, /<button(?=[^>]*aria-label="Save skill to library")(?=[^>]*disabled="")[^>]*>/)
   assert.match(html, /aria-label="Change artifact kind: Skill" data-visible-label="1"/)
@@ -66,7 +66,7 @@ test('Create renders the prototype head and cards above the composer without ena
   assert.match(html, /aria-label="Insert a section"/)
   assert.ok(html.indexOf('aria-label="Italic"') < html.indexOf('aria-label="Inline code"'))
   assert.ok(html.indexOf('aria-label="Inline code"') < html.indexOf('aria-label="Bulleted list"'))
-  assert.match(html, /title="Select a project workspace to save to your library."/)
+  assert.match(html, /title="Choose a project first to save to your library."/)
   assert.doesNotMatch(html, /orbit-banner/)
   assert.match(html, /aria-label="Artifact document status"/)
   assert.match(html, /skills\/repo-triage\/SKILL.md/)
@@ -129,14 +129,14 @@ test('writing tips toggle reclaims editor width without resetting the draft', as
     const chrome = view.container.querySelector('[aria-label="Document controls"]')!
     assert.ok(chrome.querySelector('[aria-label="Change artifact kind: Skill"]'))
     assert.ok(chrome.querySelector('[aria-label="Document view"]'))
-    const title = chrome.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')!
+    const title = chrome.querySelector<HTMLButtonElement>('[aria-label="Show details"]')!
     assert.ok(title)
-    assert.ok(view.container.querySelector('[aria-label="Artifact metadata"]') === null)
+    assert.ok(view.container.querySelector('[aria-label="Details"]') === null)
     await act(async () => title.click())
-    assert.ok(view.container.querySelector('[aria-label="Artifact metadata"]'))
+    assert.ok(view.container.querySelector('[aria-label="Details"]'))
     await act(async () => title.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event))
     assert.ok(chrome.querySelector<HTMLInputElement>('[aria-label="Artifact name"]'))
-    assert.match(chrome.textContent!, /authenticated workspace required/)
+    assert.match(chrome.textContent!, /sign in first/)
     assert.ok(chrome.parentElement === editor.closest('section'), 'the document controls share the editor section')
     const draft = editor.value
     const editorViewport = editor.parentElement!
@@ -183,7 +183,7 @@ test('writing tips toggle reclaims editor width without resetting the draft', as
         content: '## Updated\n\nVisible WebMCP edit.',
       })
     })
-    const updatedTitle = view.container.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')!
+    const updatedTitle = view.container.querySelector<HTMLButtonElement>('[aria-label="Show details"]')!
     assert.equal(updatedTitle.textContent, 'webmcp-updated')
     await act(async () => updatedTitle.click())
     assert.equal(view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact description"]')!.value, 'Updated through WebMCP.')
@@ -242,7 +242,7 @@ test('clean drafts restore only inside the same authority workspace and secret d
   const key = createDraftStorageKey(getBrowserSessionContextIdentity())
   let view = await renderClient(<ArtifactComposer />)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')!.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event))
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Show details"]')!.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event))
     const name = view.container.querySelector<HTMLInputElement>('[aria-label="Artifact name"]')!
     await act(async () => { setControlValue(window, name, 'workspace-a-draft'); await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => { await waitForAutosave() })
@@ -251,12 +251,12 @@ test('clean drafts restore only inside the same authority workspace and secret d
     await view.unmount()
 
     view = await renderClient(<ArtifactComposer />)
-    assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')?.textContent, 'workspace-a-draft')
+    assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Show details"]')?.textContent, 'workspace-a-draft')
     await view.unmount()
 
     authenticate('operator-b', 'project-b')
     view = await renderClient(<ArtifactComposer />)
-    assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')?.textContent, 'repo-triage')
+    assert.equal(view.container.querySelector<HTMLButtonElement>('[aria-label="Show details"]')?.textContent, 'repo-triage')
     await view.unmount()
 
     authenticate()
@@ -265,7 +265,7 @@ test('clean drafts restore only inside the same authority workspace and secret d
     await act(async () => { setControlValue(window, content, 'TOKEN=real-secret-value'); await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => { await waitForAutosave() })
     assert.equal(window.localStorage.getItem(key), null)
-    assert.match(view.container.querySelector('[aria-label="Draft save status"]')?.textContent ?? '', /credential/)
+    assert.match(view.container.querySelector('[aria-label="Draft save status"]')?.textContent ?? '', /key or password/)
   } finally {
     await view.unmount()
     window.localStorage.clear()
@@ -286,7 +286,7 @@ test('draft controls support tag keyboard editing, editor indentation, and truth
   const storage = window.localStorage
   const originalSetItem = storage.setItem.bind(storage)
   try {
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')!.click())
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Show details"]')!.click())
     const tags = view.container.querySelector<HTMLInputElement>('[aria-label="Add a tag"]')!
     await act(async () => { setControlValue(window, tags, 'operations'); await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => tags.dispatchEvent(new window.KeyboardEvent('keydown', { key: ' ', bubbles: true }) as unknown as Event))
@@ -304,7 +304,7 @@ test('draft controls support tag keyboard editing, editor indentation, and truth
     assert.equal(content.selectionStart, 2)
 
     Object.defineProperty(storage, 'setItem', { configurable: true, value: () => { throw new DOMException('quota', 'QuotaExceededError') } })
-    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Show artifact metadata"]')!.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event))
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Show details"]')!.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event))
     const name = view.container.querySelector<HTMLInputElement>('[aria-label="Artifact name"]')!
     await act(async () => { setControlValue(window, name, 'quota-failure'); await new Promise(resolve => setTimeout(resolve, 0)) })
     await act(async () => { await waitForAutosave() })
@@ -417,11 +417,11 @@ test('a validation row opens the part of the draft it is about and focuses the f
   try {
     const find = (label: string) => view.container.querySelector<HTMLElement>(`[aria-label="${label}"]`)
     const press = async (row: string) => {
-      const button = Array.from(view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Draft validation"] button')).find(node => node.textContent?.startsWith(row))
+      const button = Array.from(view.container.querySelectorAll<HTMLButtonElement>('[aria-label="Draft check"] button')).find(node => node.textContent?.startsWith(row))
       assert.ok(button, `${row} is listed`)
       await act(async () => { button.focus(); button.click(); await new Promise(resolve => requestAnimationFrame(resolve)) })
     }
-    assert.ok(find('Artifact metadata') === null)
+    assert.ok(find('Details') === null)
     for (const [row, field] of [['Description is loadable', 'Artifact description'], ['At least two tags', 'Add a tag'], ['Name is a slug', 'Artifact name'], ['Body has sections', 'Artifact content'], ['Description is loadable', 'Artifact description']]) {
       await press(row)
       assert.ok(find(field), `${row} shows ${field}`)
@@ -446,7 +446,7 @@ test('a draft stored with the retired bundle workspace still restores its artifa
   }))
   const view = await renderClient(<ArtifactComposer />)
   try {
-    assert.equal(view.container.querySelector('[aria-label="Show artifact metadata"]')?.textContent, 'older-draft')
+    assert.equal(view.container.querySelector('[aria-label="Show details"]')?.textContent, 'older-draft')
     assert.equal(view.container.querySelector<HTMLTextAreaElement>('[aria-label="Artifact content"]')?.value, '## Older')
   } finally {
     await view.unmount()

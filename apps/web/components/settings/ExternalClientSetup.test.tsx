@@ -15,9 +15,9 @@ test('selected clients reveal local commands without claiming a connection', asy
       'labby setup clients connect --clients codex',
       "labby setup clients connect --clients codex --connection oauth --gateway-url 'https://lab.example/mcp'",
     ])
-    assert.match(view.container.textContent!, /browser cannot edit their local configuration/)
-    assert.match(view.container.textContent!, /does not mark applications connected/)
-    assert.match(view.container.textContent!, /Each application completes its own OAuth login as the same user/)
+    assert.match(view.container.textContent!, /page can’t change their settings for you/)
+    assert.match(view.container.textContent!, /can’t tell whether an app is connected/)
+    assert.match(view.container.textContent!, /each app signs in by itself, as the same person/)
     await act(async () => checkbox.click())
     assert.equal(view.container.querySelectorAll('code').length, 0)
   } finally { await view.unmount() }

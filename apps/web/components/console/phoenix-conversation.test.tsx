@@ -101,7 +101,7 @@ for (const delta of ['First ', 'Earlier answer']) {
   })
 }
 
-test('Phoenix interleaves streamed assistant text and tool activity in execution order', () => {
+test('Phoenix interleaves streamed assistant text and tool activity running in is order', () => {
   const html = renderToStaticMarkup(<PhoenixConversation
     messages={[
       { role: 'user', text: 'Investigate it', created_at_ms: 100 },

@@ -23,7 +23,7 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   {
     value: 'personal_labby',
     label: 'Personal Labby',
-    description: 'Search tools and artifacts available directly from this Labby instance.',
+    description: 'Search the tools and artifacts of this Labby.',
   },
 ]
 
@@ -113,7 +113,7 @@ export function CodeModeSearchSettings(): React.ReactElement {
       setServerChanged(false)
       toast.success('Code Mode search settings saved.')
     } catch (cause) {
-      setSaveError(getErrorMessage(cause, 'Failed to save Code Mode search settings'))
+      setSaveError(getErrorMessage(cause, 'The Code Mode search settings could not be saved'))
       await mutate()
     } finally {
       setSaving(false)
@@ -123,7 +123,7 @@ export function CodeModeSearchSettings(): React.ReactElement {
   return (
     <SettingsCard
       title="Code Mode search"
-      description="Choose which catalogs and artifact families Code Mode includes when it searches. Empty selections intentionally disable that part of discovery."
+      description="Choose where Code Mode searches and what it can find. What you leave out is not searched."
       action={
         <div className="flex items-center gap-2">
           <span aria-live="polite" className="text-[11px] text-aurora-text-muted">{status}</span>
@@ -145,7 +145,7 @@ export function CodeModeSearchSettings(): React.ReactElement {
       {saveError ? <div role="alert" className="px-4 py-3 text-sm text-aurora-error">{saveError}</div> : null}
       {serverChanged ? (
         <div role="status" className="px-4 py-3 text-sm text-aurora-warn">
-          Server settings changed while you were editing. Your unsaved choices were preserved; reset to load server truth.
+          The settings were changed somewhere else while you were editing. Your choices are still here. Press Reset to load the saved ones.
         </div>
       ) : null}
       {isLoading && !draft ? (
@@ -178,11 +178,11 @@ export function CodeModeSearchSettings(): React.ReactElement {
           </fieldset>
           <SettingsRow
             layout="stacked"
-            label="Artifact families"
-            description={`${selectedKindCount} of ${KIND_OPTIONS.length} families included.`}
+            label="Kinds of artifact"
+            description={`${selectedKindCount} of ${KIND_OPTIONS.length} kinds included.`}
             control={
               <fieldset disabled={saving} className="grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-3">
-                <legend className="sr-only">Code Mode artifact families</legend>
+                <legend className="sr-only">Kinds of Code Mode artifact</legend>
                 {KIND_OPTIONS.map((option) => (
                   <label key={option.value} className="flex items-center justify-between gap-3 text-[12px] font-medium text-aurora-text-primary">
                     {option.label}

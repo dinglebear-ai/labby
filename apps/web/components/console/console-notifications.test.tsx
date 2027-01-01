@@ -25,7 +25,7 @@ async function openNotifications(state: ConsoleStatusState) {
 test('notifications show actual disconnected upstream names and open them on the map', async () => {
   const view = await openNotifications({ kind: 'ready', snapshot: { connected: 1, total: 2, tools: 7 }, attention: ['source-alpha'] })
   assert.match(document.body.textContent ?? '', /source-alpha/)
-  assert.match(document.body.textContent ?? '', /Enabled upstream is disconnected/)
+  assert.match(document.body.textContent ?? '', /This server is turned on but offline/)
   // As in the prototype, a server notification opens that server on the Home map.
   assert.equal(document.body.querySelector('[data-slot="popover-content"] a')?.getAttribute('href'), '/?server=source-alpha')
   assert.equal(view.container.querySelector('[aria-label="Notifications"]')?.getAttribute('title'), 'Notifications — 1 needs attention')
@@ -34,7 +34,7 @@ test('notifications show actual disconnected upstream names and open them on the
 
 test('a failed inventory is reported as unavailable instead of an all-clear notification', async () => {
   const view = await openNotifications({ kind: 'unavailable', reason: 'Gateway did not respond.' })
-  assert.match(document.body.textContent ?? '', /Gateway status unavailable: Gateway did not respond/)
+  assert.match(document.body.textContent ?? '', /Your servers could not be checked: Gateway did not respond/)
   assert.doesNotMatch(document.body.textContent ?? '', /No disconnected upstreams/)
   await view.unmount()
 })

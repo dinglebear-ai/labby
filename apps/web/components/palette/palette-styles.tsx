@@ -261,7 +261,7 @@ div[data-palette] {
 [data-palette] .pal-pill[aria-pressed='true'] {
   border-color: color-mix(in srgb, var(--aurora-accent-primary) 70%, #0b2233);
   background: var(--aurora-accent-primary);
-  color: var(--primary-foreground);
+  color: var(--sidebar-primary-foreground);
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--aurora-accent-primary) 30%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.25);
@@ -774,13 +774,13 @@ div[data-palette] {
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  background: #0d1c2f;
+  background: var(--aurora-page-bg);
   transition: left 160ms;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 [data-palette] .pal-switch[aria-checked='true'] .pal-switch-thumb {
   left: 14px;
-  background: var(--primary-foreground);
+  background: var(--sidebar-primary-foreground);
 }
 [data-palette] .pal-switch-label {
   font-size: 11px;

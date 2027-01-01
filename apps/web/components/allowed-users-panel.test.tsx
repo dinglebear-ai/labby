@@ -26,7 +26,7 @@ test('AllowedUsersPanel renders add-email form with correct elements', () => {
   assert.match(markup, /type="email"/)
   assert.match(markup, /user@example\.com/)
   // Add button
-  assert.match(markup, /aria-label="Add email to allowlist"/)
+  assert.match(markup, /aria-label="Allow this email address"/)
 })
 
 test('AllowedUsersPanel renders loading skeleton initially', () => {

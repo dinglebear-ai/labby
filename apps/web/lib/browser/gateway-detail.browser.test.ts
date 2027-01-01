@@ -204,13 +204,13 @@ test('gateway manage tools flow persists after a full reload in mock preview', {
   await page.reload({ waitUntil: 'networkidle' })
 
   await page.getByRole('tab', { name: /Catalog/ }).click()
-  await page.getByRole('button', { name: 'Exposure editor', exact: true }).click()
+  await page.getByRole('button', { name: 'Choose what to share', exact: true }).click()
   await page.getByRole('button', { name: 'Manage tools', exact: true }).click()
   await page.locator('#select-all-visible').click()
-  await page.getByRole('button', { name: 'Disable selected' }).click()
+  await page.getByRole('button', { name: 'Turn off selected' }).click()
   await page.getByRole('button', { name: 'Save changes' }).click()
 
-  await page.getByText('Tool exposure updated successfully').waitFor()
+  await page.getByText('Tools saved').waitFor()
   await assert.doesNotReject(() =>
     page.locator('p, div').filter({ hasText: /^0\/12$/ }).first().waitFor(),
   )
@@ -218,7 +218,7 @@ test('gateway manage tools flow persists after a full reload in mock preview', {
   await page.reload({ waitUntil: 'networkidle' })
 
   await page.getByRole('tab', { name: /Catalog/ }).click()
-  await page.getByRole('button', { name: 'Exposure editor', exact: true }).click()
+  await page.getByRole('button', { name: 'Choose what to share', exact: true }).click()
   await assert.doesNotReject(() =>
     page.getByRole('button', { name: 'Manage tools', exact: true }).waitFor(),
   )
@@ -253,7 +253,7 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
   )
   await page.getByRole('tab', { name: /Catalog/ }).click()
   await assert.doesNotReject(() =>
-    page.getByRole('button', { name: 'Exposure editor', exact: true }).waitFor(),
+    page.getByRole('button', { name: 'Choose what to share', exact: true }).waitFor(),
   )
 
   assert.equal(await page.getByText('TOOL SURFACE').count(), 0)
@@ -673,10 +673,10 @@ test('server list, card, and table choices persist on phone and tablet', { concu
         const table = page.getByRole('table')
         await table.waitFor({ state: 'visible' })
         assert.ok(await table.locator('[data-orbit-row]').count() > 0)
-        assert.equal(await page.getByRole('region', { name: 'Server inventory cards', exact: true }).count(), 0)
+        assert.equal(await page.getByRole('region', { name: 'Server cards', exact: true }).count(), 0)
         continue
       }
-      const section = page.getByRole('region', { name: 'Server inventory cards', exact: true })
+      const section = page.getByRole('region', { name: 'Server cards', exact: true })
       await section.waitFor({ state: 'visible' })
       if (label === 'Card view') await section.getByRole('link', { name: 'Open', exact: true }).first().waitFor()
       if (label === 'List view') assert.equal(await section.getByRole('link', { name: 'Open', exact: true }).count(), 0)
@@ -702,24 +702,24 @@ test('gateway detail disable flow shows confirmation, persists disabled state, a
 
   await page.getByRole('button', { name: 'More server actions' }).click()
   await page.getByRole('menuitem', { name: 'Server settings' }).click()
-  const enabledSwitch = page.getByRole('switch', { name: 'Server enabled' })
+  const enabledSwitch = page.getByRole('switch', { name: 'Server is on' })
   await assert.doesNotReject(() => enabledSwitch.waitFor())
   assert.equal(await enabledSwitch.getAttribute('aria-checked'), 'true')
 
   await enabledSwitch.focus()
   await page.keyboard.press('Space')
-  await assert.doesNotReject(() => page.getByText('Disable server?').waitFor())
+  await assert.doesNotReject(() => page.getByText('Turn off server?').waitFor())
   await assert.doesNotReject(() =>
-    page.getByText('Connected clients should no longer have access').waitFor(),
+    page.getByText('Your apps can no longer use this server').waitFor(),
   )
 
-  await page.getByRole('button', { name: 'Disable server' }).click()
+  await page.getByRole('button', { name: 'Turn off server' }).click()
   await assert.doesNotReject(() =>
-    page.getByText('Server disabled. Catalog change sent and runtime cleanup requested.').waitFor(),
+    page.getByText('The server is off. Connected apps were told, and its processes are being stopped.').waitFor(),
   )
   await assert.doesNotReject(() =>
     page
-      .getByText('This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.')
+      .getByText("Your apps don't see its tools, resources or prompts until you turn it on again.")
       .waitFor(),
   )
   assert.equal(await enabledSwitch.getAttribute('aria-checked'), 'false')
@@ -729,12 +729,12 @@ test('gateway detail disable flow shows confirmation, persists disabled state, a
   await enabledSwitch.focus()
   await page.keyboard.press('Space')
   await assert.doesNotReject(() =>
-    page.getByText('Server enabled. Catalog change sent to clients.').waitFor(),
+    page.getByText('The server is on. Connected apps were told.').waitFor(),
   )
   assert.equal(await enabledSwitch.getAttribute('aria-checked'), 'true')
   assert.equal(
     await page
-      .getByText('This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.')
+      .getByText("Your apps don't see its tools, resources or prompts until you turn it on again.")
       .count(),
     0,
   )
@@ -759,12 +759,12 @@ test('gateway list row action disable flow opens and completes successfully', { 
 
   const githubRow = page.locator('[data-orbit-row]').filter({ hasText: 'github-server' }).first()
   await githubRow.getByRole('button', { name: 'More actions', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Disable server', exact: true }).click()
-  await assert.doesNotReject(() => page.getByText('Disable server?').waitFor())
-  await page.getByRole('button', { name: 'Disable server' }).click()
+  await page.getByRole('menuitem', { name: 'Turn off server', exact: true }).click()
+  await assert.doesNotReject(() => page.getByText('Turn off server?').waitFor())
+  await page.getByRole('button', { name: 'Turn off server' }).click()
 
   await assert.doesNotReject(() =>
-    page.getByText('Server disabled. Catalog change sent and runtime cleanup requested.').waitFor(),
+    page.getByText('The server is off. Connected apps were told, and its processes are being stopped.').waitFor(),
   )
 })
 
@@ -809,7 +809,7 @@ test('browser bridge operator flow approves pairing and grants exact page consen
   await assert.doesNotReject(() => page.getByText('Example tools').waitFor())
   const consent = page.getByRole('switch', { name: 'Enable tool execution for Example tools' })
   await consent.click()
-  await assert.doesNotReject(() => page.getByText('Execution enabled', { exact: true }).waitFor())
+  await assert.doesNotReject(() => page.getByText('Running is on', { exact: true }).waitFor())
   assert.equal(approved, true)
   assert.equal(enabled, true)
   assert.ok((await page.locator('body').evaluate((body) => body.scrollWidth <= body.clientWidth)))
@@ -844,7 +844,7 @@ test('stale Loadouts clients hard-navigate after a new static build is deployed'
   const navigationEvents: string[] = []
   page.on('request', (request) => { navigationEvents.push(`${request.method()} ${request.url()}`) })
   // The Loadouts page has no section tabs; its client-side link to route management drives the navigation.
-  await page.getByText('Publishing and hosted routes', { exact: true }).click()
+  await page.getByText('Public addresses', { exact: true }).click()
   await Promise.all([
     page.waitForURL((url) => /^\/routes\/?$/.test(url.pathname), { waitUntil: 'networkidle' }),
     page.getByRole('link', { name: 'Manage routes', exact: true }).click(),
@@ -1038,25 +1038,25 @@ test('scoped catalogs render known zero and unavailable counts without overflow'
   })
   await page.goto(`${baseUrl}/gateways/`, {waitUntil:'networkidle'})
   // The fixture's display name can evolve; the scoped label locates its current-account row.
-  const scopedRow = page.locator('article').filter({hasText:'Credential catalog'}).first()
+  const scopedRow = page.locator('article').filter({hasText:'Keys and passwords'}).first()
   await scopedRow.waitFor()
   assert.match(await scopedRow.innerText(), /0\/0/)
-  assert.match(await scopedRow.innerText(), /Not discovered/)
-  assert.match(await scopedRow.innerText(), /1\/2 · stale/)
+  assert.match(await scopedRow.innerText(), /Not read yet/)
+  assert.match(await scopedRow.innerText(), /1\/2 · old/)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false)
-  assert.match(await page.locator('body').innerText(), /totals are incomplete/)
+  assert.match(await page.locator('body').innerText(), /counts are incomplete/)
   await page.goto(`${baseUrl}/gateway/?id=gw-2`, {waitUntil:'networkidle'})
-  assert.match(await page.locator('body').innerText(), /Credential catalog/)
-  assert.match(await page.locator('body').innerText(), /Not discovered/)
+  assert.match(await page.locator('body').innerText(), /Keys and passwords/)
+  assert.match(await page.locator('body').innerText(), /Not read yet/)
   const skillsRow = page.locator('span').filter({ hasText: /^Skills$/ }).first().locator('..')
-  assert.match(await skillsRow.innerText(), /Not discovered/)
+  assert.match(await skillsRow.innerText(), /Not read yet/)
   await page.getByRole('tab', { name: /^Catalog/ }).click()
   for (const width of [390, 1360]) {
     await page.setViewportSize({ width, height: 844 })
     await page.getByRole('button', { name: /tools.*0\/0/i }).waitFor()
-    await page.getByRole('button', { name: /resources.*Not discovered/i }).waitFor()
-    await page.getByRole('button', { name: /prompts.*1\/2 · stale/i }).waitFor()
-    await page.getByRole('button', { name: /skills.*Not discovered/i }).waitFor()
+    await page.getByRole('button', { name: /resources.*Not read yet/i }).waitFor()
+    await page.getByRole('button', { name: /prompts.*1\/2 · old/i }).waitFor()
+    await page.getByRole('button', { name: /skills.*Not read yet/i }).waitFor()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false)
   }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false)
@@ -1097,12 +1097,12 @@ test('Snippets show persisted history and schema forms enforce required tool map
   const downloadPath = await download.path()
   assert.ok(downloadPath)
   assert.equal(await readFile(downloadPath, 'utf8'), '{}')
-  await page.getByRole('button',{name:'Preview replay',exact:true}).click()
+  await page.getByRole('button',{name:'Run again…',exact:true}).click()
   await page.getByRole('button',{name:'Run now',exact:true}).waitFor()
   await page.getByText('Starts a new run of the whole workflow; it does not resume the earlier run.',{exact:false}).waitFor()
   assert.equal(executions.length,0,'preview must never execute')
   assert.equal(await page.getByRole('button',{name:'Run now',exact:true}).isDisabled(), true, 'changed inputs require explicit acknowledgment')
-  await page.getByRole('checkbox', { name: 'I acknowledge current drift: input (changed)', exact: true }).check()
+  await page.getByRole('checkbox', { name: 'I have seen what changed: input (changed)', exact: true }).check()
   const replayHistoryRefresh=page.waitForResponse(response=>response.url().endsWith('/v1/snippets')&&response.request().postDataJSON()?.action==='snippets.history')
   await page.getByRole('button',{name:'Run now',exact:true}).click()
   await replayHistoryRefresh
@@ -1111,14 +1111,14 @@ test('Snippets show persisted history and schema forms enforce required tool map
   assert.equal(executions[0].params.expected_preview_fingerprint,'guard')
   assert.deepEqual(executions[0].params.acknowledged_drift, ['input'])
   const beforeExecute = historyCalls
-  await page.getByRole('button', { name: 'Execute', exact: true }).click()
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
   const executionHistoryRefresh=page.waitForResponse(response=>response.url().endsWith('/v1/snippets')&&response.request().postDataJSON()?.action==='snippets.history')
   await page.getByRole('button',{name:'Run now',exact:true}).click()
   await executionHistoryRefresh
   await page.waitForFunction(() => document.querySelector('[aria-label="Run history for pulse"]')?.textContent?.includes('run-ui-1'))
   assert.ok(historyCalls > beforeExecute, 'execution must refresh persisted history')
   await page.getByRole('button', { name: 'New snippet', exact: true }).click()
-  await page.getByRole('button', { name: 'Gather in parallel' }).click()
+  await page.getByRole('button', { name: 'All at once' }).click()
   await page.getByRole('button', { name: 'Use this pattern' }).click()
   await page.getByLabel('Workflow name', { exact: true }).fill('guided-pulse')
   await page.getByLabel('Find a tool', { exact: true }).fill('host')

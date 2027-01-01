@@ -98,9 +98,7 @@ export function DraftStaleBanner(): React.ReactElement | null {
         <div style={{ minWidth: 0, flex: 1 }}>
           <p style={BANNER_TITLE_STYLE}>Draft state check unavailable.</p>
           <p style={BANNER_BODY_STYLE}>
-            Could not reach the lab gateway. Concurrent-edit detection is
-            offline — saving here may overwrite changes from another session
-            without warning.
+            Labby can&apos;t be reached. If someone else changes these settings too, saving here may overwrite their changes.
           </p>
         </div>
       </div>

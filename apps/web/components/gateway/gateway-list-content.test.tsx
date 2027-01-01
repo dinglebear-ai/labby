@@ -134,12 +134,12 @@ test('gateway list view renders the Orbit page head, status chips and primary ac
 
   assert.match(markup, /<h1 class="orbit-page-title">Servers<\/h1>/)
   assert.match(markup, /class="orbit-page-eyebrow">Gateway</)
-  assert.match(markup, />Scan configs</)
+  assert.match(markup, />Look for servers</)
   assert.match(markup, />Add server</)
   for (const [label, count] of [['All', 3], ['Connected', 1], ['Offline', 1]] as const) {
     assert.match(markup, new RegExp(`>${label}<span class="orbit-chip-count">${count}</span>`))
   }
-  assert.match(markup, /aria-label="Gateway actions, search and filters"/)
+  assert.match(markup, /aria-label="Server actions, search and filters"/)
   assert.doesNotMatch(markup, /data-gateway-filters="all-viewports"/)
   assert.match(markup, /aria-label="Server view"/)
   assert.match(markup, /aria-label="Table view"/)
@@ -155,7 +155,7 @@ test('runtime refresh failure visibly marks cached connection statuses and allow
   let retries = 0
   const observedAt = Date.parse('2026-10-02T12:00:00Z')
   const view = await renderClient(<GatewayRuntimeRefreshNotice
-    error={new Error('Runtime snapshot rejected')}
+    error={new Error('Process details rejected')}
     updatedAt={observedAt}
     onRetry={() => { retries++ }}
   />)
@@ -163,7 +163,7 @@ test('runtime refresh failure visibly marks cached connection statuses and allow
     const alert = view.container.querySelector('[role="alert"]')
     assert.ok(alert)
     assert.match(alert.textContent ?? '', /Connection status may be out of date/)
-    assert.match(alert.textContent ?? '', /Runtime snapshot rejected/)
+    assert.match(alert.textContent ?? '', /Process details rejected/)
     assert.equal(alert.querySelector('time')?.getAttribute('datetime'), '2026-10-02T12:00:00.000Z')
     const button = alert.querySelector('button')
     assert.ok(button)

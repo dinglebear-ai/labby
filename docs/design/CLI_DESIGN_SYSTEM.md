@@ -118,38 +118,44 @@ Commands must use semantic tokens rather than raw ANSI values or ad hoc `red/gre
 
 ### Truecolor Values
 
-- `cli.bg.page: #07131c`
-- `cli.bg.panel: #102330`
-- `cli.bg.panel_strong: #13293a`
-- `cli.bg.control: #0c1a24`
-- `cli.border.default: #1d3d4e`
-- `cli.border.strong: #24536c`
-- `cli.text.primary: #e6f4fb`
-- `cli.text.muted: #a7bcc9`
+These come from [colors.json](colors.json). Change a color there and run
+`python3 scripts/colors.py`, which also writes `crates/labby/src/output/theme.rs`.
+
+These come from [colors.json](colors.json). Change a color there and run
+`python3 scripts/colors.py`, which also writes `crates/labby/src/output/theme.rs`.
+
+- `cli.bg.page: #0d1c2f`
+- `cli.bg.panel: #172b42`
+- `cli.bg.panel_strong: #1b304c`
+- `cli.bg.control: #132336`
+- `cli.border.default: #2c4a69`
+- `cli.border.strong: #3a5f85`
+- `cli.text.primary: #edf5fc`
+- `cli.text.muted: #bbcde0`
 - `cli.accent.primary: #29b6f6`
 - `cli.accent.strong: #67cbfa`
-- `cli.accent.deep: #1c7fac`
+- `cli.accent.deep: #2f7fb5`
 - `cli.state.success: #7dd3c7`
-- `cli.state.warn: #c6a36b`
-- `cli.state.error: #c78490`
-- `cli.state.info: #67cbfa`
+- `cli.state.warn: #e8c66b`
+- `cli.state.error: #ff8f7a`
+- `cli.state.info: #72c8f5`
 
 ### ANSI-256 Fallback
 
-- `cli.bg.page -> 233`
-- `cli.bg.panel -> 235`
+- `cli.bg.page -> 234`
+- `cli.bg.panel -> 236`
 - `cli.bg.panel_strong -> 236`
-- `cli.bg.control -> 234`
+- `cli.bg.control -> 235`
 - `cli.border.default -> 239`
-- `cli.border.strong -> 31`
+- `cli.border.strong -> 60`
 - `cli.text.primary -> 255`
-- `cli.text.muted -> 250`
+- `cli.text.muted -> 152`
 - `cli.accent.primary -> 39`
 - `cli.accent.strong -> 81`
-- `cli.accent.deep -> 31`
-- `cli.state.success -> 115`
-- `cli.state.warn -> 180`
-- `cli.state.error -> 174`
+- `cli.accent.deep -> 67`
+- `cli.state.success -> 116`
+- `cli.state.warn -> 185`
+- `cli.state.error -> 210`
 - `cli.state.info -> 81`
 
 Rules:

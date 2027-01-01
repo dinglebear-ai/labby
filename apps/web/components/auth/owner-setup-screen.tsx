@@ -33,7 +33,7 @@ type OwnerSetupScreenProps = {
 const PRIMARY_BUTTON =
   'mt-6 inline-flex h-10 w-full items-center justify-center gap-2 whitespace-nowrap ' +
   'rounded-md bg-primary px-6 text-sm font-medium text-primary-foreground ' +
-  'transition-all hover:bg-aurora-accent-pink-strong disabled:pointer-events-none disabled:opacity-60 ' +
+  'transition-all hover:bg-aurora-action-hover disabled:pointer-events-none disabled:opacity-60 ' +
   'focus-visible:ring-aurora-accent-primary/34 focus-visible:ring-[3px] outline-none'
 const FIELD_INPUT = cn(
   AURORA_CONTROL_SURFACE,
@@ -42,22 +42,22 @@ const FIELD_INPUT = cn(
 )
 
 const BOOTSTRAP_REMEDIATION =
-  'Durable access authority is not initialized yet. Complete owner bootstrap to finish setup.'
+  'Nobody owns this Labby yet. Set up its owner to finish.'
 const NO_ACCESS_REMEDIATION: Record<OwnerSetupScreenProps['authorityState'], string> = {
   transport:
     'You are signed in, but this Labby is not ready for use yet. Setup is normally finished on this page with an ' +
-    'administrator account listed in its configuration (LABBY_AUTH_ADMIN_EMAIL). If you have such an account, sign ' +
-    'out and sign in with it. If you had access here before, ask the operator to run labby doctor.',
-  unprovisioned: 'This identity is signed in but has no access yet. Ask an administrator to add it to a team.',
+    'administrator account listed in its settings (LABBY_AUTH_ADMIN_EMAIL). If you have such an account, sign ' +
+    'out and sign in with it. If you had access here before, ask the person who runs this Labby to run labby doctor.',
+  unprovisioned: 'You are signed in, but you have no access yet. Ask an admin to add you to a team.',
 }
 const ADMIN_BLOCKED_REMEDIATION =
-  'You are signed in as an administrator, but setup cannot be finished on this page right now. Run labby doctor ' +
+  'You are signed in as an admin, but setup cannot be finished on this page right now. Run labby doctor ' +
   'on the machine that runs Labby. If it finds nothing wrong, restart Labby.'
 // Without an account sign-in, setup happens on the host, as the server's
 // ACCESS_SETUP_OPERATOR_GUIDANCE says. `labby doctor` tells a pending bootstrap.
 const TOKEN_ONLY_REMEDIATION =
-  'You are signed in, but this Labby is not ready for use yet. Ask its operator to run labby doctor on the machine ' +
-  'that runs Labby. If it reports a pending bootstrap or a store migration, finish that; otherwise run labby setup --role server, as the ' +
+  'You are signed in, but this Labby is not ready for use yet. Ask the person who runs it to run labby doctor on the machine ' +
+  'that runs Labby. If it says that setup or an update is not finished, finish that; otherwise run labby setup --role server, as the ' +
   'account that runs Labby and with its LABBY_HOME, and then restart Labby.'
 
 function noAccessMessage({
@@ -107,7 +107,7 @@ export function OwnerSetupScreen({
       })
       .catch((error) => {
         setAdmissionWarning(
-          `Labby could not refresh your access state: ${error instanceof Error ? error.message : 'session refresh failed'}. Retry after checking the server connection or sign out and back in.`,
+          `Labby could not check what you may use: ${error instanceof Error ? error.message : 'session refresh failed'}. Check that Labby is running and try again, or sign out and back in.`,
         )
       })
   }, [authorityState, bootstrapAvailable])
@@ -194,7 +194,7 @@ function OwnerBootstrapForm() {
       />
       {error ? <ErrorNotice message={error} /> : null}
       <button className={PRIMARY_BUTTON} disabled={pending} type="submit">
-        {pending ? 'Completing owner bootstrap…' : 'Complete owner bootstrap'}
+        {pending ? 'Finishing setup…' : 'Finish setup'}
       </button>
     </form>
   )

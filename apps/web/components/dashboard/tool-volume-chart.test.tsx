@@ -64,7 +64,7 @@ test('older gateway buckets keep failures explicitly unclassified', () => {
   const html = renderToStaticMarkup(<ToolVolumeLegend data={[{ ts: 1_000, calls: 5, failed: 3 }]} mode="outcomes" />)
   assert.match(html, /Succeeded/)
   assert.match(html, /Failed \(unclassified\)/)
-  assert.doesNotMatch(html, /Upstream Error/)
+  assert.doesNotMatch(html, /Server error/)
 })
 
 test('outcome legend exposes real multicolor categories present in the series', () => {
@@ -82,7 +82,7 @@ test('outcome legend exposes real multicolor categories present in the series', 
     ],
   }]} mode="outcomes" />)
 
-  for (const label of ['Succeeded', 'Upstream Error', 'Timed Out', 'Response Too Large', 'Connection Failed', 'Other / Unknown']) {
+  for (const label of ['Succeeded', 'Server error', 'Timed Out', 'Response Too Large', 'Connection Failed', 'Other / Unknown']) {
     assert.match(html, new RegExp(label.replace('/', '\\/')))
   }
 })

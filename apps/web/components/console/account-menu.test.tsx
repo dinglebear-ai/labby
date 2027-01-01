@@ -55,7 +55,7 @@ test('the Personal workspace row is disabled while the authority projection is u
   const { view, rows, personal } = await openSwitcher(undefined)
   assert.equal(personal.disabled, true)
   assert.equal(personal.getAttribute('aria-disabled'), 'true')
-  assert.match(personal.getAttribute('title') ?? '', /unavailable until the server projects your authority/)
+  assert.match(personal.getAttribute('title') ?? '', /once Labby knows what you may use/)
   assert.equal(rows.length, 1, 'no team or project rows can exist without a projection')
   await act(async () => { personal.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
   assert.deepEqual(pushed, [])

@@ -7,15 +7,14 @@ import { useMayOpenPage } from '@/components/auth/page-access'
 import { LabbyIcon } from '@/components/labby-icon'
 import { ClientLogo } from './client-logo'
 import { clientLogoSlug } from './client-logo-slug'
-import { MapReadNotice, callsPerMinute, serverLatency, serverTone } from './gateway-map'
+import { MapReadNotice, callsPerMinute, serverLatency, serverTone, serverWord } from './gateway-map'
 import { formatLatency } from './map-geometry'
 import { ALL_READ, useGatewayMapData, type GatewayMapData } from './use-gateway-map-data'
 
 /** Servers listed before the rest fold into one link. */
 const MAX_SERVERS = 8
 
-const STATE = { ok: 'Connected', warn: 'Needs attention', off: 'Offline' } as const
-const ORDER = { off: 0, warn: 1, ok: 2 } as const
+const ORDER = { off: 0, warn: 1, ok: 2, out: 3 } as const
 
 /**
  * The gateway map for a phone, where the round one has no room: the same
@@ -55,7 +54,7 @@ export function GatewayRoute({ data }: { data: GatewayMapData }) {
           {shown.map((server) => {
             const tone = serverTone(server)
             const latency = serverLatency(server)
-            const detail = tone === 'off' || !callsKnown ? STATE[tone] : `${tone === 'warn' ? `${STATE.warn} · ` : ''}${server.calls} ${server.calls === 1 ? 'call' : 'calls'}${typeof latency === 'number' ? ` · ${formatLatency(latency)}` : ''}`
+            const detail = !server.connected || !callsKnown ? serverWord(server) : `${tone === 'warn' ? `${serverWord(server)} · ` : ''}${server.calls} ${server.calls === 1 ? 'call' : 'calls'}${typeof latency === 'number' ? ` · ${formatLatency(latency)}` : ''}`
             const href = `/gateway?id=${encodeURIComponent(server.id)}`
             const body = <><span className={`orbit-route-dot ${tone}`} aria-hidden="true" /><b>{server.name}</b><small>{detail}</small></>
             return (

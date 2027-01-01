@@ -52,7 +52,7 @@ export default function CorePage(): React.ReactElement {
       {settings ? (
         <SettingsScalarSection
           title="Core"
-          description="Choose where the gateway listens and how it writes logs. Each field says when a restart is required."
+          description="Choose the address Labby answers at and how it keeps logs. Each one says when Labby has to restart."
           section="core"
           state={settings}
           fields={fields}
