@@ -444,23 +444,32 @@ pub(in crate::dispatch::setup) fn confirm(id: &str) -> Result<SettingsRestartSta
     {
         let mut progress = RUNNING.get().map(Running::progress);
         let _lock = record::lock(&root).map_err(internal)?;
-        let found = record::read(&root).map_err(internal)?;
-        match found {
-            Some(record) if record.id == id && record.phase != Phase::Saved => {
-                record::remove(&root).map_err(internal)?;
-                if let Some(progress) = &mut progress {
-                    progress.ends = None;
-                }
-            }
-            _ => {
-                return Err(ToolError::Conflict {
-                    message: "These settings are no longer waiting to be confirmed".into(),
-                    existing_id: id.to_owned(),
-                });
-            }
+        take_as_read(&root, id)?;
+        if let Some(progress) = &mut progress {
+            progress.ends = None;
         }
     }
     state()
+}
+
+/// End the trial `id`, or the notice that it came to nothing. The caller holds
+/// the lock.
+pub(super) fn take_as_read(root: &Path, id: &str) -> Result<(), ToolError> {
+    let record = record::read(root).map_err(internal)?;
+    let message = match record.filter(|record| record.id == id).map(|it| it.phase) {
+        Some(Phase::Trying { started: true, .. } | Phase::Undone { .. }) => {
+            return record::remove(root).map_err(internal);
+        }
+        // Whoever asks has reached the Labby from before, which is about to stop.
+        Some(Phase::Trying { started: false, .. }) => {
+            "Labby has not started with these settings yet; try again"
+        }
+        Some(Phase::Saved) | None => "These settings are no longer waiting to be confirmed",
+    };
+    Err(ToolError::Conflict {
+        message: message.into(),
+        existing_id: id.to_owned(),
+    })
 }
 
 /// Refuse a change while it is unclear which values stay. Before a write, the

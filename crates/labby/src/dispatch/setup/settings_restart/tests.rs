@@ -298,3 +298,19 @@ fn a_start_waits_for_a_save() {
         assert_eq!(start.join().unwrap(), Start::Go);
     });
 }
+
+/// The Labby from before still answers for a moment, and that proves nothing.
+#[test]
+fn only_a_labby_that_started_with_the_values_is_confirmed() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    let id = record::read(home.root()).unwrap().unwrap().id;
+    let confirm = || running::take_as_read(home.root(), &id).is_ok();
+    assert!(!confirm(), "it only waits for a restart");
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+    assert!(!confirm(), "nothing has started yet");
+    assert_eq!(start::at(home.root(), UNIT).unwrap(), Start::Go);
+    assert!(running::take_as_read(home.root(), "another").is_err());
+    assert!(confirm());
+    assert_eq!(home.phase(), None);
+}

@@ -2919,6 +2919,9 @@ pub struct ConfigPatchOutcome {
     /// A durable commit succeeded, but best-effort backup maintenance did not.
     /// Callers must report this without claiming the requested mutation failed.
     pub maintenance_warning: Option<String>,
+    /// The text of the file before and after, if it was written.
+    #[serde(skip)]
+    pub(crate) replaced: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -3110,6 +3113,7 @@ fn patch_config_scalars_locked(
             config: cfg,
             backup_path: None,
             maintenance_warning: None,
+            replaced: None,
         });
     }
 
@@ -3149,6 +3153,7 @@ fn patch_config_scalars_locked(
         config: cfg,
         backup_path,
         maintenance_warning,
+        replaced: Some((raw, patched)),
     })
 }
 

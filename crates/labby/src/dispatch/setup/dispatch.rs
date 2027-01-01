@@ -476,13 +476,14 @@ fn write_settings(
         crate::config::patch_config_scalars_accepted(config_path, patches, expected, &accept)
             .map_err(config_io_error)
             .and_then(|outcome| {
-                let ours = std::fs::read_to_string(config_path).unwrap_or_default();
                 match super::settings::in_dotenv::write(env, in_env, seen) {
                     Ok(()) => Ok(outcome),
                     Err(failed) => {
                         // A refused save leaves neither half behind.
-                        if !failed.wrote && ours != before[0] {
-                            put_config_back(config_path, &ours, &before[0]);
+                        if !failed.wrote
+                            && let Some((before, ours)) = &outcome.replaced
+                        {
+                            put_config_back(config_path, ours, before);
                         }
                         Err(failed.error)
                     }
