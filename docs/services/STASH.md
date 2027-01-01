@@ -139,6 +139,9 @@ Personal Stash of the chat's owner, into the folder `artifacts`.
   `stash.versions` lists them for the owner, newest
   first, and the HTTP download accepts `?version=N`. Every other read gives the
   newest. Deleting the item deletes them all.
+- **Changed by its owner.** Saving over an artifact in Labby's own pages and apps adds
+  a version to its item, as for any file (see [Older versions](#older-versions)). What
+  its agent shows next is the version after it, so neither is lost.
 - **Off for agents at first.** See [Agent access](#agent-access).
 - **Links.** The owner's file metadata carries `artifact` with `artifact_id`,
   `title`, `agent`, `session`, `chat`, `version` and `saved_at`; `session` and `chat`
@@ -169,6 +172,10 @@ name that such a file holds still answers `conflict`, and `stash.stats` counts i
 Agents' artifacts start off. Uploads and saved documents start on, and files from
 before schema v5 stay on. This is a filter by surface, not by credential: a program
 that calls the HTTP API with the owner's credential reads what the owner can.
+
+A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items).
+Every other file then does not exist there, and saving, uploading and watching are
+refused. Listing a file does not turn its `agent_access` on.
 
 ## Context documents and repo folders
 
@@ -615,7 +622,8 @@ so a file replaced in a temp folder gets a fresh 7 days. If the name is free, in
 that folder, the save is an ordinary one. Three things are never saved over, and
 answer `conflict`:
 
-- an [agent's artifact](#agents-artifacts), which only its agent gives new versions;
+- an [agent's artifact](#agents-artifacts), when another agent saves its name: only
+  its own agent and its owner give it new versions;
 - a file that is off for agents, when an agent saves its name;
 - any file, by a one-time upload link: whoever holds it may add a file, not
   change one.

@@ -656,6 +656,25 @@ impl FileStashService {
         self.reader = Reader::Agent;
         self
     }
+    /// The same Stash for an agent whose loadout lists its files: the others
+    /// are not there.
+    pub(crate) fn holding_only(mut self, file_ids: &std::collections::BTreeSet<String>) -> Self {
+        self.reader = Reader::loadout(file_ids);
+        self
+    }
+    /// Refuse what a list of files cannot cover: a new file is on no list, so
+    /// the agent that saved it, or heard of it, could not open it.
+    pub(crate) fn check_loadout(&self, action: &str) -> Result<(), ToolError> {
+        let new_files = saves_a_file(action)
+            || matches!(action, "stash.upload" | "stash.upload_link" | "stash.watch");
+        if new_files && matches!(self.reader, Reader::Loadout(_)) {
+            return Err(ToolError::Forbidden {
+                message: "this connection holds only the Stash files its loadout lists, so it cannot save or watch for new ones".into(),
+                required_scopes: Vec::new(),
+            });
+        }
+        Ok(())
+    }
     async fn stores(
         &self,
     ) -> Result<
@@ -746,7 +765,7 @@ impl FileStashService {
                 cursor,
                 limit + 1,
                 ListFilter {
-                    reader: self.reader,
+                    reader: self.reader.clone(),
                     folder: folder.map(normalize_folder).transpose()?,
                     artifact_id: artifact_id.map(str::to_owned),
                     search: query,
@@ -775,7 +794,7 @@ impl FileStashService {
             .authorized_file_for(
                 principal.as_str().to_owned(),
                 file_id.to_owned(),
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map(Into::into)
@@ -860,7 +879,7 @@ impl FileStashService {
             validate_id(after, "cursor")?
         };
         let (store, _) = self.stores().await?;
-        if self.reader == Reader::Agent {
+        if self.reader != Reader::Person {
             self.metadata(owner, file_id).await?;
         }
         let mut rows = store
@@ -943,7 +962,7 @@ impl FileStashService {
             .authorized_file_for(
                 principal.as_str().to_owned(),
                 file_id.to_owned(),
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map_err(map_error)?;
@@ -952,7 +971,7 @@ impl FileStashService {
                 .versions(
                     principal.as_str().to_owned(),
                     file_id.to_owned(),
-                    self.reader,
+                    self.reader.clone(),
                 )
                 .await
                 .map_err(map_error)?;
@@ -973,7 +992,7 @@ impl FileStashService {
             .authorized_file_for(
                 principal.as_str().to_owned(),
                 file_id.to_owned(),
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map_err(map_error)?;
@@ -1408,9 +1427,12 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
             // Older copies go too, so the blobs outnumber the files.
             let count = ids.len();
             let deleted = store
-                .delete_files_checked(owner.as_str().to_owned(), ids, service.reader, move || {
-                    runtime.block_on(check_final_authority(check))
-                })
+                .delete_files_checked(
+                    owner.as_str().to_owned(),
+                    ids,
+                    service.reader.clone(),
+                    move || runtime.block_on(check_final_authority(check)),
+                )
                 .await
                 .map_err(map_error)??;
             // Reclaim only after the authorized database commit. A denied
@@ -1492,9 +1514,13 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
             };
             let landed = moves.then(|| file_id.clone());
             let receipt = store
-                .mutate_metadata_checked(owner, file_id, service.reader, mutation, move || {
-                    runtime.block_on(check_final_authority(check))
-                })
+                .mutate_metadata_checked(
+                    owner,
+                    file_id,
+                    service.reader.clone(),
+                    mutation,
+                    move || runtime.block_on(check_final_authority(check)),
+                )
                 .await
                 .map_err(map_error)??;
             if let (true, MetadataReceipt::File(file)) = (restores, &receipt) {

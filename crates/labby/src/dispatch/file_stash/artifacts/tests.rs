@@ -247,6 +247,61 @@ async fn a_text_is_never_read_on_into_another_version() {
 }
 
 #[tokio::test]
+async fn the_owner_gives_an_artifact_a_new_version_and_its_agent_the_one_after() {
+    let desk = desk().await;
+    let id = desk.save("one", Ok(())).await.unwrap().unwrap();
+    let mine = |text: &str| {
+        serde_json::json!({
+            "filename": "report.md", "folder": "artifacts", "content": text, "expires_in_seconds": 3600
+        })
+    };
+    let saved = desk.ask(&desk.person, "stash.save_text", mine("mine"));
+    let saved = saved.await.unwrap();
+    assert_eq!(saved["file_id"], id.as_str());
+    assert_eq!(saved["agent_access"], false);
+    assert_eq!(saved["artifact"]["version"], 2);
+    assert_eq!(saved["artifact"]["title"], "Report");
+    assert!(saved["expires_at"].is_null(), "an artifact never expires");
+
+    // A save that loses its authority leaves the version there was.
+    let deny = async { Err::<(), _>(service_error("not_found", "authority revoked")) };
+    dispatch_with_final_check(
+        &desk.person,
+        &desk.owner,
+        "test",
+        "stash.save_text",
+        mine("refused"),
+        None,
+        deny,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(desk.read(&id, None).await, "mine");
+    let now = desk.ask(&desk.person, "stash.metadata", json(&id));
+    assert_eq!(now.await.unwrap()["artifact"]["version"], 2);
+
+    // The same content as before is new again, after what the owner wrote.
+    assert_eq!(desk.save("one", Ok(())).await.unwrap(), Some(id.clone()));
+    let versions = desk.ask(&desk.person, "stash.versions", json(&id));
+    let versions = versions.await.unwrap();
+    let numbers: Vec<_> = versions.as_array().unwrap().iter().collect();
+    let numbers: Vec<_> = numbers.iter().map(|it| it["version"].as_i64()).collect();
+    assert_eq!(numbers, [Some(3), Some(2), Some(1)]);
+    for (version, text) in [(None, "one"), (Some(2), "mine"), (Some(1), "one")] {
+        assert_eq!(desk.read(&id, version).await, text);
+    }
+
+    // An agent may read what is on, and still not write over it.
+    let mut on = json(&id);
+    on["allowed"] = true.into();
+    let turned = desk.ask(&desk.person, "stash.set_agent_access", on);
+    turned.await.unwrap();
+    let refused = desk.ask(&desk.agents, "stash.save_text", mine("theirs"));
+    assert_eq!(refused.await.unwrap_err().kind(), "conflict");
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_agent_deletes_only_what_it_sees_in_a_folder() {
     let desk = desk().await;
     let folder = "artifacts";
@@ -303,5 +358,71 @@ async fn turning_a_file_off_ends_its_unused_download_links() {
             .unwrap();
         assert_eq!(store.find_link(&token).await.is_ok(), works);
     }
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_loadout_that_lists_its_files_has_those_and_no_others() {
+    let desk = desk().await;
+    let mut ids = Vec::new();
+    for name in ["held.md", "other.md", "off.md"] {
+        let params = serde_json::json!({"filename": name, "content": "words", "folder": "f"});
+        let saved = desk.ask(&desk.person, "stash.save_text", params).await;
+        ids.push(saved.unwrap()["file_id"].as_str().unwrap().to_owned());
+    }
+    let mut off = json(&ids[2]);
+    off["allowed"] = false.into();
+    let off = desk.ask(&desk.person, "stash.set_agent_access", off).await;
+    off.unwrap();
+    // Listing a file that is off does not turn it on.
+    let list = [ids[0].clone(), ids[2].clone()].into();
+    let held = desk.person.clone().holding_only(&list);
+    for (action, params) in [
+        ("stash.list", serde_json::json!({})),
+        ("stash.list", serde_json::json!({"folder": "f"})),
+        ("stash.search", serde_json::json!({"query": "md"})),
+    ] {
+        let seen = desk.ask(&held, action, params).await.unwrap();
+        let seen = seen["files"].as_array().unwrap().clone();
+        assert_eq!(seen.len(), 1, "{action}");
+        assert_eq!(seen[0]["file_id"], ids[0]);
+    }
+    let folders = desk.ask(&held, "stash.folders", serde_json::json!({}));
+    assert_eq!(folders.await.unwrap()["folders"][0]["file_count"], 1);
+    for id in &ids {
+        for (action, extra) in [
+            ("stash.metadata", None),
+            ("stash.versions", None),
+            ("stash.download_link", None),
+            ("stash.rename", Some(("display_name", "x.md".into()))),
+            ("stash.set_agent_access", Some(("allowed", true.into()))),
+        ] {
+            let mut params = json(id);
+            if let Some((key, value)) = extra {
+                params[key] = value;
+            }
+            let answer = desk.ask(&held, action, params).await;
+            // This desk has no public address, so a link fails for another reason.
+            let missing = answer.is_err_and(|error| error.kind() == "not_found");
+            assert_eq!(missing, *id != ids[0], "{action}");
+        }
+        let opened = held.open_download(&desk.owner, id, true).await;
+        assert_eq!(opened.is_ok(), *id == ids[0]);
+    }
+    let folder = desk.ask(&held, "stash.delete", json(&ids[1]));
+    assert_eq!(folder.await.unwrap_err().kind(), "not_found");
+    for action in [
+        "stash.save_text",
+        "stash.save_file",
+        "stash.upload_link",
+        "stash.watch",
+    ] {
+        assert_eq!(held.check_loadout(action).unwrap_err().kind(), "forbidden");
+        assert!(desk.agents.check_loadout(action).is_ok());
+    }
+    assert!(held.check_loadout("stash.rename").is_ok());
+    let none = desk.person.clone().holding_only(&Default::default());
+    let seen = desk.ask(&none, "stash.list", serde_json::json!({}));
+    assert_eq!(seen.await.unwrap()["files"], serde_json::json!([]));
     desk.runtime.shutdown().await;
 }

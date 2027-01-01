@@ -99,7 +99,7 @@ impl FileStashService {
                 limit + 1,
                 folder,
                 terms,
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map_err(map_error)?;

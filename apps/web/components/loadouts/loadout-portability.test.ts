@@ -25,6 +25,12 @@ test('portable manifest retains granular bundle references and capability policy
   assert.deepEqual(manifest.spec.artifacts, { tools: true, resources: true, prompts: true, skills: true, codeMode: true })
 })
 
+test('portable manifest names the single items a loadout is held to', () => {
+  const manifest = portableLoadoutManifest({ ...loadout, snippets: ['daily'], files: [] })
+  assert.deepEqual(JSON.parse(JSON.stringify(manifest.spec)).items, { snippets: ['daily'], files: [] })
+  assert.equal('items' in portableLoadoutManifest(loadout).spec, false)
+})
+
 test('portable export is stable and uses a filesystem-safe name', () => {
   assert.equal(portableLoadoutFilename(loadout), 'research-workbench.loadout.json')
   assert.equal(portableLoadoutFilename(loadout, 'gemini-cli'), 'research-workbench.gemini-cli.loadout.json')

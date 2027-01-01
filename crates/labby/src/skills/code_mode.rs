@@ -24,19 +24,25 @@ fn context_for(
     })
 }
 
-fn origin_allowed(origin: &str, scope: &ToolScope) -> bool {
+fn origin_allowed(origin: &str, scope: &ToolScope, context: &SkillRegistryContext) -> bool {
     origin == FIRST_PARTY_ORIGIN
+        // The context's own list already decided, server by server.
+        || context.lists_skills()
         || scope
             .allowed_namespaces()
             .is_none_or(|allowed| allowed.contains(origin))
 }
 
-fn uri_allowed(uri: &str, scope: &ToolScope) -> Result<bool, ToolError> {
+fn uri_allowed(
+    uri: &str,
+    scope: &ToolScope,
+    context: &SkillRegistryContext,
+) -> Result<bool, ToolError> {
     let parsed = parse_skill_uri(uri).map_err(|error| ToolError::InvalidParam {
         message: error.user_message().to_string(),
         param: "uri".to_string(),
     })?;
-    Ok(origin_allowed(parsed.origin(), scope))
+    Ok(origin_allowed(parsed.origin(), scope, context))
 }
 
 fn tags(frontmatter: &serde_json::Map<String, Value>) -> Vec<String> {
@@ -124,7 +130,7 @@ impl CodeModeSkillProvider for CanonicalCodeModeSkillProvider {
                 let Some(origin) = skill.get("origin").and_then(Value::as_str) else {
                     continue;
                 };
-                if !origin_allowed(origin, scope) {
+                if !origin_allowed(origin, scope, &context) {
                     continue;
                 }
                 let Some(uri) = skill.get("uri").and_then(Value::as_str) else {
@@ -164,13 +170,13 @@ impl CodeModeSkillProvider for CanonicalCodeModeSkillProvider {
         scope: &'a ToolScope,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            if !uri_allowed(uri, scope)? {
+            let context = context_for(caller, scope)?;
+            if !uri_allowed(uri, scope, &context)? {
                 return Err(ToolError::Forbidden {
                     message: "Skill origin is outside this Code Mode scope".to_string(),
                     required_scopes: Vec::new(),
                 });
             }
-            let context = context_for(caller, scope)?;
             crate::dispatch::skills::dispatch_with_context(
                 &context,
                 "skills.get",
@@ -187,13 +193,13 @@ impl CodeModeSkillProvider for CanonicalCodeModeSkillProvider {
         scope: &'a ToolScope,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>> {
         Box::pin(async move {
-            if !uri_allowed(uri, scope)? {
+            let context = context_for(caller, scope)?;
+            if !uri_allowed(uri, scope, &context)? {
                 return Err(ToolError::Forbidden {
                     message: "Skill origin is outside this Code Mode scope".to_string(),
                     required_scopes: Vec::new(),
                 });
             }
-            let context = context_for(caller, scope)?;
             crate::dispatch::skills::dispatch_with_context(
                 &context,
                 "skills.read",

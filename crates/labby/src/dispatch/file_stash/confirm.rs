@@ -59,7 +59,7 @@ impl FileStashService {
         if selector == "folder" {
             let folder = normalize_folder(require_str(params, "folder")?)?;
             let files = store
-                .owned_files_in_folder(owner, folder, self.reader)
+                .owned_files_in_folder(owner, folder, self.reader.clone())
                 .await
                 .map_err(map_error)?;
             if files.is_empty() {
@@ -92,7 +92,7 @@ impl FileStashService {
             .filter(|id| seen.insert(id.clone()))
             .collect();
         let found = store
-            .owned_files(owner, ids.clone(), self.reader)
+            .owned_files(owner, ids.clone(), self.reader.clone())
             .await
             .map_err(map_error)?;
         let missing: Vec<&str> = ids
@@ -186,7 +186,7 @@ impl FileStashService {
             .owned_files(
                 owner.as_str().to_owned(),
                 vec![file_id.to_owned()],
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map_err(map_error)?
