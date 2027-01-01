@@ -155,7 +155,7 @@ impl TrustedOriginOAuthHttpClient {
         let replay = request.try_clone();
         prove(&mut request)?;
         let response = self
-            .execute_reqwest_inner(request, redirect_policy.clone(), timeout)
+            .execute_reqwest_inner(request, redirect_policy, timeout)
             .await?;
         let nonce = dpop::remember_nonce(&key, &url, source, response.headers());
         let Some(mut replay) = replay.filter(|_| {

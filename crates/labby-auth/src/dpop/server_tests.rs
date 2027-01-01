@@ -278,7 +278,7 @@ async fn while_on_both_documents_and_the_challenge_name_the_same_algorithms() {
     }
     let (_, challenges) = call(&state, "/mcp", "", &[]).await;
     let [bearer, dpop] = challenges.as_slice() else {
-        panic!("{challenges:?}")
+        unreachable!("{challenges:?}")
     };
     let parameters = bearer.strip_prefix("Bearer ").unwrap();
     assert_eq!(*dpop, format!("DPoP algs=\"ES256\", {parameters}"));

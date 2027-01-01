@@ -409,7 +409,7 @@ async fn a_failed_lookup_changes_no_sign_in() {
     fixture.seen.broken.store(true, Ordering::SeqCst);
     let other = fixture.manager.begin_authorization("bob").await.unwrap();
     assert!(!other.authorization_url.contains("dpop_jkt"));
-    let off = set(false);
+    let _off = set(false);
     fixture
         .manager
         .complete_authorization_callback("alice", "code", &query(&url, "state").unwrap())
@@ -419,7 +419,6 @@ async fn a_failed_lookup_changes_no_sign_in() {
 
     // The next sign-in keeps the kind of the last one. A server that is too
     // busy to answer the last question counts as a failed lookup too.
-    drop(off);
     let _on = set(true);
     let again = fixture.sign_in("alice").await;
     assert!(query(&again, "dpop_jkt").is_some());
