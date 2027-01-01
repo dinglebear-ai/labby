@@ -519,6 +519,15 @@ description and website as its card.
 
 Move a runner to the released package once its scenarios ship there.
 
+## Written Scenarios: Filesystems
+
+The Filesystems draft has no runnable suite, only written steps for write conflicts
+(`conformance/resource-operations-conflicts.md` at `386ba00`).
+[`filesystem_conflict_conformance`](../../crates/labby/tests/filesystem_conflict_conformance.rs)
+runs all three, `RO-CONFLICT-1` to `RO-CONFLICT-3`, with two connections to a real
+Labby. Each runs against the Stash, and again through a second Labby that has the first
+as a connected server. Replace it with the official suite once there is one.
+
 ## CI and Maintenance
 
 The `MCP 2026-07-28 conformance` job is part of `ci-gate`. It runs as two
