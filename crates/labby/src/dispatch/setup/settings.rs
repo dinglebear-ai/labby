@@ -1077,12 +1077,12 @@ fn value_for_field(
     let held = in_dotenv::holder(env_path, field)?;
     let (value, source, overridden_by_env) = match &held {
         Some(in_dotenv::Holder::Outside(name, value)) => (
-            env_override_value(field, value),
+            in_dotenv::effective(cfg, field, value),
             SettingsSourceKind::Env,
             Some((*name).to_string()),
         ),
         Some(in_dotenv::Holder::Dotenv(_, value)) if !value.is_empty() => (
-            env_override_value(field, value),
+            in_dotenv::effective(cfg, field, value),
             SettingsSourceKind::Env,
             None,
         ),

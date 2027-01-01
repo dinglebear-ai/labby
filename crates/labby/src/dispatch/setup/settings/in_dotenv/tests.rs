@@ -75,6 +75,29 @@ fn back_to_the_default_empties_both_files() {
     assert_eq!(std::fs::read_to_string(&env).unwrap(), "LABBY_LOG=info\n");
 }
 
+/// The server takes the names of both files together.
+#[test]
+fn the_names_labby_answers_to_are_shown_and_replaced_in_both_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = dir.path().join(".env");
+    std::fs::write(&env, "LABBY_MCP_ALLOWED_HOSTS=a.example,b.example\n").unwrap();
+    let cfg: LabConfig =
+        toml::from_str("[mcp]\nallowed_hosts = [\"c.example\", \"a.example\"]\n").unwrap();
+    let all = json!(["c.example", "a.example", "b.example"]);
+    let raw = "a.example,b.example";
+    assert_eq!(effective(&cfg, &field("mcp.allowed_hosts"), raw), all);
+    let (config, changes) = split(
+        SetupCaller::Delegated,
+        &cfg,
+        &env,
+        vec![update("mcp.allowed_hosts", json!(["b.example"]), all)],
+    )
+    .unwrap();
+    assert!(config[0].unset, "the names in config.toml go");
+    assert_eq!(config[0].previous, json!(["c.example", "a.example"]));
+    assert_eq!(changes[0].value.as_deref(), Some("b.example"));
+}
+
 #[test]
 fn stale_and_unauthorized_changes_are_refused() {
     let dir = tempfile::tempdir().unwrap();

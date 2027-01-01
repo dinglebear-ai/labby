@@ -85,6 +85,33 @@ async fn a_public_url_in_the_configuration_file_is_checked_too() {
     }
 }
 
+/// The same address, where `.env` holds it and the change names the setting of
+/// `config.toml`.
+#[tokio::test]
+async fn a_public_url_that_goes_to_the_environment_file_is_checked_too() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = temp.path().join(".env");
+    std::fs::write(&env, format!("{OAUTH}LABBY_PUBLIC_URL={PUBLIC_URL}\n")).unwrap();
+    let _home = crate::dispatch::helpers::TestLabHomeGuard::set(temp.path().to_path_buf());
+    let save = |value: &'static str| {
+        dispatch_for_caller(
+            SetupCaller::Operator,
+            "settings.config.update",
+            json!({
+                "section": "surfaces",
+                "confirm": true,
+                "entries": [{"key": "public_urls.app", "value": value, "previous": PUBLIC_URL}]
+            }),
+        )
+    };
+    let error = save("http://lab.example.com").await.expect_err("refused");
+    assert!(error.to_string().contains("LABBY_PUBLIC_URL"), "{error}");
+    assert!(std::fs::read_to_string(&env).unwrap().contains(PUBLIC_URL));
+    assert!(!temp.path().join("settings-restart.json").exists());
+    save("https://new.example.com").await.unwrap();
+    assert!(temp.path().join("settings-restart.json").exists());
+}
+
 /// The same address, as a draft that is committed.
 #[tokio::test]
 async fn a_public_url_in_a_draft_is_checked_too() {

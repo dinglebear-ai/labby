@@ -181,3 +181,39 @@ fn the_unit_is_the_last_service_of_the_cgroup() {
     );
     assert_eq!(unit("0::/user.slice/session-1.scope\n"), None);
 }
+
+#[test]
+fn a_start_without_systemd_takes_the_saved_values() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    let record = || record::read(home.root()).unwrap().unwrap();
+    running::started_unsupervised(home.root(), &record()).unwrap();
+    assert!(home.phase().is_none());
+
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9001")]);
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+    running::started_unsupervised(home.root(), &record()).unwrap();
+    assert!(home.phase().is_some(), "the trial is the unit's");
+}
+
+#[test]
+fn a_value_from_outside_is_the_one_that_is_tried() {
+    use crate::dispatch::helpers::{with_env_keys_set_outside_dotenv, with_env_override};
+
+    let home = Home::new();
+    let config: LabConfig = toml::from_str("[mcp]\nhost = \"192.0.2.1\"\n").unwrap();
+    let files = Files {
+        config: &config,
+        config_path: &home.root().join("config.toml"),
+        env_path: &home.root().join(".env"),
+    };
+    let host = "LABBY_MCP_HTTP_HOST".to_owned();
+    let process = std::collections::HashMap::from([(host.clone(), "127.0.0.1".to_owned())]);
+    let value = || guard::value_after(&files, &host, "mcp.host").unwrap();
+    with_env_override(process, || {
+        assert_eq!(value().as_deref(), Some("192.0.2.1"));
+        with_env_keys_set_outside_dotenv([host.clone()].into(), || {
+            assert_eq!(value().as_deref(), Some("127.0.0.1"));
+        });
+    });
+}

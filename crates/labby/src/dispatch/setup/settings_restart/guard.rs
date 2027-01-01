@@ -100,6 +100,14 @@ impl After<'_> {
 
     /// The value now.
     fn old(&self, variable: &str, key: &str) -> Result<Option<String>, ToolError> {
+        use crate::dispatch::helpers::{env_non_empty, env_set_outside_dotenv};
+
+        // As in the server: what is set from outside wins over both files.
+        if env_set_outside_dotenv(variable)
+            && let Some(value) = env_non_empty(variable)
+        {
+            return Ok(Some(value));
+        }
         let held = settings::env_file_value_by_name(self.files.env_path, variable)?;
         Ok(held.filter(|value| !value.is_empty()).or_else(|| {
             text(crate::config::config_json_value_for_path(
@@ -168,4 +176,14 @@ fn names_with_old_address(after: &After<'_>) -> Result<Option<String>, ToolError
     } else {
         format!("{names},{old}")
     }))
+}
+
+#[cfg(test)]
+pub(super) fn value_after(
+    files: &Files<'_>,
+    variable: &str,
+    key: &str,
+) -> Result<Option<String>, ToolError> {
+    let (config, env) = (&[], &[]);
+    After { files, config, env }.value(variable, key)
 }

@@ -446,28 +446,25 @@ fn write_settings(
         config_path,
         env_path: env,
     };
+    let on_disk = || [config_path, env].map(|path| std::fs::read(path).ok());
+    let before = on_disk();
     let remembered = before_write(&files, patches, in_env)?;
-    let root = env.parent().unwrap_or(std::path::Path::new("."));
     let accept = |old: &_, new: &_| {
         super::settings::ensure_sign_in_still_starts_after((old, new), env, in_env)
     };
     let written =
-        crate::config::patch_config_scalars_accepted(config_path, patches, expected, &accept);
-    let outcome = match written {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            remembered.forget(root);
-            return Err(config_io_error(error));
-        }
-    };
-    if let Err(error) = super::settings::in_dotenv::write(env, in_env) {
-        // What went to config.toml is still to be remembered.
-        if patches.is_empty() {
-            remembered.forget(root);
-        }
-        return Err(error);
+        crate::config::patch_config_scalars_accepted(config_path, patches, expected, &accept)
+            .map_err(config_io_error)
+            .and_then(|outcome| {
+                super::settings::in_dotenv::write(env, in_env)?;
+                Ok(outcome)
+            });
+    // An error can also come after a file was replaced, and then there is
+    // something to take back.
+    if written.is_err() && on_disk() == before {
+        remembered.forget(env.parent().unwrap_or(std::path::Path::new(".")));
     }
-    Ok(outcome)
+    written
 }
 
 fn settings_env_schema_action() -> Result<Value, ToolError> {

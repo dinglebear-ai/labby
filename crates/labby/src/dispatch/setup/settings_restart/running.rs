@@ -62,6 +62,13 @@ impl Running {
                 );
                 tokio::spawn(running.try_out(root, record.id, given));
             }
+            // Started by hand, by a container or by launchd, after which the saved
+            // values hold. With systemd, `before_start` has seen to that.
+            (Ok(Some(record)), None) => {
+                if let Err(error) = started_unsupervised(&root, &record) {
+                    tracing::warn!(error = %format!("{error:#}"), "cannot forget a settings change");
+                }
+            }
             (Err(error), _) => {
                 tracing::warn!(error = %format!("{error:#}"), "cannot read the settings change");
             }
@@ -156,6 +163,14 @@ impl Running {
         progress.phase = None;
         progress.gave_up = Some(why.to_owned());
     }
+}
+
+/// Nothing waits for a restart anymore. A trial is the unit's that is on it.
+pub(super) fn started_unsupervised(root: &Path, record: &Record) -> anyhow::Result<()> {
+    if record.phase == Phase::Saved {
+        record::remove(root)?;
+    }
+    Ok(())
 }
 
 fn on_trial(record: &Record, own: &str) -> bool {

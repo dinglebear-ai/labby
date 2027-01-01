@@ -41,6 +41,33 @@ pub(super) fn holder(
     Ok(env_file_value_by_name(env_path, name)?.map(|value| Holder::Dotenv(name, value)))
 }
 
+/// The one setting whose variable adds to config.toml instead of replacing it.
+const ADDS_UP: &str = "mcp.allowed_hosts";
+
+/// What holds when a variable has the value `raw`.
+pub(super) fn effective(
+    cfg: &crate::config::LabConfig,
+    field: &SettingsFieldSpec,
+    raw: &str,
+) -> Value {
+    let in_config = || crate::config::config_json_value_for_path(cfg, field.key);
+    if raw.is_empty() {
+        return in_config();
+    }
+    let mut value = env_override_value(field, raw);
+    if field.key == ADDS_UP
+        && let (Value::Array(mut all), Value::Array(more)) = (in_config(), &value)
+    {
+        for name in more {
+            if !all.contains(name) {
+                all.push(name.clone());
+            }
+        }
+        value = Value::Array(all);
+    }
+    value
+}
+
 /// One change of a variable in `.env`; `None` removes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::dispatch::setup) struct Change {
@@ -73,11 +100,7 @@ pub(in crate::dispatch::setup) fn split(
             continue;
         };
         caller.ensure_may_write([name])?;
-        let current = if raw.is_empty() {
-            crate::config::config_json_value_for_path(cfg, field.key)
-        } else {
-            env_override_value(field, &raw)
-        };
+        let current = effective(cfg, field, &raw);
         if current != entry.previous {
             return Err(ToolError::InvalidParam {
                 message: format!("setting `{}` changed since it was loaded", entry.key),
@@ -96,11 +119,14 @@ pub(in crate::dispatch::setup) fn split(
                 Some(values.join(","))
             }
         };
-        if value.is_none() {
-            // Back to the default: nothing in config.toml may take its place.
+        let previous = crate::config::config_json_value_for_path(cfg, field.key);
+        if value.is_none() || field.key == ADDS_UP && !previous.is_null() {
+            // Nothing in config.toml may take the place of a value that is
+            // removed, or add to the list that was saved.
             config.push(SettingsUpdateEntry {
-                previous: crate::config::config_json_value_for_path(cfg, field.key),
+                previous,
                 value: Value::Null,
+                unset: true,
                 ..entry
             });
         }

@@ -3097,16 +3097,17 @@ fn patch_config_scalars_locked(
     cfg.validate()
         .with_context(|| format!("invalid patched config {}", path.display()))?;
 
+    // Settings that do not load now cannot be made worse. An unchanged file is
+    // checked too: `accept` may know of changes elsewhere that go with it.
+    if let Ok(before) = toml::from_str::<LabConfig>(&raw) {
+        accept(&before, &cfg)?;
+    }
     if patched == raw {
         return Ok(ConfigPatchOutcome {
             config: cfg,
             backup_path: None,
             maintenance_warning: None,
         });
-    }
-    // Settings that do not load now cannot be made worse.
-    if let Ok(before) = toml::from_str::<LabConfig>(&raw) {
-        accept(&before, &cfg)?;
     }
 
     let backup_path = if path.exists() {
