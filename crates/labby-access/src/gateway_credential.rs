@@ -39,11 +39,9 @@ pub(crate) fn put(
         return Err(AccessStoreError::MalformedVocabulary);
     }
     let rotated_at_sql = checked_i64(input.rotated_at_millis)?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let binding = put_in_transaction(&tx, input, rotated_at_sql)?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(binding)
 }
 
@@ -65,9 +63,7 @@ pub(crate) fn put_authorized(
         return Err(AccessStoreError::MalformedVocabulary);
     }
     let rotated_at_sql = checked_i64(input.rotated_at_millis)?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let lease = super::authority::authorize_action_in_transaction(&tx, request)?;
     let prior = get_in(&tx, &input.team_id, &input.upstream_name)?;
     let binding = put_in_transaction(&tx, input, rotated_at_sql)?;
@@ -84,7 +80,7 @@ pub(crate) fn put_authorized(
         &binding,
         rotated_at_sql,
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(binding)
 }
 
@@ -110,8 +106,7 @@ fn audit_binding_change(
             [actor],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::NotAuthorized)?;
     let fingerprint = |value: &str| hex::encode(sha2::Sha256::digest(value.as_bytes()));
     let metadata = serde_json::json!({
@@ -140,8 +135,7 @@ fn audit_binding_change(
             checked_i64(current.generation)?,
             metadata
         ],
-    )
-    .map_err(map_sqlite_error)?;
+    )?;
     Ok(())
 }
 
@@ -202,17 +196,14 @@ pub(crate) fn list(
     connection: &mut Connection,
     team_id: &str,
 ) -> AccessStoreResult<Vec<TeamCredentialBinding>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT binding_id,team_id,upstream_name,custodian_principal_id,
+    let mut statement = connection.prepare(
+        "SELECT binding_id,team_id,upstream_name,custodian_principal_id,
                     generation,rotated_at_millis,status
              FROM gateway_team_credential_bindings WHERE team_id=?1
              ORDER BY upstream_name",
-        )
-        .map_err(map_sqlite_error)?;
+    )?;
     statement
-        .query_map([team_id], decode)
-        .map_err(map_sqlite_error)?
+        .query_map([team_id], decode)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map_sqlite_error)
 }
@@ -227,11 +218,9 @@ pub(crate) fn revoke(
     now_millis: u64,
 ) -> AccessStoreResult<TeamCredentialBinding> {
     let now_sql = checked_i64(now_millis)?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let binding = revoke_in_transaction(&tx, team_id, upstream_name, now_sql)?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(binding)
 }
 
@@ -243,9 +232,7 @@ pub(crate) fn revoke_authorized(
     now_millis: u64,
 ) -> AccessStoreResult<TeamCredentialBinding> {
     let now_sql = checked_i64(now_millis)?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let lease = super::authority::authorize_action_in_transaction(&tx, request)?;
     let prior = get_in(&tx, team_id, upstream_name)?;
     let binding = revoke_in_transaction(&tx, team_id, upstream_name, now_sql)?;
@@ -258,7 +245,7 @@ pub(crate) fn revoke_authorized(
         &binding,
         now_sql,
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(binding)
 }
 
@@ -268,15 +255,13 @@ fn revoke_in_transaction(
     upstream_name: &str,
     now_sql: i64,
 ) -> AccessStoreResult<TeamCredentialBinding> {
-    let changed = tx
-        .execute(
-            "UPDATE gateway_team_credential_bindings SET
+    let changed = tx.execute(
+        "UPDATE gateway_team_credential_bindings SET
                generation=generation+1,status='revoked',revoked_at_millis=?3,
                rotated_at_millis=?3
              WHERE team_id=?1 AND upstream_name=?2 AND status='active'",
-            params![team_id, upstream_name, now_sql],
-        )
-        .map_err(map_sqlite_error)?;
+        params![team_id, upstream_name, now_sql],
+    )?;
     if changed != 1 {
         return Err(AccessStoreError::TeamCredentialBindingUnavailable);
     }

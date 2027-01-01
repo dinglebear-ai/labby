@@ -295,15 +295,13 @@ fn links_where(
     condition: &str,
     params: impl rusqlite::Params,
 ) -> AccessStoreResult<Vec<SourceLink>> {
-    let mut statement = connection
-        .prepare(&format!(
-            "SELECT l.link_id,l.principal_id,p.organization_id,l.issuer,l.subject,
+    let mut statement = connection.prepare(&format!(
+        "SELECT l.link_id,l.principal_id,p.organization_id,l.issuer,l.subject,
                     l.status='active' AND p.status='active',{BLOCKED},l.updated_at
              FROM principal_links l JOIN principals p ON p.principal_id=l.principal_id
              WHERE l.link_kind='external' AND p.kind='user' AND {condition}
              ORDER BY l.principal_id,l.link_id"
-        ))
-        .map_err(map_sqlite_error)?;
+    ))?;
     statement
         .query_map(params, |row| {
             Ok(SourceLink {
@@ -316,8 +314,7 @@ fn links_where(
                 blocked: row.get(6)?,
                 updated_at: row.get(7)?,
             })
-        })
-        .map_err(map_sqlite_error)?
+        })?
         .collect::<rusqlite::Result<_>>()
         .map_err(map_sqlite_error)
 }
@@ -327,9 +324,7 @@ fn approve(
     request: &MoveRequest,
     apply: bool,
 ) -> AccessStoreResult<MovePlan> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut plan = MovePlan::default();
     // Suspended people that this run leaves behind keep their sign-in here,
     // because that is what refuses them.
@@ -443,7 +438,7 @@ fn approve(
             &approval,
         )?;
     }
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(plan)
 }
 
@@ -471,8 +466,7 @@ fn still_to_decide(
                 [USE, &fingerprint, principal, &request.to_issuer],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(map_sqlite_error)?;
+            .optional()?;
         if let Some(source) = source {
             plan.approved_earlier.push(principal.clone());
             moved.insert(principal.clone(), source);
@@ -491,22 +485,18 @@ fn superseded_links(
     issuer: &str,
     moved: &BTreeMap<String, String>,
 ) -> AccessStoreResult<BTreeSet<String>> {
-    let mut statement = transaction
-        .prepare(&format!(
-            "SELECT l.link_id FROM access_audit a
+    let mut statement = transaction.prepare(&format!(
+        "SELECT l.link_id FROM access_audit a
              JOIN principal_links l ON l.link_id=a.metadata_json->>'$.source_link_id'
              WHERE a.event_id GLOB 'identity-move-prepare:*' AND a.action=?1
                AND a.decision='allow' AND a.metadata_json->>'$.to_issuer'=?2
                AND l.principal_id=?3 AND l.link_id<>?4 AND {LATEST}"
-        ))
-        .map_err(map_sqlite_error)?;
+    ))?;
     let mut superseded = BTreeSet::new();
     for (principal, source) in moved {
-        let links = statement
-            .query_map([APPROVE, issuer, principal, source], |row| row.get(0))
-            .map_err(map_sqlite_error)?;
+        let links = statement.query_map([APPROVE, issuer, principal, source], |row| row.get(0))?;
         for link in links {
-            superseded.insert(link.map_err(map_sqlite_error)?);
+            superseded.insert(link?);
         }
     }
     Ok(superseded)
@@ -615,13 +605,11 @@ fn approved_for_other(
     if approval.expires_at <= unix_now(transaction)? && !is_used(transaction, &approval_id)? {
         return Ok(None);
     }
-    let principal: String = transaction
-        .query_row(
-            "SELECT principal_id FROM principal_links WHERE link_id=?1",
-            [&approval.source_link_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let principal: String = transaction.query_row(
+        "SELECT principal_id FROM principal_links WHERE link_id=?1",
+        [&approval.source_link_id],
+        |row| row.get(0),
+    )?;
     Ok(Some(principal)
         .filter(|principal| *principal != link.principal_id && !request.overrides(principal)))
 }
@@ -634,16 +622,14 @@ fn take_back(
     kept: &BTreeSet<String>,
     plan: &mut MovePlan,
 ) -> AccessStoreResult<()> {
-    let mut statement = transaction
-        .prepare(
-            "SELECT l.link_id,l.subject,a.target_fingerprint
+    let mut statement = transaction.prepare(
+        "SELECT l.link_id,l.subject,a.target_fingerprint
              FROM access_audit a
              JOIN principal_links l ON l.link_id=a.metadata_json->>'$.link_id'
              WHERE a.event_id GLOB 'identity-move-consume:*' AND a.action=?1
                AND l.issuer=?2 AND l.principal_id=?3 AND a.actor_principal_id=?3
              ORDER BY a.metadata_json->>'$.run' DESC",
-        )
-        .map_err(map_sqlite_error)?;
+    )?;
     let decisions = request
         .named
         .iter()
@@ -662,10 +648,8 @@ fn take_back(
         let uses: Vec<(String, String, String)> = statement
             .query_map([USE, &request.to_issuer, principal], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(map_sqlite_error)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(map_sqlite_error)?;
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         let mut seen = BTreeSet::new();
         for (link_id, subject, used_by) in uses {
             // The latest use says whose link it is by now.
@@ -677,25 +661,19 @@ fn take_back(
                 .strip_prefix(ADMITTED_LINK)
                 .map(|id| format!("{ADMITTED_PRINCIPAL}{id}"));
             if link_id.starts_with(MOVED_LINK) {
-                transaction
-                    .execute("DELETE FROM principal_links WHERE link_id=?1", [&link_id])
-                    .map_err(map_sqlite_error)?;
+                transaction.execute("DELETE FROM principal_links WHERE link_id=?1", [&link_id])?;
             } else if let Some(replaced) = replaced.filter(|replaced| replaced != principal) {
-                transaction
-                    .execute(
-                        "UPDATE principal_links SET principal_id=?1,status='active',
+                transaction.execute(
+                    "UPDATE principal_links SET principal_id=?1,status='active',
                             link_generation=link_generation+1,updated_at=unixepoch()
                          WHERE link_id=?2",
-                        [&replaced, &link_id],
-                    )
-                    .map_err(map_sqlite_error)?;
-                transaction
-                    .execute(
-                        "UPDATE principals SET status='active',updated_at=unixepoch()
+                    [&replaced, &link_id],
+                )?;
+                transaction.execute(
+                    "UPDATE principals SET status='active',updated_at=unixepoch()
                          WHERE principal_id=?1 AND status='disabled'",
-                        [&replaced],
-                    )
-                    .map_err(map_sqlite_error)?;
+                    [&replaced],
+                )?;
             } else {
                 // A sign-in this person had before any move.
                 continue;
@@ -751,14 +729,11 @@ fn settled_principals(
     transaction: &Transaction<'_>,
     issuer: &str,
 ) -> AccessStoreResult<BTreeSet<String>> {
-    let mut statement = transaction
-        .prepare(
-            "SELECT principal_id FROM principal_links WHERE link_kind='external' AND issuer=?1",
-        )
-        .map_err(map_sqlite_error)?;
+    let mut statement = transaction.prepare(
+        "SELECT principal_id FROM principal_links WHERE link_kind='external' AND issuer=?1",
+    )?;
     statement
-        .query_map([issuer], |row| row.get(0))
-        .map_err(map_sqlite_error)?
+        .query_map([issuer], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()
         .map_err(map_sqlite_error)
 }
@@ -769,9 +744,8 @@ fn decided_principals(
     transaction: &Transaction<'_>,
     issuer: &str,
 ) -> AccessStoreResult<BTreeMap<String, bool>> {
-    let mut statement = transaction
-        .prepare(&format!(
-            "SELECT principal_id,max(allowed AND current) FROM (
+    let mut statement = transaction.prepare(&format!(
+        "SELECT principal_id,max(allowed AND current) FROM (
                SELECT l.principal_id,a.decision='allow' AS allowed,
                       a.metadata_json->>'$.expires_at'>unixepoch() AS current
                FROM access_audit a
@@ -779,11 +753,9 @@ fn decided_principals(
                WHERE a.event_id GLOB 'identity-move-prepare:*' AND a.action=?1
                  AND a.metadata_json->>'$.to_issuer'=?2 AND {LATEST})
              GROUP BY principal_id HAVING max(allowed AND current) OR NOT max(allowed)"
-        ))
-        .map_err(map_sqlite_error)?;
+    ))?;
     statement
-        .query_map([APPROVE, issuer], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(map_sqlite_error)?
+        .query_map([APPROVE, issuer], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()
         .map_err(map_sqlite_error)
 }
@@ -797,9 +769,8 @@ fn undecided_principals(
 ) -> AccessStoreResult<BTreeSet<String>> {
     // Neither subquery may depend on `p`: reading every approval again for each
     // account takes seconds at some thousands of accounts.
-    let mut statement = connection
-        .prepare(&format!(
-            "SELECT p.principal_id FROM principals p
+    let mut statement = connection.prepare(&format!(
+        "SELECT p.principal_id FROM principals p
              JOIN principal_links l ON l.principal_id=p.principal_id
              WHERE p.kind='user' AND l.link_kind='external'
                AND p.principal_id NOT IN (SELECT n.principal_id FROM principal_links n
@@ -809,11 +780,9 @@ fn undecided_principals(
                  WHERE a.event_id GLOB 'identity-move-*' AND a.action IN (?2,?3)
                    AND a.metadata_json->>'$.to_issuer'=?1)
              GROUP BY p.principal_id HAVING min({BLOCKED})"
-        ))
-        .map_err(map_sqlite_error)?;
+    ))?;
     statement
-        .query_map([issuer, APPROVE, LISTED], |row| row.get(0))
-        .map_err(map_sqlite_error)?
+        .query_map([issuer, APPROVE, LISTED], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()
         .map_err(map_sqlite_error)
 }
@@ -945,8 +914,7 @@ fn approval_in_force(
             [APPROVE, fingerprint],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .map(|(event_id, metadata)| Ok((event_id, from_json(&metadata)?)))
         .transpose()
 }
@@ -994,9 +962,7 @@ fn use_approval(
         return Ok(MoveOutcome::NotExpected);
     };
     let fingerprint = person_fingerprint(issuer, email);
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some((approval_id, approval)) = approval_in_force(&transaction, &fingerprint)? else {
         return Ok(MoveOutcome::NotExpected);
     };
@@ -1041,8 +1007,7 @@ fn use_approval(
                      SELECT ?1,principal_id,'external',?2,?3,NULL,status,1,1,unixepoch(),unixepoch()
                      FROM principal_links WHERE link_id=?4",
                     [&link_id, issuer, subject, &source.link_id],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             (link_id, source.link_id.clone(), MoveOutcome::Linked)
         }
     };
@@ -1064,7 +1029,7 @@ fn use_approval(
         &metadata,
     )?;
     next_revision(&transaction)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(outcome)
 }
 
@@ -1096,26 +1061,23 @@ fn is_replaceable(
     if !principal.starts_with(ADMITTED_PRINCIPAL) || !link_id.starts_with(ADMITTED_LINK) {
         return Ok(false);
     }
-    let given_up: bool = transaction
-        .query_row(
-            &format!(
-                "SELECT {} AND NOT {BLOCKED} FROM principal_links l
+    let given_up: bool = transaction.query_row(
+        &format!(
+            "SELECT {} AND NOT {BLOCKED} FROM principal_links l
                  JOIN principals p ON p.principal_id=l.principal_id WHERE l.link_id=?2",
-                given_up()
-            ),
-            [APPROVE, link_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+            given_up()
+        ),
+        [APPROVE, link_id],
+        |row| row.get(0),
+    )?;
     if given_up {
         return Ok(true);
     }
     // Admission makes people members of the Team by their own name, and of the
     // Project under an id of its own. Its admin role is lost on nobody who is an
     // administrator already.
-    let untouched: bool = transaction
-        .query_row(
-            "WITH source AS (SELECT EXISTS(SELECT 1 FROM platform_administrators
+    let untouched: bool = transaction.query_row(
+        "WITH source AS (SELECT EXISTS(SELECT 1 FROM platform_administrators
                WHERE principal_id=?3 AND status='active') AS admin),
              memberships AS (
                SELECT role,status,created_by FROM team_memberships WHERE principal_id=?1
@@ -1131,39 +1093,32 @@ fn is_replaceable(
                  OR NOT EXISTS(SELECT 1 FROM platform_administrators WHERE principal_id=?1))
              FROM principals p JOIN principal_links l ON l.principal_id=p.principal_id, source
              WHERE p.principal_id=?1 AND l.link_id=?2",
-            [principal, link_id, &source.principal_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        [principal, link_id, &source.principal_id],
+        |row| row.get(0),
+    )?;
     Ok(untouched && !owns_something(transaction, principal)?)
 }
 
 /// Whether any table names the principal beyond what admission itself writes.
 /// The tables are asked for, so a new kind of property counts from the start.
 fn owns_something(transaction: &Transaction<'_>, principal: &str) -> AccessStoreResult<bool> {
-    let mut statement = transaction
-        .prepare(
-            "SELECT t.name,c.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c
+    let mut statement = transaction.prepare(
+        "SELECT t.name,c.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c
              WHERE t.type='table'
                AND (c.name='owner_id' OR c.name GLOB '*principal_id' OR c.name GLOB '*_by')
                AND t.name NOT IN ('principals','principal_links','principal_epochs',
                  'team_memberships','project_memberships','project_membership_epochs',
                  'platform_administrators','access_audit')",
-        )
-        .map_err(map_sqlite_error)?;
+    )?;
     let columns: Vec<(String, String)> = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .map_err(map_sqlite_error)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(map_sqlite_error)?;
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     for (table, column) in columns {
-        let named: bool = transaction
-            .query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\"=?1)"),
-                [principal],
-                |row| row.get(0),
-            )
-            .map_err(map_sqlite_error)?;
+        let named: bool = transaction.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\"=?1)"),
+            [principal],
+            |row| row.get(0),
+        )?;
         if named {
             return Ok(true);
         }
@@ -1179,20 +1134,16 @@ fn take_over_link(
     principal: &str,
     source: &SourceLink,
 ) -> AccessStoreResult<()> {
-    transaction
-        .execute(
-            "UPDATE principal_links SET principal_id=?1,link_generation=link_generation+1,
+    transaction.execute(
+        "UPDATE principal_links SET principal_id=?1,link_generation=link_generation+1,
                 status=(SELECT status FROM principal_links WHERE link_id=?2),updated_at=unixepoch()
              WHERE link_id=?3",
-            [&source.principal_id, &source.link_id, link_id],
-        )
-        .map_err(map_sqlite_error)?;
-    transaction
-        .execute(
-            "UPDATE principals SET status='disabled',updated_at=unixepoch() WHERE principal_id=?1",
-            [principal],
-        )
-        .map_err(map_sqlite_error)?;
+        [&source.principal_id, &source.link_id, link_id],
+    )?;
+    transaction.execute(
+        "UPDATE principals SET status='disabled',updated_at=unixepoch() WHERE principal_id=?1",
+        [principal],
+    )?;
     Ok(())
 }
 
@@ -1209,8 +1160,7 @@ fn first_link(connection: &Connection, link_id: &str) -> AccessStoreResult<Optio
             [USE, link_id],
             |row| row.get::<_, String>(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .map(|metadata| Ok(from_json::<Use>(&metadata)?.first_link_id))
         .transpose()
 }
@@ -1234,10 +1184,9 @@ pub(super) fn sign_in_refusal(
         return Ok(own.blocked.then_some(MoveRefusal::Blocked));
     }
     // By the link, because a move can give it to another account.
-    let blocked: bool = connection
-        .query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM access_audit noted
+    let blocked: bool = connection.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM access_audit noted
                  JOIN principal_links l ON l.link_id=noted.metadata_json->>'$.link_id'
                  JOIN principals p ON p.principal_id=l.principal_id
                  WHERE noted.event_id GLOB 'sign-in-address:*' AND noted.action=?2
@@ -1248,22 +1197,19 @@ pub(super) fn sign_in_refusal(
                  WHERE a.event_id GLOB 'identity-move-prepare:*' AND a.action=?1
                    AND a.decision='allow' AND a.metadata_json->>'$.mailbox'=?3
                    AND l.principal_id=a.actor_principal_id AND {LATEST} AND {BLOCKED})",
-                given_up()
-            ),
-            [APPROVE, ADDRESS, &mailbox],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+            given_up()
+        ),
+        [APPROVE, ADDRESS, &mailbox],
+        |row| row.get(0),
+    )?;
     if blocked {
         return Ok(Some(MoveRefusal::Blocked));
     }
-    let taken: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM principal_links WHERE link_kind='external' AND subject=?1)",
-            [subject],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let taken: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM principal_links WHERE link_kind='external' AND subject=?1)",
+        [subject],
+        |row| row.get(0),
+    )?;
     if taken {
         return Ok(Some(MoveRefusal::SubjectTaken));
     }
@@ -1353,8 +1299,7 @@ fn first_subject(
             [issuer, subject],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let Some(first) = link
         .map(|link| first_link(connection, &link))
         .transpose()?

@@ -108,13 +108,8 @@ async fn durable_role_and_transport_ceiling_are_both_required() {
     ));
 
     let read_only_context = AuthContext {
-        sub: "owner-subject".into(),
-        actor_key: None,
-        scopes: vec!["lab:read".into()],
-        issuer: "browser-session".into(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..AuthContext::new("owner-subject", vec!["lab:read".into()], "browser-session")
     };
     let denied_by_ceiling = authorize_action(
         &store,
@@ -382,13 +377,12 @@ async fn direct_project_role_downgrade_and_credential_revocation_invalidate_leas
 async fn lab_scope_admits_team_management_and_only_lab_admin_admits_platform() {
     let (_directory, store, owner, _member) = fixture().await;
     let context = |scopes: &[&str]| AuthContext {
-        sub: "owner-subject".into(),
-        actor_key: None,
-        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-        issuer: "browser-session".into(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..AuthContext::new(
+            "owner-subject",
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            "browser-session",
+        )
     };
     // A Team owner with the ordinary `lab` scope manages its Team: the
     // durable role decides, the transport only caps platform authority.

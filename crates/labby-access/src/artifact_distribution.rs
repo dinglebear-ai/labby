@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use super::authorization::authorize_library_in_transaction;
 use super::domain::Permission;
 use super::error::{AccessStoreError, AccessStoreResult};
-use super::store::{AccessStore, map_sqlite_error};
+use super::store::AccessStore;
 
 pub(super) const SCHEMA: &str = r"
 CREATE TABLE artifact_authorities (
@@ -703,8 +703,7 @@ fn bump_global_revision(
             "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1 WHERE singleton=1 RETURNING global_revision",
             [updated_at],
             |row| row.get::<_, i64>(0),
-        )
-        .map_err(map_sqlite_error)?;
+        )?;
     u64::try_from(revision).map_err(|_| AccessStoreError::MalformedVocabulary)
 }
 
@@ -810,8 +809,7 @@ fn query_artifact_authority(
                 ))
             },
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .map(|(artifact_id, operation_id, owner_kind, owner_id, status, policy_epoch, created_at, updated_at)| {
             Ok(ArtifactAuthorityRecord {
                 artifact_id,
@@ -846,8 +844,7 @@ fn query_mirror(
                 })
             },
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     raw.map(RawMirror::into_record).transpose()
 }
 
@@ -874,9 +871,8 @@ impl AccessStore {
             validate_text(team_id, 256)?;
         }
         self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
             let discover = authorize_library_in_transaction(
                 &transaction,
                 &identity,
@@ -921,7 +917,7 @@ impl AccessStore {
                 grants,
                 global_revision: discover.global_revision,
             };
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(snapshot)
         })
         .await
@@ -942,16 +938,14 @@ impl AccessStore {
         let owner_id = owner_id.to_owned();
         self.with_connection(move |connection| {
             let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let existing_id = transaction
                 .query_row(
                     "SELECT artifact_id FROM artifact_authorities WHERE artifact_id=?1 OR operation_id=?2 LIMIT 1",
                     params![artifact_id, operation_id],
                     |row| row.get::<_, String>(0),
                 )
-                .optional()
-                .map_err(map_sqlite_error)?;
+                .optional()?;
             if let Some(existing_id) = existing_id {
                 let existing = query_artifact_authority(&transaction, &existing_id)?
                     .ok_or(AccessStoreError::ArtifactDistributionConflict)?;
@@ -962,7 +956,7 @@ impl AccessStore {
                 if !same {
                     return Err(AccessStoreError::ArtifactDistributionConflict);
                 }
-                transaction.commit().map_err(map_sqlite_error)?;
+                transaction.commit()?;
                 return Ok(existing);
             }
             let current_revision: i64 = transaction
@@ -970,8 +964,7 @@ impl AccessStore {
                     "SELECT global_revision FROM access_metadata WHERE singleton=1",
                     [],
                     |row| row.get(0),
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             if current_revision != epoch {
                 return Err(AccessStoreError::NotAuthorized);
             }
@@ -979,11 +972,10 @@ impl AccessStore {
                 .execute(
                     "INSERT INTO artifact_authorities(artifact_id,operation_id,owner_kind,owner_id,status,policy_epoch,created_at,updated_at) VALUES(?1,?2,?3,?4,'pending',?5,?6,?6)",
                     params![artifact_id, operation_id, owner_kind, owner_id, epoch, input.now],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             let authority = query_artifact_authority(&transaction, &artifact_id)?
                 .ok_or(AccessStoreError::ArtifactDistributionConflict)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(authority)
         })
         .await
@@ -1062,8 +1054,7 @@ impl AccessStore {
         let updated_at = record.updated_at;
         self.with_connection(move |connection| {
             let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let authority = query_artifact_authority(&transaction, &artifact_id)?
                 .ok_or(AccessStoreError::ArtifactDistributionConflict)?;
             if authority.status != ArtifactAuthorityStatus::Active {
@@ -1075,8 +1066,7 @@ impl AccessStore {
                     [&artifact_id],
                     |row| row.get::<_, i64>(0),
                 )
-                .optional()
-                .map_err(map_sqlite_error)?;
+                .optional()?;
             if current.is_some_and(|current| epoch < current) {
                 return Err(AccessStoreError::ArtifactDistributionConflict);
             }
@@ -1084,10 +1074,9 @@ impl AccessStore {
                 .execute(
                     "INSERT INTO artifact_publisher_policies(artifact_id,policy_epoch,allow_sync,allow_follow,allow_fork,allow_export,allow_reshare,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(artifact_id) DO UPDATE SET policy_epoch=excluded.policy_epoch,allow_sync=excluded.allow_sync,allow_follow=excluded.allow_follow,allow_fork=excluded.allow_fork,allow_export=excluded.allow_export,allow_reshare=excluded.allow_reshare,updated_at=excluded.updated_at",
                     params![artifact_id, epoch, ceiling.sync, ceiling.follow, ceiling.fork, ceiling.export, ceiling.reshare, updated_at],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             let _global_revision = bump_global_revision(&transaction, updated_at)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(ArtifactPublisherPolicyRecord {
                 artifact_id,
                 policy_epoch: record.policy_epoch,
@@ -1115,16 +1104,14 @@ impl AccessStore {
         let updated_at = record.updated_at;
         self.with_connection(move |connection| {
             let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current = transaction
                 .query_row(
                     "SELECT source_scope_kind,source_scope_id,policy_epoch FROM artifact_source_policies WHERE provider_authority=?1 AND artifact_id=?2",
                     params![provider, artifact],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
                 )
-                .optional()
-                .map_err(map_sqlite_error)?;
+                .optional()?;
             if let Some((existing_kind, existing_id, existing_epoch)) = current
                 && (existing_kind != scope_kind || existing_id != scope_id || epoch < existing_epoch)
             {
@@ -1134,10 +1121,9 @@ impl AccessStore {
                 .execute(
                     "INSERT INTO artifact_source_policies(provider_authority,artifact_id,source_scope_kind,source_scope_id,policy_epoch,allow_sync,allow_follow,allow_fork,allow_export,allow_reshare,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(provider_authority,artifact_id) DO UPDATE SET policy_epoch=excluded.policy_epoch,allow_sync=excluded.allow_sync,allow_follow=excluded.allow_follow,allow_fork=excluded.allow_fork,allow_export=excluded.allow_export,allow_reshare=excluded.allow_reshare,updated_at=excluded.updated_at",
                     params![provider, artifact, scope_kind, scope_id, epoch, ceiling.sync, ceiling.follow, ceiling.fork, ceiling.export, ceiling.reshare, updated_at],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             let _global_revision = bump_global_revision(&transaction, updated_at)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(ArtifactSourcePolicyRecord {
                 provider_authority: provider,
                 artifact_id: artifact,
@@ -1170,12 +1156,12 @@ impl AccessStore {
         let created_at = record.created_at;
         let updated_at = record.updated_at;
         self.with_connection(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let existing = transaction.query_row(
                 "SELECT provider_authority,artifact_id,source_scope_kind,source_scope_id,policy_epoch,created_at FROM artifact_assignment_distributions WHERE assignment_id=?1",
                 [&assignment_id],
                 |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?,row.get::<_, String>(2)?,row.get::<_, String>(3)?,row.get::<_, i64>(4)?,row.get::<_, i64>(5)?)),
-            ).optional().map_err(map_sqlite_error)?;
+            ).optional()?;
             let persisted_created_at = if let Some((ep,ea,esk,esi,ee,created)) = existing {
                 if ep != provider || ea != artifact || esk != scope_kind || esi != scope_id || epoch < ee {
                     return Err(AccessStoreError::ArtifactDistributionConflict);
@@ -1185,9 +1171,9 @@ impl AccessStore {
             transaction.execute(
                 "INSERT INTO artifact_assignment_distributions(assignment_id,provider_authority,artifact_id,source_scope_kind,source_scope_id,policy_epoch,allow_sync,allow_follow,allow_fork,allow_export,allow_reshare,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(assignment_id) DO UPDATE SET policy_epoch=excluded.policy_epoch,allow_sync=excluded.allow_sync,allow_follow=excluded.allow_follow,allow_fork=excluded.allow_fork,allow_export=excluded.allow_export,allow_reshare=excluded.allow_reshare,status=excluded.status,updated_at=excluded.updated_at",
                 params![assignment_id,provider,artifact,scope_kind,scope_id,epoch,ceiling.sync,ceiling.follow,ceiling.fork,ceiling.export,ceiling.reshare,if active {"active"} else {"revoked"},persisted_created_at,updated_at],
-            ).map_err(map_sqlite_error)?;
+            )?;
             let _global_revision = bump_global_revision(&transaction, updated_at)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(ArtifactAssignmentDistributionRecord { assignment_id, provider_authority: provider, artifact_id: artifact, source_scope: owner_from_parts(&scope_kind, scope_id)?, policy_epoch: record.policy_epoch, ceiling, active, created_at: persisted_created_at, updated_at })
         }).await
     }
@@ -1223,8 +1209,7 @@ impl AccessStore {
                         ))
                     },
                 )
-                .optional()
-                .map_err(map_sqlite_error)?
+                .optional()?
                 .map(|(scope_kind, scope_id, policy_epoch, ceiling, created_at, updated_at)| {
                     Ok(ArtifactAssignmentDistributionRecord {
                         assignment_id,
@@ -1264,13 +1249,13 @@ impl AccessStore {
                 "SELECT allow_sync,allow_follow,allow_fork,allow_export,allow_reshare FROM artifact_source_policies WHERE provider_authority=?1 AND artifact_id=?2",
                 params![provider_authority,artifact_id],
                 |row| Ok(ArtifactDistributionCeiling { sync: row.get(0)?, follow: row.get(1)?, fork: row.get(2)?, export: row.get(3)?, reshare: row.get(4)? }),
-            ).optional().map_err(map_sqlite_error)?.unwrap_or_default();
+            ).optional()?.unwrap_or_default();
             let assignment = if let Some(assignment_id) = assignment_id {
                 connection.query_row(
                     "SELECT allow_sync,allow_follow,allow_fork,allow_export,allow_reshare FROM artifact_assignment_distributions WHERE assignment_id=?1 AND provider_authority=?2 AND artifact_id=?3 AND status='active'",
                     params![assignment_id,provider_authority,artifact_id],
                     |row| Ok(ArtifactDistributionCeiling { sync: row.get(0)?, follow: row.get(1)?, fork: row.get(2)?, export: row.get(3)?, reshare: row.get(4)? }),
-                ).optional().map_err(map_sqlite_error)?
+                ).optional()?
             } else { None };
             Ok(evaluate_transfer_options(ArtifactTransferFacts { grants, publisher, assignment, publication: &publication, license: &license, destination }))
         }).await
@@ -1336,10 +1321,9 @@ impl AccessStore {
         let scope_kind = scope_kind.to_owned();
         let scope_id = scope_id.to_owned();
         self.with_connection(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current_global_revision: i64 = transaction
-                .query_row("SELECT global_revision FROM access_metadata WHERE singleton=1", [], |row| row.get(0))
-                .map_err(map_sqlite_error)?;
+                .query_row("SELECT global_revision FROM access_metadata WHERE singleton=1", [], |row| row.get(0))?;
             if current_global_revision != epoch {
                 return Err(AccessStoreError::NotAuthorized);
             }
@@ -1347,14 +1331,14 @@ impl AccessStore {
                 "SELECT EXISTS(SELECT 1 FROM artifact_assignment_distributions WHERE assignment_id=?1 AND provider_authority=?2 AND artifact_id=?3 AND source_scope_kind=?4 AND source_scope_id=?5 AND status='active')",
                 params![input.source_assignment_id,input.source_provider_authority,input.source_artifact_id,scope_kind,scope_id],
                 |row| row.get(0),
-            ).map_err(map_sqlite_error)?;
+            )?;
             if !assignment_matches {
                 return Err(AccessStoreError::NotAuthorized);
             }
             let existing_id = transaction.query_row(
                 "SELECT mirror_id FROM artifact_mirrors WHERE mirror_id=?1 OR operation_id=?2 LIMIT 1",
                 params![input.mirror_id,input.operation_id], |row| row.get::<_, String>(0)
-            ).optional().map_err(map_sqlite_error)?;
+            ).optional()?;
             if let Some(existing_id) = existing_id {
                 let existing = query_mirror(&transaction, &existing_id)?.ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
                 let same = existing.mirror_id == input.mirror_id
@@ -1372,15 +1356,15 @@ impl AccessStore {
                     && existing.local_artifact_id == input.local_artifact_id
                     && existing.mode == input.mode;
                 if !same { return Err(AccessStoreError::ArtifactDistributionConflict); }
-                transaction.commit().map_err(map_sqlite_error)?;
+                transaction.commit()?;
                 return Ok(existing);
             }
             transaction.execute(
                 "INSERT INTO artifact_mirrors(mirror_id,operation_id,owner_principal_id,identity_ref_json,authorization_project_id,authorization_team_id,destination_id,source_provider_authority,source_assignment_id,source_scope_kind,source_scope_id,source_artifact_id,source_revision_id,local_artifact_id,local_revision_id,mode,status,last_authorized_policy_epoch,last_checked_at,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,NULL,?15,'pending',?16,NULL,?17,?17)",
                 params![input.mirror_id,input.operation_id,input.owner_principal_id,input.identity_ref_json,input.authorization_project_id,input.authorization_team_id,input.destination_id,input.source_provider_authority,input.source_assignment_id,scope_kind,scope_id,input.source_artifact_id,input.source_revision_id,input.local_artifact_id,input.mode.as_wire(),epoch,input.now],
-            ).map_err(map_sqlite_error)?;
+            )?;
             let mirror = query_mirror(&transaction, &input.mirror_id)?.ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(mirror)
         }).await
     }
@@ -1446,8 +1430,7 @@ impl AccessStore {
                      FROM artifact_mirrors
                      WHERE {filter}
                      LIMIT ?2"
-                ))
-                .map_err(map_sqlite_error)?;
+                ))?;
             let rows = statement
                 .query_map(params![checked_before, limit], |row| {
                     Ok(RawMirror {
@@ -1473,11 +1456,10 @@ impl AccessStore {
                         created_at: row.get(19)?,
                         updated_at: row.get(20)?,
                     })
-                })
-                .map_err(map_sqlite_error)?;
+                })?;
             let mut mirrors = Vec::new();
             for row in rows {
-                mirrors.push(row.map_err(map_sqlite_error)?.into_record()?);
+                mirrors.push(row?.into_record()?);
             }
             Ok(mirrors)
         })
@@ -1491,23 +1473,20 @@ impl AccessStore {
     ) -> AccessStoreResult<ManagedArtifactMirror> {
         validate_text(&mirror_id, 256)?;
         self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
-            let changed = transaction
-                .execute(
-                    "UPDATE artifact_mirrors
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = transaction.execute(
+                "UPDATE artifact_mirrors
                      SET last_checked_at=?2
                      WHERE mirror_id=?1 AND status IN ('active','committing')",
-                    params![mirror_id, checked_at],
-                )
-                .map_err(map_sqlite_error)?;
+                params![mirror_id, checked_at],
+            )?;
             if changed != 1 {
                 return Err(AccessStoreError::ArtifactMirrorStateConflict);
             }
             let mirror = query_mirror(&transaction, &mirror_id)?
                 .ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(mirror)
         })
         .await
@@ -1542,11 +1521,9 @@ impl AccessStore {
         let epoch = validate_epoch(input.policy_epoch)?;
         self.with_connection(move |connection| {
             let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current_global_revision: i64 = transaction
-                .query_row("SELECT global_revision FROM access_metadata WHERE singleton=1", [], |row| row.get(0))
-                .map_err(map_sqlite_error)?;
+                .query_row("SELECT global_revision FROM access_metadata WHERE singleton=1", [], |row| row.get(0))?;
             if current_global_revision != epoch {
                 return Err(AccessStoreError::NotAuthorized);
             }
@@ -1561,7 +1538,7 @@ impl AccessStore {
                     == Some(input.expected_local_revision_id.as_str())
                 && current.last_authorized_policy_epoch == input.policy_epoch
             {
-                transaction.commit().map_err(map_sqlite_error)?;
+                transaction.commit()?;
                 return Ok(current);
             }
 
@@ -1583,8 +1560,7 @@ impl AccessStore {
                     "SELECT EXISTS(SELECT 1 FROM artifact_mirrors WHERE operation_id=?1 AND mirror_id<>?2)",
                     params![input.operation_id, input.mirror_id],
                     |row| row.get(0),
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             if conflicting_operation {
                 return Err(AccessStoreError::ArtifactDistributionConflict);
             }
@@ -1592,11 +1568,10 @@ impl AccessStore {
                 .execute(
                     "UPDATE artifact_mirrors SET operation_id=?2,source_revision_id=?3,status='committing',last_authorized_policy_epoch=?4,updated_at=?5 WHERE mirror_id=?1",
                     params![input.mirror_id,input.operation_id,input.source_revision_id,epoch,input.now],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             let mirror = query_mirror(&transaction, &input.mirror_id)?
                 .ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(mirror)
         })
         .await
@@ -1649,7 +1624,7 @@ impl AccessStore {
             validate_text(value, 2048)?;
         }
         self.with_connection(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mirror = query_mirror(&transaction, &subscription.mirror_id)?.ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
             if mirror.mode != ManagedArtifactMirrorMode::Followed || mirror.status != ManagedArtifactMirrorStatus::Active {
                 return Err(AccessStoreError::ArtifactMirrorStateConflict);
@@ -1657,8 +1632,8 @@ impl AccessStore {
             transaction.execute(
                 "INSERT INTO artifact_subscriptions(mirror_id,update_policy,last_observed_revision_id,last_applied_revision_id,last_checked_at,status,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(mirror_id) DO UPDATE SET update_policy=excluded.update_policy,last_observed_revision_id=excluded.last_observed_revision_id,last_applied_revision_id=excluded.last_applied_revision_id,last_checked_at=excluded.last_checked_at,status=excluded.status,updated_at=excluded.updated_at",
                 params![subscription.mirror_id,subscription.update_policy.as_wire(),subscription.last_observed_revision_id,subscription.last_applied_revision_id,subscription.last_checked_at,if subscription.active {"active"} else {"paused"},subscription.updated_at],
-            ).map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            )?;
+            transaction.commit()?;
             Ok(subscription)
         }).await
     }
@@ -1680,7 +1655,7 @@ impl AccessStore {
                     row.get::<_, String>(4)?,
                     row.get::<_, i64>(5)?,
                 )),
-            ).optional().map_err(map_sqlite_error)?.map(|(policy,observed,applied,checked,status,updated_at)| {
+            ).optional()?.map(|(policy,observed,applied,checked,status,updated_at)| {
                 Ok(ManagedArtifactSubscription {
                     mirror_id,
                     update_policy: ArtifactSubscriptionUpdatePolicy::from_wire(&policy)?,
@@ -1707,16 +1682,15 @@ async fn transition_artifact_authority(
     validate_text(&operation_id, 256)?;
     store
         .with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current = query_artifact_authority(&transaction, &artifact_id)?
                 .ok_or(AccessStoreError::ArtifactDistributionConflict)?;
             if current.operation_id != operation_id {
                 return Err(AccessStoreError::ArtifactDistributionConflict);
             }
             if current.status == target {
-                transaction.commit().map_err(map_sqlite_error)?;
+                transaction.commit()?;
                 return Ok(current);
             }
             let allowed = match target {
@@ -1742,29 +1716,25 @@ async fn transition_artifact_authority(
                 if epoch != current_epoch {
                     return Err(AccessStoreError::ArtifactDistributionConflict);
                 }
-                let global_revision: i64 = transaction
-                    .query_row(
-                        "SELECT global_revision FROM access_metadata WHERE singleton=1",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .map_err(map_sqlite_error)?;
+                let global_revision: i64 = transaction.query_row(
+                    "SELECT global_revision FROM access_metadata WHERE singleton=1",
+                    [],
+                    |row| row.get(0),
+                )?;
                 if global_revision != epoch {
                     return Err(AccessStoreError::NotAuthorized);
                 }
             }
-            transaction
-                .execute(
-                    "UPDATE artifact_authorities SET status=?2,updated_at=?3 WHERE artifact_id=?1",
-                    params![artifact_id, target.as_wire(), now],
-                )
-                .map_err(map_sqlite_error)?;
+            transaction.execute(
+                "UPDATE artifact_authorities SET status=?2,updated_at=?3 WHERE artifact_id=?1",
+                params![artifact_id, target.as_wire(), now],
+            )?;
             if target == ArtifactAuthorityStatus::Active {
                 let _global_revision = bump_global_revision(&transaction, now)?;
             }
             let updated = query_artifact_authority(&transaction, &artifact_id)?
                 .ok_or(AccessStoreError::ArtifactDistributionConflict)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(updated)
         })
         .await
@@ -1782,14 +1752,14 @@ async fn transition_mirror(
     validate_text(&mirror_id, 256)?;
     validate_text(&operation_id, 256)?;
     store.with_connection(move |connection| {
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = query_mirror(&transaction, &mirror_id)?.ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
         if current.operation_id != operation_id { return Err(AccessStoreError::ArtifactDistributionConflict); }
         if current.status == target {
             if target == ManagedArtifactMirrorStatus::Active && current.local_revision_id != local_revision_id {
                 return Err(AccessStoreError::ArtifactDistributionConflict);
             }
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             return Ok(current);
         }
         let allowed = match target {
@@ -1812,8 +1782,7 @@ async fn transition_mirror(
                         "SELECT global_revision FROM access_metadata WHERE singleton=1",
                         [],
                         |row| row.get(0),
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 if global_revision != epoch {
                     return Err(AccessStoreError::NotAuthorized);
                 }
@@ -1823,8 +1792,7 @@ async fn transition_mirror(
                         "SELECT EXISTS(SELECT 1 FROM artifact_assignment_distributions WHERE assignment_id=?1 AND provider_authority=?2 AND artifact_id=?3 AND source_scope_kind=?4 AND source_scope_id=?5 AND status='active')",
                         params![current.source_assignment_id,current.source_provider_authority,current.source_artifact_id,scope_kind,scope_id],
                         |row| row.get(0),
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 if !assignment_matches {
                     return Err(AccessStoreError::NotAuthorized);
                 }
@@ -1833,17 +1801,16 @@ async fn transition_mirror(
         transaction.execute(
             "UPDATE artifact_mirrors SET status=?2,local_revision_id=COALESCE(?3,local_revision_id),last_authorized_policy_epoch=COALESCE(?4,last_authorized_policy_epoch),updated_at=?5 WHERE mirror_id=?1",
             params![mirror_id,target.as_wire(),local_revision_id,policy_epoch,now],
-        ).map_err(map_sqlite_error)?;
+        )?;
         if target.is_terminal() {
             transaction
                 .execute(
                     "UPDATE artifact_subscriptions SET status='paused',updated_at=?2 WHERE mirror_id=?1",
                     params![mirror_id, now],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
         }
         let updated = query_mirror(&transaction, &mirror_id)?.ok_or(AccessStoreError::ArtifactMirrorUnavailable)?;
-        transaction.commit().map_err(map_sqlite_error)?;
+        transaction.commit()?;
         Ok(updated)
     }).await
 }

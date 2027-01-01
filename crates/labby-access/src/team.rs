@@ -266,7 +266,7 @@ pub(super) fn create_team(
     tx.execute(
         "INSERT INTO team_memberships(membership_id,organization_id,team_id,principal_id,role,status,membership_epoch,created_by,created_at,updated_at,revoked_at) VALUES(?1,?2,?3,?4,'owner','active',1,?4,?5,?5,NULL)",
         params![format!("team-owner-{}-{}", input.team_id, actor.id), actor.organization_id, input.team_id, actor.id, now],
-    ).map_err(map_sqlite_error)?;
+    )?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
         &tx,
@@ -292,7 +292,7 @@ pub(super) fn create_team(
         1,
         "implicit_team_owner",
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(TeamSnapshot {
         organization_id: actor.organization_id,
         team_id: input.team_id.clone(),
@@ -309,9 +309,7 @@ pub(super) fn list_teams(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
 ) -> AccessStoreResult<Vec<TeamSnapshot>> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let actor = resolve_principal(&tx, identity)?;
     let platform = is_platform_admin(&tx, &actor.id)?;
     let revision = global_revision(&tx)?;
@@ -320,25 +318,21 @@ pub(super) fn list_teams(
     } else {
         "SELECT g.organization_id,g.group_id,g.name,g.status,m.role,g.policy_epoch,g.membership_epoch FROM team_memberships m JOIN groups g ON g.organization_id=m.organization_id AND g.group_id=m.team_id WHERE m.organization_id=?1 AND m.principal_id=?2 AND m.status='active' AND g.kind='team' AND g.status!='deleted' ORDER BY g.group_id COLLATE BINARY"
     };
-    let mut statement = tx.prepare(sql).map_err(map_sqlite_error)?;
+    let mut statement = tx.prepare(sql)?;
     let mut snapshots = Vec::new();
     if platform {
-        let rows = statement
-            .query_map([], team_row)
-            .map_err(map_sqlite_error)?;
+        let rows = statement.query_map([], team_row)?;
         for row in rows {
-            snapshots.push(snapshot(row.map_err(map_sqlite_error)?, revision)?);
+            snapshots.push(snapshot(row?, revision)?);
         }
     } else {
-        let rows = statement
-            .query_map(params![actor.organization_id, actor.id], team_row)
-            .map_err(map_sqlite_error)?;
+        let rows = statement.query_map(params![actor.organization_id, actor.id], team_row)?;
         for row in rows {
-            snapshots.push(snapshot(row.map_err(map_sqlite_error)?, revision)?);
+            snapshots.push(snapshot(row?, revision)?);
         }
     }
     drop(statement);
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(snapshots)
 }
 
@@ -390,11 +384,11 @@ pub(super) fn add_member(
     }
     require_principal_in_organization(&tx, &input.principal_id, &actor.organization_id)?;
     let now = unix_now()?;
-    let existing: Option<String> = tx.query_row("SELECT status FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND principal_id=?3", params![actor.organization_id,input.team_id,input.principal_id], |row| row.get(0)).optional().map_err(map_sqlite_error)?;
+    let existing: Option<String> = tx.query_row("SELECT status FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND principal_id=?3", params![actor.organization_id,input.team_id,input.principal_id], |row| row.get(0)).optional()?;
     if existing.is_some() {
         return Err(AccessStoreError::TeamUnavailable);
     }
-    tx.execute("INSERT INTO team_memberships(membership_id,organization_id,team_id,principal_id,role,status,membership_epoch,created_by,created_at,updated_at,revoked_at) VALUES(?1,?2,?3,?4,?5,'active',1,?6,?7,?7,NULL)", params![format!("team-member-{}-{}",input.team_id,input.principal_id),actor.organization_id,input.team_id,input.principal_id,input.role.as_persisted(),actor.id,now]).map_err(map_sqlite_error)?;
+    tx.execute("INSERT INTO team_memberships(membership_id,organization_id,team_id,principal_id,role,status,membership_epoch,created_by,created_at,updated_at,revoked_at) VALUES(?1,?2,?3,?4,?5,'active',1,?6,?7,?7,NULL)", params![format!("team-member-{}-{}",input.team_id,input.principal_id),actor.organization_id,input.team_id,input.principal_id,input.role.as_persisted(),actor.id,now])?;
     let membership_epoch =
         advance_team_membership_epoch(&tx, &actor.organization_id, &input.team_id, now)?;
     let revision = advance_global_revision(&tx, now)?;
@@ -410,7 +404,7 @@ pub(super) fn add_member(
         membership_epoch,
         "team_manage",
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(TeamMembershipSnapshot {
         organization_id: actor.organization_id,
         team_id: input.team_id.clone(),
@@ -450,7 +444,7 @@ fn mutate_team_status(
     let actor = resolve_principal(&tx, identity)?;
     require_team_manager(&tx, &actor.id, &actor.organization_id, team_id)?;
     let now = unix_now()?;
-    let changed = tx.execute("UPDATE groups SET status=?1,policy_epoch=policy_epoch+1,updated_at=?2 WHERE organization_id=?3 AND group_id=?4 AND kind='team' AND status!=?1 AND status!='deleted'", params![status,now,actor.organization_id,team_id]).map_err(map_sqlite_error)?;
+    let changed = tx.execute("UPDATE groups SET status=?1,policy_epoch=policy_epoch+1,updated_at=?2 WHERE organization_id=?3 AND group_id=?4 AND kind='team' AND status!=?1 AND status!='deleted'", params![status,now,actor.organization_id,team_id])?;
     if changed != 1 {
         // A repeat finds the Team already in the requested status: nothing to record.
         if team_has_status(&tx, &actor.organization_id, team_id, status)? {
@@ -458,13 +452,11 @@ fn mutate_team_status(
         }
         return Err(AccessStoreError::TeamUnavailable);
     }
-    let policy_epoch: i64 = tx
-        .query_row(
-            "SELECT policy_epoch FROM groups WHERE organization_id=?1 AND group_id=?2",
-            params![actor.organization_id, team_id],
-            |r| r.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let policy_epoch: i64 = tx.query_row(
+        "SELECT policy_epoch FROM groups WHERE organization_id=?1 AND group_id=?2",
+        params![actor.organization_id, team_id],
+        |r| r.get(0),
+    )?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
         &tx,
@@ -541,7 +533,7 @@ fn mutate_member(
     let current_owner: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND principal_id=?3 AND role='owner')",
         params![actor.organization_id, team_id, principal_id], |row| row.get(0),
-    ).map_err(map_sqlite_error)?;
+    )?;
     if current_owner || role == Some(TeamRole::Owner) {
         require_team_owner(&tx, &actor.id, &actor.organization_id, team_id)?;
     }
@@ -559,7 +551,7 @@ fn mutate_member(
         (None,Some("revoked"))=>tx.execute("UPDATE team_memberships SET status='revoked',membership_epoch=membership_epoch+1,updated_at=?1,revoked_at=?1 WHERE organization_id=?2 AND team_id=?3 AND principal_id=?4 AND status!='revoked'",params![now,actor.organization_id,team_id,principal_id]),
         (None,Some(value))=>tx.execute("UPDATE team_memberships SET status=?1,membership_epoch=membership_epoch+1,updated_at=?2,revoked_at=NULL WHERE organization_id=?3 AND team_id=?4 AND principal_id=?5 AND status!=?1 AND status!='revoked'",params![value,now,actor.organization_id,team_id,principal_id]),
         _=>return Err(AccessStoreError::InvalidTeamInput),
-    }.map_err(map_sqlite_error)?;
+    }?;
     if changed != 1 {
         if member_has_state(
             &tx,
@@ -692,8 +684,7 @@ pub(super) fn create_invitation(
             params![actor.organization_id, input.team_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::TeamUnavailable)?;
     let digest = Sha256::digest(input.opaque_token);
     tx.execute(
@@ -728,7 +719,7 @@ pub(super) fn create_invitation(
         epoch(team_epoch)?,
         "team_manage",
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(TeamInvitationSnapshot {
         organization_id: actor.organization_id,
         team_id: input.team_id.clone(),
@@ -771,8 +762,7 @@ fn accept_invitation_at(
                 ))
             },
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let Some((organization_id, team_id, role, invited_principal_id, issued_epoch, expires_at)) =
         invitation
     else {
@@ -783,9 +773,8 @@ fn accept_invitation_at(
             "UPDATE team_invitations SET status='expired',updated_at=?1
              WHERE invitation_digest=?2 AND status='pending'",
             params![now, digest.as_slice()],
-        )
-        .map_err(map_sqlite_error)?;
-        tx.commit().map_err(map_sqlite_error)?;
+        )?;
+        tx.commit()?;
         return Err(AccessStoreError::TeamUnavailable);
     }
     if organization_id != principal.organization_id || invited_principal_id != principal.id {
@@ -798,8 +787,7 @@ fn accept_invitation_at(
             params![organization_id, team_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::TeamUnavailable)?;
     if current_epoch != issued_epoch {
         return Err(AccessStoreError::TeamUnavailable);
@@ -823,14 +811,12 @@ fn accept_invitation_at(
         AccessStoreError::IdentifierTaken(_) => AccessStoreError::TeamMembershipExists,
         other => other,
     })?;
-    let changed = tx
-        .execute(
-            "UPDATE team_invitations
+    let changed = tx.execute(
+        "UPDATE team_invitations
              SET status='accepted',accepted_principal_id=?1,accepted_at=?2,updated_at=?2
              WHERE invitation_digest=?3 AND status='pending'",
-            params![principal.id, now, digest.as_slice()],
-        )
-        .map_err(map_sqlite_error)?;
+        params![principal.id, now, digest.as_slice()],
+    )?;
     if changed != 1 {
         return Err(AccessStoreError::TeamUnavailable);
     }
@@ -848,7 +834,7 @@ fn accept_invitation_at(
         team_epoch,
         "verified_identity_invitation",
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(TeamMembershipSnapshot {
         organization_id,
         team_id,
@@ -873,14 +859,12 @@ pub(super) fn assign_team_project(
         &input.project_id,
         input.role,
     )?;
-    let project_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects
+    let project_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects
              WHERE organization_id=?1 AND project_id=?2 AND status='active')",
-            params![actor.organization_id, input.project_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        params![actor.organization_id, input.project_id],
+        |row| row.get(0),
+    )?;
     if !project_exists {
         return Err(AccessStoreError::TeamUnavailable);
     }
@@ -903,22 +887,18 @@ pub(super) fn assign_team_project(
             actor.id,
             now
         ],
-    )
-    .map_err(map_sqlite_error)?;
+    )?;
     tx.execute(
         "UPDATE projects SET project_policy_epoch=project_policy_epoch+1,updated_at=?1
          WHERE organization_id=?2 AND project_id=?3",
         params![now, actor.organization_id, input.project_id],
-    )
-    .map_err(map_sqlite_error)?;
-    let assignment_epoch: i64 = tx
-        .query_row(
-            "SELECT assignment_epoch FROM team_project_assignments
+    )?;
+    let assignment_epoch: i64 = tx.query_row(
+        "SELECT assignment_epoch FROM team_project_assignments
              WHERE organization_id=?1 AND team_id=?2 AND project_id=?3",
-            params![actor.organization_id, input.team_id, input.project_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        params![actor.organization_id, input.team_id, input.project_id],
+        |row| row.get(0),
+    )?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
         &tx,
@@ -932,7 +912,7 @@ pub(super) fn assign_team_project(
         epoch(assignment_epoch)?,
         "team_manage",
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(TeamProjectAssignmentSnapshot {
         organization_id: actor.organization_id,
         team_id: input.team_id.clone(),
@@ -946,14 +926,11 @@ pub(super) fn list_effective_projects(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
 ) -> AccessStoreResult<Vec<EffectiveProjectRoleSnapshot>> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let actor = resolve_principal(&tx, identity)?;
     let revision = global_revision(&tx)?;
-    let mut statement = tx
-        .prepare(
-            "WITH candidates(project_id,role,source) AS (
+    let mut statement = tx.prepare(
+        "WITH candidates(project_id,role,source) AS (
                SELECT pm.project_id,pm.role,'direct'
                FROM project_memberships pm JOIN projects p
                  ON p.organization_id=pm.organization_id AND p.project_id=pm.project_id
@@ -979,21 +956,18 @@ pub(super) fn list_effective_projects(
                     MAX(CASE WHEN source='direct' THEN 1 ELSE 0 END),
                     MAX(CASE WHEN source='team' THEN 1 ELSE 0 END)
              FROM ranked GROUP BY project_id ORDER BY project_id COLLATE BINARY",
-        )
-        .map_err(map_sqlite_error)?;
-    let rows = statement
-        .query_map(params![actor.organization_id, actor.id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, bool>(2)?,
-                row.get::<_, bool>(3)?,
-            ))
-        })
-        .map_err(map_sqlite_error)?;
+    )?;
+    let rows = statement.query_map(params![actor.organization_id, actor.id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, bool>(3)?,
+        ))
+    })?;
     let mut result = Vec::new();
     for row in rows {
-        let (project_id, rank, direct, team_derived) = row.map_err(map_sqlite_error)?;
+        let (project_id, rank, direct, team_derived) = row?;
         let role = match rank {
             4 => ProjectRole::Owner,
             3 => ProjectRole::Admin,
@@ -1011,7 +985,7 @@ pub(super) fn list_effective_projects(
         });
     }
     drop(statement);
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(result)
 }
 
@@ -1029,7 +1003,7 @@ fn mutate_platform_admin(
         return Err(AccessStoreError::NotAuthorized);
     }
     let now = unix_now()?;
-    tx.execute("INSERT INTO platform_administrators(principal_id,status,authority_epoch,granted_by,created_at,updated_at,revoked_at) VALUES(?1,?2,1,?3,?4,?4,CASE WHEN ?2='revoked' THEN ?4 ELSE NULL END) ON CONFLICT(principal_id) DO UPDATE SET status=excluded.status,authority_epoch=platform_administrators.authority_epoch+1,updated_at=excluded.updated_at,revoked_at=excluded.revoked_at",params![input.principal_id,status,actor.id,now]).map_err(map_sqlite_error)?;
+    tx.execute("INSERT INTO platform_administrators(principal_id,status,authority_epoch,granted_by,created_at,updated_at,revoked_at) VALUES(?1,?2,1,?3,?4,?4,CASE WHEN ?2='revoked' THEN ?4 ELSE NULL END) ON CONFLICT(principal_id) DO UPDATE SET status=excluded.status,authority_epoch=platform_administrators.authority_epoch+1,updated_at=excluded.updated_at,revoked_at=excluded.revoked_at",params![input.principal_id,status,actor.id,now])?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
         &tx,
@@ -1054,14 +1028,14 @@ fn protect_last_owner(
     new_role: Option<TeamRole>,
     new_status: Option<&str>,
 ) -> AccessStoreResult<()> {
-    let current:Option<(String,String)>=tx.query_row("SELECT role,status FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND principal_id=?3",params![organization_id,team_id,principal_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(map_sqlite_error)?;
+    let current:Option<(String,String)>=tx.query_row("SELECT role,status FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND principal_id=?3",params![organization_id,team_id,principal_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     if current
         .as_ref()
         .is_some_and(|(role, status)| role == "owner" && status == "active")
         && (new_role.is_some_and(|role| role != TeamRole::Owner)
             || new_status.is_some_and(|status| status != "active"))
     {
-        let owners:i64=tx.query_row("SELECT count(*) FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND role='owner' AND status='active'",params![organization_id,team_id],|r|r.get(0)).map_err(map_sqlite_error)?;
+        let owners:i64=tx.query_row("SELECT count(*) FROM team_memberships WHERE organization_id=?1 AND team_id=?2 AND role='owner' AND status='active'",params![organization_id,team_id],|r|r.get(0))?;
         if owners <= 1 {
             return Err(AccessStoreError::LastActiveTeamOwner);
         }
@@ -1088,7 +1062,7 @@ fn require_team_manager(
     if is_platform_admin(tx, principal_id)? {
         return Ok(());
     }
-    let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM team_memberships m JOIN groups g ON g.organization_id=m.organization_id AND g.group_id=m.team_id WHERE m.organization_id=?1 AND m.team_id=?2 AND m.principal_id=?3 AND m.status='active' AND m.role IN ('owner','admin') AND g.status='active')",params![organization_id,team_id,principal_id],|r|r.get(0)).map_err(map_sqlite_error)?;
+    let allowed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM team_memberships m JOIN groups g ON g.organization_id=m.organization_id AND g.group_id=m.team_id WHERE m.organization_id=?1 AND m.team_id=?2 AND m.principal_id=?3 AND m.status='active' AND m.role IN ('owner','admin') AND g.status='active')",params![organization_id,team_id,principal_id],|r|r.get(0))?;
     if allowed {
         Ok(())
     } else {
@@ -1130,17 +1104,15 @@ fn require_team_owner(
     if is_platform_admin(tx, principal_id)? {
         return Ok(());
     }
-    let allowed: bool = tx
-        .query_row(
-            "SELECT EXISTS(
+    let allowed: bool = tx.query_row(
+        "SELECT EXISTS(
                SELECT 1 FROM team_memberships m
                JOIN groups g ON g.organization_id=m.organization_id AND g.group_id=m.team_id
                WHERE m.organization_id=?1 AND m.team_id=?2 AND m.principal_id=?3
                  AND m.status='active' AND m.role='owner' AND g.status='active')",
-            params![organization_id, team_id, principal_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        params![organization_id, team_id, principal_id],
+        |row| row.get(0),
+    )?;
     if allowed {
         Ok(())
     } else {
@@ -1152,7 +1124,7 @@ fn require_principal_in_organization(
     principal_id: &str,
     organization_id: &str,
 ) -> AccessStoreResult<()> {
-    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM principals WHERE principal_id=?1 AND organization_id=?2 AND status='active')",params![principal_id,organization_id],|r|r.get(0)).map_err(map_sqlite_error)?;
+    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM principals WHERE principal_id=?1 AND organization_id=?2 AND status='active')",params![principal_id,organization_id],|r|r.get(0))?;
     if exists {
         Ok(())
     } else {
@@ -1165,31 +1137,27 @@ pub(super) fn advance_team_membership_epoch(
     team_id: &str,
     now: i64,
 ) -> AccessStoreResult<u64> {
-    let changed=tx.execute("UPDATE groups SET membership_epoch=membership_epoch+1,updated_at=?1 WHERE organization_id=?2 AND group_id=?3 AND status!='deleted'",params![now,organization_id,team_id]).map_err(map_sqlite_error)?;
+    let changed=tx.execute("UPDATE groups SET membership_epoch=membership_epoch+1,updated_at=?1 WHERE organization_id=?2 AND group_id=?3 AND status!='deleted'",params![now,organization_id,team_id])?;
     if changed != 1 {
         return Err(AccessStoreError::TeamUnavailable);
     }
-    let value: i64 = tx
-        .query_row(
-            "SELECT membership_epoch FROM groups WHERE organization_id=?1 AND group_id=?2",
-            params![organization_id, team_id],
-            |r| r.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let value: i64 = tx.query_row(
+        "SELECT membership_epoch FROM groups WHERE organization_id=?1 AND group_id=?2",
+        params![organization_id, team_id],
+        |r| r.get(0),
+    )?;
     epoch(value)
 }
 pub(super) fn advance_global_revision(tx: &Transaction<'_>, now: i64) -> AccessStoreResult<u64> {
-    tx.execute("UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1 WHERE singleton=1",[now]).map_err(map_sqlite_error)?;
+    tx.execute("UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1 WHERE singleton=1",[now])?;
     global_revision(tx)
 }
 fn global_revision(tx: &Transaction<'_>) -> AccessStoreResult<u64> {
-    let value: i64 = tx
-        .query_row(
-            "SELECT global_revision FROM access_metadata WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let value: i64 = tx.query_row(
+        "SELECT global_revision FROM access_metadata WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
     epoch(value)
 }
 fn epoch(value: i64) -> AccessStoreResult<u64> {
@@ -1208,7 +1176,7 @@ fn audit(
     reason: &str,
 ) -> AccessStoreResult<()> {
     let identity = hex::encode(Sha256::digest(format!("{target_kind}\0{target}")));
-    tx.execute("INSERT INTO access_audit(event_id,occurred_at,correlation_id,actor_principal_id,organization_id,project_id,action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json) VALUES(?1,?2,NULL,?3,?4,NULL,?5,?6,?7,'allow',?8,?9,'{}')",params![format!("team-authority-{revision}-{}",&identity[..16]),now,actor,organization,action,target_kind,target,reason,i64::try_from(policy_epoch).map_err(|_|AccessStoreError::MalformedVocabulary)?]).map_err(map_sqlite_error)?;
+    tx.execute("INSERT INTO access_audit(event_id,occurred_at,correlation_id,actor_principal_id,organization_id,project_id,action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json) VALUES(?1,?2,NULL,?3,?4,NULL,?5,?6,?7,'allow',?8,?9,'{}')",params![format!("team-authority-{revision}-{}",&identity[..16]),now,actor,organization,action,target_kind,target,reason,i64::try_from(policy_epoch).map_err(|_|AccessStoreError::MalformedVocabulary)?])?;
     Ok(())
 }
 fn immediate(connection: &mut Connection) -> AccessStoreResult<Transaction<'_>> {
