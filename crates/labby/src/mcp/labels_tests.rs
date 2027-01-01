@@ -68,7 +68,7 @@ fn labbys_own_tools_say_what_they_do_only_while_the_setting_is_on() {
             );
         }
     }
-    let _alone = SWITCH.lock().unwrap();
+    let _alone = SWITCHES_TEST_LOCK.lock().unwrap();
     assert_eq!(effect(registry.code_mode_descriptor(&[])), None);
 }
 
@@ -114,7 +114,7 @@ fn a_listed_tool_names_the_source_of_each_label_and_keeps_the_servers_own() {
             }]}))
         );
     }
-    let _alone = SWITCH.lock().unwrap();
+    let _alone = SWITCHES_TEST_LOCK.lock().unwrap();
     assert_eq!(
         listed(upstream_tool(claim.clone()))[LABELS_KEY],
         claim[LABELS_KEY]
@@ -145,7 +145,7 @@ fn private_answers_of_labby_are_labelled_and_help_is_not() {
         assert_eq!(label("stash", "help"), None);
         assert_eq!(label("doctor", "doctor.run"), None);
     }
-    let _alone = SWITCH.lock().unwrap();
+    let _alone = SWITCHES_TEST_LOCK.lock().unwrap();
     assert_eq!(label("stash", "stash.list"), None);
 }
 
@@ -168,7 +168,7 @@ fn annotations_labby_does_not_know_are_listed_only_while_the_setting_is_on() {
         let _on = Labels::on(&[], &[]);
         assert_eq!(tool(), 1);
     }
-    let _alone = SWITCH.lock().unwrap();
+    let _alone = SWITCHES_TEST_LOCK.lock().unwrap();
     assert_eq!(tool(), 0);
 }
 
@@ -203,4 +203,16 @@ fn a_server_cannot_answer_in_labbys_name() {
         meta[DATA_LABELS_KEY],
         json!({"schemes": {"vendor/x.v1": [1]}})
     );
+
+    let mut task: GetTaskResult = serde_json::from_value(json!({
+        "taskId": "t", "status": "completed",
+        "createdAt": "2027-01-01T00:00:00Z", "lastUpdatedAt": "2027-01-01T00:00:00Z", "ttlMs": null,
+        "_meta": {LABELS_KEY: {}, "kept": 1},
+        "result": {"content": [], "_meta": {LABELS_KEY: {}, "kept": 1}},
+    }))
+    .unwrap();
+    drop_forged_task_account(&mut task);
+    let wire = serde_json::to_value(&task).unwrap();
+    assert_eq!(wire["_meta"], json!({"kept": 1}));
+    assert_eq!(wire["result"]["_meta"], json!({"kept": 1}));
 }

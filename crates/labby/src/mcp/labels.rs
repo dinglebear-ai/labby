@@ -9,7 +9,7 @@
 use labby_codemode::labels::{BASIC_SCHEME, DATA_CLASS_SCHEME, DATA_LABELS_KEY, FIDES_SCHEME};
 use labby_gateway::labels::{EFFECT_SCHEME, LABELS_KEY, PRIMITIVE_ANNOTATIONS_KEY};
 use labby_runtime::mcp_extensions::{McpExtension, enabled};
-use rmcp::model::{CallToolResult, JsonObject, MetaObject, Tool};
+use rmcp::model::{CallToolResult, GetTaskResult, JsonObject, MetaObject, TaskPayload, Tool};
 use serde_json::{Map, Value, json};
 
 /// What Labby announces: the schemes of its own tools and answers, and those it
@@ -55,6 +55,17 @@ pub(crate) fn drop_forged_account(meta: &mut Option<MetaObject>) {
         && let Some(meta) = meta
     {
         meta.0.remove(LABELS_KEY);
+    }
+}
+
+/// The same for a task of a connected server, and for the answer in it.
+pub(crate) fn drop_forged_task_account(task: &mut GetTaskResult) {
+    drop_forged_account(&mut task.meta);
+    if enabled(McpExtension::Labels)
+        && let TaskPayload::Completed { result } = &mut task.task.payload
+        && let Some(meta) = result.get_mut("_meta").and_then(Value::as_object_mut)
+    {
+        meta.remove(LABELS_KEY);
     }
 }
 
@@ -104,7 +115,7 @@ pub(crate) fn label_run(
     let room = max_bytes.saturating_sub(taken).max(MIN_LABEL_BYTES);
     let mut bytes = labels.values().map(size).sum::<usize>();
     if let Some(account) = labels.get_mut(LABELS_KEY) {
-        let mut dropped = 0;
+        let mut dropped = 0_u64;
         while bytes > room
             && let Some(record) = account["labels"].as_array_mut().and_then(Vec::pop)
         {
@@ -112,7 +123,12 @@ pub(crate) fn label_run(
             dropped += 1;
         }
         if dropped > 0 {
-            account["omitted"] = json!(account["omitted"].as_u64().unwrap_or(0) + dropped);
+            account["omitted"] = json!(
+                account["omitted"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .saturating_add(dropped)
+            );
         }
     }
     meta(&mut result.meta).extend(labels);

@@ -78,6 +78,7 @@ pub struct LinkedListResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)] // most entries are tools
 pub enum LinkedEntry {
     #[serde(rename_all = "camelCase")]
     Tool {

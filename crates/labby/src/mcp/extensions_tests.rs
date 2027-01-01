@@ -45,6 +45,7 @@ fn labby_owns_a_key_only_while_its_extension_is_on() {
         },
         labels: LabelsPreferences {
             enabled: Some(true),
+            ..Default::default()
         },
         ..Default::default()
     });

@@ -261,7 +261,7 @@ impl State {
             return;
         }
         if self.records.len() >= MAX_RECORDS || !fits(&value) {
-            self.omitted += 1;
+            self.omitted = self.omitted.saturating_add(1);
             return;
         }
         let record = LabelRecord {
@@ -274,7 +274,7 @@ impl State {
         };
         let bytes = serde_json::to_vec(&record).map_or(usize::MAX, |json| json.len());
         if self.record_bytes.saturating_add(bytes) > MAX_RECORD_BYTES {
-            self.omitted += 1;
+            self.omitted = self.omitted.saturating_add(1);
             return;
         }
         self.record_bytes += bytes;

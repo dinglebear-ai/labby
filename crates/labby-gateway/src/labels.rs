@@ -337,7 +337,7 @@ pub(crate) async fn ask_before_irreversible(
     label: &UndoLabel,
     input: Option<&RunInput>,
     key: &str,
-) -> Result<(), CodeModeCallError> {
+) -> Result<(), Box<CodeModeCallError>> {
     let Some(input) = input else {
         return Err(not_sent(
             id,
@@ -401,8 +401,8 @@ fn not_sent(
     message: String,
     action: CodeModeRecoveryAction,
     guidance: &str,
-) -> CodeModeCallError {
-    CodeModeCallError::new(kind, message)
+) -> Box<CodeModeCallError> {
+    let error = CodeModeCallError::new(kind, message)
         .with_tool(id)
         .with_origin(CodeModeErrorOrigin::Policy)
         .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
@@ -411,7 +411,8 @@ fn not_sent(
             same_arguments: CodeModeSameArgumentsRetry::Never,
             guidance: guidance.to_owned(),
             retry_after_ms: None,
-        })
+        });
+    Box::new(error)
 }
 
 fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Value {

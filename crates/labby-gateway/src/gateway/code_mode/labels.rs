@@ -75,10 +75,10 @@ pub(super) fn note_answer(run: &RunLabels, id: &str, answer: &CallToolResult, se
             && labby_codemode::labels::is_scheme_id(scheme)
             && let Some(value) = label.get("value")
         {
-            // Answer labels that its combined ones cover are noted above.
+            // An answer label equal to the combined one is noted above.
             match label.get("about").and_then(Value::as_str) {
                 Some("tool") => run.note_tool(on, scheme, value.clone(), source.clone()),
-                Some("answer") if combined.get(scheme).is_none() => {
+                Some("answer") if combined.get(scheme) != Some(value) => {
                     run.note_answer(on, scheme, value.clone(), source.clone());
                 }
                 _ => {}
@@ -113,3 +113,7 @@ fn schemes(answer: &CallToolResult) -> &Value {
         .and_then(|meta| meta.0.get(DATA_LABELS_KEY)?.get("schemes"))
         .unwrap_or(&Value::Null)
 }
+
+#[cfg(test)]
+#[path = "labels_tests.rs"]
+mod tests;

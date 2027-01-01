@@ -1548,7 +1548,7 @@ impl ServerHandler for LabMcpServer {
         let cancellation_guard = track_request_cancellation(&context, self.relay_session_id);
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
-            let result = pool
+            let mut result = pool
                 .get_task_routed_typed(
                     request,
                     self.request_subject(&context),
@@ -1563,6 +1563,7 @@ impl ServerHandler for LabMcpServer {
                 )
                 .await
                 .map_err(labby_gateway::upstream::pool::task_route_protocol_error)?;
+            super::labels::drop_forged_task_account(&mut result);
             return Ok(provenance::stamp_get_task_result(result));
         }
         Err(ErrorData::invalid_params("task not found", None))

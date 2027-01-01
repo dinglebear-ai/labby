@@ -12,6 +12,7 @@ fn rules(irreversible: &[&str], reversible: &[&str]) -> LabelRules {
     })
 }
 
+#[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
 fn tool(meta: Value) -> Tool {
     let mut tool = Tool::new("send", "Sends", std::sync::Arc::new(Map::new()));
     tool.meta = serde_json::from_value::<Option<MetaObject>>(meta).unwrap();
