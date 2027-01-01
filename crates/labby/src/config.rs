@@ -204,6 +204,7 @@ fn resolved_catalog_notification_timeout_cell() -> &'static Mutex<Option<u64>> {
 /// the result process-wide. Call once after `config.toml` and the canonical
 /// `.env` load but before dispatch — see `entrypoint.rs`.
 pub(crate) fn install_resolved_preferences(config: &LabConfig) {
+    let _ = labby_runtime::mcp_extensions::install(&config.mcp.extensions);
     RESOLVED_SHOW_ALL.store(
         env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
         Ordering::Release,
@@ -1140,6 +1141,9 @@ pub struct McpPreferences {
     /// MCP files extension (`io.modelcontextprotocol/files`) relay settings.
     #[serde(default)]
     pub files: Option<McpFilesPreferences>,
+    /// `[mcp.extensions.<name>]`: switches of the optional MCP extensions.
+    #[serde(default)]
+    pub extensions: labby_runtime::mcp_extensions::McpExtensionsPreferences,
 }
 
 /// When Labby carries file bytes for its callers instead of handing them an
@@ -4050,6 +4054,9 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
     /// threaded model, unlike a test that would need to mutate `std::env`.
     #[test]
     fn install_resolved_preferences_picks_up_config_toml_values() {
+        let _switches = labby_runtime::mcp_extensions::SWITCHES_TEST_LOCK
+            .lock()
+            .unwrap();
         let mut config = LabConfig::default();
         config.mcp.show_all = Some(true);
         config.api.dev_mode = Some(true);
