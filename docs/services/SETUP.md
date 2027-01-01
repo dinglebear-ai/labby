@@ -250,6 +250,18 @@ directory synchronization guarantee through the portable filesystem API.
 | Proxy | `proxy.configure` |
 | Setup state | `state` |
 
+`settings.schema` is all an app needs to draw a settings page. Besides how each
+setting is stored and checked, a field has the words to show: `label`,
+`description`, `for_example` and `effect` (what a change does to people and
+apps). It also has its `group`, whether it is `advanced`, its `default`, a
+`unit`, `step` and `presets` for numbers, and the `related` setting. `groups`
+lists the groups in the order to show them. `options` are the only values an
+`enum` takes, and suggestions for a `text` field. A field whose key is the
+`env_override` of another one is the same setting in `.env`, so an app can show
+only the other one, which writes to the file that holds the value. The words
+live in `crates/labby/src/dispatch/setup/settings/explanations.rs`, and a test
+fails when a setting has none.
+
 Claude Code plugin lifecycle and plugin-hook compatibility actions are retired.
 The checked-in Claude plugin is a client connection package only; it does not
 configure or repair the Labby server host. Capability-affecting configuration

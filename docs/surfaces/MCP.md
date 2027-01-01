@@ -176,7 +176,9 @@ Scope and caveats:
 - Upstream tools relay their own `outputSchema` **shape** unchanged and preserve
   successful result payloads. Completed `isError: true` results keep
   `content`, `structuredContent` and `_meta` unchanged and gain only Labby's
-  contract under `_meta["ai.dinglebear.labby/error"]`. An upstream JSON-RPC
+  contract under `_meta["ai.dinglebear.labby/error"]`. In both, resource blocks
+  name their resource by the URI that reads it through Labby (see
+  [URI Namespacing](../services/UPSTREAM.md#uri-namespacing)). An upstream JSON-RPC
   error goes back as the same JSON-RPC error (see
   [ERRORS.md](../dev/ERRORS.md#proxied-upstream-errors)).
   Documentation strings inside those
@@ -555,16 +557,50 @@ is still running.
 - The relay connection's `initialize` advertises only the input capabilities
   the session can serve: what a legacy session declared at its own
   `initialize`, or what a 2026-07-28 request declared. Anything else is
-  refused with `method_not_found`; Labby never answers `roots/list` with an
+  refused with `method_not_found` (sampling with tools with `-32602`); Labby never answers `roots/list` with an
   empty list on the client's behalf. A legacy stateless HTTP session can
   serve none of them.
+
+## Optional Extensions
+
+Extensions that Labby implements itself and that a person can turn on or off are
+listed once, in `crates/labby-runtime/src/mcp_extensions.rs`. Each entry has its
+setting, the commit of the specification it follows and the capability keys it
+uses. `crates/labby/src/mcp/extensions.rs` announces the enabled ones and serves
+their methods.
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+| Setting | Specification | Default |
+| --- | --- | --- |
+| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions) | off |
+| `interceptors` | [experimental-ext-interceptors](https://github.com/modelcontextprotocol/experimental-ext-interceptors) | off |
+| `filesystems` | [experimental-ext-filesystems](https://github.com/modelcontextprotocol/experimental-ext-filesystems) | off |
+| `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
+| `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
+
+The registry only holds the switches. None of the five is implemented yet, so
+turning one on announces nothing and adds no method. Leave them off: an enabled
+one also hides a connected server's own version of the same extension.
+
+Saving `config.toml` applies a switch without a restart. With
+`LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
+`labby gateway reload` only reload the gateway. Legacy clients read capabilities
+once, at `initialize`, so they see a change after they reconnect, and a
+`labby mcp` bridge keeps the switches it started with. A disabled extension
+changes nothing on the wire. While one is on, its server keys belong to Labby
+like those of Tasks or Skills: a connected server's declaration of them is not
+passed on, and its methods are not routed there generically.
 
 ## Upstream Extensions
 
 Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
 `experimental` keys through to and from upstreams without code for each
-extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events) are not
-passed through: Labby answers them and its advertisement for them wins.
+extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events, and every
+enabled [optional extension](#optional-extensions)) are not passed through: Labby answers them and its advertisement for them wins.
 
 - **Advertisement.** `server/discover` and legacy `initialize` add the union of
   the extension and `experimental` keys declared by the connected upstreams the
@@ -576,7 +612,7 @@ passed through: Labby answers them and its advertisement for them wins.
   upstreams do not contribute. A discover result that includes upstream keys
   has `ttlMs: 0` and private cache scope.
 - **Client capabilities.** The client's own extension and `experimental` keys
-  (Labby-owned ones excepted) reach the upstream: per request in `_meta`
+  (Labby-owned ones excepted, but label keys included) reach the upstream: per request in `_meta`
   `clientCapabilities` on 2026-07-28 upstreams, and in the relay connection's
   `initialize` for legacy upstreams. A legacy client's keys come from its
   `initialize`. At most 32 keys per map, keys up to 256 bytes and settings up

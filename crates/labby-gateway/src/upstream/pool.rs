@@ -130,6 +130,7 @@ pub use relay_cache::relay_client_capabilities;
 mod relay_cancellation;
 #[cfg(test)]
 mod relay_cancellation_tests;
+mod resource_links;
 #[cfg(test)]
 mod resources_exposure_tests;
 mod resources_list;
@@ -173,6 +174,7 @@ mod task_route_record;
 mod task_route_schema;
 mod task_route_store;
 mod tasks;
+pub use tasks::is_task_acknowledgement;
 pub use tasks::task_protocol_error;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod testsupport;

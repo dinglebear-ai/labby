@@ -768,7 +768,8 @@ impl ServerHandler for LabMcpServer {
             );
         }
         #[cfg(not(feature = "gateway"))]
-        let capabilities = builder.build();
+        let mut capabilities = builder.build();
+        self.announce_extensions(&mut capabilities);
         #[cfg(feature = "gateway")]
         let channel = self.channel_enabled();
         #[cfg(feature = "gateway")]
@@ -930,6 +931,13 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             if request.method == labby_gateway::upstream::pool::linked_wire::LINKED_LIST_METHOD {
                 return caller_view.handle_linked_list(&request, &context).await;
+            }
+
+            if let Some(own) = caller_view
+                .handle_extension_request(&request, &context)
+                .await
+            {
+                return own;
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {
@@ -1239,7 +1247,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_prompts_result(
-            caller_view.list_prompts_impl(request, context).await?,
+            Box::pin(caller_view.list_prompts_impl(request, context)).await?,
         ))
     }
 
@@ -1303,7 +1311,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_resources_result(
-            caller_view.list_resources_impl(request, context).await?,
+            Box::pin(caller_view.list_resources_impl(request, context)).await?,
         ))
     }
 
@@ -1316,9 +1324,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         Ok(provenance::stamp_list_resource_templates_result(
-            caller_view
-                .list_resource_templates_impl(request, context)
-                .await?,
+            Box::pin(caller_view.list_resource_templates_impl(request, context)).await?,
         ))
     }
 
@@ -1395,8 +1401,10 @@ impl ServerHandler for LabMcpServer {
         let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
+        // rmcp holds the largest handler future in the stack frame that serves
+        // every request, so the list handlers and the task calls below are boxed.
         Ok(provenance::stamp_list_tools_result(
-            caller_view.list_tools_impl(request, context).await?,
+            Box::pin(caller_view.list_tools_impl(request, context)).await?,
         ))
     }
 
@@ -1496,21 +1504,20 @@ impl ServerHandler for LabMcpServer {
         let cancellation_guard = track_request_cancellation(&context, self.relay_session_id);
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
-            let result = pool
-                .get_task_routed_typed(
-                    request,
-                    self.request_subject(&context),
-                    &caller_view.route_scope.task_authorization(),
-                    context.peer.clone(),
-                    labby_gateway::upstream::pool::TaskCallContext {
-                        capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
-                            &context.meta,
-                        )),
-                        cancellation: cancellation_guard.cancellation().token.clone(),
-                    },
-                )
-                .await
-                .map_err(labby_gateway::upstream::pool::task_route_protocol_error)?;
+            let result = Box::pin(pool.get_task_routed_typed(
+                request,
+                self.request_subject(&context),
+                &caller_view.route_scope.task_authorization(),
+                context.peer.clone(),
+                labby_gateway::upstream::pool::TaskCallContext {
+                    capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
+                        &context.meta,
+                    )),
+                    cancellation: cancellation_guard.cancellation().token.clone(),
+                },
+            ))
+            .await
+            .map_err(labby_gateway::upstream::pool::task_route_protocol_error)?;
             return Ok(provenance::stamp_get_task_result(result));
         }
         Err(ErrorData::invalid_params("task not found", None))
@@ -1534,22 +1541,21 @@ impl ServerHandler for LabMcpServer {
         let cancellation_guard = track_request_cancellation(&context, self.relay_session_id);
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
-            return pool
-                .update_task_routed_typed(
-                    request,
-                    self.request_subject(&context),
-                    &caller_view.route_scope.task_authorization(),
-                    &gateway_task_id,
-                    context.peer.clone(),
-                    labby_gateway::upstream::pool::TaskCallContext {
-                        capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
-                            &context.meta,
-                        )),
-                        cancellation: cancellation_guard.cancellation().token.clone(),
-                    },
-                )
-                .await
-                .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
+            return Box::pin(pool.update_task_routed_typed(
+                request,
+                self.request_subject(&context),
+                &caller_view.route_scope.task_authorization(),
+                &gateway_task_id,
+                context.peer.clone(),
+                labby_gateway::upstream::pool::TaskCallContext {
+                    capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
+                        &context.meta,
+                    )),
+                    cancellation: cancellation_guard.cancellation().token.clone(),
+                },
+            ))
+            .await
+            .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
         }
         Err(ErrorData::invalid_params("task not found", None))
     }
@@ -1568,22 +1574,21 @@ impl ServerHandler for LabMcpServer {
         let cancellation_guard = track_request_cancellation(&context, self.relay_session_id);
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
-            return pool
-                .cancel_task_routed_typed(
-                    request,
-                    self.request_subject(&context),
-                    &caller_view.route_scope.task_authorization(),
-                    &gateway_task_id,
-                    context.peer.clone(),
-                    labby_gateway::upstream::pool::TaskCallContext {
-                        capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
-                            &context.meta,
-                        )),
-                        cancellation: cancellation_guard.cancellation().token.clone(),
-                    },
-                )
-                .await
-                .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
+            return Box::pin(pool.cancel_task_routed_typed(
+                request,
+                self.request_subject(&context),
+                &caller_view.route_scope.task_authorization(),
+                &gateway_task_id,
+                context.peer.clone(),
+                labby_gateway::upstream::pool::TaskCallContext {
+                    capabilities: crate::mcp::context::forwardable_client_capabilities(Some(
+                        &context.meta,
+                    )),
+                    cancellation: cancellation_guard.cancellation().token.clone(),
+                },
+            ))
+            .await
+            .map_err(labby_gateway::upstream::pool::task_route_protocol_error);
         }
         Err(ErrorData::invalid_params("task not found", None))
     }
