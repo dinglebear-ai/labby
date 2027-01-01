@@ -80,8 +80,9 @@ Two more codes differ since 3.17. A connected server that asks for sampling with
 rmcp, not `method_not_found`. A `-32002` from `tools/call` reaches 2026-07-28
 clients as `-32602`.
 
-rmcp 3.17 also accepts unknown and repeated fields in an SSE event. Labby's HTTP
-client parses the stream itself with `sse-stream`, so it still refuses those.
+rmcp 3.17 also accepts unknown fields and a repeated `event`, `id` or `retry` in
+an SSE event. Labby's HTTP client parses the stream itself, so
+`labby-gateway/src/upstream/sse_fields.rs` does the same for it.
 
 Upstream now covers what the 3.9.0 fork used to patch: the `events` capability
 lives in `ServerCapabilities::extra`. DPoP was dropped

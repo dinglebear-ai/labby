@@ -541,7 +541,7 @@ is still running.
 - The relay connection's `initialize` advertises only the input capabilities
   the session can serve: what a legacy session declared at its own
   `initialize`, or what a 2026-07-28 request declared. Anything else is
-  refused with `method_not_found`; Labby never answers `roots/list` with an
+  refused with `method_not_found` (sampling with tools with `-32602`); Labby never answers `roots/list` with an
   empty list on the client's behalf. A legacy stateless HTTP session can
   serve none of them.
 

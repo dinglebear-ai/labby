@@ -718,7 +718,8 @@ downstream session that made the call:
   the upstream is never told the capability exists. Labby advertises to a
   legacy upstream only the elicitation, sampling and roots capabilities the
   downstream session can serve, and answers an undeclared request with
-  `method_not_found`. `roots/list` is never answered with a made-up empty
+  `method_not_found` (sampling with tools with `-32602`, see
+  [RMCP.md](../surfaces/RMCP.md#fork-compatibility)). `roots/list` is never answered with a made-up empty
   list.
 
 Labby keeps one relayed request per relay connection able to receive these

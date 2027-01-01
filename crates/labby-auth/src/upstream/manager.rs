@@ -612,7 +612,15 @@ impl UpstreamOauthManager {
             .exchange_code_for_token_with_issuer(code, csrf_token, issuer)
             .await
             .map_err(|e| {
-                let mapped = map_auth_error(e);
+                let mapped = match e {
+                    // The saved sign-in is from before an update, or the server
+                    // changed its addresses meanwhile. rmcp's text is for the
+                    // developer of a client; it has logged the details.
+                    rmcp::transport::AuthError::AuthorizationFailed(_) => OauthError::StateInvalid(
+                        "this sign-in can no longer be finished; start it again".to_string(),
+                    ),
+                    e => map_auth_error(e),
+                };
                 tracing::warn!(
                     upstream = %self.upstream.name,
                     subject_id = %crate::util::fingerprint(subject),
