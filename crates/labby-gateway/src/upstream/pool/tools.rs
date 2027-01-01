@@ -31,7 +31,7 @@ use super::{a2ui, native_ui};
 /// this limit is hit.  The cap is per upstream, so that a full catalog never
 /// hides other upstreams; the serialized byte limit bounds the whole listing.
 /// Tests can reference this constant to assert bounds behavior.
-pub const MAX_UPSTREAM_TOOLS: usize = 1000;
+pub const MAX_UPSTREAM_TOOLS: usize = 2_048;
 
 /// Hard cap on the resources, and on the templates, of one upstream in any
 /// listing: the live fan-out, the cached projection, and subject-scoped
