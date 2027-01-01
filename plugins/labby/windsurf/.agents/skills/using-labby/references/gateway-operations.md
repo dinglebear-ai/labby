@@ -97,6 +97,11 @@ have no flag for these, so use the `gateway` service actions through MCP or
    exposed, since a misspelled field may be ignored without an error.
 5. Call one allowed tool. Do not test the block with a destructive tool.
 
+Who may use the server is a separate setting. One that runs a local command or
+uses a saved credential is for administrators only until
+`labby server set <name> --share-with-members true`. Say so, and leave it off
+unless asked.
+
 An annotation such as `readOnlyHint` is the server's own claim, not a limit.
 
 ## Updating And Removing Upstreams
