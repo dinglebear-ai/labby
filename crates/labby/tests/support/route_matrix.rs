@@ -134,8 +134,8 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // metadata, and the handler-authenticated
 // POST /auth/bearer-session exchange, and the admin-only GET /v1/notifications
 // inbox route and POST /v1/notifications/agent publication, the caller-authenticated
-// GET /v1/stash/folders listing, the GET and POST /v1/stash/approvals/{id}
-// that only a signed-in browser may answer, and
+// GET /v1/stash/folders listing and GET /v1/stash/changes stream, the GET and
+// POST /v1/stash/approvals/{id} that only a signed-in browser may answer, and
 // local setup handoff minting plus one-shot redemption and the opt-in
 // local messaging bridge proof plus the provider-selected Linear OAuth callback
 // and the GET /login callback of the OIDC provider, plus the opt-in verified
@@ -153,9 +153,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the one-time GET and PUT /stash-links/{token},
 // and public Stash links: GET and POST /s/{slug}, and the visitor's sign-in at
 // GET /s/{slug}/sign-in and GET /s/{slug}/signed-in.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 137;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 138;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "2e8f88fba81eb301f9efa1f18d45613a4511d42d3f428a19e722bada85021450";
+    "3fe3b43e8cfaa456b7d6544ca56af234e23b170a4426b2aa7d8c18a789c1f1d9";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

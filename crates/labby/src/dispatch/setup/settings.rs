@@ -2,11 +2,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use crate::dispatch::error::ToolError;
 
+mod explanations;
 pub(super) mod in_dotenv;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -64,9 +66,13 @@ pub struct SettingsOption {
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct SettingsFieldSpec {
     pub key: &'static str,
-    pub label: &'static str,
-    pub description: &'static str,
+    pub label: Cow<'static, str>,
+    pub description: Cow<'static, str>,
     pub section: &'static str,
+    /// The [`SettingsGroupSpec`] it is shown in.
+    pub group: Option<&'static str>,
+    /// Few people need it, so a page may show it last or fold it away.
+    pub advanced: bool,
     pub backend: SettingsBackend,
     pub control: SettingsControl,
     pub risk: SettingsRisk,
@@ -74,11 +80,45 @@ pub struct SettingsFieldSpec {
     pub apply_mode: SettingsApplyMode,
     pub secret: bool,
     pub required: bool,
+    /// The variable that wins over this setting. A field with that key is the
+    /// same setting in `.env`, so a page needs to show only this one.
     pub env_override: Option<&'static str>,
+    /// What holds when nothing is set, where that is one value.
+    pub default: Option<Value>,
     pub min: Option<i64>,
     pub max: Option<i64>,
+    /// What a number counts, such as `ms` or `bytes`.
+    pub unit: Option<&'static str>,
+    /// How far one press of plus or minus moves a number.
+    pub step: Option<i64>,
+    /// Numbers to offer. Any other one in range works too.
+    pub presets: Vec<SettingsPreset>,
+    /// The only values an `enum` takes. For other controls they are
+    /// suggestions, and any other value works too.
     pub options: Vec<SettingsOption>,
+    /// A value to show in the empty control.
     pub example: Option<&'static str>,
+    /// One case in words, or a value to copy.
+    pub for_example: Option<&'static str>,
+    /// What a change does to the people and apps that use this Labby.
+    pub effect: Option<&'static str>,
+    /// The key of the setting to look at next.
+    pub related: Option<&'static str>,
+    /// Older config.toml keys for the same thing. One that is still set can win.
+    pub old_keys: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct SettingsPreset {
+    pub value: i64,
+    pub label: &'static str,
+}
+
+/// Settings that belong together, in the order a page shows them.
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct SettingsGroupSpec {
+    pub name: &'static str,
+    pub description: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -93,6 +133,7 @@ pub struct SettingsSectionSpec {
 pub struct SettingsSchemaResponse {
     pub schema_version: u32,
     pub sections: Vec<SettingsSectionSpec>,
+    pub groups: Vec<SettingsGroupSpec>,
     pub fields: Vec<SettingsFieldSpec>,
 }
 
@@ -199,8 +240,6 @@ const READONLY_MAX_STRING_BYTES: usize = 4096;
 fn editable(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     backend: SettingsBackend,
     control: SettingsControl,
     apply_mode: SettingsApplyMode,
@@ -209,9 +248,11 @@ fn editable(
 ) -> SettingsFieldSpec {
     SettingsFieldSpec {
         key,
-        label,
-        description,
+        label: key.into(),
+        description: Cow::default(),
         section,
+        group: None,
+        advanced: false,
         backend,
         control,
         risk: if apply_mode == SettingsApplyMode::Restart {
@@ -224,18 +265,24 @@ fn editable(
         secret: false,
         required: false,
         env_override,
+        default: None,
         min: None,
         max: None,
+        unit: None,
+        step: None,
+        presets: Vec::new(),
         options: Vec::new(),
         example,
+        for_example: None,
+        effect: None,
+        related: None,
+        old_keys: Vec::new(),
     }
 }
 
 fn env_number_editable(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     min: i64,
     max: i64,
     example: Option<&'static str>,
@@ -243,8 +290,6 @@ fn env_number_editable(
     let mut field = editable(
         section,
         key,
-        label,
-        description,
         SettingsBackend::Env,
         SettingsControl::Number,
         SettingsApplyMode::Restart,
@@ -259,16 +304,16 @@ fn env_number_editable(
 fn readonly(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     risk: SettingsRisk,
     write_policy: SettingsWritePolicy,
 ) -> SettingsFieldSpec {
     SettingsFieldSpec {
         key,
-        label,
-        description,
+        label: key.into(),
+        description: Cow::default(),
         section,
+        group: None,
+        advanced: false,
         backend: SettingsBackend::ConfigToml,
         control: SettingsControl::ReadOnly,
         risk,
@@ -277,18 +322,24 @@ fn readonly(
         secret: matches!(write_policy, SettingsWritePolicy::SecretWriteOnlyFuture),
         required: false,
         env_override: None,
+        default: None,
         min: None,
         max: None,
+        unit: None,
+        step: None,
+        presets: Vec::new(),
         options: Vec::new(),
         example: None,
+        for_example: None,
+        effect: None,
+        related: None,
+        old_keys: Vec::new(),
     }
 }
 
 fn enum_editable(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     apply_mode: SettingsApplyMode,
     options: Vec<SettingsOption>,
     example: Option<&'static str>,
@@ -296,8 +347,6 @@ fn enum_editable(
     let mut field = editable(
         section,
         key,
-        label,
-        description,
         SettingsBackend::ConfigToml,
         SettingsControl::Enum,
         apply_mode,
@@ -311,22 +360,12 @@ fn enum_editable(
 fn enum_editable_with_env(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     apply_mode: SettingsApplyMode,
     options: Vec<SettingsOption>,
     env_override: Option<&'static str>,
     example: Option<&'static str>,
 ) -> SettingsFieldSpec {
-    let mut field = enum_editable(
-        section,
-        key,
-        label,
-        description,
-        apply_mode,
-        options,
-        example,
-    );
+    let mut field = enum_editable(section, key, apply_mode, options, example);
     field.env_override = env_override;
     field
 }
@@ -334,8 +373,6 @@ fn enum_editable_with_env(
 fn number_editable(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     apply_mode: SettingsApplyMode,
     min: i64,
     max: i64,
@@ -344,8 +381,6 @@ fn number_editable(
     let mut field = editable(
         section,
         key,
-        label,
-        description,
         SettingsBackend::ConfigToml,
         SettingsControl::Number,
         apply_mode,
@@ -360,29 +395,19 @@ fn number_editable(
 fn number_editable_with_env(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     apply_mode: SettingsApplyMode,
     min: i64,
     max: i64,
     env_override: Option<&'static str>,
     example: Option<&'static str>,
 ) -> SettingsFieldSpec {
-    let mut field = number_editable(
-        section,
-        key,
-        label,
-        description,
-        apply_mode,
-        min,
-        max,
-        example,
-    );
+    let mut field = number_editable(section, key, apply_mode, min, max, example);
     field.env_override = env_override;
     field
 }
 
 pub fn schema_response() -> SettingsSchemaResponse {
+    let fields = settings_fields();
     SettingsSchemaResponse {
         schema_version: SETTINGS_SCHEMA_VERSION,
         sections: vec![
@@ -411,19 +436,14 @@ pub fn schema_response() -> SettingsSchemaResponse {
                 advanced: false,
             },
             SettingsSectionSpec {
-                id: "services",
-                label: "Services",
-                description: "Connection details and credentials for external services Labby can use.",
-                advanced: false,
-            },
-            SettingsSectionSpec {
                 id: "advanced",
                 label: "Advanced",
                 description: "Inspect effective complex configuration and settings that require a dedicated workflow.",
                 advanced: true,
             },
         ],
-        fields: settings_fields(),
+        groups: explanations::groups(&fields),
+        fields,
     }
 }
 
@@ -433,9 +453,6 @@ fn admin_emails_field() -> SettingsFieldSpec {
     let mut field = editable(
         "authentication",
         ADMIN_EMAILS_KEY,
-        "Administrators",
-        "Emails whose browser sign-in receives full admin access. One per line. \
-         Takes effect after restart; at least one is required.",
         SettingsBackend::Env,
         SettingsControl::StringList,
         SettingsApplyMode::Restart,
@@ -455,28 +472,16 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "core",
             "LABBY_MCP_HTTP_HOST",
-            "Bind host",
-            "Network address on the Labby server that accepts HTTP and MCP connections. Use 127.0.0.1 for this computer only; use a specific interface address for remote access. Restart Labby to apply it.",
             SettingsBackend::Env,
             SettingsControl::Text,
             SettingsApplyMode::Restart,
             None,
             Some("127.0.0.1"),
         ),
-        env_number_editable(
-            "core",
-            "LABBY_MCP_HTTP_PORT",
-            "Gateway port",
-            "TCP port where this Labby server accepts HTTP and MCP connections. The port must be free on the server host. Restart Labby to apply it.",
-            1,
-            65_535,
-            Some("8765"),
-        ),
+        env_number_editable("core", "LABBY_MCP_HTTP_PORT", 1, 65_535, Some("8765")),
         editable(
             "core",
             "LABBY_LOG",
-            "Log filter",
-            "Which components write diagnostic logs and at what level, for example labby=info,labby_apis=warn. Restart Labby to apply it.",
             SettingsBackend::Env,
             SettingsControl::Text,
             SettingsApplyMode::Restart,
@@ -486,8 +491,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         enum_env(
             "core",
             "LABBY_LOG_FORMAT",
-            "Log format",
-            "Choose readable text logs or one JSON object per log line for log collectors. Restart Labby to apply it.",
             vec![
                 SettingsOption {
                     value: "text",
@@ -503,8 +506,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "LABBY_PUBLIC_URL",
-            "Web app address in service environment",
-            "Address users open for the Labby web app. OAuth redirects and issuer identity also use this URL. Set the externally reachable HTTPS address when using a reverse proxy.",
             SettingsBackend::Env,
             SettingsControl::Url,
             SettingsApplyMode::Restart,
@@ -514,8 +515,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "LABBY_MCP_GATEWAY_URL",
-            "MCP client address in service environment",
-            "Address external MCP clients use to reach Labby. This may differ from the web app address; configure the URL exposed by your proxy.",
             SettingsBackend::Env,
             SettingsControl::Url,
             SettingsApplyMode::Restart,
@@ -525,8 +524,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "core",
             "log.filter",
-            "Log filter default",
-            "Default diagnostic log levels for components when LABBY_LOG is not set in the service environment.",
             SettingsBackend::ConfigToml,
             SettingsControl::Text,
             SettingsApplyMode::Immediate,
@@ -536,8 +533,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         enum_editable_with_env(
             "core",
             "log.format",
-            "Log format default",
-            "Default log format when LABBY_LOG_FORMAT is not set in the service environment.",
             SettingsApplyMode::Restart,
             vec![
                 SettingsOption {
@@ -552,38 +547,18 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("LABBY_LOG_FORMAT"),
             Some("text"),
         ),
-        enum_editable(
-            "core",
-            "output.format",
-            "CLI output format",
-            "How Labby CLI commands display results unless a command explicitly requests JSON output.",
-            SettingsApplyMode::Restart,
-            vec![
-                SettingsOption {
-                    value: "human",
-                    label: "Readable text",
-                },
-                SettingsOption {
-                    value: "json",
-                    label: "JSON",
-                },
-            ],
-            Some("human"),
-        ),
         enum_editable_with_env(
             "surfaces",
             "mcp.transport",
-            "MCP transport",
-            "How Labby exposes MCP by default: HTTP for network clients or stdio for a client that launches Labby as a subprocess. LABBY_MCP_TRANSPORT overrides this choice.",
             SettingsApplyMode::Restart,
             vec![
                 SettingsOption {
                     value: "http",
-                    label: "HTTP",
+                    label: "Web server",
                 },
                 SettingsOption {
                     value: "stdio",
-                    label: "stdio",
+                    label: "Terminal pipe",
                 },
             ],
             Some("LABBY_MCP_TRANSPORT"),
@@ -592,8 +567,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "mcp.host",
-            "MCP HTTP host",
-            "Default network address the Labby HTTP server binds to. LABBY_MCP_HTTP_HOST takes precedence when set by the service.",
             SettingsBackend::ConfigToml,
             SettingsControl::Text,
             SettingsApplyMode::Restart,
@@ -603,8 +576,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable_with_env(
             "surfaces",
             "mcp.port",
-            "MCP HTTP port",
-            "Default TCP port for the Labby HTTP and MCP server. LABBY_MCP_HTTP_PORT takes precedence when set by the service.",
             SettingsApplyMode::Restart,
             1,
             65535,
@@ -614,8 +585,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "mcp.allowed_hosts",
-            "Allowed hosts",
-            "Host names Labby accepts in incoming HTTP requests in addition to its built-in local names. Enter one host per line, without a URL scheme. LABBY_MCP_ALLOWED_HOSTS overrides this list.",
             SettingsBackend::ConfigToml,
             SettingsControl::StringList,
             SettingsApplyMode::Restart,
@@ -625,8 +594,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "api.cors_origins",
-            "CORS origins",
-            "Browser origins permitted to call Labby across origins. Enter each full scheme, host, and port on a separate line. Local loopback origins are already allowed; LABBY_CORS_ORIGINS overrides this list.",
             SettingsBackend::ConfigToml,
             SettingsControl::StringList,
             SettingsApplyMode::Restart,
@@ -636,8 +603,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "web.assets_dir",
-            "Web assets directory",
-            "Directory on the Labby server containing the built web app files that labby serve publishes.",
             SettingsBackend::ConfigToml,
             SettingsControl::Text,
             SettingsApplyMode::Restart,
@@ -647,8 +612,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "public_urls.app",
-            "Public app URL",
-            "Default browser address for the Labby app and its OAuth issuer. LABBY_PUBLIC_URL takes precedence when set by the service.",
             SettingsBackend::ConfigToml,
             SettingsControl::Url,
             SettingsApplyMode::Restart,
@@ -658,8 +621,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "surfaces",
             "public_urls.mcp_gateway",
-            "Public MCP gateway URL",
-            "Default address external MCP clients use to reach Labby. LABBY_MCP_GATEWAY_URL takes precedence when set by the service.",
             SettingsBackend::ConfigToml,
             SettingsControl::Url,
             SettingsApplyMode::Restart,
@@ -668,20 +629,7 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         ),
         editable(
             "features",
-            "services.built_in_upstream_apis_enabled",
-            "Built-in upstream API services",
-            "Expose Labby's bundled integrations with external service APIs. Labby's own bootstrap and setup tools stay available when this is off.",
-            SettingsBackend::ConfigToml,
-            SettingsControl::Bool,
-            SettingsApplyMode::Immediate,
-            None,
-            Some("true"),
-        ),
-        editable(
-            "features",
             "code_mode.trace_params",
-            "Trace Code Mode params",
-            "Include bounded, redacted tool arguments in Code Mode traces for debugging. Sensitive values remain masked, but more request detail is retained.",
             SettingsBackend::ConfigToml,
             SettingsControl::Bool,
             SettingsApplyMode::Partial,
@@ -691,8 +639,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         editable(
             "features",
             "gateway.auto_reconnect",
-            "Automatically recover disconnected MCPs",
-            "Periodically test disconnected upstream MCP servers and reconnect them when they respond again.",
             SettingsBackend::ConfigToml,
             SettingsControl::Bool,
             SettingsApplyMode::Immediate,
@@ -700,21 +646,8 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("false"),
         ),
         editable(
-            "services",
-            "services.tailscale.tailnet",
-            "Tailscale tailnet",
-            "Tailscale tailnet name used by Tailscale service integrations. TAILSCALE_TAILNET takes precedence when set by the service.",
-            SettingsBackend::ConfigToml,
-            SettingsControl::Text,
-            SettingsApplyMode::Restart,
-            Some("TAILSCALE_TAILNET"),
-            Some("-"),
-        ),
-        editable(
             "advanced",
             "setup.install_android_sdk",
-            "Install android-sdk on provision",
-            "Install Android SDK during provisioning for the claude-in-mobile MCP integration. Off by default; LABBY_ENABLE_ANDROID_SDK=1 overrides this choice.",
             SettingsBackend::ConfigToml,
             SettingsControl::Bool,
             SettingsApplyMode::Immediate,
@@ -724,8 +657,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "upstream_request_timeout_ms",
-            "Upstream request timeout",
-            "Maximum number of milliseconds Labby waits for one upstream MCP response before returning a timeout to the caller.",
             SettingsApplyMode::Immediate,
             1,
             300_000,
@@ -734,60 +665,16 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "upstream_relay_timeout_ms",
-            "Upstream relay (elicitation) timeout",
-            "Maximum milliseconds for a relayed upstream MCP call while a person answers an elicitation. Applies only to the enabled relay path.",
             SettingsApplyMode::Immediate,
             1,
             1_800_000,
             Some("300000"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.retention_days",
-            "Log retention days",
-            "Number of days Labby keeps local diagnostic logs before removing old records.",
-            SettingsApplyMode::Partial,
-            1,
-            3650,
-            Some("30"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.max_bytes",
-            "Max log bytes",
-            "Maximum total logical bytes of local diagnostic logs Labby retains before pruning older records.",
-            SettingsApplyMode::Partial,
-            1,
-            1_099_511_627_776,
-            Some("1073741824"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.queue_capacity",
-            "Log queue capacity",
-            "Maximum log records waiting to be written to the local log store. Restart Labby after changing it.",
-            SettingsApplyMode::Restart,
-            1,
-            1_000_000,
-            Some("4096"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.subscriber_capacity",
-            "Subscriber capacity",
-            "Maximum recent log records held for live log subscribers. Restart Labby after changing it.",
-            SettingsApplyMode::Restart,
-            1,
-            1_000_000,
-            Some("1024"),
         ),
     ];
     fields.extend([
         number_editable(
             "advanced",
             "code_mode.timeout_ms",
-            "Code Mode timeout",
-            "Maximum wall-clock milliseconds for one Code Mode JavaScript execution before Labby stops it.",
             SettingsApplyMode::Partial,
             1,
             // Derived from the shared validation ceiling so the editor can
@@ -799,8 +686,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.max_source_bytes",
-            "Code Mode max source bytes",
-            "Largest JavaScript source body, in UTF-8 bytes, accepted for one Code Mode execution.",
             SettingsApplyMode::Partial,
             1024,
             1_048_576,
@@ -809,8 +694,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.max_response_bytes",
-            "Code Mode max response bytes",
-            "Largest serialized response, in bytes, that one Code Mode execution may return.",
             SettingsApplyMode::Partial,
             1024,
             1_048_576,
@@ -819,8 +702,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.max_response_tokens",
-            "Code Mode max response tokens",
-            "Approximate maximum response tokens returned from one Code Mode execution, estimated from its serialized text.",
             SettingsApplyMode::Partial,
             256,
             256_000,
@@ -829,8 +710,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.max_programmatic_response_bytes",
-            "Code Mode programmatic response ceiling",
-            "Largest response, in bytes, that a program (not an agent) may request for one Code Mode call through MCP request metadata. 0 turns requests off.",
             SettingsApplyMode::Partial,
             0,
             4_194_304,
@@ -839,8 +718,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.token_estimate_divisor",
-            "Token estimate divisor",
-            "Number of response bytes counted as one estimated token. Lower values estimate more tokens and reach the response limit sooner.",
             SettingsApplyMode::Partial,
             1,
             64,
@@ -849,8 +726,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.max_log_entries",
-            "Code Mode max log entries",
-            "Maximum number of console log entries Labby captures from one Code Mode execution.",
             SettingsApplyMode::Partial,
             1,
             100_000,
@@ -859,8 +734,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         number_editable(
             "advanced",
             "code_mode.max_log_bytes",
-            "Code Mode max log bytes",
-            "Maximum total bytes of console logs Labby captures from one Code Mode execution.",
             SettingsApplyMode::Partial,
             1,
             104_857_600,
@@ -868,22 +741,24 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         ),
     ]);
     fields.extend(readonly_fields());
+    fields.iter_mut().for_each(explanations::explain);
+    // A build can lack the setting that another one points to.
+    let keys: BTreeSet<_> = fields.iter().map(|field| field.key).collect();
+    for field in &mut fields {
+        field.related = field.related.filter(|key| keys.contains(key));
+    }
     fields
 }
 
 fn enum_env(
     section: &'static str,
     key: &'static str,
-    label: &'static str,
-    description: &'static str,
     options: Vec<SettingsOption>,
     example: Option<&'static str>,
 ) -> SettingsFieldSpec {
     let mut field = editable(
         section,
         key,
-        label,
-        description,
         SettingsBackend::Env,
         SettingsControl::Enum,
         SettingsApplyMode::Restart,
@@ -899,32 +774,24 @@ fn readonly_fields() -> Vec<SettingsFieldSpec> {
         readonly(
             "surfaces",
             "web.disable_auth",
-            "Disable web auth",
-            "Whether the web app accepts unauthenticated requests. Changing this can expose the operator UI, so it is shown here for inspection and requires a separate security-reviewed flow.",
             SettingsRisk::Dangerous,
             SettingsWritePolicy::DangerousFlowRequired,
         ),
         readonly(
             "surfaces",
             "auth",
-            "Auth config",
-            "The gateway's inbound sign-in and bearer-token configuration. Secret values are hidden; use the authentication workflow to change them.",
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::SecretWriteOnlyFuture,
         ),
         readonly(
             "features",
             "admin.enabled",
-            "Admin tool enabled",
-            "Whether the privileged lab_admin MCP tool is exposed to eligible callers. It cannot be enabled from a general settings form.",
             SettingsRisk::Dangerous,
             SettingsWritePolicy::DangerousFlowRequired,
         ),
         readonly(
             "features",
             "code_mode.enabled",
-            "Code Mode enabled",
-            "Whether Labby exposes its Code Mode execution tool. Changing this alters the MCP tools clients see and requires a dedicated exposure workflow.",
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::DangerousFlowRequired,
         ),
@@ -937,24 +804,18 @@ fn readonly_fields() -> Vec<SettingsFieldSpec> {
         readonly(
             "features",
             "gateway_import_mode",
-            "Gateway import mode",
-            "Controls whether Labby reads external client MCP configurations as possible upstream imports. Imports can expose new capabilities, so changing this requires review.",
             SettingsRisk::Dangerous,
             SettingsWritePolicy::DangerousFlowRequired,
         ),
         readonly(
             "features",
             "gateway.extra_stdio_commands",
-            "Extra stdio commands",
-            "Extra executable commands Labby may launch for stdio MCP upstreams. Editing the allowlist changes what can run on the server and requires a dedicated workflow.",
             SettingsRisk::Dangerous,
             SettingsWritePolicy::DangerousFlowRequired,
         ),
         readonly(
             "features",
             "gateway.disable_spawn_guard",
-            "Disable spawn guard",
-            "Whether Labby skips its stdio command safety checks. This weakens command validation and requires typed confirmation with a rollback path.",
             SettingsRisk::Dangerous,
             SettingsWritePolicy::DangerousFlowRequired,
         ),
@@ -963,48 +824,30 @@ fn readonly_fields() -> Vec<SettingsFieldSpec> {
         readonly(
             "advanced",
             "oauth.machines",
-            "OAuth relay machines",
-            "Machines permitted to relay OAuth callbacks to this gateway. Their identities and bindings are shown read-only.",
-            SettingsRisk::SecuritySensitive,
-            SettingsWritePolicy::ReadOnly,
-        ),
-        readonly(
-            "advanced",
-            "deploy",
-            "Deploy preferences",
-            "Default deployment choices and host-specific overrides used when Labby provisions services.",
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::ReadOnly,
         ),
         readonly(
             "advanced",
             "upstream",
-            "Gateway upstreams",
-            "Configured upstream MCP connections that Labby may proxy to authorized clients. Manage each connection in Gateway.",
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::ReadOnly,
         ),
         readonly(
             "advanced",
             "upstream_pending",
-            "Pending upstream imports",
-            "MCP upstreams discovered from external configuration that are waiting for operator review before activation.",
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::ReadOnly,
         ),
         readonly(
             "advanced",
             "upstream_import_tombstones",
-            "Import tombstones",
-            "Records of removed imported MCP connections that prevent automatic re-import of the same source.",
             SettingsRisk::Restart,
             SettingsWritePolicy::ReadOnly,
         ),
         readonly(
             "advanced",
             "protected_mcp_routes",
-            "Protected MCP routes",
-            "Public MCP paths and hosts that require OAuth access checks. Use the protected routes editor to change them.",
             SettingsRisk::Dangerous,
             SettingsWritePolicy::ReadOnly,
         ),
@@ -2316,7 +2159,6 @@ mod tests {
             "web.disable_auth",
             "upstream",
             "protected_mcp_routes",
-            "deploy",
         ];
         // Gateway-owned fields are only declared in gateway builds.
         #[cfg(feature = "gateway")]
