@@ -1,6 +1,7 @@
 use crate::fixture::{BUDGET, Downstream, Harness, OWNER};
 use labby_gateway::upstream::pool::TaskRouteAuthorization;
-use rmcp::model::{CancelTaskParams, InputResponses, TaskStatus, UpdateTaskParams};
+use rmcp::model::{CancelTaskParams, InputResponses, TaskPayload, TaskStatus, UpdateTaskParams};
+use serde_json::json;
 
 #[tokio::test]
 async fn absent_notifications_do_not_turn_mutation_ack_into_failure_or_terminal_state() {
@@ -96,4 +97,43 @@ async fn failed_notification_delivery_keeps_the_route_and_poll_rebinds_a_new_dow
     assert_eq!(h.backend.0.lock().unwrap().creates, 1);
     // This is downstream rebinding over the retained upstream peer, not D3's
     // future subscriptions/listen reconnect and not a notification replay store.
+}
+
+/// A finished task holds a tool result, and its links must open like those of
+/// a call that answered at once: in the poll and in the notification.
+#[tokio::test]
+async fn links_in_a_completed_task_are_readable_through_labby() {
+    let h = Harness::with_resources(true).await;
+    let mut downstream = Downstream::new().await;
+    {
+        let mut state = h.backend.0.lock().unwrap();
+        state.notifications = 1;
+        state.completed = Some(json!({
+            "content": [
+                {"type":"resource_link", "uri":"demo://item/1", "name":"one"},
+                {"type":"resource", "resource":{"uri":"demo://item/2", "text":"two"}},
+                {"type":"text", "text":"demo://item/3"},
+            ],
+            "structuredContent": {"uri":"demo://item/1"},
+        }));
+    }
+    let expected = json!({
+        "content": [
+            {"type":"resource_link", "uri":"lab://upstream/lane-f-http/demo://item/1", "name":"one"},
+            {"type":"resource", "resource":{
+                "uri":"lab://upstream/lane-f-http/demo://item/2", "text":"two"
+            }},
+            {"type":"text", "text":"demo://item/3"},
+        ],
+        "structuredContent": {"uri":"demo://item/1"},
+    });
+    let id = h.create(&downstream, None).await;
+    let notified = downstream.notification().await.task.payload;
+    let polled = h.get(&downstream, &id).await.unwrap().task.payload;
+    for payload in [notified, polled] {
+        let TaskPayload::Completed { result } = payload else {
+            panic!("a completed task, got {payload:?}");
+        };
+        assert_eq!(serde_json::Value::Object(result), expected);
+    }
 }

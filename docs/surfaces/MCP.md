@@ -162,7 +162,9 @@ Scope and caveats:
 - Upstream tools relay their own `outputSchema` **shape** unchanged and preserve
   successful result payloads. Completed `isError: true` results keep
   `content`, `structuredContent` and `_meta` unchanged and gain only Labby's
-  contract under `_meta["ai.dinglebear.labby/error"]`. An upstream JSON-RPC
+  contract under `_meta["ai.dinglebear.labby/error"]`. In both, resource blocks
+  name their resource by the URI that reads it through Labby (see
+  [URI Namespacing](../services/UPSTREAM.md#uri-namespacing)). An upstream JSON-RPC
   error goes back as the same JSON-RPC error (see
   [ERRORS.md](../dev/ERRORS.md#proxied-upstream-errors)).
   Documentation strings inside those
