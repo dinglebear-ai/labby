@@ -107,6 +107,7 @@ RUST_TEST_INPUTS = {
     "apps/web/components/console/nav-model.ts",
     "apps/web/lib/api/doctor-client.ts",
     "apps/web/lib/api/gateway-client.ts",
+    "apps/web/lib/api/memory-client.ts",
     "apps/web/lib/api/metrics-client.ts",
     "apps/web/lib/api/oauth-relay-client.ts",
     "apps/web/lib/api/server-logs-client.ts",
