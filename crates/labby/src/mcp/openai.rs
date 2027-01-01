@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use labby_gateway::upstream::pool::UpstreamPool;
 use labby_gateway::upstream::pool::extensions::{
     AggregatedExtensions, MENTIONS_EXTENSION_ID, MentionSource, UpstreamExtensionDeclaration,
@@ -585,7 +585,7 @@ impl LabMcpServer {
         let connected = async {
             self.warm_mention_sources(context, query.is_empty()).await;
             tokio::join!(
-                self.upstream_mentions(context, query),
+                self.upstream_mentions(context, query).boxed(),
                 self.upstream_resource_mentions(context),
             )
         };
@@ -767,7 +767,8 @@ async fn answers_within<T>(
     let deadline = tokio::time::Instant::now() + limit;
     let searches = searches
         .enumerate()
-        .map(|(turn, search)| async move { (turn, search.await) });
+        .map(|(turn, search)| async move { (turn, search.await) })
+        .collect::<Vec<_>>();
     let mut running =
         std::pin::pin!(futures::stream::iter(searches).buffer_unordered(MENTION_SEARCHES));
     let mut answers = Vec::new();

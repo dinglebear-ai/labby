@@ -3,8 +3,8 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::super::UpstreamCapability;
 use super::*;
+use crate::upstream::types::UpstreamCapability;
 
 /// A server whose search never answers.
 struct Hung(Arc<AtomicUsize>);
