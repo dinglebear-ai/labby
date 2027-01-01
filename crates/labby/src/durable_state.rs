@@ -20,6 +20,9 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 /// Agent sessions' working folders, relative to the installation root. They
 /// hold whatever an agent builds, links included, and are not durable state.
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
+/// Claude accounts whose login Claude Code keeps: that login, which Labby does
+/// not copy, and links into the user's own `~/.claude`.
+const CLAUDE_CODE_HOMES: &str = "agent-host/claude-logins";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
 const AGENT_LIBRARY: &str = "agent-library";
@@ -1312,11 +1315,12 @@ fn collect_files(root: &Path, path: &Path, out: &mut Vec<PathBuf>) -> Result<()>
     Ok(())
 }
 
-/// Folders whose content is not durable state: agents' working files, logs, and
-/// caches that are built again. They can hold the links that durable state
-/// refuses, so export and restore leave them alone.
+/// Folders whose content is not durable state: agents' working files, logins
+/// that Claude Code keeps, logs, and caches that are built again. They can hold
+/// the links that durable state refuses, so export and restore leave them alone.
 pub(crate) fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
+        || relative == Path::new(CLAUDE_CODE_HOMES)
         || relative == Path::new(SKILL_SOURCES)
         || relative == Path::new(AGENT_LIBRARY)
         || relative == Path::new(LOGS)

@@ -14,6 +14,7 @@
 //! the verified owner into [`AgentHostDispatchContext`]. Without one,
 //! [`dispatch_unbound`] serves only `help` and `schema`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -283,7 +284,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "method",
                 ty: "string",
                 required: false,
-                description: "For a new Codex account: chatgpt to sign in with ChatGPT once for every machine it is shared with; program (the default) for Codex's own login, which each machine needs",
+                description: "For a new Codex account: chatgpt to sign in with ChatGPT once for every machine it is shared with; program (the default) for Codex's own login, which each machine needs. For a Claude account, also one you have: claude_code for Claude Code's own login, which Claude Code keeps on this machine; program (the default) for a token that Labby stores",
             },
         ],
         returns: "SignIn",
@@ -1303,33 +1304,50 @@ fn account_ids(params: &Value) -> Result<Option<Vec<AccountId>>, ToolError> {
 /// Which account a sign-in is for: an existing one, or a new one's provider
 /// and name.
 fn sign_in_for(params: &Value) -> Result<SignInFor, ToolError> {
+    let claude_code = optional_str(params, "method")? == Some("claude_code");
     if optional_str(params, "account_id")?.is_none() {
+        let provider = provider(require_str(params, "provider")?)?;
+        if claude_code {
+            if provider != ProviderKind::Claude {
+                return Err(ToolError::InvalidParam {
+                    message: "only a Claude account can use method claude_code".into(),
+                    param: "method".into(),
+                });
+            }
+            let label = require_str(params, "label")?.to_owned();
+            return Ok(SignInFor::NewClaudeCode(label));
+        }
         return Ok(SignInFor::New {
-            provider: provider(require_str(params, "provider")?)?,
+            provider,
             label: require_str(params, "label")?.to_owned(),
             chatgpt: match optional_str(params, "method")? {
                 None | Some("program") => false,
                 Some("chatgpt") => true,
                 Some(_) => {
                     return Err(ToolError::InvalidParam {
-                        message: "method must be program or chatgpt".into(),
+                        message: "method must be program, chatgpt or claude_code".into(),
                         param: "method".into(),
                     });
                 }
             },
         });
     }
-    if ["provider", "label", "method"]
-        .iter()
-        .any(|name| params.get(name).is_some_and(|value| !value.is_null()))
-    {
+    if ["provider", "label", "method"].iter().any(|name| {
+        let given = params.get(name).is_some_and(|value| !value.is_null());
+        given && !(claude_code && *name == "method")
+    }) {
         return Err(ToolError::InvalidParam {
             message: "give account_id for an account you have, or provider and label for a new one"
                 .into(),
             param: "account_id".into(),
         });
     }
-    Ok(SignInFor::Existing(account_id(params)?))
+    let id = account_id(params)?;
+    Ok(if claude_code {
+        SignInFor::ToClaudeCode(id)
+    } else {
+        SignInFor::Existing(id)
+    })
 }
 
 /// Registry fallback with no bound owner: `help` and `schema` only.
@@ -1354,11 +1372,16 @@ pub async fn installation_accounts(
     ACCOUNTS
         .get_or_try_init(|| async {
             let owners = preferences.machine_login_owners.clone();
+            let claude = preferences.claude.as_ref().map(|spec| spec.env.clone());
             tokio::task::spawn_blocking(move || {
                 let paths =
                     crate::installation::InstallationPaths::resolve().map_err(open_failed)?;
                 paths.prepare_root().map_err(open_failed)?;
-                open_accounts(&paths.root().join("agent-host"), &owners)
+                open_accounts(
+                    &paths.root().join("agent-host"),
+                    &owners,
+                    &claude.unwrap_or_default(),
+                )
             })
             .await
             .map_err(|_| open_failed("the work broke off"))?
@@ -1455,7 +1478,7 @@ pub async fn installation_host(
         let store = installation_sessions().await?;
         let defaults = ProviderConfig::default();
         let mut agents = labby_agent_host::host::default_agents();
-        let mut custom = std::collections::BTreeMap::new();
+        let mut custom = BTreeMap::new();
         for (provider, agent) in &preferences.agents {
             let name = provider.as_str();
             let label = agent.label.as_deref().unwrap_or(name);
@@ -1743,6 +1766,7 @@ fn open_key(directory: &Path) -> Result<EncryptionKey, ToolError> {
 fn open_accounts(
     directory: &Path,
     machine_login_owners: &[String],
+    claude_env: &BTreeMap<String, String>,
 ) -> Result<Arc<Accounts>, ToolError> {
     crate::installation::secure_file::create_private_dir(directory).map_err(open_failed)?;
     let key = open_key(directory)?;
@@ -1755,7 +1779,8 @@ fn open_accounts(
         Arc::new(InstallationSealer(key)),
     )
     .map_err(tool_error)?
-    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect());
+    .with_machine_login_for(machine_login_owners.iter().map(OwnerId::new).collect())
+    .with_claude_env(claude_env);
     Ok(Arc::new(accounts))
 }
 
@@ -2254,7 +2279,7 @@ mod tests {
     async fn the_installation_file_is_private() {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join("agent-host");
-        let accounts = open_accounts(&directory, &[]).unwrap();
+        let accounts = open_accounts(&directory, &[], &BTreeMap::new()).unwrap();
         accounts
             .add_claude(
                 &OwnerId::new("user-test"),
@@ -2301,7 +2326,7 @@ mod tests {
         let _subscriber = tracing::subscriber::set_default(subscriber);
         crate::test_support::rebuild_tracing_interest_cache();
 
-        let opened = open_accounts(&file.join("agent-host"), &[]);
+        let opened = open_accounts(&file.join("agent-host"), &[], &BTreeMap::new());
         let Err(ToolError::Sdk { sdk_kind, message }) = opened else {
             panic!("it opened inside a file");
         };
@@ -2323,7 +2348,8 @@ mod tests {
         let named = ["user-test".to_owned()];
         let context = AgentHostDispatchContext {
             owner: OwnerId::new("user-test"),
-            accounts: open_accounts(&dir.path().join("agent-host"), &named).unwrap(),
+            accounts: open_accounts(&dir.path().join("agent-host"), &named, &BTreeMap::new())
+                .unwrap(),
             made_by: None,
             relay: None,
             links: peers::Links::new(None, "user-test", None),

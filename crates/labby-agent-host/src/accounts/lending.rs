@@ -267,6 +267,12 @@ impl Accounts {
                         }
                         error => error,
                     })?;
+                    if shared && account.claude_code {
+                        return Err(AgentHostError::InvalidRequest(format!(
+                            "Claude Code keeps the login of `{}` on this machine, so it cannot be shared; sign in to Claude on the other machine instead",
+                            account.label
+                        )));
+                    }
                     (account.label, account.borrowed.map(|from| from.name))
                 }
                 Err(error) => return Err(error),
@@ -544,17 +550,20 @@ impl Accounts {
 
     /// Everything `owner` shares.
     pub async fn catalog(&self, owner: &OwnerId) -> Result<Catalog> {
+        let accounts = self.list(owner, None).await?;
+        let stays = |id: &AccountId| {
+            let found = accounts.iter().find(|account| account.id == *id);
+            machine::is(id) || found.is_some_and(|account| account.claude_code)
+        };
+        let pools = self.pools(owner).await?.into_iter();
         let mut catalog = Catalog {
-            pools: self
-                .pools(owner)
-                .await?
-                .into_iter()
+            pools: pools
                 .filter(|pool| pool.shared)
-                .map(SharedPool::from)
+                .map(|pool| shared_pool(pool, stays))
                 .collect(),
             ..Catalog::default()
         };
-        for account in self.list(owner, None).await? {
+        for account in accounts {
             if !account.shared {
                 continue;
             }
@@ -765,22 +774,20 @@ impl Accounts {
     }
 }
 
-impl From<Pool> for SharedPool {
-    fn from(mut pool: Pool) -> Self {
-        // A login of this machine stays here, in a shared pool too.
-        pool.accounts.retain(|id| !machine::is(id));
-        if pool.active.as_ref().is_some_and(machine::is) {
-            let first = pool.accounts.first().cloned();
-            pool.active = pool.elsewhere.or(first);
-        }
-        Self {
-            id: pool.id,
-            provider: pool.provider,
-            label: pool.label,
-            accounts: pool.accounts,
-            active: pool.active,
-            switch_at_limit: pool.switch_at_limit,
-        }
+/// `pool` for other machines, without the accounts whose login stays here.
+fn shared_pool(mut pool: Pool, stays: impl Fn(&AccountId) -> bool) -> SharedPool {
+    pool.accounts.retain(|id| !stays(id));
+    if pool.active.as_ref().is_some_and(&stays) {
+        let first = pool.accounts.first().cloned();
+        pool.active = pool.elsewhere.or(first);
+    }
+    SharedPool {
+        id: pool.id,
+        provider: pool.provider,
+        label: pool.label,
+        accounts: pool.accounts,
+        active: pool.active,
+        switch_at_limit: pool.switch_at_limit,
     }
 }
 
