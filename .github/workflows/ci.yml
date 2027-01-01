@@ -1399,7 +1399,7 @@ jobs:
       matrix:
         suite: [labby]
         archive: [integration]
-        include: &labby-targets
+        include:
           - archive: integration
             targets: --bins --test '*'
     runs-on: ubuntu-24.04
