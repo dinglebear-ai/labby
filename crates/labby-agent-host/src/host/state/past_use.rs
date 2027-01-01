@@ -51,7 +51,7 @@ impl Core {
 }
 
 /// Whether an agent counts cached input as input too.
-fn counts_cached(provider: ProviderKind) -> bool {
+pub(super) fn counts_cached(provider: ProviderKind) -> bool {
     provider == ProviderKind::Codex
 }
 

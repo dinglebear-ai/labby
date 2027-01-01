@@ -53,6 +53,7 @@ export default function FeaturesPage(): React.ReactElement {
           section="features"
           state={settings}
           fields={fields}
+          schema={schema}
           onSaved={setSettings}
         />
       ) : null}

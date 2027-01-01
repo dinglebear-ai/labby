@@ -56,6 +56,7 @@ export default function SurfacesPage(): React.ReactElement {
             section="surfaces"
             state={settings}
             fields={fields}
+            schema={schema}
             onSaved={setSettings}
           />
         ) : null}
