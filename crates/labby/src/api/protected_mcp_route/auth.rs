@@ -9,6 +9,9 @@ use axum::{
     http::{HeaderValue, Request, header},
     response::IntoResponse,
 };
+use labby_auth::dpop::server::{
+    PresentedToken, TokenRefusal, TokenRequestContext, append_challenge, request_uris,
+};
 use labby_primitives::product_credential::{
     BoundAccessGrant, ProductCredentialSelection, select_product_credential,
 };
@@ -17,6 +20,17 @@ pub(in crate::api::router) fn auth_error_response_with_challenge(
     message: &str,
     metadata_url: &str,
     scopes: &[String],
+) -> axum::response::Response {
+    auth_error_response_for(message, metadata_url, scopes, TokenRefusal::Bearer)
+}
+
+/// As [`auth_error_response_with_challenge`], naming what was wrong with a token
+/// that is tied to its client's key.
+fn auth_error_response_for(
+    message: &str,
+    metadata_url: &str,
+    scopes: &[String],
+    refusal: TokenRefusal,
 ) -> axum::response::Response {
     let err = ToolError::Sdk {
         sdk_kind: "auth_failed".into(),
@@ -36,6 +50,7 @@ pub(in crate::api::router) fn auth_error_response_with_challenge(
     response
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, value);
+    append_challenge(response.headers_mut(), refusal);
     response
 }
 
@@ -98,12 +113,7 @@ pub(super) async fn authenticate_protected_route_request(
     static_token_scopes: &[String],
 ) -> Result<AuthenticatedProtectedRoute, Box<axum::response::Response>> {
     let resource = route.public_resource();
-    let auth_header = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(labby_auth::parse_bearer_token);
-    let Some(token) = auth_header else {
+    let Some(presented) = PresentedToken::from_headers(request.headers()) else {
         tracing::warn!(
             route = %route.name,
             resource = %resource,
@@ -118,7 +128,13 @@ pub(super) async fn authenticate_protected_route_request(
         )
         .into());
     };
-    match select_product_credential(&token) {
+    // Only an OAuth access token can be tied to a client's key.
+    let credential = if presented.with_proof {
+        ProductCredentialSelection::NotProductCredential
+    } else {
+        select_product_credential(&presented.token)
+    };
+    match credential {
         ProductCredentialSelection::Malformed(_) => {
             return Err(auth_error_response_with_challenge(
                 "invalid bearer token",
@@ -238,9 +254,10 @@ pub(super) async fn authenticate_protected_route_request(
             .all(|required| static_token_scopes.iter().any(|s| s == required));
     if !requires_project_binding
         && !static_token_blocked
+        && !presented.with_proof
         && static_scopes_cover_route
         && let Some(expected) = static_token
-        && labby_auth::tokens_equal(&token, expected)
+        && labby_auth::tokens_equal(&presented.token, expected)
     {
         let sub = "static-bearer".to_string();
         let identity = labby_auth::VerifiedIdentity::local_credential(
@@ -296,22 +313,32 @@ pub(super) async fn authenticate_protected_route_request(
         )
         .into());
     };
+    let uris = request_uris(&resource, &expected_issuer, request.uri().path());
     let claims = auth_state
-        .signing_keys
-        .validate_access_token_with_issuer(&token, &resource, &expected_issuer)
-        .map_err(|error| {
+        .validate_request_token(
+            &presented,
+            &TokenRequestContext {
+                headers: request.headers(),
+                method: request.method(),
+                uris: &uris,
+            },
+            &resource,
+            &expected_issuer,
+        )
+        .map_err(|refusal| {
             tracing::warn!(
-                error = %error,
+                ?refusal,
                 route = %route.name,
                 resource = %resource,
                 method = %crate::api::route_observability::loggable_client_value(request.method().as_str()),
                 path = %crate::api::route_observability::loggable_request_path(request.uri().path()),
                 "protected MCP route auth failed: JWT validation failed"
             );
-            auth_error_response_with_challenge(
+            auth_error_response_for(
                 "invalid bearer token",
                 &route_resource_metadata_url(route),
                 &route.scopes,
+                refusal,
             )
         })?;
     if !auth_state.admits_access_token(&claims) {
@@ -360,6 +387,7 @@ pub(super) async fn authenticate_protected_route_request(
         response
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, value);
+        append_challenge(response.headers_mut(), TokenRefusal::Bearer);
         return Err(response.into());
     }
     let subject_id = labby_auth::util::fingerprint(&claims.sub);
@@ -498,3 +526,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "gateway"))]
+#[path = "auth_dpop_tests.rs"]
+mod dpop_tests;

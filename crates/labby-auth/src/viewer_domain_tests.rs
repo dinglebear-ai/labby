@@ -479,6 +479,7 @@ async fn callback_admits_only_verified_domain_and_persists_real_bound_evidence()
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();

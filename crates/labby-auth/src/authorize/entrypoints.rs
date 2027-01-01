@@ -136,6 +136,8 @@ async fn register_client_inner(
         token_endpoint_auth_methods: Vec::new(),
         jwks: None,
         jwks_uri: None,
+        dpop_bound_access_tokens: crate::dpop::enabled()
+            && request.dpop_bound_access_tokens == Some(serde_json::Value::Bool(true)),
     };
     state.store.register_client(client.clone()).await?;
     info!(
@@ -147,6 +149,7 @@ async fn register_client_inner(
         client_id: client.client_id,
         redirect_uris: client.redirect_uris,
         token_endpoint_auth_method: "none".to_string(),
+        dpop_bound_access_tokens: client.dpop_bound_access_tokens,
     })
 }
 

@@ -10,6 +10,7 @@ use tracing::warn;
 
 mod allowlist;
 mod assertions;
+pub mod dpop;
 #[cfg(test)]
 #[path = "sqlite/tests.rs"]
 mod extracted_tests;
@@ -254,12 +255,19 @@ impl SqliteStore {
                 .map_err(sqlite_error)?;
             transaction
                 .execute(
-                    "INSERT INTO registered_clients (client_id, redirect_uris, created_at)
-                 VALUES (?1, ?2, ?3)
+                    "INSERT INTO registered_clients
+                    (client_id, redirect_uris, created_at, dpop_bound)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(client_id) DO UPDATE SET
                     redirect_uris = excluded.redirect_uris,
-                    created_at = excluded.created_at",
-                    params![client.client_id, redirect_uris, client.created_at],
+                    created_at = excluded.created_at,
+                    dpop_bound = excluded.dpop_bound",
+                    params![
+                        client.client_id,
+                        redirect_uris,
+                        client.created_at,
+                        client.dpop_bound_access_tokens
+                    ],
                 )
                 .map_err(sqlite_error)?;
             let unused: i64 = transaction
@@ -300,7 +308,7 @@ impl SqliteStore {
         let client_id = client_id.to_string();
         self.with_conn(move |conn| {
             conn.query_row(
-                "SELECT client_id, redirect_uris, created_at
+                "SELECT client_id, redirect_uris, created_at, dpop_bound
                  FROM registered_clients
                  WHERE client_id = ?1",
                 params![client_id],
@@ -321,6 +329,7 @@ impl SqliteStore {
                         token_endpoint_auth_methods: Vec::new(),
                         jwks: None,
                         jwks_uri: None,
+                        dpop_bound_access_tokens: row.get(3)?,
                     })
                 },
             )
@@ -848,6 +857,7 @@ impl SqliteStore {
             for (table, key) in [
                 ("authorization_requests", "state"),
                 ("authorization_codes", "code"),
+                ("dpop_key_bindings", "id"),
                 ("refresh_token_replays", "predecessor_token_hash"),
                 ("refresh_tokens", "refresh_token_hash"),
                 ("browser_sessions", "session_id"),

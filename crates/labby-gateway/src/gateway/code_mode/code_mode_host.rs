@@ -1284,7 +1284,12 @@ impl CodeModeHost for GatewayManager {
             .access_token_for_subject(subject)
             .await
             .map_err(crate::gateway::oauth_lifecycle::tool_error_from_oauth)?;
-        Ok(Some(labby_openapi::OpenApiCredential::BearerToken(token)))
+        Ok(Some(labby_openapi::OpenApiCredential::PerRequest(
+            Arc::new(move |request| {
+                let token = token.clone();
+                Box::pin(async move { labby_auth::upstream::dpop::send(request, &token).await })
+            }),
+        )))
     }
 }
 

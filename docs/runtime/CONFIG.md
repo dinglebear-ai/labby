@@ -267,6 +267,11 @@ environment is an external override and stays authoritative until restart.
   [optional extension](../surfaces/MCP.md#optional-extensions) on or off.
   **Settings → Surfaces → Allowed hosts** in the web UI edits
   `allowed_hosts`, one host per line or separated by commas.
+- `[mcp.extensions.dpop]`: `enabled = true` turns on the experimental
+  [tokens tied to the client](./OAUTH.md#tokens-tied-to-the-client-dpop) for
+  clients that sign in to Labby, and
+  [for Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
+  Off by default.
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.

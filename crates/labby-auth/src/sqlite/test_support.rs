@@ -497,19 +497,19 @@ impl SqliteStore {
             .transpose()?;
         self.with_conn(move |conn| {
             let transaction = conn.transaction().map_err(sqlite_error)?;
-            let family: Option<Option<String>> = transaction
+            let rotated: Option<(Option<String>, Option<String>)> = transaction
                 .query_row(
                     "DELETE FROM refresh_tokens
                      WHERE refresh_token_hash = ?1
                        AND expires_at > ?2
-                     RETURNING grant_family",
+                     RETURNING grant_family, dpop_jkt",
                     params![old_hash, now],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(sqlite_error)?;
 
-            let Some(family) = family else {
+            let Some((family, dpop_jkt)) = rotated else {
                 return Ok(None);
             };
 
@@ -517,8 +517,9 @@ impl SqliteStore {
                 .execute(
                     "INSERT INTO refresh_tokens (
                         refresh_token_hash, client_id, subject, resource, scope,
-                        provider_refresh_token, created_at, expires_at, grant_family
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, lower(hex(randomblob(16)))))",
+                        provider_refresh_token, created_at, expires_at, grant_family,
+                        dpop_jkt
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, lower(hex(randomblob(16)))), ?10)",
                     params![
                         new_hash,
                         new_token.client_id,
@@ -529,6 +530,7 @@ impl SqliteStore {
                         new_token.created_at,
                         new_token.expires_at,
                         family,
+                        dpop_jkt,
                     ],
                 )
                 .map_err(sqlite_error)?;

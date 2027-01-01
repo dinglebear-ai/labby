@@ -4,7 +4,7 @@ use axum::http::{HeaderMap, HeaderName, header::AUTHORIZATION, request::Parts};
 use labby_auth::{
     Authenticator, PrincipalLink, VerifiedIdentity,
     auth_context::{AuthContext, AuthorizedClientId, VerifiedOAuthGrant},
-    middleware::parse_bearer_token,
+    dpop::server::PresentedToken,
     types::ProjectSessionBinding,
 };
 use labby_primitives::product_credential::BoundAccessGrant;
@@ -178,9 +178,11 @@ impl<'a> VerifiedCaller<'a> {
         {
             return Err(NoticeError::Identity);
         }
+        // A token tied to the client's key comes with the `DPoP` scheme. The
+        // auth layer checked its proof.
         let bearer = one_header(&parts.headers, AUTHORIZATION)
-            .and_then(parse_bearer_token)
-            .map(Zeroizing::new)
+            .and_then(|_| PresentedToken::from_headers(&parts.headers))
+            .map(|presented| Zeroizing::new(presented.token))
             .ok_or(NoticeError::Identity)?;
         let identity = parts
             .extensions

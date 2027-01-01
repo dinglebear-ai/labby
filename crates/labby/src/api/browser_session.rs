@@ -2674,6 +2674,7 @@ mod tests {
                 identity_issuer: Some("https://accounts.google.com".into()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
         let call = async || {

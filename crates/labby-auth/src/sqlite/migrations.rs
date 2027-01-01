@@ -6,7 +6,7 @@ use tracing::{info, warn};
 use super::{add_column_if_missing, hash_token, sqlite_error, write_transaction};
 use crate::error::AuthError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 23;
+pub(crate) const SCHEMA_VERSION: i64 = 24;
 
 pub(super) fn run_migrations(conn: &Connection) -> Result<(), AuthError> {
     run_migrations_inner(conn, None)
@@ -487,6 +487,33 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
         }
         transaction
             .execute_batch("PRAGMA user_version = 23;")
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 24 {
+        // v24: the client keys that sign-ins and refresh tokens are tied to,
+        // and the clients that always use one (DPoP).
+        let transaction =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sqlite_error)?;
+        add_column_if_missing(&transaction, "refresh_tokens", "dpop_jkt", "TEXT")?;
+        add_column_if_missing(
+            &transaction,
+            "registered_clients",
+            "dpop_bound",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        transaction
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS dpop_key_bindings (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   jkt TEXT NOT NULL,
+                   expires_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_dpop_key_bindings_expiry
+                   ON dpop_key_bindings(expires_at);
+                 PRAGMA user_version = 24;",
+            )
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
     }

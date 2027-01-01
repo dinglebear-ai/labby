@@ -24,6 +24,10 @@ pub enum AuthError {
     #[error("{0}")]
     InvalidScope(String),
 
+    /// A token request's DPoP proof is missing or wrong (RFC 9449 section 5).
+    #[error("{0}")]
+    InvalidDpopProof(#[from] crate::dpop::ProofError),
+
     #[error("{0}")]
     OauthNeedsReauth(String),
 
@@ -66,6 +70,7 @@ impl AuthError {
             }
             Self::InvalidGrant(_) => "invalid_grant",
             Self::InvalidScope(_) => "invalid_scope",
+            Self::InvalidDpopProof(_) => "invalid_dpop_proof",
             Self::OauthNeedsReauth(_) => "oauth_needs_reauth",
             Self::AuthFailed(_) | Self::InvalidAccessToken => "auth_failed",
             Self::Validation(_) => "validation_failed",
@@ -80,7 +85,9 @@ impl AuthError {
     #[cfg(feature = "http-axum")]
     pub(crate) const fn status(&self) -> StatusCode {
         match self {
-            Self::InvalidGrant(_) | Self::InvalidScope(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidGrant(_) | Self::InvalidScope(_) | Self::InvalidDpopProof(_) => {
+                StatusCode::BAD_REQUEST
+            }
             Self::OauthNeedsReauth(_) | Self::AuthFailed(_) | Self::InvalidAccessToken => {
                 StatusCode::UNAUTHORIZED
             }

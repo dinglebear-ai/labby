@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import http.client
 import http.server
 import json
@@ -80,9 +81,10 @@ def npm_ci(directory: Path) -> None:
     run(["npm", "ci", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund"], directory)
 
 
-def checkout_runner(repository: str, commit: str, work: Path) -> Path:
-    """Fetch, install and build one runner commit, once per commit."""
-    target = work / "runners" / commit
+def checkout_runner(repository: str, commit: str, work: Path, patch: Path | None = None) -> Path:
+    """Fetch, patch, install and build one runner commit, once per commit and patch."""
+    suffix = "-" + hashlib.sha256(patch.read_bytes()).hexdigest()[:12] if patch else ""
+    target = work / "runners" / (commit + suffix)
     if (target / "dist/index.js").is_file():
         return target
     target.mkdir(parents=True, exist_ok=True)
@@ -94,6 +96,8 @@ def checkout_runner(repository: str, commit: str, work: Path) -> Path:
     ).stdout.strip()
     if actual != commit:
         raise RuntimeError(f"runner resolved to {actual}, expected {commit}")
+    if patch:
+        run(["git", "apply", str(patch.resolve())], target)
     npm_ci(target)
     run(["npm", "run", "build"], target)
     return target

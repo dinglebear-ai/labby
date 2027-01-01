@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rmcp_client::transport::AuthorizationManager;
@@ -20,7 +20,9 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 use url::{Host, Url};
 
+use super::dpop;
 use super::types::{OAuthEgressKind, OauthError};
+use crate::dpop::ProofKey;
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
@@ -86,6 +88,8 @@ pub(crate) struct TrustedOriginOAuthHttpClient {
     trusted_origin: Url,
     trusted_addresses: Arc<OnceCell<Vec<SocketAddr>>>,
     clients: Arc<Mutex<HashMap<ClientCacheKey, reqwest::Client>>>,
+    /// Set when a new grant is to be bound to this key (DPoP).
+    bind_grants_to: Arc<OnceLock<Arc<ProofKey>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -105,7 +109,67 @@ impl TrustedOriginOAuthHttpClient {
             trusted_origin,
             trusted_addresses: Arc::new(OnceCell::new()),
             clients: Arc::new(Mutex::new(HashMap::new())),
+            bind_grants_to: Arc::default(),
         })
+    }
+
+    /// Prove `key` in every new grant this client asks for from now on.
+    pub(crate) fn bind_grants_to(&self, key: Arc<ProofKey>) {
+        drop(self.bind_grants_to.set(key));
+    }
+
+    /// The key to prove in this request: a token request for a new grant that
+    /// is to be bound, or the renewal of one that already is.
+    fn proof_key_for(&self, request: &reqwest::Request) -> Option<Arc<ProofKey>> {
+        if request.method() != reqwest::Method::POST {
+            return None;
+        }
+        let form: HashMap<_, _> =
+            url::form_urlencoded::parse(request.body()?.as_bytes()?).collect();
+        if form.get("grant_type")? == "refresh_token" {
+            return dpop::bound_key(form.get("refresh_token")?);
+        }
+        self.bind_grants_to.get().cloned()
+    }
+
+    /// Send a token request with a proof. A token endpoint that asks for its
+    /// nonce gets the request once more.
+    async fn execute_proved(
+        &self,
+        key: Arc<ProofKey>,
+        mut request: reqwest::Request,
+        redirect_policy: OAuthHttpRedirectPolicy,
+        timeout: Option<Duration>,
+    ) -> Result<oauth2::HttpResponse, OAuthHttpClientError> {
+        let url = request.url().clone();
+        let source = dpop::NonceSource::TokenEndpoint;
+        let prove = |request: &mut reqwest::Request| {
+            let proof = dpop::proof_header(&key, "POST", &url, None, source).ok_or_else(|| {
+                boxed_error(OAuthEgressError::Http(
+                    "no DPoP proof could be made".to_string(),
+                ))
+            })?;
+            request.headers_mut().insert(dpop::PROOF_HEADER, proof);
+            Ok::<_, OAuthHttpClientError>(())
+        };
+        let replay = request.try_clone();
+        prove(&mut request)?;
+        let response = self
+            .execute_reqwest_inner(request, redirect_policy, timeout)
+            .await?;
+        let nonce = dpop::remember_nonce(&key, &url, source, response.headers());
+        let Some(mut replay) = replay.filter(|_| {
+            nonce.is_some()
+                && dpop::token_endpoint_asks_for_nonce(response.status(), response.body())
+        }) else {
+            return Ok(response);
+        };
+        prove(&mut replay)?;
+        let response = self
+            .execute_reqwest_inner(replay, redirect_policy, timeout)
+            .await?;
+        dpop::remember_nonce(&key, &url, source, response.headers());
+        Ok(response)
     }
 
     /// Execute the native handoff with the same bounded, pinned egress policy.
@@ -175,9 +239,15 @@ impl TrustedOriginOAuthHttpClient {
             host = %request_host,
             "outbound OAuth request started"
         );
-        let result = self
-            .execute_reqwest_inner(request, redirect_policy, timeout)
-            .await;
+        let result = match self.proof_key_for(&request) {
+            Some(key) => {
+                Box::pin(self.execute_proved(key, request, redirect_policy, timeout)).await
+            }
+            None => {
+                self.execute_reqwest_inner(request, redirect_policy, timeout)
+                    .await
+            }
+        };
         match &result {
             Ok(response) => tracing::info!(
                 event = "request.finish",
@@ -299,7 +369,47 @@ impl TrustedOriginOAuthHttpClient {
     }
 
     pub(crate) async fn get(&self, url: Url) -> Result<oauth2::HttpResponse, OauthError> {
-        let request = reqwest::Request::new(reqwest::Method::GET, url);
+        self.look_up(reqwest::Request::new(reqwest::Method::GET, url))
+            .await
+    }
+
+    /// Ask the MCP server at `url` who it is, without credentials, to see the
+    /// challenge it answers with. A POST, because many servers take nothing else.
+    pub(crate) async fn unauthenticated_discover(
+        &self,
+        url: Url,
+    ) -> Result<oauth2::HttpResponse, OauthError> {
+        const VERSION: &str = "2026-07-28";
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": VERSION,
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "labby",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }},
+        });
+        let mut request = reqwest::Request::new(reqwest::Method::POST, url);
+        for (name, value) in [
+            ("content-type", "application/json"),
+            ("accept", "application/json, text/event-stream"),
+            ("mcp-protocol-version", VERSION),
+            ("mcp-method", "server/discover"),
+        ] {
+            request.headers_mut().insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        *request.body_mut() = Some(body.to_string().into());
+        self.look_up(request).await
+    }
+
+    async fn look_up(&self, request: reqwest::Request) -> Result<oauth2::HttpResponse, OauthError> {
         self.execute_reqwest(
             request,
             OAuthHttpRedirectPolicy::Stop,
@@ -398,7 +508,18 @@ impl OAuthHttpClient for TrustedOriginOAuthHttpClient {
 pub async fn authorization_manager_for_upstream(
     upstream_url: &str,
 ) -> Result<AuthorizationManager, OauthError> {
-    let client = Arc::new(TrustedOriginOAuthHttpClient::new(upstream_url)?);
+    authorization_manager_with_client(
+        upstream_url,
+        Arc::new(TrustedOriginOAuthHttpClient::new(upstream_url)?),
+    )
+    .await
+}
+
+/// As [`authorization_manager_for_upstream`], over a client the caller keeps.
+pub(crate) async fn authorization_manager_with_client(
+    upstream_url: &str,
+    client: Arc<TrustedOriginOAuthHttpClient>,
+) -> Result<AuthorizationManager, OauthError> {
     AuthorizationManager::new_with_oauth_http_client(upstream_url, client)
         .await
         .map_err(|_| OauthError::Egress {

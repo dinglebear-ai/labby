@@ -56,7 +56,19 @@ pub enum OpenApiCredential {
     },
     /// `Authorization: Bearer <token>`.
     BearerToken(String),
+    /// A credential made per request, such as an OAuth token with a proof. The
+    /// function sends the finished request with it.
+    PerRequest(CredentialSender),
 }
+
+/// Adds a credential to a finished request and sends it.
+pub type CredentialSender = std::sync::Arc<
+    dyn Fn(
+            reqwest::RequestBuilder,
+        ) -> futures::future::BoxFuture<'static, reqwest::Result<reqwest::Response>>
+        + Send
+        + Sync,
+>;
 
 impl std::fmt::Debug for OpenApiCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,6 +79,7 @@ impl std::fmt::Debug for OpenApiCredential {
                 .field("value", &"<redacted>")
                 .finish(),
             Self::BearerToken(_) => f.debug_tuple("BearerToken").field(&"<redacted>").finish(),
+            Self::PerRequest(_) => f.debug_tuple("PerRequest").field(&"<redacted>").finish(),
         }
     }
 }
@@ -79,6 +92,7 @@ impl Clone for OpenApiCredential {
                 value: value.clone(),
             },
             Self::BearerToken(t) => Self::BearerToken(t.clone()),
+            Self::PerRequest(send) => Self::PerRequest(std::sync::Arc::clone(send)),
         }
     }
 }

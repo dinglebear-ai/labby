@@ -31,6 +31,8 @@ struct ClientMetadataDocument {
     jwks: Option<serde_json::Value>,
     #[serde(default)]
     jwks_uri: Option<String>,
+    #[serde(default)]
+    dpop_bound_access_tokens: Option<serde_json::Value>,
 }
 
 fn default_token_endpoint_auth_method() -> String {
@@ -322,6 +324,8 @@ fn validate_document(
         token_endpoint_auth_methods: accepted_methods,
         jwks: document.jwks,
         jwks_uri,
+        dpop_bound_access_tokens: document.dpop_bound_access_tokens
+            == Some(serde_json::Value::Bool(true)),
     })
 }
 
@@ -368,6 +372,7 @@ mod tests {
                 token_endpoint_auth_methods_supported: None,
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: None,
             },
             &[],
         )
@@ -395,6 +400,7 @@ mod tests {
                     token_endpoint_auth_methods_supported: None,
                     jwks: None,
                     jwks_uri: None,
+                    dpop_bound_access_tokens: None,
                 },
                 &[],
             )
@@ -417,6 +423,7 @@ mod tests {
             token_endpoint_auth_methods_supported: None,
             jwks,
             jwks_uri: jwks_uri.map(str::to_string),
+            dpop_bound_access_tokens: None,
         }
     }
 
@@ -525,6 +532,7 @@ mod tests {
                 token_endpoint_auth_methods_supported: None,
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: None,
             },
             &["https://client.example/callback".to_string()],
         )
@@ -696,6 +704,7 @@ mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -712,6 +721,7 @@ mod tests {
                     token_endpoint_auth_methods: Vec::new(),
                     jwks: Some(serde_json::json!({"keys": []})),
                     jwks_uri: None,
+                    dpop_bound_access_tokens: false,
                 },
                 now_unix() + 60,
             ),
@@ -783,6 +793,7 @@ mod tests {
                     token_endpoint_auth_methods: vec!["none".to_string()],
                     jwks: None,
                     jwks_uri: None,
+                    dpop_bound_access_tokens: false,
                 },
                 now_unix() + 60,
             ),

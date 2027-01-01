@@ -3,7 +3,8 @@
 # build, and a listed scenario that starts passing fails as a stale entry.
 #
 # The fork is stock rmcp 3.17.1 plus two transport patches, so its client
-# fails the same scenarios stock does. DPoP is unused by Labby. Workload JWT
+# fails the same scenarios stock does. Labby does DPoP itself, which
+# scripts/ci/mcp_dpop_conformance.py grades. Workload JWT
 # bearer grants moved into labby-auth (machine_jwt_bearer.rs), which its own
 # unit tests cover, so the fork's conformance client no longer implements them.
 server: []

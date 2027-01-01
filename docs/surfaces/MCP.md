@@ -572,9 +572,14 @@ enabled = true
 | `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
 | `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
 
-The registry only holds the switches. None of the five is implemented yet, so
-turning one on announces nothing and adds no method. Leave them off: an enabled
-one also hides a connected server's own version of the same extension.
+`dpop` is implemented: it ties sign-in tokens to a key, for
+[clients of Labby](../runtime/OAUTH.md#tokens-tied-to-the-client-dpop) and for
+[Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
+It has no capability key; it shows in the OAuth metadata.
+
+For the other four the registry only holds the switches. Turning one on announces
+nothing and adds no method. Leave them off: an enabled one also hides a connected
+server's own version of the same extension.
 
 Saving `config.toml` applies a switch without a restart. With
 `LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and

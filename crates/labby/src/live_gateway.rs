@@ -631,23 +631,31 @@ async fn probe_target(
     }
 }
 
+/// Send with the operator's token, or the saved sign-in's, which may be tied to
+/// this computer's key (DPoP).
+fn send_authorized(
+    request: reqwest::RequestBuilder,
+    token: Option<&str>,
+) -> futures::future::BoxFuture<'_, reqwest::Result<reqwest::Response>> {
+    match token {
+        Some(token) => labby_auth::upstream::dpop::send(request, token),
+        None => Box::pin(request.send()),
+    }
+}
+
 async fn fetch_actions(
     client: &reqwest::Client,
     base_url: &Url,
     token: Option<&str>,
 ) -> Result<BTreeSet<String>, ProbeFailure> {
-    let mut request = client
+    let request = client
         .get(
             base_url
                 .join("v1/gateway/actions")
                 .expect("validated base URL joins"),
         )
         .timeout(PROBE_TIMEOUT);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    let response = request
-        .send()
+    let response = send_authorized(request, token)
         .await
         .map_err(|error| probe_transport_error(ProbeStage::Actions, error))?;
     if !response.status().is_success() {
@@ -1293,14 +1301,13 @@ impl LiveGateway {
         if let Some(timeout) = dispatch_timeout_for_action(action, self.dispatch_timeout) {
             request = request.timeout(timeout);
         }
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
         if let Some(team_id) = &self.team_id {
             request = request.header("x-labby-team-id", team_id);
         }
 
-        let response = request.send().await.map_err(live_gateway_network_error)?;
+        let response = send_authorized(request, self.token.as_deref())
+            .await
+            .map_err(live_gateway_network_error)?;
         let status = response.status();
         if status.is_success() {
             return read_tool_json(

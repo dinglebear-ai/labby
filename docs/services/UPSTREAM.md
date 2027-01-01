@@ -540,6 +540,42 @@ labby server auth logout chrome-devtools
   The broker shares only that subject-bound credential and lifecycle; it does
   not expose provider tokens to callers.
 
+### Tokens tied to Labby (DPoP)
+
+Experimental, and off by default. With `[mcp.extensions.dpop] enabled = true`, a
+new sign-in to a connected server asks for a token tied to a key that only this
+Labby has, if the server and its authorization server both take `ES256` proofs.
+The authorization server says so in `dpop_signing_alg_values_supported`; the
+server says so in the same field of its protected-resource metadata or with a
+`DPoP` challenge.
+Anywhere else, and if the authorization server answers with a bearer token after
+all, the sign-in is a bearer one as before. An existing sign-in keeps its kind
+until the next sign-in; with `client_credentials`, which Labby renews by signing
+in again, until the next renewal. If Labby cannot find out whether the server takes DPoP,
+it logs a warning and the new sign-in keeps the kind of the last one.
+
+- Each upstream and subject has its own key, derived from
+  `LABBY_OAUTH_ENCRYPTION_KEY`. Nothing more is stored. Changing that
+  variable loses the stored tokens and their keys together.
+- Labby signs each request that carries such a token: MCP calls, Code Mode
+  calls, file transfers, OpenAPI operations with `oauth_upstream`, protected
+  routes, linked Labbys and the signed-in CLI. It remembers the 16,384 such
+  tokens used last. One it forgot goes out without a proof, which the server
+  refuses, until Labby reads the stored sign-in again.
+- A server may ask for its nonce; Labby then sends the refused request once
+  more. A streamed upload cannot be sent again, so it fails once if the server
+  wants a newer nonce. A WebSocket handshake uses the last nonce that MCP calls
+  to that server got. With `private_key_jwt`, the repeated token request carries
+  the same assertion, which a strict server may refuse; the next try works. The
+  CLI's MCP connection and the sign-in identity lookup do not answer nonce
+  requests.
+- It works with interactive sign-in and with `client_credentials`. Central
+  Google credentials, `enterprise_managed` and `workload_identity_federation`
+  stay bearer.
+- An OpenAPI operation that uses such a token needs an API that takes DPoP too.
+- Turning the setting off affects new sign-ins only. A bound credential keeps
+  its key. To get a bearer token again, turn it off and sign in again.
+
 ### Per-`(upstream, subject)` Client Cache
 
 The gateway maintains a `DashMap<(upstream_name, subject), AuthClient>`
