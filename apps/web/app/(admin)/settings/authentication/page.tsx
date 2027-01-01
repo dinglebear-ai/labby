@@ -94,6 +94,7 @@ export default function AuthenticationPage(): React.ReactElement {
           section="authentication"
           state={settings}
           fields={fields}
+          schema={schema}
           onSaved={setSettings}
         />
       ) : null}
