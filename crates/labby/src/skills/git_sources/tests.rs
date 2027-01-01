@@ -1166,7 +1166,7 @@ async fn a_repository_that_a_stranger_named_is_fetched_only_from_where_it_was_ch
     );
     // Nothing but https is left, so not even a folder on this machine.
     let (home, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let made = std::process::Command::new("git")
+    let made = Command::new("git")
         .args(["init", "--quiet"])
         .arg(repo.path())
         .status()

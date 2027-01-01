@@ -384,10 +384,9 @@ async fn as_exposed(
         let all = agents_in(&files, &source.name);
         let own = all.iter().find(|agent| agent.dir == dir)?.plugin.clone();
         let alone = all.iter().all(|agent| agent.plugin == own);
-        let named =
-            wanted
-                .into_iter()
-                .map(|name| if alone { name } else { format!("{own}:{name}") });
+        let named = wanted
+            .into_iter()
+            .map(|name| if alone { name } else { format!("{own}:{name}") });
         Some(named.collect())
     });
     let read: Option<BTreeSet<String>> = read.await.ok().flatten();
