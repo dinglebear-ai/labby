@@ -145,6 +145,9 @@ Authenticated product credentials may use:
 - `POST /auth/local-session` to create a source-bound HTTPS browser session;
 - `DELETE /auth/local-session` with the session CSRF token to log out.
 
+For MCP, use the credential at the protected route it was issued for. Labby's
+main MCP address answers it with 401.
+
 Every operation is private/no-store and non-enumerating. Credential issuance
 uses a client-generated secret/digest and cannot amplify scopes or extend past
 the source expiry. Browser sessions retain issuer, source credential ID and

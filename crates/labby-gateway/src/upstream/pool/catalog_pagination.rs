@@ -224,7 +224,8 @@ where
             items.push(item);
         }
 
-        let Some(next) = next_cursor else {
+        // Some servers send an empty cursor instead of leaving it out.
+        let Some(next) = next_cursor.filter(|next| !next.is_empty()) else {
             return Ok(items);
         };
         if next.len() > MAX_CURSOR_BYTES {
@@ -487,6 +488,8 @@ pub(super) async fn list_resource_templates_with_budget(
     .await
 }
 
+#[cfg(test)]
+mod empty_cursor_tests;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
 mod tests {

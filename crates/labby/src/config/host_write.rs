@@ -44,7 +44,17 @@ impl HostConfigLock {
         Self::acquire_with_timeout(path, Duration::from_secs(2))
     }
 
+    /// Lock another program's configuration file, whose `.lock` sibling is that
+    /// program's to use.
+    pub fn acquire_foreign(path: &Path) -> Result<Self, HostWriteError> {
+        Self::acquire_named(path, ".labby-lock", Duration::from_secs(2))
+    }
+
     pub fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<Self, HostWriteError> {
+        Self::acquire_named(path, ".lock", timeout)
+    }
+
+    fn acquire_named(path: &Path, suffix: &str, timeout: Duration) -> Result<Self, HostWriteError> {
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -55,7 +65,7 @@ impl HostConfigLock {
         let path = parent.join(name);
         check_regular_or_missing(&path)?;
         let mut lock_name = name.to_os_string();
-        lock_name.push(".lock");
+        lock_name.push(suffix);
         let lock_path = parent.join(lock_name);
         check_regular_or_missing(&lock_path)?;
         let mut options = OpenOptions::new();

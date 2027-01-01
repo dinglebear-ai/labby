@@ -26,8 +26,8 @@ Labby product lifecycle and operator behavior.
 
 ## Bundled Skills Over MCP
 
-Labby embeds `using-labby`, `using-codemode`, and `using-snippets` in the
-binary and serves them under `skill://labby/<name>/SKILL.md`. Every product
+Labby embeds `using-labby`, `using-codemode`, `using-snippets`, and `making-pages`
+in the binary and serves them under `skill://labby/<name>/SKILL.md`. Every product
 build advertises the `io.modelcontextprotocol/skills` extension. The root
 route lists these skills by default over stdio `labby mcp`, the stdio bridge to
 a running daemon, and HTTP `/mcp`. A protected route lists them only when its
@@ -36,7 +36,7 @@ loadout enables Skills. Operator skills in `$LABBY_HOME/skills` share the
 
 Claude Code reads skills through this extension and names each one
 `<server>:<skill>`. It does not merge an MCP skill with a local skill of the
-same name. The Labby plugin installs the same three skills locally and also
+same name. The Labby plugin installs the same four skills locally and also
 starts `labby mcp`. Without an opt-out, the client would load each skill twice.
 
 `labby mcp --no-bundled-skills`, or `LABBY_MCP_NO_BUNDLED_SKILLS=1`, removes
@@ -98,7 +98,7 @@ Create, save, and import store a revision but never activate it. Activate and
 rollback publish an exact revision as a new generation. Deactivate removes a
 Skill from the active generation without deleting its revisions. Archive is a
 recoverable catalog state transition and retains immutable revision storage for
-the owner or an administrator.
+the owner or an administrator; activating a revision brings the Skill back.
 
 Every successful mutation returns the committed and published library versions,
 generation facts, the library digest, and explicit re-list guidance. Labby does
@@ -173,6 +173,8 @@ operator-visible.
 
 Managed Skill Artifacts live beneath `$LABBY_HOME/artifacts`; operator-provided
 directory Skills remain a separate input under `$LABBY_HOME/skills`.
+`.git`, `__pycache__`, `.DS_Store`, and `Thumbs.db` are never part of a directory
+or git source Skill.
 The Artifact store uses immutable revisions plus a durable, checksummed library
 authority. Publication commits durable authority before installing the exact
 candidate generation. On startup, Labby reconstructs the committed active

@@ -40,6 +40,7 @@ mod oauth;
 mod publication;
 mod recovery;
 mod secret_env;
+mod tool_discovery;
 mod views;
 
 /// Shared test stub registry knowing a single `deploy` service. The host's real

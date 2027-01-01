@@ -28,6 +28,9 @@ pub struct AuthorizationServerMetadata {
     pub token_endpoint_auth_signing_alg_values_supported: Vec<String>,
     pub authorization_response_iss_parameter_supported: bool,
     pub client_id_metadata_document_supported: bool,
+    /// Labby extension: the kind of provider people sign in with, so that a
+    /// signed-out client can name it on its sign-in button.
+    pub sign_in_provider: crate::config::InboundProviderKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub authorization_grant_profiles_supported: Vec<String>,
 }

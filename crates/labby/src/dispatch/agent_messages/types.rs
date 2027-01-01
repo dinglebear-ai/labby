@@ -12,8 +12,15 @@ pub(crate) const MAX_MESSAGE_TOOL_BYTES: usize = 128 * 1024;
 pub(super) const MAX_MESSAGE_BODY_BYTES: usize = 16_384;
 pub(super) const MAX_SESSIONS_PER_OWNER: i64 = 32;
 pub(super) const MAX_SESSIONS: i64 = 512;
+/// Open sessions count above; closed ones, kept until they expire, only here.
+pub(super) const MAX_KEPT_SESSIONS_PER_OWNER: i64 = 512;
+pub(super) const MAX_KEPT_SESSIONS: i64 = 1_024;
 pub(super) const MAX_MESSAGES_PER_OWNER: i64 = 64;
 pub(super) const MAX_MESSAGES: i64 = 256;
+/// Messages someone still has to acknowledge count above; the others, kept
+/// for retries and rereading until they expire, only here.
+pub(super) const MAX_KEPT_MESSAGES_PER_OWNER: i64 = 256;
+pub(super) const MAX_KEPT_MESSAGES: i64 = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionKind {

@@ -62,6 +62,27 @@ pub(super) async fn proxy_protected_mcp_route(
     upstream.set_path(&backend_path);
     upstream.set_query(request.uri().query());
 
+    let custom_headers = match exposure_config
+        .as_ref()
+        .map(labby_gateway::upstream::pool::configured_custom_headers)
+        .transpose()
+    {
+        Ok(headers) => headers.unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(
+                route = %route.name,
+                resource = %route.public_resource(),
+                error = %error,
+                "protected MCP route proxy failed: upstream headers unavailable"
+            );
+            return ApiError::new(ToolError::Sdk {
+                sdk_kind: "upstream_credential_missing".into(),
+                message: error.to_string(),
+            })
+            .into_response();
+        }
+    };
+
     let method = request.method().clone();
     let original_path =
         crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
@@ -164,6 +185,8 @@ pub(super) async fn proxy_protected_mcp_route(
         }
         builder = builder.header(HeaderName::from_static("mcp-method"), method);
     }
+    // The server's own settings win over what the caller sent.
+    builder = builder.headers(custom_headers.into_iter().collect());
     let upstream_response = match builder.body(outbound_body).send().await {
         Ok(response) => response,
         Err(error) => {
@@ -225,6 +248,10 @@ pub(super) async fn proxy_protected_mcp_route(
     let response_body = if let (Some(config), Some(request_json)) =
         (exposure_config.as_ref(), body_json.as_ref())
         && protected_route_has_list_request(request_json)
+        // The error of a server is no list. A 404 makes the client start a new
+        // session, for example.
+        && !status.is_client_error()
+        && !status.is_server_error()
     {
         if is_sse {
             let filtered = filter_protected_route_sse_stream(

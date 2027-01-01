@@ -96,6 +96,29 @@ impl HostTrace {
         Ok(())
     }
 
+    /// Whether a call of this run may have changed something before `failure`
+    /// ended it. Calls that are still outstanding count.
+    pub(super) fn may_have_had_effects(
+        &self,
+        failure: &CodeModeCallError,
+        is_read_only: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.calls
+            .iter()
+            .map(|(_, call)| call)
+            .chain(self.reservations.values().map(|(_, call)| call))
+            .any(|call| {
+                let kind = call.error_kind.as_deref();
+                let is_failure = kind == Some(failure.kind())
+                    && failure.tool.as_deref() == Some(call.id.as_str());
+                let ran = kind.is_none_or(|kind| {
+                    labby_runtime::agent_error::side_effects_for_kind(kind)
+                        != crate::CodeModeSideEffectRisk::NoneExpected
+                });
+                ran && !is_failure && !is_read_only(&call.id)
+            })
+    }
+
     fn remaining_bytes(&self) -> usize {
         // Include brackets and commas for the prospective calls[] array, not
         // just row payloads. Pending reservations already consume row capacity.

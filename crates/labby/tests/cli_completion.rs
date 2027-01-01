@@ -26,7 +26,7 @@ async fn daemon() -> MockServer {
     for (action, value) in [
         (
             "gateway.list",
-            json!([{"config":{"name":"alpha"}},{"config":{"name":"$(unsafe)"}}]),
+            json!([{"id":"alpha","name":"alpha"},{"id":"unsafe","name":"$(unsafe)"}]),
         ),
         (
             "gateway.protected_route.list_state",

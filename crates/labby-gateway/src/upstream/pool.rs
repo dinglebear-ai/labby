@@ -46,7 +46,7 @@ mod checked_call_input;
 mod code_mode_files;
 mod completion;
 mod connect;
-pub(crate) use connect::configured_custom_headers;
+pub use connect::configured_custom_headers;
 #[cfg(test)]
 pub(crate) use connect::configured_custom_headers_with_env;
 mod connect_stdio;
@@ -62,6 +62,9 @@ mod discover;
 mod ensure;
 pub mod entries;
 pub mod extensions;
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
+mod fleet_cap_tests;
 mod health;
 mod helpers;
 mod http_cancellation;

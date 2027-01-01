@@ -24,6 +24,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `--now` restarts at once). With `--install-self`, the new version first copies
   the state and serves only once it is ready. If it never is, the old program and
   its state come back. See [In-place updates](docs/design/IN_PLACE_UPDATES.md).
+- **skills:** `making-pages` teaches an agent to turn tool data into an A2UI page: one
+  finding first, the drawing that fits the data, and a script that draws the page as a
+  picture without a browser and names its faults.
+
 - **cli:** one manifest of `labby cli serve` can run its tools on several machines
   over SSH: each tool takes a `device`, and one that only reads takes `all`. Tools can
   look a command up by name, take values that the device itself lists, and change

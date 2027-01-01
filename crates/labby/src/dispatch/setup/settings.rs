@@ -1758,6 +1758,61 @@ pub fn validate_env_previous(
     Ok(())
 }
 
+/// Refuse settings with which the next start would refuse the sign-in, by the
+/// check that the start itself runs. Settings that are already refused do not
+/// block the change: it may be one of the repairs they need.
+///
+/// `config` holds the settings of `config.toml` before and after the change,
+/// `changes` the new `.env` values.
+pub(super) fn ensure_sign_in_still_starts(
+    config: (&crate::config::LabConfig, &crate::config::LabConfig),
+    env_path: &std::path::Path,
+    changes: &[crate::dispatch::setup::DraftEntry],
+) -> anyhow::Result<()> {
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|entry| in_dotenv::Change {
+            name: entry.key.clone(),
+            value: Some(entry.value.clone()),
+        })
+        .collect();
+    ensure_sign_in_still_starts_after(config, env_path, &changes)
+}
+
+/// As [`ensure_sign_in_still_starts`], for changes that can remove a variable.
+pub(super) fn ensure_sign_in_still_starts_after(
+    config: (&crate::config::LabConfig, &crate::config::LabConfig),
+    env_path: &std::path::Path,
+    changes: &[in_dotenv::Change],
+) -> anyhow::Result<()> {
+    // As the next start reads them: the file, except where the environment of
+    // the process was set outside it. The first of two assignments counts.
+    let mut saved = BTreeMap::new();
+    for (key, value) in labby_runtime::dotenv::valid_assignments(env_path) {
+        saved.entry(key).or_insert(value);
+    }
+    saved.retain(|key, _| !crate::dispatch::helpers::env_set_outside_dotenv(key));
+    let mut env: BTreeMap<_, _> = std::env::vars().collect();
+    env.extend(saved);
+    if crate::config::resolve_auth_for_config_with_env(config.0, env.clone()).is_err() {
+        return Ok(());
+    }
+    for change in changes
+        .iter()
+        .filter(|change| !crate::dispatch::helpers::env_set_outside_dotenv(&change.name))
+    {
+        match &change.value {
+            Some(value) => env.insert(change.name.clone(), value.clone()),
+            None => env.remove(&change.name),
+        };
+    }
+    crate::config::resolve_auth_for_config_with_env(config.1, env)
+        .map(drop)
+        .map_err(|error| {
+            anyhow::anyhow!("not saved, because Labby would not start with it: {error:#}")
+        })
+}
+
 fn require_previous(entry: &SettingsUpdateEntry) -> Result<(), ToolError> {
     if entry.previous_present {
         return Ok(());

@@ -47,6 +47,7 @@ Codex through Labby's stdio bridge and reuses the saved CLI sign-in, including
 OAuth sessions. After guided client setup has saved the gateway connection in
 the installation's protected `.env`, use
 `labby setup clients connect --clients codex` to register the bridge separately.
+Registration follows `CODEX_HOME` and `CLAUDE_CONFIG_DIR` when they are set.
 The saved connection and OAuth sign-in must use the same installation root.
 `auth login` alone only creates the OAuth profile; use the explicit `--server`
 MCP entry in the guide below when no saved connection exists.

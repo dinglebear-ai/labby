@@ -64,6 +64,131 @@ fn preserve_backup_and_idempotently_register_both_clients() {
         );
     }
 }
+/// Claude Code locks its configuration by creating the folder
+/// `.claude.json.lock`. Any file left there breaks its lock for good.
+#[test]
+fn registration_leaves_the_lock_of_claude_code_free() {
+    let directory = home();
+    let lock = directory.path().join(".claude.json.lock");
+    let plan = plan(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        "https://example.com/mcp",
+    )
+    .unwrap();
+    let register = |version: &str| {
+        register(
+            directory.path(),
+            ExternalClient::ClaudeCode,
+            &plan.gateway_url,
+            version,
+        )
+        .unwrap()
+    };
+    let registered = register(&plan.config_version);
+    assert!(registered.changed);
+    assert!(!lock.exists(), "left behind: {}", lock.display());
+
+    // What an older Labby left behind goes with the next registration.
+    std::fs::write(&lock, b"").unwrap();
+    assert!(!register(&registered.plan.config_version).changed);
+    assert!(!lock.exists(), "still there: {}", lock.display());
+}
+
+#[test]
+fn registration_does_not_write_while_claude_code_holds_its_lock() {
+    let directory = home();
+    let lock = directory.path().join(".claude.json.lock");
+    std::fs::create_dir(&lock).unwrap();
+    let plan = plan(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        "https://example.com/mcp",
+    )
+    .unwrap();
+    let error = register(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        &plan.gateway_url,
+        &plan.config_version,
+    )
+    .expect_err("Claude Code holds its lock");
+    assert!(error.to_string().contains("Claude Code"), "{error:#}");
+    assert!(lock.is_dir(), "the lock is for Claude Code to remove");
+    assert!(!directory.path().join(".claude.json").exists());
+
+    // A Claude Code that was killed never removes it.
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_mins(5);
+    std::fs::File::open(&lock)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let registered = register(
+        directory.path(),
+        ExternalClient::ClaudeCode,
+        &plan.gateway_url,
+        &plan.config_version,
+    )
+    .expect("nobody holds the lock");
+    assert!(registered.changed);
+    assert!(!lock.exists());
+}
+
+/// Runs in a process of its own, whose environment names the folders.
+#[test]
+fn a_client_with_its_own_configuration_folder_is_registered_there() {
+    const CHILD: &str = "LABBY_TEST_CLIENT_FOLDERS";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = home();
+        for folder in ["claude", "codex"] {
+            std::fs::create_dir(directory.path().join(folder)).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "dispatch::setup::client_registration::tests::a_client_with_its_own_configuration_folder_is_registered_there",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", directory.path())
+            .env("USERPROFILE", directory.path())
+            .env("CLAUDE_CONFIG_DIR", directory.path().join("claude"))
+            .env("CODEX_HOME", directory.path().join("codex"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let home = dirs::home_dir().unwrap();
+    for (client, file) in [
+        (ExternalClient::Codex, "codex/config.toml"),
+        (ExternalClient::ClaudeCode, "claude/.claude.json"),
+    ] {
+        let plan = plan(&home, client, "https://example.com/mcp").unwrap();
+        register(&home, client, &plan.gateway_url, &plan.config_version).unwrap();
+        let registered = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+        assert!(registered.contains("lab"), "{file} has no Labby");
+        let detected = detect(&home)
+            .into_iter()
+            .find(|found| found.client.key() == client.key())
+            .unwrap();
+        assert_eq!(detected.config_path, home.join(file));
+        assert!(detected.configuration_exists);
+        // Another account's home does not follow this process's environment.
+        let other = tempfile::tempdir().unwrap();
+        assert!(
+            detect(other.path())[0]
+                .config_path
+                .starts_with(other.path())
+        );
+    }
+}
+
 #[test]
 fn malformed_configuration_errors_do_not_echo_existing_secrets() {
     let error = render(

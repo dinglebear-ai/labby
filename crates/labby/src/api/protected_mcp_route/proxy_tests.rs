@@ -8,7 +8,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use serde_json::Value;
 use tower::ServiceExt as _;
-use wiremock::matchers::method;
+use wiremock::matchers::{header as sent_header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::api::router::build_router;
@@ -185,4 +185,151 @@ async fn other_backend_failures_pass_through_with_their_wait() {
         .await
         .unwrap();
     assert_eq!(&body[..], b"maintenance");
+}
+
+const LIST_TOOLS: &str = r#"{"jsonrpc":"2.0","method":"tools/list","id":1}"#;
+
+/// The route's answer to `tools/list` from a backend that answers `template`.
+async fn tool_list_from(template: ResponseTemplate) -> Response {
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(template)
+        .mount(&backend)
+        .await;
+    let tempdir = tempfile::tempdir().unwrap();
+    let (app, token) =
+        named_upstream_route(protected_named_upstream_config(&backend.uri()), &tempdir).await;
+    post(&app, &token, LIST_TOOLS).await
+}
+
+/// Servers built on rmcp open each stream with an event that has no data, and
+/// may send notifications before the answer.
+#[tokio::test]
+async fn a_tool_list_arrives_after_other_events_of_the_stream() {
+    let response = tool_list_from(ResponseTemplate::new(200).set_body_raw(
+        concat!(
+            "id: 0/0\nretry: 3000\ndata: \n\n",
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",",
+            "\"params\":{\"level\":\"info\",\"data\":\"listing\"}}\n\n",
+            "event: message\nid: 1/0\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":",
+            "[{\"name\":\"safe.search\"},{\"name\":\"danger.delete\"}]}}\n\n",
+        ),
+        "text/event-stream",
+    ))
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the stream reaches its end");
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(body.starts_with("id: 0/0\nretry: 3000\n"), "{body}");
+    assert!(body.contains("notifications/message"), "{body}");
+    assert!(body.contains("safe.search"), "{body}");
+    assert!(!body.contains("danger.delete"), "{body}");
+}
+
+#[tokio::test]
+async fn the_configured_headers_of_the_server_are_sent() {
+    let backend = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(sent_header("x-api-key", "from-the-config"))
+        .and(sent_header("x-team", env!("CARGO_PKG_NAME")))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .mount(&backend)
+        .await;
+    let mut config = protected_named_upstream_config(&backend.uri());
+    let upstream = &mut config.upstream[0];
+    upstream
+        .headers
+        .insert("X-Api-Key".into(), "from-the-config".into());
+    // Cargo sets this variable for every test.
+    upstream
+        .headers_env
+        .insert("X-Team".into(), "CARGO_PKG_NAME".into());
+    let tempdir = tempfile::tempdir().unwrap();
+    let (app, token) = named_upstream_route(config, &tempdir).await;
+    assert_eq!(post(&app, &token, PING).await.status(), StatusCode::OK);
+}
+
+/// A client starts a new session on a 404, so a list must pass one on as every
+/// other request does.
+#[tokio::test]
+async fn a_list_in_a_session_that_has_ended_gets_the_404_of_the_server() {
+    let ended = serde_json::json!({
+        "jsonrpc": "2.0", "id": null,
+        "error": {"code": -32001, "message": "Session not found"},
+    });
+    let response = tool_list_from(ResponseTemplate::new(404).set_body_json(&ended)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_body(response).await, ended);
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_list_its_tools_says_why() {
+    let refused = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1,
+        "error": {"code": -32603, "message": "database is starting, try again"},
+    });
+    let response = tool_list_from(ResponseTemplate::new(200).set_body_json(&refused)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await, refused);
+}
+
+/// The prompts switch of a server also counts on a route in front of it.
+#[test]
+fn a_route_follows_the_prompts_switch_of_its_server() {
+    use super::super::policy::{
+        ProtectedRouteExposureDecision as Decision, filter_protected_route_list_response,
+        protected_route_exposure_decision,
+    };
+    let mut server = protected_named_upstream_config("http://127.0.0.1:9").upstream[0].clone();
+    server.expose_prompts = None;
+    let get = serde_json::json!({"method": "prompts/get", "id": 1, "params": {"name": "brief"}});
+    let list = serde_json::json!({"method": "prompts/list", "id": 1, "params": {}});
+    let answer = br#"{"id": 1, "result": {"prompts": [{"name": "brief"}]}}"#;
+
+    for on in [true, false] {
+        server.proxy_prompts = on;
+        let decision = protected_route_exposure_decision(&server, &get);
+        let allowed = matches!(decision, Decision::Allowed);
+        let listed = filter_protected_route_list_response(&server, &list, answer).unwrap();
+        let listed: Value = serde_json::from_slice(&listed).unwrap();
+        let count = listed["result"]["prompts"].as_array().unwrap().len();
+        assert_eq!((allowed, count), (on, usize::from(on)));
+    }
+}
+
+#[tokio::test]
+async fn an_event_that_may_hold_a_list_is_filtered_or_refused() {
+    for (data, arrives) in [
+        // A list is filtered whatever else the message claims to be.
+        (
+            r#"{"jsonrpc":"2.0","method":"x","id":1,"result":{"tools":[{"name":"safe.search"},{"name":"danger.delete"}]}}"#,
+            true,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"result":{"tools":"danger.delete"}}"#,
+            false,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"tools":["danger.delete"]}"#,
+            false,
+        ),
+        ("danger.delete", false),
+    ] {
+        let response = tool_list_from(
+            ResponseTemplate::new(200)
+                .set_body_raw(format!("data: {data}\n\n"), "text/event-stream"),
+        )
+        .await;
+        match axum::body::to_bytes(response.into_body(), usize::MAX).await {
+            Ok(body) => {
+                let body = std::str::from_utf8(&body).unwrap();
+                assert!(arrives, "{body}");
+                assert!(body.contains("safe.search"), "{body}");
+                assert!(!body.contains("danger.delete"), "{body}");
+            }
+            Err(error) => assert!(!arrives, "{data}: {error}"),
+        }
+    }
 }

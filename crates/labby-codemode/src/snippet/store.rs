@@ -11,7 +11,10 @@ mod types;
 pub use types::*;
 mod inputs;
 mod listing;
+mod markdown;
 pub use listing::{list_snippets, list_snippets_with_diagnostics};
+pub use markdown::extract_javascript_block;
+use markdown::is_markdown;
 mod validation;
 pub use inputs::merge_snippet_input;
 use inputs::parse_inputs_block;
@@ -29,6 +32,8 @@ pub use switches::{resolve_snippet_for_agent, set_snippet_access};
 mod publication_tests;
 #[cfg(test)]
 mod reliability_tests;
+#[cfg(test)]
+mod source_text_tests;
 #[cfg(test)]
 mod switches_tests;
 
@@ -139,43 +144,6 @@ fn invalid_name(name: &str) -> Result<(), ToolError> {
     })
 }
 
-/// Extract the first fenced JavaScript block from a Markdown snippet.
-pub fn extract_javascript_block(source: &str) -> Result<String, ToolError> {
-    let mut in_fence = false;
-    let mut wanted = false;
-    let mut body = Vec::new();
-
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some(info) = trimmed.strip_prefix("```") {
-            if in_fence {
-                if wanted {
-                    return Ok(body.join("\n").trim().to_string());
-                }
-                in_fence = false;
-                wanted = false;
-                body.clear();
-                continue;
-            }
-
-            let language = info.split_whitespace().next().unwrap_or_default();
-            in_fence = true;
-            wanted = matches!(language, "js" | "javascript");
-            body.clear();
-            continue;
-        }
-
-        if in_fence && wanted {
-            body.push(line);
-        }
-    }
-
-    Err(ToolError::InvalidParam {
-        message: "snippet markdown must contain a fenced ```js or ```javascript block".to_string(),
-        param: "body".to_string(),
-    })
-}
-
 /// Resolve and validate the executable JavaScript source for a snippet.
 pub fn code_for_snippet(snippet: &ResolvedSnippet) -> Result<String, ToolError> {
     code_for_snippet_by(snippet, crate::snippet_check::start_deadline())
@@ -195,7 +163,7 @@ fn code_for_snippet_by(
         .is_some_and(|ext| ext == "js")
     {
         snippet.body.clone()
-    } else if snippet.body.contains("```") {
+    } else if is_markdown(&snippet.body) {
         extract_javascript_block(&snippet.body)?
     } else {
         snippet.body.trim().to_string()

@@ -3,6 +3,8 @@
 //! path: a pool without a usage store is a no-op, and the write itself goes
 //! through the bounded, best-effort `UsageStore::record_detached`.
 
+use rmcp::model::{CallToolResponse, CallToolResult};
+
 use crate::usage::UpstreamCallRecord;
 
 use super::UpstreamPool;
@@ -16,6 +18,21 @@ pub(super) fn record_usage_call(
     elapsed_ms: u128,
 ) {
     record_usage_call_with_response(pool, event, subject, outcome, elapsed_ms, None);
+}
+
+/// The outcome of a call the upstream answered. A tool that answers
+/// `isError: true` ran and failed.
+pub(super) fn answered_outcome<R: std::any::Any>(result: &R) -> &'static str {
+    let result: &dyn std::any::Any = result;
+    let tool_result = match result.downcast_ref::<CallToolResponse>() {
+        Some(CallToolResponse::Complete(result)) => Some(result),
+        _ => result.downcast_ref::<CallToolResult>(),
+    };
+    if tool_result.is_some_and(|result| result.is_error == Some(true)) {
+        "tool_error"
+    } else {
+        "ok"
+    }
 }
 
 pub(super) fn record_usage_call_with_response(

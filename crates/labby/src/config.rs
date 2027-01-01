@@ -3012,6 +3012,20 @@ pub fn patch_config_scalars_checked(
     entries: &[ConfigScalarPatch],
     expected: &[ExpectedConfigScalar],
 ) -> Result<ConfigPatchOutcome> {
+    patch_config_scalars_accepted(path, entries, expected, &|_, _| Ok(()))
+}
+
+/// Refuses a change by returning an error, given the settings before and after.
+pub type ConfigPatchCheck<'a> = dyn Fn(&LabConfig, &LabConfig) -> Result<()> + 'a;
+
+/// As [`patch_config_scalars_checked`], and nothing is written unless `accept`
+/// takes the result.
+pub fn patch_config_scalars_accepted(
+    path: &Path,
+    entries: &[ConfigScalarPatch],
+    expected: &[ExpectedConfigScalar],
+    accept: &ConfigPatchCheck<'_>,
+) -> Result<ConfigPatchOutcome> {
     // A gateway mutation reads the file, works, and then writes back every
     // section it owns. Take its lease for those keys, or it would undo this
     // write. Other keys are re-read under the file lock on every such write.
@@ -3021,10 +3035,10 @@ pub fn patch_config_scalars_checked(
         .any(|entry| is_gateway_owned_key(&entry.path))
     {
         return labby_gateway::gateway::manager::with_config_mutation_lease(path, || {
-            patch_config_scalars_locked(path, entries, expected)
+            patch_config_scalars_locked(path, entries, expected, accept)
         })?;
     }
-    patch_config_scalars_locked(path, entries, expected)
+    patch_config_scalars_locked(path, entries, expected, accept)
 }
 
 /// Whether `dotted_path` lies in a section `LabConfig::apply_gateway_config`
@@ -3039,6 +3053,7 @@ fn patch_config_scalars_locked(
     path: &Path,
     entries: &[ConfigScalarPatch],
     expected: &[ExpectedConfigScalar],
+    accept: &ConfigPatchCheck<'_>,
 ) -> Result<ConfigPatchOutcome> {
     let host_lock = host_write::HostConfigLock::acquire(path)?;
     let raw = host_lock.read_raw()?;
@@ -3088,6 +3103,10 @@ fn patch_config_scalars_locked(
             backup_path: None,
             maintenance_warning: None,
         });
+    }
+    // Settings that do not load now cannot be made worse.
+    if let Ok(before) = toml::from_str::<LabConfig>(&raw) {
+        accept(&before, &cfg)?;
     }
 
     let backup_path = if path.exists() {

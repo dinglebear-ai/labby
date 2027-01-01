@@ -155,7 +155,7 @@ fn apply(
     previous: Option<&str>,
 ) -> Result<RegistrationResult> {
     let config_path = target(home, client)?;
-    let lock = HostConfigLock::acquire(&config_path)?;
+    let (lock, _client_lock) = lock_configuration(client, &config_path)?;
     let raw = lock.read_raw()?;
     if version(&raw) != expected {
         bail!("Client configuration changed. Review a new registration before retrying.");
