@@ -109,10 +109,10 @@ fn a_host_counts_as_chosen_only_when_it_was_typed() {
     let typed = |url: &str, variables: Value, value: &str| {
         one(server(url, variables)).runs[0].host_is_typed(&given(&[("host", value)]))
     };
-    let host = json!({"host": {"default": "a.example"}});
+    let preset = json!({"host": {"default": "a.example"}});
     assert!(typed("https://{host}:8443/mcp", json!({}), "10.0.0.5"));
-    assert!(typed("https://{host}/mcp", host.clone(), "10.0.0.5"));
-    assert!(!typed("https://{host}/mcp", host, "a.example"));
+    assert!(typed("https://{host}/mcp", preset.clone(), "10.0.0.5"));
+    assert!(!typed("https://{host}/mcp", preset, "a.example"));
     assert!(!typed("https://{host}.b.example/mcp", json!({}), "a"));
     let choices = json!({"host": {"choices": ["10.0.0.5"]}});
     assert!(!typed("https://{host}/mcp", choices, "10.0.0.5"));
