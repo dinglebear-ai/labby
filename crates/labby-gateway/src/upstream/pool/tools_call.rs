@@ -22,6 +22,7 @@ use super::helpers::{
     DISCOVERY_TIMEOUT, estimate_call_tool_response_size, estimate_response_size, upstream_transport,
 };
 use super::logging::{UpstreamRequestLog, log_upstream_request_error, log_upstream_request_start};
+use super::resource_links::ResourceLinks;
 use super::tool_call_cancel::call_tool_cancel_aware;
 use super::tools::MAX_UPSTREAM_TOOLS;
 
@@ -418,6 +419,7 @@ impl UpstreamPool {
             cancel,
         )
         .await
+        .map(|response| ResourceLinks::for_config(config, &peer).tool_response(response))
     }
 
     /// Call an OAuth-subject-scoped tool for Code Mode while preserving the
@@ -459,6 +461,7 @@ impl UpstreamPool {
             format!("upstream call timed out after {timeout_ms}ms"),
         )
         .await
+        .map(|result| ResourceLinks::for_config(config, &peer).tool_result(result))
     }
 
     /// Call a tool on an OAuth-subject-scoped upstream.
@@ -516,6 +519,7 @@ impl UpstreamPool {
             format!("upstream call timed out after {timeout_ms}ms"),
         )
         .await
+        .map(|result| ResourceLinks::for_config(config, &peer).tool_result(result))
     }
 
     /// Call a tool on an upstream server.
@@ -557,6 +561,7 @@ impl UpstreamPool {
         else {
             return self.held_pool_error(upstream_name).map(Err);
         };
+        let links = self.resource_links(upstream_name, &peer).await;
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
         Some(
@@ -572,7 +577,8 @@ impl UpstreamPool {
                 |e| format!("upstream call failed: {e}"),
                 format!("upstream call timed out after {timeout_ms}ms"),
             )
-            .await,
+            .await
+            .map(|result| links.tool_result(result)),
         )
     }
 
@@ -630,6 +636,7 @@ impl UpstreamPool {
         else {
             return self.held_pool_error(upstream_name).map(Err);
         };
+        let links = self.resource_links(upstream_name, &peer).await;
         log_upstream_request_start(event);
         let timeout_ms = self.request_timeout.as_millis();
         Some(
@@ -653,7 +660,8 @@ impl UpstreamPool {
                 format!("upstream call timed out after {timeout_ms}ms"),
                 cancel,
             )
-            .await,
+            .await
+            .map(|response| links.tool_response(response)),
         )
     }
 }

@@ -38,6 +38,7 @@ use super::logging::{
     UpstreamRequestLog, log_upstream_capability_skipped, log_upstream_request_error,
     log_upstream_request_start,
 };
+use super::resource_links::ResourceLinks;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum ExactPromptCallError {
@@ -138,8 +139,11 @@ impl UpstreamPool {
                         },
                     )
                     .await;
+                let links = self
+                    .resource_links(&upstream_name, &prepared.observed.peer)
+                    .await;
                 applied
-                    .map(|()| result)
+                    .map(|()| links.prompt(result))
                     .ok_or(ExactPromptCallError::Unavailable)
             }
             RawCallOutcome::UpstreamError(error) => {
@@ -569,6 +573,7 @@ impl UpstreamPool {
             Err(error) => return Some(Err(error)),
         };
 
+        let links = self.resource_links(upstream_name, &peer).await;
         log_upstream_request_start(event);
 
         let timeout_ms = self.request_timeout.as_millis();
@@ -585,7 +590,8 @@ impl UpstreamPool {
                 |e| format!("upstream prompt get failed: {e}"),
                 format!("upstream prompt get timed out after {timeout_ms}ms"),
             )
-            .await,
+            .await
+            .map(|result| links.prompt(result)),
         )
     }
 
@@ -687,6 +693,7 @@ impl UpstreamPool {
             format!("upstream prompt get timed out after {timeout_ms}ms"),
         )
         .await
+        .map(|result| ResourceLinks::for_config(config, &peer).prompt(result))
     }
 }
 

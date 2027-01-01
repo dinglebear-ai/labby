@@ -13,6 +13,7 @@ use super::catalog_pagination;
 use super::entries::resolve_request_exposure_policy;
 use super::helpers::{DISCOVERY_TIMEOUT, cached_upstream_tool};
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
+use super::resource_links::ResourceLinks;
 use super::tools::MAX_UPSTREAM_TOOLS;
 
 pub(crate) struct CheckedToolCall<T> {
@@ -213,7 +214,7 @@ impl UpstreamPool {
             .map_err(|_| CheckedToolCallError::AuthorityChangedAfterDispatch)?;
 
         Ok(CheckedToolCall {
-            result,
+            result: ResourceLinks::for_config(config, &peer).tool_result(result),
             checked,
             catalog_revision: self.revision_label(),
         })

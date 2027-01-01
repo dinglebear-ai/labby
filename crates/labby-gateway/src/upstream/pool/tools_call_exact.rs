@@ -2079,7 +2079,10 @@ impl UpstreamPool {
                 } else if too_large {
                     Err(ExactToolCallError::TooLarge)
                 } else {
-                    Ok(response)
+                    let links = self
+                        .resource_links(&upstream, &prepared.observed.peer)
+                        .await;
+                    Ok(links.tool_response(response))
                 }
             }
             // Both are answers, so the connection works.

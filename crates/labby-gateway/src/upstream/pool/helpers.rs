@@ -700,7 +700,12 @@ pub(super) fn normalize_resource_result_uri(
 /// URI impossible to route back through the nested gateway. Each hop therefore
 /// adds exactly one outer prefix and preserves the complete inner URI.
 pub(super) fn rewrite_resource_uri(resource: &mut Resource, upstream_name: &str) {
-    resource.uri = format!("lab://upstream/{upstream_name}/{}", resource.uri);
+    resource.uri = gateway_resource_uri(upstream_name, &resource.uri);
+}
+
+/// The URI a client reads an upstream's resource by.
+pub(super) fn gateway_resource_uri(upstream_name: &str, native_uri: &str) -> String {
+    format!("lab://upstream/{upstream_name}/{native_uri}")
 }
 
 pub(super) fn bare_upstream_resource_uri(uri: &str) -> &str {
