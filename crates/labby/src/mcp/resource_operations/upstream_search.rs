@@ -1,0 +1,335 @@
+//! Search on a connected server.
+//!
+//! The specification has no search, so the server cannot be asked. Labby walks
+//! its directories instead, and reads its text files when words are wanted.
+//! Every step goes through the operation or the read that the caller could make,
+//! so a search shows nothing that they do not.
+//!
+//! One request does a bounded part of the walk and hands out a cursor for the
+//! rest, so a page can be short or empty while there is more.
+
+use std::time::{Duration, Instant};
+
+use percent_encoding::percent_decode_str;
+use rmcp::model::{ErrorCode, ReadResourceRequestParams, ReadResourceResponse, ResourceContents};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{DIRECTORY_TYPE, Method, Params, SNIPPET_META, is_text_type, operation_error};
+use crate::dispatch::file_stash::{
+    MAX_CURSOR_BYTES, ResourceOpError, decode_cursor, digest, encode_cursor, path_pattern,
+};
+use crate::mcp::server::LabMcpServer;
+
+/// How many files and folders below it could not be looked at.
+const UNREADABLE_META: &str = "ai.dinglebear.labby/unreadable";
+/// What one request asks of the server.
+const MAX_REQUESTS: usize = 48;
+const MAX_TIME: Duration = Duration::from_secs(20);
+const MAX_RESULTS: usize = 50;
+/// How deep the walk goes below the directory that was named.
+const MAX_DEPTH: usize = 32;
+/// Longest text whose words are looked at.
+const MAX_TEXT_BYTES: usize = 1024 * 1024;
+const MAX_QUERY_BYTES: usize = 1024;
+/// How many bytes of text an excerpt has on each side of the word.
+const EXCERPT_BYTES: usize = 80;
+
+/// A directory that the walk is in.
+#[derive(Deserialize, Serialize)]
+struct Place {
+    uri: String,
+    /// The page of it, and how many entries of that page are done.
+    cursor: Option<String>,
+    done: usize,
+    #[serde(skip)]
+    page: Option<Page>,
+}
+
+struct Page {
+    entries: Vec<Value>,
+    next: Option<String>,
+}
+
+impl Place {
+    fn new(uri: String) -> Self {
+        Self {
+            uri,
+            cursor: None,
+            done: 0,
+            page: None,
+        }
+    }
+}
+
+enum Step {
+    Entry(Value),
+    /// The directory has no more entries.
+    Leave,
+    /// Its next page is still to be listed.
+    List,
+}
+
+impl Place {
+    fn step(&mut self) -> Step {
+        let Some(page) = &mut self.page else {
+            return Step::List;
+        };
+        if let Some(entry) = page.entries.get_mut(self.done) {
+            self.done += 1;
+            return Step::Entry(entry.take());
+        }
+        match page.next.take() {
+            // A server that repeats its cursor would never end.
+            Some(next) if self.cursor.as_ref() != Some(&next) => {
+                self.cursor = Some(next);
+                self.done = 0;
+                self.page = None;
+                Step::List
+            }
+            _ => Step::Leave,
+        }
+    }
+}
+
+/// Where `uri` is below `root`, for the pattern. A server whose addresses do not
+/// nest gives each file by its name alone.
+fn relative(root: &str, uri: &str, name: &str) -> String {
+    uri.strip_prefix(root.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .map_or_else(
+            || name.to_owned(),
+            |rest| percent_decode_str(rest).decode_utf8_lossy().into_owned(),
+        )
+}
+
+/// An excerpt of `text` if it has every word, whatever their case.
+fn excerpt(text: &str, words: &[String]) -> Option<String> {
+    let lower = text.to_lowercase();
+    let at = words
+        .iter()
+        .map(|word| lower.find(word.as_str()))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .min()?;
+    // Lowering the case can move a letter a little, which an excerpt survives.
+    let start = text.floor_char_boundary(at.saturating_sub(EXCERPT_BYTES).min(text.len()));
+    let end = text.ceil_char_boundary((at + EXCERPT_BYTES).min(text.len()));
+    let mut shown = text[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if start > 0 {
+        shown.insert(0, '…');
+    }
+    if end < text.len() {
+        shown.push('…');
+    }
+    Some(shown)
+}
+
+/// Whether a file can have words: one that says it is no text, or is too long,
+/// is not read.
+fn may_have_words(entry: &Value) -> bool {
+    entry["mimeType"].as_str().is_none_or(is_text_type)
+        && entry["size"]
+            .as_u64()
+            .is_none_or(|size| size <= MAX_TEXT_BYTES as u64)
+}
+
+/// Whether the server said that this one thing cannot be had, and not that it
+/// is failing.
+fn says_no(error: &ErrorData) -> bool {
+    error.code == ErrorCode::INVALID_PARAMS
+        || error.code == ErrorCode::RESOURCE_NOT_FOUND
+        || error
+            .data
+            .as_ref()
+            .is_some_and(|data| data["reason"].is_string())
+}
+
+impl LabMcpServer {
+    /// Search the directory at `uri` and below it.
+    pub(super) async fn search_upstream(
+        &self,
+        uri: &str,
+        params: &Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
+        let refuse = |error| operation_error(Method::Search, uri, error);
+        let request = Params::parse(Method::Search, params)?;
+        let glob = request
+            .glob
+            .as_deref()
+            .map(path_pattern)
+            .transpose()
+            .map_err(refuse)?;
+        let words: Option<Vec<String>> = request.query.as_deref().map(|query| {
+            query
+                .split_whitespace()
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+        });
+        if glob.is_none() && words.is_none() {
+            return Err(refuse(ResourceOpError::InvalidParams(
+                "give a glob, a query, or both".into(),
+            )));
+        }
+        if words.as_ref().is_some_and(Vec::is_empty)
+            || request
+                .query
+                .as_ref()
+                .is_some_and(|query| query.len() > MAX_QUERY_BYTES)
+        {
+            return Err(refuse(ResourceOpError::InvalidParams(format!(
+                "the query must be from 1 to {MAX_QUERY_BYTES} bytes"
+            ))));
+        }
+        let of = digest(
+            "labby-upstream-search-v1",
+            [
+                uri,
+                request.glob.as_deref().unwrap_or_default(),
+                request.query.as_deref().unwrap_or_default(),
+            ],
+        );
+        let mut places = decode_cursor::<Vec<Place>>(&of, request.cursor.as_deref())
+            .map_err(refuse)?
+            .unwrap_or_else(|| vec![Place::new(uri.to_owned())]);
+        // A run can be held to some servers, which only `uri` was checked for.
+        let server = uri
+            .strip_prefix("lab://upstream/")
+            .and_then(|rest| rest.find('/'))
+            .map_or(uri, |end| &uri[..="lab://upstream/".len() + end]);
+        if places.len() > MAX_DEPTH || places.iter().any(|place| !place.uri.starts_with(server)) {
+            return Err(refuse(ResourceOpError::InvalidParams(
+                "the cursor does not belong to this request".into(),
+            )));
+        }
+
+        let started = Instant::now();
+        let (mut requests, mut unreadable) = (0, 0_usize);
+        let mut found = Vec::new();
+        while let Some(place) = places.last_mut() {
+            if found.len() >= MAX_RESULTS
+                || requests >= MAX_REQUESTS
+                || started.elapsed() >= MAX_TIME
+            {
+                break;
+            }
+            let mut entry = match place.step() {
+                Step::Entry(entry) => entry,
+                Step::Leave => {
+                    places.pop();
+                    continue;
+                }
+                Step::List => {
+                    requests += 1;
+                    let mut list = json!({ "uri": place.uri });
+                    if let Some(cursor) = &place.cursor {
+                        list["cursor"] = cursor.as_str().into();
+                    }
+                    let listed = Box::pin(self.upstream_resource_operation(
+                        Method::List,
+                        &place.uri,
+                        list,
+                        context,
+                    ))
+                    .await;
+                    match listed {
+                        Ok(mut listed) => {
+                            place.page = Some(Page {
+                                entries: match listed["resources"].take() {
+                                    Value::Array(entries) => entries,
+                                    _ => Vec::new(),
+                                },
+                                next: listed["nextCursor"].as_str().map(str::to_owned),
+                            });
+                        }
+                        Err(error) if places.len() > 1 && says_no(&error) => {
+                            unreadable += 1;
+                            places.pop();
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+            };
+            let Some(address) = entry["uri"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if entry["mimeType"] == DIRECTORY_TYPE {
+                // One that leads back to where the walk is would never end.
+                if places.iter().any(|place| place.uri == address) {
+                    continue;
+                }
+                if places.len() < MAX_DEPTH {
+                    places.push(Place::new(address));
+                } else {
+                    unreadable += 1;
+                }
+                continue;
+            }
+            let name = entry["name"].as_str().unwrap_or_default();
+            if glob
+                .as_ref()
+                .is_some_and(|glob| !glob.is_match(relative(uri, &address, name)))
+            {
+                continue;
+            }
+            if let Some(words) = &words {
+                if !may_have_words(&entry) {
+                    continue;
+                }
+                requests += 1;
+                let read = self
+                    .read_resource_impl(ReadResourceRequestParams::new(address), context.clone())
+                    .await;
+                let contents = match read {
+                    Ok(ReadResourceResponse::Complete(read)) => read.contents,
+                    _ => {
+                        unreadable += 1;
+                        continue;
+                    }
+                };
+                let shown = contents.iter().find_map(|contents| match contents {
+                    ResourceContents::TextResourceContents { text, .. }
+                        if text.len() <= MAX_TEXT_BYTES =>
+                    {
+                        excerpt(text, words)
+                    }
+                    _ => None,
+                });
+                let Some(shown) = shown else { continue };
+                if !entry["_meta"].is_object() {
+                    entry["_meta"] = json!({});
+                }
+                entry["_meta"][SNIPPET_META] = shown.into();
+            }
+            found.push(entry);
+        }
+
+        let mut result = json!({
+            "resources": found,
+            "ttlMs": 0,
+            "cacheScope": "private",
+        });
+        if !places.is_empty() {
+            let cursor = encode_cursor(&of, places).map_err(refuse)?;
+            if cursor.len() > MAX_CURSOR_BYTES {
+                return Err(refuse(ResourceOpError::NotSupported(
+                    "the addresses here are too long to search on; search a deeper directory"
+                        .into(),
+                )));
+            }
+            result["nextCursor"] = cursor.into();
+        }
+        if unreadable > 0 {
+            result["_meta"] = json!({ UNREADABLE_META: unreadable });
+        }
+        Ok(result)
+    }
+}

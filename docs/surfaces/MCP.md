@@ -854,7 +854,7 @@ While it is off, nothing of it is announced or answered.
 | `resources/stat` | One file or folder and its revision, without the content. |
 | `resources/directory/read` | The direct children of a folder. Skills share this method; `skill://` addresses still go to them. |
 | `resources/write` | Create (`ifNoneMatch: "*"`) or replace (`ifMatch`) a file. Needs `lab` or `lab:admin`. |
-| `resources/delete` | For connected servers. Stash files answer `notSupported`, because deleting one asks the person first. |
+| `resources/delete` | Delete a file that is still at `ifMatch`. Needs `lab` or `lab:admin`. A Stash file goes only once the person agrees, see below. |
 | `ai.dinglebear.labby/resources/search` | Labby's own, since the draft leaves search out. Takes `uri` and a `glob`, a `query` for words in the text, or both, and `cursor`. |
 
 Labby announces `io.modelcontextprotocol/resource-operations` with
@@ -870,6 +870,18 @@ up to 2,000 files, so a page can be empty and still not be the last.
 **The Stash.** Addresses, access and limits are in
 [Files and folders as MCP resources](../services/STASH.md#files-and-folders-as-mcp-resources).
 
+**Deleting a Stash file** asks the person, as `stash.delete` does. The protocol lets a
+server ask through the client only during a few methods, and this is not one of
+them, so `resources/delete` first fails with `data.kind: "confirmation_required"` and an
+`approval_url`. The person signs in there and answers, and the same request then works
+once. The yes is for that revision: if the file changes meanwhile, nothing is deleted
+and the answer is `revisionMismatch`. This needs `LABBY_PUBLIC_URL`; without it the
+answer is `notSupported` and names `stash.delete`. In Code Mode
+`codemode.deleteResource` asks in the app itself where the app can show the question.
+
+**Request size.** Labby's MCP endpoints take requests of up to 16 MiB, which fits the
+Stash's largest single write, 8 MiB, in base64.
+
 **Connected servers.** The same methods work on `lab://upstream/<name>/<uri>` when that
 server declares the extension itself. Labby checks the route, `proxy_resources`,
 `expose_resources` and the caller's scope, leaves children it does not expose out of
@@ -878,14 +890,25 @@ that the server set. These things do not work there:
 
 - Writes and deletes when `expose_tools` limits the server to some tools. Changing its
   resources would get around that limit, so the answer is `notSupported`.
-- Search. Labby would have to read every resource to answer.
 - Servers each person signs in to with OAuth. Extension requests go over
   connections that carry nobody's sign-in, so they answer `notSupported`.
 - A plain `resources/stat` with the server's native URI and a routing hint. Use the
   `lab://upstream/` address.
 
+**Searching a connected server.** The draft has no search, so Labby walks the server's
+directories and, for a `query`, reads its text files. It needs the server to declare
+`directoryRead`. The `glob` is matched against the address below the directory that was
+named, or the file's name where the server's addresses do not nest. A file matches a
+`query` when it has every word, in any case, in its first content of up to 1 MiB. One
+request makes at most 48 requests to the server, in about 20 seconds, and returns at
+most 50 files; `nextCursor` goes on from there. The walk goes 32 folders deep. What the
+server would not show is counted in `_meta["ai.dinglebear.labby/unreadable"]`. Name the
+deepest directory you can: a `query` over many files is slow.
+
 **Code Mode.** See [helpers](../dev/CODE_MODE.md). They need the run to reach Labby's own
-services, so they do not work from the CLI or on a route with an upstream allowlist.
+services, so they do not work on a route with an upstream allowlist. `labby code run`
+has them when it uses a running Labby, as the person it is signed in as. Without one it
+runs on its own, where nobody is signed in, and they answer `not_found`.
 
 ## Server Cards (SEP-2127)
 

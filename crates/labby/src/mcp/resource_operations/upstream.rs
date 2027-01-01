@@ -1,8 +1,8 @@
 //! Resource operations on a connected server, by its
 //! `lab://upstream/<name>/<uri>` addresses.
 //!
-//! The server must have declared the extension itself. Labby adds no search of
-//! its own here: it would have to read every resource to answer. A server that
+//! The server must have declared the extension itself. Labby adds a search of its
+//! own (see [`super::upstream_search`]). A server that
 //! people sign in to one by one is left out, because requests of extensions go
 //! over connections that carry no one's sign-in.
 
@@ -123,11 +123,6 @@ impl LabMcpServer {
                 "this server's tools are limited by expose_tools, so its resources can only be read",
             ));
         }
-        if method == Method::Search {
-            return refuse(not_supported(
-                "a connected server's resources cannot be searched; list its directories instead",
-            ));
-        }
         if config.oauth.is_some() {
             return refuse(not_supported(
                 "this server needs each person's sign-in, which these operations do not carry",
@@ -160,8 +155,11 @@ impl LabMcpServer {
             }
             Err(error) => return Err(call_error(error)),
         };
-        if method == Method::List && !directory_read {
+        if matches!(method, Method::List | Method::Search) && !directory_read {
             return refuse(not_supported("this server does not list directories"));
+        }
+        if method == Method::Search {
+            return Box::pin(self.search_upstream(uri, &params, context)).await;
         }
 
         params["uri"] = native.into();

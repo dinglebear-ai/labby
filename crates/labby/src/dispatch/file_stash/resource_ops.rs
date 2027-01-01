@@ -33,7 +33,7 @@ const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 const MAX_URI_BYTES: usize = 8 * 1024;
-const MAX_CURSOR_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CURSOR_BYTES: usize = 64 * 1024;
 const MAX_GLOB_BYTES: usize = 512;
 /// A new file's name can be held for a moment by a save that is under way.
 const NAME_ATTEMPTS: u32 = 5;
@@ -223,7 +223,7 @@ fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-fn digest<'a>(domain: &str, parts: impl IntoIterator<Item = &'a str>) -> String {
+pub(crate) fn digest<'a>(domain: &str, parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(domain.as_bytes());
     for part in parts {
@@ -239,6 +239,10 @@ fn digest<'a>(domain: &str, parts: impl IntoIterator<Item = &'a str>) -> String 
 /// brings its revision back with it. It is a digest because blob
 /// names are internal.
 fn file_revision(file: &FileView) -> String {
+    revision_of(&file.file_id, &file.blob_key, &file.content_type)
+}
+
+pub(super) fn stored_revision(file: &StashFile) -> String {
     revision_of(&file.file_id, &file.blob_key, &file.content_type)
 }
 
@@ -294,7 +298,21 @@ struct TreeCursor {
     file: Option<String>,
 }
 
-fn encode_cursor<T: Serialize>(of: &str, at: T) -> OpResult<String> {
+/// A pattern for the path of a file below the directory that is searched.
+pub(crate) fn path_pattern(glob: &str) -> OpResult<globset::GlobMatcher> {
+    let bad = || ResourceOpError::InvalidParams("the glob is not a valid pattern".into());
+    if glob.is_empty() || glob.len() > MAX_GLOB_BYTES {
+        return Err(bad());
+    }
+    globset::GlobBuilder::new(glob)
+        .literal_separator(true)
+        .backslash_escape(false)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|_| bad())
+}
+
+pub(crate) fn encode_cursor<T: Serialize>(of: &str, at: T) -> OpResult<String> {
     serde_json::to_vec(&Cursor {
         of: of.to_owned(),
         at,
@@ -303,7 +321,7 @@ fn encode_cursor<T: Serialize>(of: &str, at: T) -> OpResult<String> {
     .map_err(|_| ResourceOpError::Failed(service_error("internal_error", "Stash cursor failed")))
 }
 
-fn decode_cursor<T: serde::de::DeserializeOwned>(
+pub(crate) fn decode_cursor<T: serde::de::DeserializeOwned>(
     of: &str,
     cursor: Option<&str>,
 ) -> OpResult<Option<T>> {
@@ -644,23 +662,7 @@ impl FileStashService {
                 "give a glob, a query, or both".into(),
             ));
         }
-        let glob = request
-            .glob
-            .as_deref()
-            .map(|glob| {
-                let bad =
-                    || ResourceOpError::InvalidParams("the glob is not a valid pattern".into());
-                if glob.is_empty() || glob.len() > MAX_GLOB_BYTES {
-                    return Err(bad());
-                }
-                globset::GlobBuilder::new(glob)
-                    .literal_separator(true)
-                    .backslash_escape(false)
-                    .build()
-                    .map(|glob| glob.compile_matcher())
-                    .map_err(|_| bad())
-            })
-            .transpose()?;
+        let glob = request.glob.as_deref().map(path_pattern).transpose()?;
         let terms = match request.query.as_deref() {
             None => None,
             Some(query) if query.trim().is_empty() || query.len() > self.max_query_bytes => {
@@ -1045,15 +1047,15 @@ impl FileStashService {
         }
     }
 
-    /// Refuse a delete: removing a file for good is asked of the person first,
-    /// and only `stash.delete` can ask. A stale revision is still told apart,
-    /// because the caller then has to look again whatever it does next.
-    pub(crate) async fn delete_resource(
+    /// The ID of the caller's own file at `uri`, if it is still at the revision
+    /// to delete. Whether it goes is for the person to say, and the delete
+    /// itself looks at the revision again.
+    pub(crate) async fn file_to_delete(
         &self,
         principal: &PrincipalId,
         uri: &str,
         wanted: &str,
-    ) -> OpResult<std::convert::Infallible> {
+    ) -> OpResult<String> {
         let target = ResourceTarget::parse(uri)?;
         let Found::File(file) = self.find(principal, &target).await? else {
             return Err(ResourceOpError::NotSupported(
@@ -1064,14 +1066,13 @@ impl FileStashService {
         if current != wanted {
             return Err(ResourceOpError::RevisionMismatch { current });
         }
-        Err(ResourceOpError::NotSupported(if file.owned {
-            format!(
-                "deleting needs the person's approval; call the stash tool's stash.delete with file_id {}",
-                file.file_id
-            )
+        if file.owned {
+            Ok(file.file_id)
         } else {
-            "this file is shared with you for reading only".into()
-        }))
+            Err(ResourceOpError::NotSupported(
+                "this file is shared with you for reading only".into(),
+            ))
+        }
     }
 }
 

@@ -813,11 +813,13 @@ impl CodeModeHost for GatewayManager {
         &self,
         operation: &str,
         params: Value,
-        _caller: &CodeModeCaller,
+        caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
     ) -> Result<Value, ToolError> {
-        super::resources::resource_operation(self, operation, params, surface, scope).await
+        super::resources::resource_operation(self, operation, params, caller, surface, scope, &ctx)
+            .await
     }
 
     async fn get_prompt(
@@ -1403,7 +1405,7 @@ impl GatewayManager {
     /// and forwards a destructive-action confirmation to the person through the
     /// run's input broker, exactly as for an upstream's `input_required`.
     #[allow(clippy::too_many_arguments)]
-    async fn call_native_from_code_mode(
+    pub(super) async fn call_native_from_code_mode(
         &self,
         token: &str,
         provider: &dyn crate::gateway::code_mode::native::CodeModeNativeProvider,

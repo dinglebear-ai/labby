@@ -23,6 +23,10 @@ pub(crate) use files::{
 };
 pub(crate) use links::TakenLink;
 pub(crate) use pictures::{shows_pictures, take_pictures};
+#[cfg(feature = "gateway")]
+pub(crate) use resource_ops::{
+    MAX_CURSOR_BYTES, decode_cursor, digest, encode_cursor, path_pattern,
+};
 pub(crate) use resource_ops::{
     NewContents, Precondition, ResourceEntry, ResourceOpError, ResourcePage, ResourceTarget,
     SearchRequest, WrittenResource,
@@ -1460,9 +1464,13 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
         let owner = principal.clone();
         return tokio::spawn(async move {
             let files = service.files_to_delete(&owner, &params).await?;
+            let exact = confirm::revision_wanted(&params)?.is_some();
             let (store, blobs) = service.stores().await?;
             let runtime = tokio::runtime::Handle::current();
-            let ids: Vec<String> = files.into_iter().map(|file| file.file_id).collect();
+            let ids: Vec<(String, Option<String>)> = files
+                .into_iter()
+                .map(|file| (file.file_id, exact.then_some(file.blob_key)))
+                .collect();
             // Older copies go too, so the blobs outnumber the files.
             let count = ids.len();
             let deleted = store
@@ -1473,7 +1481,10 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
                     move || runtime.block_on(check_final_authority(check)),
                 )
                 .await
-                .map_err(map_error)??;
+                .map_err(|error| match error {
+                    FileStashStoreError::Conflict => confirm::changed_since(),
+                    error => map_error(error),
+                })??;
             // Reclaim only after the authorized database commit. A denied
             // delete leaves both metadata and bytes untouched.
             blobs.remove_blobs(deleted).await;

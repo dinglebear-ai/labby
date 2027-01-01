@@ -1039,15 +1039,12 @@ impl FileStashStore {
     pub(crate) async fn delete_files_checked<E: Send + 'static, G: Send + 'static>(
         &self,
         owner: String,
-        file_ids: Vec<String>,
+        files: Vec<(String, Option<String>)>,
         reader: Reader,
         check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
     ) -> Result<std::result::Result<Vec<String>, E>> {
-        self.stage_checked(
-            move |tx| stage_deletes(tx, &owner, &file_ids, reader),
-            check,
-        )
-        .await
+        self.stage_checked(move |tx| stage_deletes(tx, &owner, &files, reader), check)
+            .await
     }
 
     async fn stage_checked<T: Send + 'static, E: Send + 'static, G: Send + 'static>(
@@ -1144,7 +1141,7 @@ impl FileStashStore {
     }
     pub(crate) async fn delete_file(&self, owner: String, file_id: String) -> Result<Vec<String>> {
         match self
-            .delete_files_checked(owner, vec![file_id], Reader::Person, || {
+            .delete_files_checked(owner, vec![(file_id, None)], Reader::Person, || {
                 Ok::<(), std::convert::Infallible>(())
             })
             .await?
@@ -1567,7 +1564,7 @@ fn release_expired_names(c: &Connection, owner: &str) -> Result<()> {
 fn stage_deletes(
     c: &Connection,
     owner: &str,
-    file_ids: &[String],
+    files: &[(String, Option<String>)],
     reader: Reader,
 ) -> Result<Vec<String>> {
     let mut statement = c
@@ -1575,8 +1572,8 @@ fn stage_deletes(
             "DELETE FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE} AND {visible} RETURNING blob_key",visible=visible_to("",3)
         ))
         .map_err(FileStashStoreError::sqlite)?;
-    let mut blob_keys = Vec::with_capacity(file_ids.len());
-    for file_id in file_ids {
+    let mut blob_keys = Vec::with_capacity(files.len());
+    for (file_id, only_with) in files {
         // They go with the file's row.
         blob_keys.extend(artifacts::version_blobs(c, file_id)?);
         let key = statement
@@ -1584,6 +1581,10 @@ fn stage_deletes(
             .optional()
             .map_err(FileStashStoreError::sqlite)?
             .ok_or(FileStashStoreError::NotFound)?;
+        // Nothing is committed when this fails.
+        if only_with.as_ref().is_some_and(|wanted| *wanted != key) {
+            return Err(FileStashStoreError::Conflict);
+        }
         blob_keys.push(key);
     }
     Ok(blob_keys)

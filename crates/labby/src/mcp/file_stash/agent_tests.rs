@@ -74,10 +74,15 @@ async fn build_fixture(
         directory.path().join("config.toml"),
         crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
     );
-    let manager = Arc::new(match runner {
-        Some(runner) => manager.with_code_mode_runner_spawn(runner),
-        None => manager,
-    });
+    let manager = Arc::new(
+        match runner {
+            Some(runner) => manager.with_code_mode_runner_spawn(runner),
+            None => manager,
+        }
+        .with_code_mode_native_provider(Arc::new(
+            crate::mcp::codemode_native::CanonicalNativeProvider,
+        )),
+    );
     let mut config = crate::config::LabConfig::default();
     config.code_mode.enabled = true;
     manager
@@ -1075,5 +1080,70 @@ async fn a_picture_that_a_snippet_looks_at_comes_with_its_result() {
         .map(|image| (&*image.mime_type, &*image.data))
         .collect();
     assert_eq!(pictures, [("image/png", PNG)]);
+    fixture.close().await;
+}
+
+/// A script's delete asks in the run's own app, as `stash.delete` does, and the
+/// run goes on once the person has answered.
+#[tokio::test]
+async fn a_script_deletes_a_resource_once_the_person_agrees() {
+    let _ = labby_runtime::mcp_extensions::install(
+        &labby_runtime::mcp_extensions::McpExtensionsPreferences {
+            filesystems: labby_runtime::mcp_extensions::ExtensionSwitch {
+                enabled: Some(true),
+            },
+            ..Default::default()
+        },
+    );
+    let runner = crate::dispatch::gateway::config_store::test_labby_runner_spawn();
+    let fixture = build_fixture(Default::default(), None, Some(runner)).await;
+    let code = r#"async () => {
+        const uri = "stash://me/tree/a.md";
+        const made = await codemode.writeResource(uri, "x", { ifNoneMatch: "*" });
+        const attempt = async (ifMatch) => {
+            try { await codemode.deleteResource(uri, { ifMatch }); } catch (error) { return; }
+        };
+        await attempt("0");
+        await attempt(made.revision);
+        const kept = (await codemode.readResource(uri)).contents[0].text;
+        const gone = await codemode.deleteResource(uri, { ifMatch: made.revision });
+        return { kept, effect: gone.changes[0].effect };
+    }"#;
+    let request = || {
+        let mut request = CallToolRequestParams::new("codemode").with_arguments(
+            serde_json::Map::from_iter([("code".to_owned(), code.into())]),
+        );
+        request.meta = Fixture::request("stash.view", &json!({})).meta;
+        request
+    };
+    let mut response = fixture.send(request()).await;
+    for answer in [
+        json!({"action":"decline"}),
+        json!({"action":"accept","content":{"confirm":true}}),
+    ] {
+        let CallToolResponse::InputRequired(required) = response else {
+            panic!("the run did not ask: {response:?}");
+        };
+        let asked = required.input_requests.unwrap();
+        let (key, question) = asked.iter().next().unwrap();
+        let question = serde_json::to_string(question).unwrap();
+        assert!(question.contains("a.md"), "{question}");
+        let mut next = request();
+        next.request_state = required.request_state;
+        next.input_responses = Some(BTreeMap::from([(key.clone(), answer)]));
+        response = fixture.send(next).await;
+    }
+    let (failed, result) = complete(response);
+    assert!(!failed, "{result}");
+    let result = result.to_string();
+    for part in [
+        r#""error_kind":"conflict""#,
+        r#""error_kind":"confirmation_required""#,
+        r#""kept":"x""#,
+        r#""effect":"deleted""#,
+    ] {
+        assert!(result.contains(part), "{part} in {result}");
+    }
+    assert_eq!(fixture.count().await, 0);
     fixture.close().await;
 }

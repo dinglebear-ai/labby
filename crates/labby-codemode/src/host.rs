@@ -306,6 +306,7 @@ pub trait CodeModeHost: Send + Sync {
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _ctx: ExecCtx,
     ) -> impl Future<Output = Result<Value, ToolError>> + Send {
         async {
             Err(ToolError::Sdk {

@@ -240,7 +240,7 @@ async fn a_write_is_refused_when_the_file_changed() {
     ));
     let delete = desk
         .agents
-        .delete_resource(&desk.owner, uri, &first.revision)
+        .file_to_delete(&desk.owner, uri, &first.revision)
         .await;
     assert!(matches!(
         delete,
@@ -505,7 +505,7 @@ async fn files_off_for_agents_are_in_no_answer() {
         let write = desk.write(uri, text("x"), write).await;
         assert!(matches!(write, Err(ResourceOpError::NotFound)), "{uri}");
         let delete = agents
-            .delete_resource(&desk.owner, uri, &secret.revision)
+            .file_to_delete(&desk.owner, uri, &secret.revision)
             .await;
         assert!(matches!(delete, Err(ResourceOpError::NotFound)), "{uri}");
     }
@@ -678,7 +678,7 @@ async fn a_stored_write_succeeds_even_if_the_file_is_hidden_at_once() {
 #[tokio::test]
 async fn what_cannot_be_written_says_so() {
     let desk = desk(50).await;
-    let file = desk.create("a/one.md", "1").await;
+    desk.create("a/one.md", "1").await;
     let absent = Precondition::Absent;
     for uri in [
         "stash://me",
@@ -714,14 +714,6 @@ async fn what_cannot_be_written_says_so() {
         desk.write("stash://me/tree/large.bin", large, absent).await,
         Err(ResourceOpError::Failed(error)) if error.kind() == "quota_exceeded"
     ));
-    // Deleting is asked of the person, which only the stash tool does.
-    let delete = desk
-        .agents
-        .delete_resource(&desk.owner, "stash://me/tree/a/one.md", &file.revision)
-        .await;
-    assert!(
-        matches!(&delete, Err(ResourceOpError::NotSupported(why)) if why.contains("stash.delete"))
-    );
     assert_eq!(desk.content("stash://me/tree/a/one.md").await, "1");
 }
 

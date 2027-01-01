@@ -14,8 +14,8 @@ use base64::Engine as _;
 use labby_runtime::agent_error::{AgentErrorContext, AgentSideEffectRisk};
 use labby_runtime::mcp_extensions::{McpExtension, enabled};
 use rmcp::model::{
-    CustomRequest, CustomResult, ErrorCode, JsonObject, Resource, ResourceTemplate,
-    ServerCapabilities,
+    CallToolRequestParams, CallToolResponse, CustomRequest, CustomResult, ErrorCode, JsonObject,
+    Resource, ResourceTemplate, ServerCapabilities,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
@@ -31,6 +31,8 @@ use crate::mcp::server::LabMcpServer;
 
 #[cfg(feature = "gateway")]
 mod upstream;
+#[cfg(feature = "gateway")]
+mod upstream_search;
 
 const EXTENSION_KEY: &str = "io.modelcontextprotocol/resource-operations";
 const SEARCH_KEY: &str = "ai.dinglebear.labby/resource-search";
@@ -52,6 +54,17 @@ const NOT_SUPPORTED: ErrorCode = ErrorCode(-32011);
 
 pub(crate) fn is_enabled() -> bool {
     enabled(McpExtension::Filesystems)
+}
+
+#[cfg(feature = "gateway")]
+pub(crate) fn require_enabled() -> Result<(), ToolError> {
+    if is_enabled() {
+        return Ok(());
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "not_found".to_owned(),
+        message: "operations on resources are off on this Labby; the setting is [mcp.extensions.filesystems] enabled = true".to_owned(),
+    })
 }
 
 /// What Labby announces while the extension is on.
@@ -313,6 +326,12 @@ fn written(written: WrittenResource) -> Value {
     })
 }
 
+fn deleted(uri: &str, previous: &Value) -> Value {
+    json!({
+        "changes": [{ "uri": uri, "effect": "deleted", "previousRevision": previous }],
+    })
+}
+
 /// The specification's error for `error`. `data.kind` is Labby's own name for
 /// it, which Code Mode reports.
 fn operation_error(method: Method, uri: &str, error: ResourceOpError) -> ErrorData {
@@ -345,7 +364,12 @@ fn operation_error(method: Method, uri: &str, error: ResourceOpError) -> ErrorDa
         ResourceOpError::RevisionMismatch { current } => typed(
             PRECONDITION_FAILED,
             format!(
-                "the resource changed since you read it and is now at revision {current}; read it again before you write"
+                "the resource changed since you read it and is now at revision {current}; read it again before you {}",
+                if method == Method::Delete {
+                    "delete it"
+                } else {
+                    "write"
+                }
             ),
             "revisionMismatch",
             "conflict",
@@ -437,6 +461,27 @@ fn logged(error: &ResourceOpError) -> ToolError {
     }
 }
 
+/// Labby's answer to a delete that the person has not agreed to. The caller makes
+/// the same request again once they have.
+fn unapproved(uri: &str, answer: &CallToolResponse) -> ErrorData {
+    let mut error = match answer {
+        CallToolResponse::Complete(result) => result
+            .structured_content
+            .as_ref()
+            .and_then(|envelope| envelope.get("error"))
+            .cloned(),
+        _ => None,
+    }
+    .filter(Value::is_object)
+    .unwrap_or_else(|| json!({ "kind": "confirmation_required" }));
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("this needs a yes from the person; nothing was done")
+        .to_owned();
+    error["uri"] = uri.into();
+    ErrorData::new(ErrorCode::INVALID_REQUEST, message, Some(error))
+}
+
 /// The write scope a caller lacks.
 fn needs_write_scope(method: Method, uri: &str) -> ErrorData {
     ErrorData::new(
@@ -514,6 +559,22 @@ impl LabMcpServer {
         params: Value,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
+        let uri = params["uri"].as_str().unwrap_or_default().to_owned();
+        let result = self.select_resource(method, params, context).await?;
+        if method == Method::Delete && uri.starts_with("stash://") {
+            return Box::pin(self.delete_stash_resource(&uri, result, context)).await;
+        }
+        Ok(result)
+    }
+
+    /// [`Self::resource_operation`], except that a delete of a Stash file only
+    /// finds the file: the person is still to be asked.
+    async fn select_resource(
+        &self,
+        method: Method,
+        params: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
         let parsed = Params::parse(method, &params)?;
         let uri = parsed.uri.clone();
         #[cfg(feature = "gateway")]
@@ -548,7 +609,11 @@ impl LabMcpServer {
         let mut failure = None;
         crate::dispatch::file_stash::observe_result(
             "mcp",
-            method.action(),
+            match method {
+                // The delete itself is logged as `stash.delete`.
+                Method::Delete => "stash.resources.delete.find",
+                _ => method.action(),
+            },
             None,
             None,
             None,
@@ -571,6 +636,75 @@ impl LabMcpServer {
                 failure.unwrap_or(ResourceOpError::Failed(error)),
             )
         })
+    }
+
+    /// Delete a Stash file once its person has agreed on Labby's own page. The
+    /// protocol lets only a few methods ask through the client, and this is not
+    /// one of them.
+    async fn delete_stash_resource(
+        &self,
+        uri: &str,
+        selected: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
+        const ACTION: &str = "stash.delete";
+        let failed =
+            |error: ToolError| operation_error(Method::Delete, uri, ResourceOpError::Failed(error));
+        if self.file_stash_runtime.public_url().is_none() {
+            return Err(operation_error(
+                Method::Delete,
+                uri,
+                ResourceOpError::NotSupported(format!(
+                    "deleting needs the person's approval, and this Labby has no public address (LABBY_PUBLIC_URL) where they could give it; call the stash tool's stash.delete with file_id {}, which asks them in the app",
+                    selected["file_id"].as_str().unwrap_or_default()
+                )),
+            ));
+        }
+        let previous = selected["if_revision"].clone();
+        let (question, person) = Box::pin(self.file_stash_question(ACTION, &selected, context))
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| failed(ToolError::internal_message("a delete asked no question")))?;
+        // Without the client's capabilities, so that it is not asked there.
+        let mut call = CallToolRequestParams::new("stash");
+        call.arguments = json!({ "action": ACTION, "params": selected })
+            .as_object()
+            .cloned();
+        if let Some(answer) = self.confirm_with_person(&call, context, Some((&question, &person))) {
+            return Err(unapproved(uri, &answer));
+        }
+        let done = self
+            .dispatch_caller_bound_service("stash", ACTION, question.params, context)
+            .await;
+        if let Err(error) = done {
+            // Say what the file is at now if it changed or went meanwhile.
+            if matches!(error.kind(), "conflict" | "not_found") {
+                let again = json!({ "uri": uri, "ifMatch": previous });
+                self.select_resource(Method::Delete, again, context).await?;
+            }
+            return Err(failed(error));
+        }
+        Ok(deleted(uri, &previous))
+    }
+
+    /// For a Code Mode run: the arguments of the `stash` call that deletes the
+    /// file, and what the run is told when that call has worked. The host makes
+    /// the call, because it can show the person's app the question.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn stash_delete_for_code_mode(
+        &self,
+        params: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(Value, Value), ErrorData> {
+        let uri = params["uri"].as_str().unwrap_or_default().to_owned();
+        let selected = self
+            .select_resource(Method::Delete, params, context)
+            .await?;
+        let result = deleted(&uri, &selected["if_revision"]);
+        Ok((
+            json!({ "action": "stash.delete", "params": selected }),
+            result,
+        ))
     }
 
     fn may_write(&self, context: &RequestContext<RoleServer>) -> bool {
@@ -614,7 +748,8 @@ impl LabMcpServer {
             }
             Method::Delete => {
                 let wanted = params.revision_to_delete()?;
-                match service.delete_resource(&owner, &uri, wanted).await? {}
+                let file_id = service.file_to_delete(&owner, &uri, wanted).await?;
+                json!({ "file_id": file_id, "if_revision": wanted })
             }
             Method::Write => {
                 let precondition = params.precondition()?;

@@ -106,7 +106,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
             CodeModeToolRef::Tool { namespace, tool } => {
                 if namespace == LAB_INTERNAL_NAMESPACE {
                     return self
-                        .dispatch_internal_call(&tool, params, &caller, surface, scope)
+                        .dispatch_internal_call(&tool, params, &caller, surface, scope, ctx)
                         .await
                         .map(|value| ToolCallOutcome {
                             full_result: None,
@@ -156,6 +156,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        ctx: ExecCtx,
     ) -> Result<Value, ToolError> {
         let Some(host) = self.host else {
             return Err(ToolError::Sdk {
@@ -223,7 +224,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         ),
                     });
                 }
-                host.resource_operation(tool, params, caller, surface, scope)
+                host.resource_operation(tool, params, caller, surface, scope, ctx)
                     .await
             }
             "get_prompt" => {

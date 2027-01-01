@@ -369,6 +369,7 @@ impl PreparedLocalProxy {
             .with_allowed_origins(allowed_origins)
             .with_legacy_session_mode(false)
             .with_json_response(false)
+            .with_max_request_body_bytes(crate::mcp::MAX_REQUEST_BYTES)
             .with_cancellation_token(cancellation.clone());
         let session_manager = Arc::new(NeverSessionManager::default());
         let tool_security_schemes = match &auth {

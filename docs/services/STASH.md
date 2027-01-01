@@ -738,17 +738,17 @@ A file that deletes itself keeps its remaining time when it is written this way,
 that a write in a temp folder leaves it at least 7 days. A file there that does not
 expire goes on lasting. The time is in `_meta["ai.dinglebear.labby/expires-at"]`.
 
+Deleting a file needs its revision too, and the person's yes, as `stash.delete` does; see
+[how it is asked](../surfaces/MCP.md#filesystems-extension-experimental). `stash.delete`
+takes the same revision as `if_revision`, for one file. Older versions go with the file.
+
 What it refuses:
 
-- **Deleting.** Labby asks the person before it deletes a file, and only
-  `stash.delete` can ask. `resources/delete` answers `notSupported` and says so.
+- Deleting a folder. Use `stash.delete` with `folder`.
 - Writing a folder, a file shared by someone else, or an agent's
   [artifact](#agents-artifacts), and any write over a connection whose loadout
   lists its files or that has tools turned off.
-- More than 8 MiB in one write. Over HTTP the limit comes sooner: the whole request
-  can have 4 MiB, which is about 3 MB of a binary file, and the HTTP transport
-  refuses a larger one before Labby sees it. Use `stash.upload_link` for a larger
-  file.
+- More than 8 MiB in one write. Use `stash.upload_link` for a larger file.
 
 Watching an address for changes is not part of it: a client that subscribes to a
 Stash address gets no updates. Use [`stash.watch`](#watching-a-folder).

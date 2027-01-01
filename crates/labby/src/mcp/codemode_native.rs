@@ -327,6 +327,29 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
         })
     }
 
+    fn stash_delete<'a>(
+        &'a self,
+        token: &'a str,
+        params: serde_json::Value,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<(serde_json::Value, serde_json::Value), ToolError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        use crate::mcp::resource_operations as operations;
+        Box::pin(async move {
+            operations::require_enabled()?;
+            let native = stash_request(token).await?;
+            native
+                .server
+                .stash_delete_for_code_mode(params, &native.context)
+                .await
+                .map_err(|error| operations::code_mode_error(&error))
+        })
+    }
+
     fn resource_operation<'a>(
         &'a self,
         token: &'a str,
@@ -335,12 +358,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
     ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, ToolError>> + Send + 'a>> {
         use crate::mcp::resource_operations as operations;
         Box::pin(async move {
-            if !operations::is_enabled() {
-                return Err(ToolError::Sdk {
-                    sdk_kind: "not_found".to_owned(),
-                    message: "operations on resources are off on this Labby; the setting is [mcp.extensions.filesystems] enabled = true".to_owned(),
-                });
-            }
+            operations::require_enabled()?;
             let method = operations::Method::of_code_mode(operation)
                 .ok_or_else(|| ToolError::internal_message("unknown operation on a resource"))?;
             let stash = params

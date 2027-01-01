@@ -86,6 +86,10 @@ async fn stash() -> Stash {
 }
 
 async fn stash_on(route: McpRouteScope) -> Stash {
+    stash_with(route, None).await
+}
+
+async fn stash_with(route: McpRouteScope, public_url: Option<&str>) -> Stash {
     use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -102,8 +106,9 @@ async fn stash_on(route: McpRouteScope) -> Stash {
         )
         .await
         .unwrap();
-    let files =
-        crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash")).await;
+    let files = crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash"))
+        .await
+        .with_public_url(public_url);
     let mut server = server(access, files);
     server.route_scope = route;
     Stash {
@@ -450,8 +455,84 @@ async fn a_route_without_tools_takes_no_write() {
         .unwrap();
 }
 
+/// A delete waits for the person's yes on Labby's own page, and only takes the
+/// revision that they were asked about.
 #[tokio::test]
-async fn deletes_go_to_the_tool_that_asks_the_person() {
+async fn a_delete_waits_for_the_persons_yes() {
+    switch(true);
+    let stash = stash_with(McpRouteScope::Root, Some("https://labby.example")).await;
+    let uri = "stash://me/tree/new.md";
+    let save = async |text: &str, mut condition: Value| {
+        condition["uri"] = uri.into();
+        condition["contents"] = json!({"text": text});
+        stash.call("resources/write", condition).await.unwrap()["revision"].clone()
+    };
+    let delete = async |revision: &Value| {
+        let params = json!({"uri": uri, "ifMatch": revision});
+        stash.call("resources/delete", params).await
+    };
+    let service = stash.running.service();
+    let person = service
+        .access_runtime
+        .resolve_file_stash_principal(stash.identity.clone())
+        .await
+        .unwrap();
+    let approvals = service.file_stash_runtime.approvals();
+    let asked = |error: ErrorData| {
+        let data = error.data.unwrap();
+        assert_eq!(data["kind"], "confirmation_required");
+        assert_eq!(data["uri"], uri);
+        let url = data["approval_url"].as_str().unwrap();
+        assert!(error.message.contains(url));
+        url.strip_prefix("https://labby.example/approve/?id=")
+            .unwrap()
+            .to_owned()
+    };
+
+    let first = save("x", json!({"ifNoneMatch": "*"})).await;
+    let question = asked(delete(&first).await.unwrap_err());
+    assert_eq!(asked(delete(&first).await.unwrap_err()), question);
+    let shown = approvals.view(person.as_str(), &question).unwrap().question;
+    assert!(shown.contains("\"new.md\""), "{shown}");
+    approvals.answer(person.as_str(), &question, true).unwrap();
+    // The yes was for what the file was then.
+    let second = save("y", json!({"ifMatch": first})).await;
+    let error = delete(&first).await.unwrap_err();
+    assert_eq!(reason(&error), (-32010, "revisionMismatch"));
+    assert_eq!(error.data.unwrap()["currentRevision"], second);
+    let next = asked(delete(&second).await.unwrap_err());
+    assert_ne!(next, question);
+    approvals.answer(person.as_str(), &next, false).unwrap();
+    assert!(
+        delete(&second)
+            .await
+            .unwrap_err()
+            .message
+            .contains("said no")
+    );
+    assert_eq!(stash.read(uri).await.unwrap()["text"], "y");
+
+    let last = asked(delete(&second).await.unwrap_err());
+    approvals.answer(person.as_str(), &last, true).unwrap();
+    assert_eq!(
+        delete(&second).await.unwrap(),
+        json!({"changes": [{"uri": uri, "effect": "deleted", "previousRevision": second}]})
+    );
+    let error = delete(&second).await.unwrap_err();
+    assert_eq!(reason(&error), (-32602, "notFound"));
+    let error = stash
+        .call_as(
+            "lab:read",
+            "resources/delete",
+            json!({"uri": uri, "ifMatch": "1"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::INVALID_REQUEST);
+}
+
+#[tokio::test]
+async fn without_a_public_address_deletes_go_to_the_stash_tool() {
     switch(true);
     let stash = stash().await;
     let uri = "stash://me/tree/new.md";

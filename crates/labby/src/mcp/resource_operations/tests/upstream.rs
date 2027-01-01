@@ -49,13 +49,51 @@ impl ServerHandler for Disk {
         request: rmcp::model::ReadResourceDirectoryRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ReadResourceDirectoryResult, ErrorData> {
-        assert_eq!(request.uri, "mem://open");
-        Ok(serde_json::from_value(json!({"resources": [
-            {"uri": "mem://open/a", "name": "a"},
-            {"uri": "mem://closed/b", "name": "b"},
-            {"uri": "UI://app", "name": "app"},
-        ]}))
-        .unwrap())
+        let folder = |uri: &str| json!({"uri": uri, "name": "f", "mimeType": DIRECTORY_TYPE});
+        let listed = match (request.uri.as_str(), request.cursor.as_deref()) {
+            ("mem://open", _) => json!({"resources": [
+                {"uri": "mem://open/a", "name": "a"},
+                {"uri": "mem://closed/b", "name": "b"},
+                {"uri": "UI://app", "name": "app"},
+            ]}),
+            ("mem://open/tree", None) => json!({"resources": [
+                folder("mem://open/tree/docs"),
+                {"uri": "mem://open/tree/b%20b.txt", "name": "b b.txt", "mimeType": "text/plain"},
+            ], "nextCursor": "2"}),
+            ("mem://open/tree", Some("2")) => json!({"resources": [
+                {"uri": "mem://open/tree/walrus.png", "name": "walrus.png", "mimeType": "image/png"},
+                folder("mem://open/tree"),
+                folder("mem://open/tree/gone"),
+            ], "nextCursor": "2"}),
+            ("mem://open/tree/docs", None) => json!({"resources": [
+                {"uri": "mem://open/tree/docs/plan.md", "name": "plan.md"},
+                {"uri": "mem://closed/plan.md", "name": "plan.md"},
+            ]}),
+            ("mem://open/wide", None) => json!({"resources": (0..60)
+                .map(|n| json!({"uri": format!("mem://open/wide/{n}"), "name": "n"}))
+                .collect::<Vec<_>>()}),
+            _ => return Err(ErrorData::invalid_params("no such directory", None)),
+        };
+        Ok(serde_json::from_value(listed).unwrap())
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let text = match request.uri.as_str() {
+            "mem://open/tree/docs/plan.md" => "A plan for\nthe  Walrus.",
+            "mem://open/tree/b%20b.txt" => "No animals.",
+            other => panic!("{other} is not text"),
+        };
+        Ok(
+            rmcp::model::ReadResourceResult::new(vec![rmcp::model::ResourceContents::text(
+                text,
+                request.uri,
+            )])
+            .into(),
+        )
     }
 
     async fn on_custom_request(
@@ -297,9 +335,79 @@ async fn routes_exposure_and_scopes_hold_for_every_operation() {
     ask("lab", Method::Write, &write).await.unwrap();
     let error = ask("lab:read", Method::Write, &write).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::INVALID_REQUEST);
-    let search = json!({"uri": uri("mem://open"), "glob": "**"});
-    let error = gateway.root(Method::Search, search).await.unwrap_err();
-    assert_eq!(reason(&error), (-32011, "notSupported"));
+}
+
+/// The server has no search, so Labby walks what the caller could list and read.
+#[tokio::test]
+async fn a_server_is_searched_by_name_and_by_words() {
+    switch(true);
+    let gateway = gateway(true, json!({})).await;
+    let found = |result: &Value| -> Vec<String> {
+        result["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let uri = entry["uri"].as_str().unwrap();
+                uri.strip_prefix(PREFIX).unwrap().to_owned()
+            })
+            .collect()
+    };
+    let search = async |params: Value| gateway.root(Method::Search, params).await;
+    let tree = uri("mem://open/tree");
+    for (glob, expected) in [
+        ("**/*.md", vec!["mem://open/tree/docs/plan.md"]),
+        ("b b.*", vec!["mem://open/tree/b%20b.txt"]),
+        ("*.md", vec![]),
+    ] {
+        let result = search(json!({"uri": tree, "glob": glob})).await.unwrap();
+        assert_eq!(found(&result), expected, "{glob}");
+        assert!(result.get("nextCursor").is_none());
+        // The directory that is gone is not passed over in silence.
+        assert_eq!(result["_meta"]["ai.dinglebear.labby/unreadable"], 1);
+    }
+    let result = search(json!({"uri": tree, "query": "walrus PLAN"}))
+        .await
+        .unwrap();
+    assert_eq!(found(&result), ["mem://open/tree/docs/plan.md"]);
+    assert_eq!(
+        result["resources"][0]["_meta"][SNIPPET_META],
+        "A plan for the Walrus."
+    );
+
+    let mut wide = json!({"uri": uri("mem://open/wide"), "glob": "**"});
+    let first = search(wide.clone()).await.unwrap();
+    assert_eq!(found(&first).len(), 50);
+    wide["cursor"] = first["nextCursor"].clone();
+    let rest = search(wide.clone()).await.unwrap();
+    assert_eq!(found(&rest).len(), 10);
+    assert_eq!(found(&rest)[0], "mem://open/wide/50");
+    assert!(rest.get("nextCursor").is_none());
+    wide["glob"] = "*".into();
+    assert_eq!(
+        search(wide).await.unwrap_err().code,
+        ErrorCode::INVALID_PARAMS
+    );
+
+    // A cursor that someone wrote leads to no other server.
+    let of = crate::dispatch::file_stash::digest("labby-upstream-search-v1", [&*tree, "**", ""]);
+    let place = json!([{"uri": "lab://upstream/other/mem://x", "cursor": null, "done": 0}]);
+    let forged = crate::dispatch::file_stash::encode_cursor(&of, place).unwrap();
+    let forged = json!({"uri": tree, "glob": "**", "cursor": forged});
+    assert!(search(forged).await.unwrap_err().message.contains("cursor"));
+
+    for wrong in [
+        json!({"uri": tree}),
+        json!({"uri": tree, "query": " "}),
+        json!({"uri": tree, "glob": "["}),
+    ] {
+        assert_eq!(
+            search(wrong).await.unwrap_err().code,
+            ErrorCode::INVALID_PARAMS
+        );
+    }
+    let missing = json!({"uri": uri("mem://open/none"), "glob": "**"});
+    assert!(search(missing).await.is_err());
 }
 
 #[tokio::test]
@@ -394,6 +502,7 @@ async fn code_mode_runs_keep_to_what_they_were_narrowed_to() {
                 &CodeModeCaller::TrustedLocal,
                 CodeModeSurface::Mcp,
                 &scope,
+                labby_codemode::ExecCtx::none(),
             )
             .await
     };

@@ -77,7 +77,7 @@ pub(super) async fn stash_provider<'a>(
         .await
         .ok_or_else(|| ToolError::Sdk {
             sdk_kind: "not_found".into(),
-            message: "Labby's `stash` service is not available to this Code Mode run".into(),
+            message: "Labby's `stash` service is not available to this Code Mode run; from the command line this needs a running Labby".into(),
         })
 }
 
@@ -102,8 +102,10 @@ pub(super) async fn resource_operation(
     manager: &GatewayManager,
     operation: &str,
     params: Value,
+    caller: &CodeModeCaller,
     surface: CodeModeSurface,
     scope: &ToolScope,
+    ctx: &labby_codemode::ExecCtx,
 ) -> Result<Value, ToolError> {
     let uri = params
         .get("uri")
@@ -114,7 +116,26 @@ pub(super) async fn resource_operation(
         message: message.into(),
     };
     let (token, provider) = if uri.starts_with("stash://") {
-        stash_provider(manager, surface, scope).await?
+        let (token, provider) = stash_provider(manager, surface, scope).await?;
+        if operation == "delete_resource" {
+            // The `stash` call asks the person, here and in the run's own app.
+            let (arguments, result) = provider.stash_delete(token, params).await?;
+            manager
+                .call_native_from_code_mode(
+                    token,
+                    provider.as_ref(),
+                    "stash",
+                    arguments,
+                    caller,
+                    surface,
+                    scope,
+                    ctx,
+                )
+                .await
+                .map_err(|error| error.into_contract_tool_error())?;
+            return Ok(result);
+        }
+        (token, provider)
     } else if let Some((upstream, _)) = uri
         .strip_prefix("lab://upstream/")
         .and_then(|rest| rest.split_once('/'))
@@ -143,7 +164,7 @@ pub(super) async fn resource_operation(
             .await
             .ok_or_else(|| ToolError::Sdk {
                 sdk_kind: "not_found".into(),
-                message: "operations on resources are not available to this Code Mode run".into(),
+                message: "operations on resources are not available to this Code Mode run; from the command line this needs a running Labby".into(),
             })?
     } else {
         return Err(ToolError::Sdk {

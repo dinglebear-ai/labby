@@ -2597,7 +2597,7 @@ impl LabMcpServer {
     /// they said yes. An answer counts only for the question it was given to:
     /// what `question` says and covers must still be the same. Where the client
     /// cannot ask, the person in `question` answers on Labby's own page instead.
-    fn confirm_with_person(
+    pub(super) fn confirm_with_person(
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,

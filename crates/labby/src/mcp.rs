@@ -2,6 +2,11 @@
 //! the Model Context Protocol. See `crates/labby/src/mcp/CLAUDE.md` for
 //! the full rulebook on dispatch, envelopes, and the shared catalog.
 
+/// The largest request that Labby's MCP endpoints take. It holds a whole file of
+/// [`crate::dispatch::file_stash::MAX_INLINE_FILE_BYTES`] as base64, and is as
+/// much as MCP clients take in an answer.
+pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
 pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;

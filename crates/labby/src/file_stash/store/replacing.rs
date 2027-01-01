@@ -689,9 +689,12 @@ async fn files_deleted_together_hand_back_the_blobs_of_their_older_copies() {
     let (_, a_second, _) = save(&store, "", "a", 2, true).await.unwrap();
     let (b, b_blob, _) = save(&store, "", "b", 3, false).await.unwrap();
     let deleted = store
-        .delete_files_checked("owner".into(), vec![a, b], Reader::Person, || {
-            Ok::<(), std::convert::Infallible>(())
-        })
+        .delete_files_checked(
+            "owner".into(),
+            vec![(a, None), (b, None)],
+            Reader::Person,
+            || Ok::<(), std::convert::Infallible>(()),
+        )
         .await
         .unwrap()
         .unwrap();

@@ -82,6 +82,28 @@ pub trait CodeModeNativeProvider: Send + Sync {
         })))
     }
 
+    /// Find the Stash file that `params` asks to delete. Answers the arguments
+    /// of the `stash` call that deletes it, for the host to make, and the
+    /// script's result once that call has worked.
+    fn stash_delete<'a>(
+        &'a self,
+        token: &'a str,
+        params: serde_json::Value,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<(serde_json::Value, serde_json::Value), ToolError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let _ = token;
+        drop(params);
+        Box::pin(std::future::ready(Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "operations on resources are not available here".to_owned(),
+        })))
+    }
+
     /// Look up, list, search, write or delete a resource of Labby's own or of
     /// a connected server, with the registered request's own authority.
     /// `operation` is the name of the Code Mode call. A host without these

@@ -3725,7 +3725,8 @@ fn build_mcp_service_with_scope(
             resource_url,
         ))
         .with_legacy_session_mode(false)
-        .with_json_response(true);
+        .with_json_response(true)
+        .with_max_request_body_bytes(crate::mcp::MAX_REQUEST_BYTES);
     tracing::info!(
         surface = "mcp",
         service = "labby",
