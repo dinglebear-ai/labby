@@ -10,12 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,8 @@ const FILES: &str = "files";
 const COPIERS: usize = 4;
 /// How often files that change while they are copied are copied again.
 const TRIES: usize = 4;
+/// After this long, what was written to a file is on disk.
+const SETTLED: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub(crate) struct Copied {
@@ -414,7 +416,7 @@ fn copy_some(folder: &Path, files: &[Copy], due: &[usize]) -> Result<()> {
             scope.spawn(|| {
                 while let Some(at) = due.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let from = &files[*at].from;
-                    match fs::copy(from, copy_of(folder, *at)) {
+                    match copy_one(&files[*at], &copy_of(folder, *at)) {
                         Err(error) if error.kind() != ErrorKind::NotFound => {
                             let error = anyhow::Error::new(error)
                                 .context(format!("copy {}", from.display()));
@@ -433,6 +435,28 @@ fn copy_some(folder: &Path, files: &[Copy], due: &[usize]) -> Result<()> {
         Ok(None) => Ok(()),
         Ok(Some(error)) => Err(error),
         Err(_) => bail!("a thread that copied the state failed"),
+    }
+}
+
+/// Copy one file, sharing its blocks where the file system can. ZFS makes that
+/// wait until they are on disk, which took 20 seconds on a busy one, so a file
+/// that was written just now is read instead.
+fn copy_one(file: &Copy, to: &Path) -> std::io::Result<()> {
+    let old = SystemTime::now()
+        .duration_since(fs::symlink_metadata(&file.from)?.modified()?)
+        .is_ok_and(|age| age >= SETTLED);
+    if old {
+        return fs::copy(&file.from, to).map(drop);
+    }
+    let mut from = fs::File::open(&file.from)?;
+    let mut to = fs::File::create(to)?;
+    let mut buffer = vec![0; 256 * 1024];
+    // Not `io::copy`, which would share the blocks too.
+    loop {
+        match from.read(&mut buffer)? {
+            0 => return Ok(()),
+            read => to.write_all(&buffer[..read])?,
+        }
     }
 }
 

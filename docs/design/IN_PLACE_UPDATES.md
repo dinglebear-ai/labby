@@ -103,7 +103,9 @@ too, so that a new version without its controller gets to serve on its own.
 Everything in `~/.labby`, and the databases that the configuration places
 elsewhere, except lock files and what `durable_state::is_recreated` names, which
 Labby builds again. Files are copied with `copy_file_range`, which shares blocks
-on file systems that can. Files that Labby cannot read are left alone. A copy
+on file systems that can. Those written within the last minute are read and
+written instead, since ZFS lets the sharing of such a file wait until it is on
+disk. Files that Labby cannot read are left alone. A copy
 that would leave less than a tenth of the free space is refused, and with it the
 update.
 

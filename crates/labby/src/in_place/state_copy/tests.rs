@@ -37,6 +37,29 @@ fn write(path: PathBuf, text: &str, mode: u32) {
 }
 
 #[test]
+fn a_file_is_copied_whole_whether_it_is_old_or_new() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("root");
+    let text = "0123456789".repeat(100_000);
+    for name in ["old.db", "new.db", "from-the-future.db"] {
+        write(root.join(name), &text, 0o600);
+    }
+    let now = SystemTime::now();
+    for (name, at) in [
+        ("old.db", now - SETTLED * 2),
+        ("from-the-future.db", now + SETTLED * 2),
+    ] {
+        let file = fs::File::options().write(true).open(root.join(name));
+        file.unwrap().set_modified(at).unwrap();
+    }
+    take(&root, "one", &[]).unwrap();
+    for at in 0..3 {
+        let copy = fs::read(copy_of(&root.join(FOLDER), at)).unwrap();
+        assert_eq!(copy, text.as_bytes());
+    }
+}
+
+#[test]
 fn whatever_the_new_version_did_is_undone() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("root");
