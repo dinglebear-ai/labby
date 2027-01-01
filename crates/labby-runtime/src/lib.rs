@@ -35,6 +35,8 @@ pub mod error;
 pub mod gateway_authority;
 pub mod gateway_config;
 pub mod helpers;
+/// Registry and switches of the optional MCP extensions Labby implements.
+pub mod mcp_extensions;
 pub mod path_safety;
 pub mod private_temp;
 pub mod redact;

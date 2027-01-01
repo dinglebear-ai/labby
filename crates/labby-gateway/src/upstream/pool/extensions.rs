@@ -78,9 +78,10 @@ pub const MAX_PASSTHROUGH_SETTINGS_BYTES: usize = 4096;
 /// Longest key kept.
 const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
 
-/// Whether Labby implements `key` itself.
+/// Whether Labby implements `key` itself: always, or through an optional
+/// extension that is on.
 pub fn is_labby_owned_extension(key: &str) -> bool {
-    LABBY_OWNED_EXTENSIONS.contains(&key)
+    LABBY_OWNED_EXTENSIONS.contains(&key) || labby_runtime::mcp_extensions::owns_server_key(key)
 }
 
 /// Method namespaces an extension or experimental key owns: the full key and
