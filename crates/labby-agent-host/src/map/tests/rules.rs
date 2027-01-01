@@ -414,3 +414,47 @@ async fn a_rule_that_cannot_be_saved_allows_this_time_and_says_so() {
     let meta = json!(state.meta)["labby"]["notices"].to_string();
     assert!(meta.contains("this time only"), "{meta}");
 }
+
+fn plan(f: &Fixture) {
+    let change = json!({"type": "session/configChanged", "config": {"mode": "plan"}});
+    let change = serde_json::from_value(change).unwrap();
+    let dispatcher = f.host.dispatcher();
+    dispatcher.dispatch("ahp-session:/s1", change).unwrap();
+}
+
+#[tokio::test]
+async fn no_rule_answers_once_apps_show_plan_mode() {
+    let (f, _rules) = usual().await;
+    // The mapper has yet to hear of it.
+    plan(&f);
+    asks(&f, 1, question("c", "git status")).await;
+    waits(&f);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_rule_answers_when_plan_mode_comes_while_the_rules_are_read() {
+    let (f, rules) = usual().await;
+    let file = rules._keep.path().join("labby/rules.sqlite3");
+    let lock = rusqlite::Connection::open(file).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let change = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        plan(&f);
+        lock.execute_batch("COMMIT").unwrap();
+    };
+    tokio::join!(asks(&f, 1, question("c", "git status")), change);
+    waits(&f);
+}
+
+#[tokio::test]
+async fn a_question_that_names_its_subagent_goes_to_the_person() {
+    let (f, _rules) = usual().await;
+    let mut asked = question("c", "git status");
+    let mut call = asked["toolCall"].clone();
+    call["sessionUpdate"] = json!("tool_call");
+    f.update(call).await;
+    asked["toolCall"]["_meta"] =
+        json!({"claudeCode": {"toolName": "Bash", "parentToolUseId": "p"}});
+    asks_only(&f, 1, asked).await;
+    waits(&f);
+}
