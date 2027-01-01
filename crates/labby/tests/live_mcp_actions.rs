@@ -500,6 +500,21 @@ async fn assert_mcp_transition_readback(
             );
             true
         }
+        // The same holds for a relay machine that was never added.
+        "oauth_relay:oauth_relay.remove" => {
+            let (ok, text) = read("oauth_relay", "oauth_relay.list", serde_json::json!({})).await;
+            assert!(ok, "{key} readback: {text}");
+            let list = mcp_action_data(&text, "oauth_relay", "oauth_relay.list");
+            assert!(
+                list["machines"]
+                    .as_array()
+                    .expect("relay machine rows")
+                    .iter()
+                    .all(|machine| machine["machine_id"] != "matrix-relay"),
+                "{key} absence proof: {text}"
+            );
+            true
+        }
         "setup:draft.set" => {
             let (ok, text) = read("setup", "draft.get", serde_json::json!({})).await;
             assert!(ok && text.contains("LABBY_LOG"), "{key} readback: {text}");

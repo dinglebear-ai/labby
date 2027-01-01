@@ -1396,6 +1396,45 @@ async fn a_session_keeps_the_account_it_was_first_finished_with() {
 }
 
 #[tokio::test]
+async fn only_a_chat_whose_account_is_gone_gets_the_one_picked_for_its_agent() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, two, _) = several(&den).await;
+    let mut there = mac.client().await;
+    let id = copy(&mut here, &mut there, &mac.uri_of()).await;
+    step(&mut here, "commit", id.clone()).await.unwrap();
+    // One of them is removed there before the end of the move.
+    let file = mac.root.path().join("state/incoming/6d31/session.json");
+    let mut note: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut records = note["records"].as_array_mut().unwrap().iter_mut();
+    let gone = records.find(|record| record["id"] == json!(id_of(&two)));
+    gone.unwrap()["account"] = json!("gone");
+    std::fs::write(&file, note.to_string()).unwrap();
+
+    let asked = |accounts| json!({"channel": URI, "move": id["move"], "agentSession": AGENT, "accounts": accounts});
+    for accounts in [json!({}), json!({"codex": "work"})] {
+        let refused = there.call("_labby/move/finish", asked(accounts)).await;
+        assert_eq!(
+            refused["error"]["data"],
+            json!({"provider": "claude", "account": "gone"}),
+            "{refused}"
+        );
+        assert!(!mac.knows(), "it still waits");
+    }
+    let done = there
+        .call("_labby/move/finish", asked(json!({"claude": "work"})))
+        .await;
+    assert!(done.get("error").is_none(), "{done}");
+    for (id, record) in &*mac.store.0.lock().unwrap() {
+        let account = if *id == id_of(&two) {
+            "work"
+        } else {
+            "default"
+        };
+        assert_eq!(record.account, Some(AccountId::new(account)), "{id}");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_session_leaves_no_folders_behind() {
     let (den, mac) = (Machine::new(), Machine::new());
     let (mut here, ..) = several(&den).await;
@@ -1478,6 +1517,29 @@ async fn a_named_account_is_for_the_sessions_own_agent() {
         let account = if at == other { "default" } else { "work" };
         assert_eq!(record["account"], account, "{at}");
     }
+}
+
+/// Each chat says what it runs on, and arrives under what it is given there.
+#[tokio::test]
+async fn every_chat_can_have_an_account_of_its_own() {
+    let (den, mac) = (Machine::new(), Machine::new());
+    let (mut here, ..) = several(&den).await;
+    let mut there = mac.client().await;
+    let offer = step(&mut here, "offer", json!({})).await.unwrap();
+    let count = offer["manifest"]["chats"].as_array().unwrap().len();
+    assert_eq!(offer["accounts"], json!(vec!["default"; count]));
+    // The accounts are of this host alone, so the other one may not know them.
+    assert!(!offer["manifest"].to_string().contains("default"));
+    let mut params = json!({
+        "manifest": offer["manifest"], "extras": offer["extras"], "account": "work",
+        "workingDirectories": [mac.uri_of()], "accounts": ["one"],
+    });
+    let why = step(&mut there, "receive", params.clone()).await;
+    assert!(why.unwrap_err().contains("one account for each chat"));
+    let named: Vec<_> = (0..count).map(|at| format!("account-{at}")).collect();
+    params["accounts"] = json!(named);
+    let received = step(&mut there, "receive", params).await.unwrap();
+    assert_eq!(received["accounts"], json!(named));
 }
 
 #[tokio::test]

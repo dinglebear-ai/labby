@@ -168,6 +168,12 @@ async fn a_codex_chat_stays_where_the_pool_does_not_switch() {
     ask(&mut agent, "t2").await;
     let again = turns(&agent, 2).await;
     assert_eq!((again.len(), &again[1]["state"]), (2, &json!("error")));
+    // With whose limit it is.
+    let said = again[1].to_string();
+    assert!(
+        said.contains("You've hit your usage limit. This chat runs on your account `one`"),
+        "{said}"
+    );
     agent.runtime.shutdown().await;
 }
 

@@ -36,6 +36,8 @@ type ActionErrorFactory<TError extends ServiceActionError> = (
   status: number,
   code?: string,
   param?: string,
+  /** All that the server said. */
+  body?: object,
 ) => TError
 
 export function isAbortError(error: unknown): boolean {
@@ -84,6 +86,7 @@ async function parseActionResponse<T, TError extends ServiceActionError>(
       response.status,
       error.kind || error.code,
       error.param,
+      error,
     )
   }
 

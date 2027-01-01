@@ -763,7 +763,7 @@ fn collect_client_plan(
     let known_token = caller_environment("LABBY_MCP_HTTP_TOKEN")
         .or_else(|| saved.token_for(&server_url).map(ToOwned::to_owned));
 
-    let client_auth = match client_auth_for(&server, args.oauth)? {
+    let client_auth = match client_auth_for(&server, args.oauth) {
         Some(auth) => auth,
         None if interactive => match prompt::menu(|| {
             Select::with_theme(theme)
@@ -829,20 +829,13 @@ fn caller_environment(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// The authentication that `--oauth` or the server's address settles. Browser
-/// sign-in needs https, so plain HTTP to this computer leaves the bearer token.
-fn client_auth_for(
-    server: &url::Url,
-    requested: Option<SetupOauthArg>,
-) -> Result<Option<ClientAuth>> {
-    let https = server.scheme() == "https";
+/// The authentication that `--oauth` or the server's address settles. A Labby
+/// on this computer that answers on plain http mostly has only its token.
+fn client_auth_for(server: &url::Url, requested: Option<SetupOauthArg>) -> Option<ClientAuth> {
     match requested {
-        Some(SetupOauthArg::None) => Ok(Some(ClientAuth::Bearer)),
-        Some(_) if !https => bail!(
-            "browser sign-in needs an https server address; for a Labby on this computer use --oauth none with LABBY_MCP_HTTP_TOKEN"
-        ),
-        Some(_) => Ok(Some(ClientAuth::OAuth)),
-        None => Ok((!https).then_some(ClientAuth::Bearer)),
+        Some(SetupOauthArg::None) => Some(ClientAuth::Bearer),
+        Some(_) => Some(ClientAuth::OAuth),
+        None => (server.scheme() != "https").then_some(ClientAuth::Bearer),
     }
 }
 

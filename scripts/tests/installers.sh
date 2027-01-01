@@ -409,9 +409,61 @@ EOF
         fail "release installer succeeded without authenticated GitHub CLI"
     fi
     assert_contains "$case_root/err" "GitHub CLI must be authenticated to fetch Labby release attestations"
-    if grep -Fv '.sigstore.jsonl' "$case_root/curl.log" | grep -q .; then
+    if grep -Ev '\.(sigstore\.jsonl|sha256)$' "$case_root/curl.log" | grep -q .; then
         fail "legacy installer downloaded archive bytes before requiring authentication"
     fi
+}
+
+test_a_release_that_does_not_exist_is_named_as_the_cause() {
+    local case_root="$test_root/no-such-release" fixtures="$test_root/no-such-release/fixtures"
+    local fake_bin="$case_root/bin" home="$case_root/home" status=0
+    mkdir -p "$fixtures" "$home"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.1 \
+        >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" -eq 4 ] || fail "a missing release exited with $status, not 4"
+    assert_contains "$case_root/err" 'there is no release v1.0.1 with a build for Linux/x86_64'
+    # Without a GitHub account too, where it stops before the archive.
+    sed 's/ --hostname github.com") exit 0/ --hostname github.com") exit 1/' "$fake_bin/gh" >"$case_root/gh"
+    install -m 755 "$case_root/gh" "$fake_bin/gh"
+    status=0
+    run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.1 \
+        >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" -eq 4 ] || fail "a missing release exited with $status without an account, not 4"
+    assert_contains "$case_root/err" 'there is no release v1.0.1'
+    if grep -q 'must be authenticated' "$case_root/err"; then fail "a missing release asked for a GitHub account"; fi
+    [ ! -e "$home/.local/bin/labby" ] || fail "a missing release installed something"
+}
+
+test_a_release_for_another_system_is_downloaded_and_not_installed() {
+    local case_root="$test_root/download-to" fixtures="$test_root/download-to/fixtures"
+    local fake_bin="$case_root/bin" home="$case_root/home" status=0 mac=lab-aarch64-apple-darwin.tar.gz
+    mkdir -p "$fixtures" "$home"
+    make_release "$fixtures" v1.0.0 release-v1
+    make_fake_tools "$fake_bin" "$fixtures"
+    # One that would not run here.
+    mkdir "$case_root/mac"
+    echo 'a Mac program' >"$case_root/mac/labby"
+    tar -czf "$fixtures/releases/v1.0.0/$mac" -C "$case_root/mac" labby
+    (cd "$fixtures/releases/v1.0.0" && shasum -a 256 "$mac" >"$mac.sha256")
+    for name in "$fixtures"/releases/v1.0.0/*.sigstore.jsonl; do [ ! -e "$name" ] || cp "$name" "$fixtures/releases/v1.0.0/$mac.sigstore.jsonl"; done
+    set -- LABBY_INSTALL_VERSION=v1.0.0 LABBY_INSTALL_TARGET=aarch64-apple-darwin LABBY_INSTALL_DOWNLOAD_TO="$case_root/labby"
+    run_installer "$home" "$fixtures" "$fake_bin" "$@" >"$case_root/out" 2>"$case_root/err" ||
+        { cat "$case_root/err" >&2; fail "a release for another system was not downloaded"; }
+    assert_contains "$case_root/err" 'GitHub provenance verified'
+    [ "$(cat "$case_root/labby")" = 'a Mac program' ] || fail "another program was downloaded"
+    [ ! -e "$home/.local" ] || fail "a download installed something"
+    echo "$(printf '%064d' 0)  $mac" >"$fixtures/releases/v1.0.0/$mac.sha256"
+    rm "$case_root/labby"
+    if run_installer "$home" "$fixtures" "$fake_bin" "$@" >"$case_root/out" 2>"$case_root/err"; then fail "a wrong checksum was accepted"; fi
+    [ ! -e "$case_root/labby" ] || fail "a download with a wrong checksum was kept"
+    run_installer "$home" "$fixtures" "$fake_bin" "$@" LABBY_INSTALL_VERSION=v1.0.1 >"$case_root/out" 2>"$case_root/err" || status=$?
+    [ "$status" -eq 4 ] || fail "a missing release exited with $status, not 4"
+    assert_contains "$case_root/err" 'with a build for aarch64-apple-darwin'
+    # Never something that could not run here in place of this Labby.
+    if run_installer "$home" "$fixtures" "$fake_bin" LABBY_INSTALL_VERSION=v1.0.0 LABBY_INSTALL_TARGET=aarch64-apple-darwin >"$case_root/out" 2>"$case_root/err"; then fail "a program for another system was installed"; fi
+    assert_contains "$case_root/err" 'LABBY_INSTALL_TARGET needs LABBY_INSTALL_DOWNLOAD_TO'
 }
 
 test_macos_legacy_404_still_requires_attestation() {
@@ -2492,6 +2544,8 @@ test_release_install_fails_before_download_without_gh_attestation_support
 test_legacy_release_requires_auth_before_archive_download
 test_bundle_transport_failures_never_select_legacy_auth
 test_macos_legacy_404_still_requires_attestation
+test_a_release_that_does_not_exist_is_named_as_the_cause
+test_a_release_for_another_system_is_downloaded_and_not_installed
 test_public_bundle_verification_needs_no_account
 test_latest_api_failure_never_uses_mutable_latest_download
 test_release_failure_matrix_preserves_existing_binary

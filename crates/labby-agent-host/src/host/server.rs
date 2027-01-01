@@ -33,11 +33,12 @@ pub use import::{ChatPage, ImportedChat, ListedChat, MAX_CHATS, Skipped};
 use super::dispatchable::{self, Cuts, session_id_of};
 use super::mentions;
 use super::owners::{Limits, StormBreaker};
-use super::state::{ConnId, Core, RpcError, Unnamed, canvases, plugins, rpc_error};
+use super::state::{ConnId, Core, RpcError, Unnamed, canvases, library, plugins, rpc_error};
 use super::window::{Outbound, Windows};
 use super::{
     GoBack, HELD_ELSEWHERE, Job, MapContext, Mapper, NotStarted, OpenChat, Reopen, Rewind,
 };
+use crate::library::{Library, LibraryOffer, LibraryUser};
 use crate::mcp_token::McpTokens;
 use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
@@ -439,6 +440,7 @@ pub(super) struct Inner<S, P, A, M> {
     /// Held while an import adds chats.
     importing: tokio::sync::Mutex<()>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
+    library: OnceLock<Arc<dyn Library>>,
     pub(super) workspaces: OnceLock<PathBuf>,
     automations: OnceLock<automations::Automations>,
     /// Wakes the look at what agents offer.
@@ -580,6 +582,7 @@ where
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 importing: tokio::sync::Mutex::default(),
                 mcp_tokens: OnceLock::new(),
+                library: OnceLock::new(),
                 workspaces: OnceLock::new(),
                 automations: OnceLock::new(),
                 look_soon: Arc::default(),
@@ -662,6 +665,12 @@ where
             let own = crate::mcp_token::LABBY_MCP_SERVER.to_owned();
             self.inner.dispatcher.lock().own_server = Some(own);
         }
+    }
+
+    /// Give every agent the plugins of `library`. Set once, before the first
+    /// connection; a later call is ignored.
+    pub fn set_library(&self, library: Arc<dyn Library>) {
+        drop(self.inner.library.set(library));
     }
 
     /// Start a session that names no working directory in its own folder
@@ -814,6 +823,7 @@ where
                     continue;
                 }
                 let event = name_refused_login(&inner, &uri, event).await;
+                let event = name_limited_account(&inner, &uri, event).await;
                 let context = MapContext {
                     provider: &inner.provider,
                     dispatcher: &inner.dispatcher,
@@ -2646,7 +2656,9 @@ fn outdated<S, P: ProviderRuntime, A, M>(
     if core.misses_sign_in(uri) {
         return Some("authenticate");
     }
-    let lent = core.misses_plugins(uri) || inner.provider.misses_client_tools(session);
+    let lent = core.misses_plugins(uri)
+        || core.misses_library(uri)
+        || inner.provider.misses_client_tools(session);
     lent.then_some("session/activeClientSet")
 }
 
@@ -2677,6 +2689,39 @@ async fn copy_plugins<S, P, A, M>(inner: &Inner<S, P, A, M>, uri: &str) {
         .map(|root| root.join(plugins::FOLDER));
     let shown = inner.dispatcher.lock().shown_in(uri);
     plugins::copy(&inner.dispatcher, &shown, folder.as_deref()).await;
+}
+
+/// Hand the plugins of Labby's own library to an agent about to start.
+async fn give_library<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    provider: ProviderKind,
+    account: &crate::AccountLaunch,
+    cwd: &Path,
+    directories: &[PathBuf],
+) -> library::Given {
+    let Some(library) = inner.library.get().map(Arc::clone) else {
+        return library::Given::default();
+    };
+    if matches!(provider, ProviderKind::Custom(_)) {
+        return library::Given::default();
+    }
+    let codex_home = account.env.get(crate::accounts::CODEX_HOME_ENV);
+    let codex_home = codex_home.map(|home| PathBuf::from(home.expose()));
+    let mut folders = vec![cwd.to_owned()];
+    folders.extend(directories.iter().skip(1).cloned());
+    let offered = tokio::task::spawn_blocking(move || {
+        library.offer(LibraryUser {
+            provider,
+            codex_home: codex_home.as_deref(),
+            directories: &folders,
+        })
+    });
+    let offered = offered.await.unwrap_or_else(|error| {
+        tracing::error!(surface = "agent_host", session = uri, %error, "could not read Labby's own plugins, so the agent starts without them");
+        LibraryOffer::default()
+    });
+    inner.dispatcher.lock().give_library(uri, &offered)
 }
 
 /// Tell a session's agent what tools its clients lend it now, and begin to copy
@@ -2971,14 +3016,19 @@ where
     told
 }
 
-/// The options a client gave a session's agent.
+/// The options a session's agent runs with: those a client gave, and those that
+/// hand it Labby's own library.
 pub(super) fn agent_options<S, P, A, M>(
     inner: &Inner<S, P, A, M>,
     uri: &str,
 ) -> serde_json::Map<String, Value> {
     let core = inner.dispatcher.lock();
     let entry = core.sessions.get(uri);
-    entry.map_or_else(Default::default, |entry| entry.extras.agent_options.clone())
+    entry.map_or_else(Default::default, |entry| {
+        let mut options = entry.extras.agent_options.clone();
+        options.extend(entry.library_options.clone());
+        options
+    })
 }
 
 /// Tell a session's agent the title a client gave it, one title at a time, so
@@ -3587,6 +3637,53 @@ where
     // In line before the turn ends, as for a limit.
     let job = Job::LoginRefused(account, began);
     inner.dispatcher.lock().enqueue(uri, job);
+    event
+}
+
+/// When a prompt was refused because its account is at a limit, say in its error
+/// which account that is: a person can have several, and a session that moved
+/// can be under another one than those they look at.
+async fn name_limited_account<S, P, A, M>(
+    inner: &Inner<S, P, A, M>,
+    uri: &str,
+    mut event: ProviderEvent,
+) -> ProviderEvent
+where
+    A: AccountResolver,
+{
+    let ProviderEvent::Notification { method, params, .. } = &mut event else {
+        return event;
+    };
+    // ACP v2 has the reason in an answer that is no error itself.
+    let is_refused = |params: &Value| {
+        params[crate::map::AT_LIMIT] == json!(true)
+            || crate::accounts::refused_at_limit(&params["result"])
+    };
+    if method != crate::map::PROMPT_RESULT_METHOD || !is_refused(params) {
+        return event;
+    }
+    let running = {
+        let core = inner.dispatcher.lock();
+        let record = core
+            .sessions
+            .get(uri)
+            .and_then(|entry| entry.record.as_ref());
+        record.and_then(|record| Some((record.owner.clone(), record.account.clone()?)))
+    };
+    let Some((owner, account)) = running else {
+        return event;
+    };
+    let Some(label) = inner.accounts.label_of(&owner, &account).await else {
+        return event;
+    };
+    let place = match params.pointer_mut("/result/error/message") {
+        Some(message) => message,
+        None => &mut params["error"],
+    };
+    if let Some(said) = place.as_str() {
+        let said = said.trim_end_matches('.');
+        *place = json!(format!("{said}. This chat runs on your account `{label}`"));
+    }
     event
 }
 
@@ -4717,7 +4814,10 @@ where
     );
     lend(inner, &uri, id).await;
     copy_plugins(inner, &uri).await;
-    let plugins = inner.dispatcher.lock().give_plugins(&uri);
+    let mut plugins = inner.dispatcher.lock().give_plugins(&uri);
+    let library = give_library(inner, &uri, provider, &launch, &cwd, directories).await;
+    plugins.extend(library.folders);
+    extras.agent_options.extend(library.options);
     if !plugins.is_empty() {
         let given = extras
             .agent_options
@@ -4763,17 +4863,25 @@ where
         }
         None => Vec::new(),
     };
+    if let Some(text) = library.instructions
+        && !mcp_servers.is_empty()
+        && !extras.read_only
+    {
+        library::tell(&mut extras.system_prompt, text);
+    }
     inner.dispatcher.own_server_given(id, own);
     inner.dispatcher.agent_folder_given(id, &cwd);
     // The host's own note, not a thing to start an agent with.
     let unprompted = std::mem::take(&mut extras.unprompted);
+    let mut additional_directories: Vec<_> = directories.iter().skip(1).cloned().collect();
+    additional_directories.extend(library.directories);
     let mut request = StartSession {
         session_id: id.clone(),
         owner: owner.clone(),
         provider,
         account: launch,
         cwd,
-        additional_directories: directories.iter().skip(1).cloned().collect(),
+        additional_directories,
         mcp_servers,
         resume,
         fork,

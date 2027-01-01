@@ -32,6 +32,7 @@ pub mod file_stash;
 pub mod gateway;
 pub mod helpers;
 pub mod lab_admin;
+pub mod oauth_relay;
 #[cfg(feature = "gateway")]
 pub mod oauth_subject;
 pub mod path_safety;

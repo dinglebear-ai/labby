@@ -272,6 +272,18 @@ impl ClaudeReports {
         }
     }
 
+    /// That all of `account` is used up, and until when, if an agent said so.
+    pub(super) fn used_up(&self, account: &AccountId) -> Option<String> {
+        let (windows, _) = self.read(account);
+        let used_up = |window: &&UsageWindow| window.limit_reached && !window.one_model;
+        let resets = windows.iter().filter(used_up);
+        let at = resets.filter_map(|window| window.resets_at).max()?;
+        Some(format!(
+            "At its limit until {}",
+            at.strftime("%b %-d, %H:%M UTC")
+        ))
+    }
+
     pub(super) fn read(&self, account: &AccountId) -> Reading {
         let now = jiff::Timestamp::now();
         let reports = self.lock();

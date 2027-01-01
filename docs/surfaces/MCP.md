@@ -1,7 +1,7 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2026-12-29"
 ---
 
 # MCP Surface
@@ -108,6 +108,14 @@ unchanged. Rejected requests return `invalid_param` before execution; granted
 requests are echoed in result `_meta` under the same key. The value is a
 context-size preference and grants no identity, scope, or permission. See
 [Programmatic response budgets](../dev/CODE_MODE.md#programmatic-response-budgets).
+
+## Linked Labbys
+
+Labby declares the extension `ai.dinglebear.labby/linked`. A Labby that has this
+one as an upstream lists what its caller could reach here through `codemode` with
+`ai.dinglebear.labby/linked/list`, and calls it with `tools/call` named
+`<namespace>::<tool>` and the same key in `_meta`. Neither opens anything that
+`codemode` does not. See the [contract](../contracts/linked-labby.md).
 
 ## Tool Results And `outputSchema`
 

@@ -573,6 +573,9 @@ impl AccountResolver for Accounts {
         _: ProviderKind,
         requested: Option<&AccountId>,
     ) -> Result<AccountLaunch> {
+        if requested.is_some_and(|account| account.as_str() == "gone") {
+            return Err(crate::AgentHostError::NotFound("the account".into()));
+        }
         Ok(AccountLaunch {
             account_id: requested
                 .cloned()
@@ -3458,6 +3461,7 @@ mod folders;
 mod going_back;
 mod import;
 mod lending;
+mod library;
 mod logging;
 mod long_chats;
 mod looks;

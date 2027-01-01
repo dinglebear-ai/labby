@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock as StdRwLock};
 
 use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
@@ -23,6 +24,10 @@ pub struct PublicRelayRegistryManager {
     store: PublicRelayRegistryStore,
     snapshot: Arc<RwLock<PublicRelaySnapshot>>,
     mutation_lock: Arc<Mutex<()>>,
+    /// Whether a registry was ever written. An installation that never set up
+    /// the relay has a manager too, so that the first machine can be added
+    /// without a restart, but reports itself as not configured.
+    configured: Arc<AtomicBool>,
     global_limit: Arc<Semaphore>,
     per_machine_limits: Arc<RwLock<BTreeMap<MachineId, Arc<Semaphore>>>>,
 }
@@ -60,9 +65,11 @@ pub fn current_public_relay_manager() -> Option<Arc<PublicRelayRegistryManager>>
 
 impl PublicRelayRegistryManager {
     pub async fn load(store: PublicRelayRegistryStore) -> Result<Self, PublicRelayError> {
+        let configured = store.path().exists();
         let snapshot = store.load_snapshot().await?;
         let manager = Self {
             store,
+            configured: Arc::new(AtomicBool::new(configured)),
             snapshot: Arc::new(RwLock::new(snapshot)),
             mutation_lock: Arc::new(Mutex::new(())),
             global_limit: Arc::new(Semaphore::new(PUBLIC_GLOBAL_CONCURRENCY)),
@@ -74,6 +81,11 @@ impl PublicRelayRegistryManager {
 
     pub fn store(&self) -> &PublicRelayRegistryStore {
         &self.store
+    }
+
+    /// Whether a registry file was loaded or has been written since.
+    pub fn is_configured(&self) -> bool {
+        self.configured.load(Ordering::Acquire)
     }
 
     pub async fn resolve(&self, machine_id: &MachineId) -> Result<RelayTarget, PublicRelayError> {
@@ -157,8 +169,48 @@ impl PublicRelayRegistryManager {
         entry: PublicRelayEntry,
     ) -> Result<RegistryWriteOutcome, PublicRelayError> {
         let _mutation = self.mutation_lock.lock().await;
-        let mut entries = self.entries().await;
+        let mut entries = self.persisted_entries().await?;
         entries.insert(entry.machine_id.clone(), entry);
+        self.validate_and_install(entries.into_values().collect())
+            .await
+    }
+
+    /// Register a machine that is not registered yet. Unlike [`Self::upsert`]
+    /// this never replaces one.
+    pub async fn insert(
+        &self,
+        entry: PublicRelayEntry,
+    ) -> Result<RegistryWriteOutcome, PublicRelayError> {
+        let _mutation = self.mutation_lock.lock().await;
+        let mut entries = self.persisted_entries().await?;
+        if entries.contains_key(&entry.machine_id) {
+            return Err(PublicRelayError::DuplicateMachine);
+        }
+        entries.insert(entry.machine_id.clone(), entry);
+        self.validate_and_install(entries.into_values().collect())
+            .await
+    }
+
+    /// Change a machine's target or description and leave the rest as it is,
+    /// whether it is on or off above all. `None` keeps a value, and an inner
+    /// `None` clears the description.
+    pub async fn edit(
+        &self,
+        machine_id: &MachineId,
+        target_url: Option<String>,
+        description: Option<Option<String>>,
+    ) -> Result<RegistryWriteOutcome, PublicRelayError> {
+        let _mutation = self.mutation_lock.lock().await;
+        let mut entries = self.persisted_entries().await?;
+        let entry = entries
+            .get_mut(machine_id)
+            .ok_or(PublicRelayError::UnknownMachine)?;
+        *entry = PublicRelayEntry::new(
+            machine_id.clone(),
+            target_url.unwrap_or_else(|| entry.target_url().to_string()),
+            description.unwrap_or_else(|| entry.description.clone()),
+            entry.disabled,
+        );
         self.validate_and_install(entries.into_values().collect())
             .await
     }
@@ -168,7 +220,7 @@ impl PublicRelayRegistryManager {
         machine_id: &MachineId,
     ) -> Result<RegistryWriteOutcome, PublicRelayError> {
         let _mutation = self.mutation_lock.lock().await;
-        let mut entries = self.entries().await;
+        let mut entries = self.persisted_entries().await?;
         if entries.remove(machine_id).is_none() {
             return Err(PublicRelayError::UnknownMachine);
         }
@@ -182,7 +234,7 @@ impl PublicRelayRegistryManager {
         disabled: bool,
     ) -> Result<RegistryWriteOutcome, PublicRelayError> {
         let _mutation = self.mutation_lock.lock().await;
-        let mut entries = self.entries().await;
+        let mut entries = self.persisted_entries().await?;
         let entry = entries
             .get_mut(machine_id)
             .ok_or(PublicRelayError::UnknownMachine)?;
@@ -223,13 +275,23 @@ impl PublicRelayRegistryManager {
     ) -> Result<RegistryWriteOutcome, PublicRelayError> {
         let snapshot = snapshot_from_entries(entries.clone())?;
         let outcome = self.store.save_entries(entries).await?;
+        self.configured.store(true, Ordering::Release);
         *self.snapshot.write().await = snapshot;
         self.rebuild_machine_limits().await;
         Ok(outcome)
     }
 
-    async fn entries(&self) -> BTreeMap<MachineId, PublicRelayEntry> {
-        self.snapshot.read().await.entries.clone()
+    /// What a mutation starts from: the registry file as it is now. The
+    /// command line writes that file too, and a change based on an older
+    /// in-memory copy would drop what it registered. Without a file, the live
+    /// entries stand.
+    async fn persisted_entries(
+        &self,
+    ) -> Result<BTreeMap<MachineId, PublicRelayEntry>, PublicRelayError> {
+        if self.store.path().exists() {
+            return Ok(self.store.load_snapshot().await?.entries);
+        }
+        Ok(self.snapshot.read().await.entries.clone())
     }
 
     async fn machine_limit(&self, machine_id: &MachineId) -> Arc<Semaphore> {
@@ -271,6 +333,9 @@ fn snapshot_from_entries(
     }
     Ok(snapshot)
 }
+
+#[cfg(test)]
+mod edit_tests;
 
 #[cfg(test)]
 mod tests {

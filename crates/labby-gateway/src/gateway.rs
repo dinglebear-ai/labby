@@ -21,6 +21,7 @@ pub mod discovery;
 mod dispatch;
 mod enrichment;
 pub mod execution_loadout;
+mod linked_names;
 pub mod manager;
 pub mod oauth;
 mod oauth_lifecycle;
@@ -38,7 +39,7 @@ pub mod view_models;
 pub use catalog::{ACTIONS, AUTHORITATIVE_RESULT_ACTIONS, requires_authoritative_result};
 pub use client::{current_gateway_manager, install_gateway_manager, require_gateway_manager};
 pub use config_store::GatewayConfigStore;
-pub use dispatch::{dispatch, dispatch_with_manager, dispatch_with_manager_scoped};
+pub use dispatch::{dispatch, dispatch_with_manager, dispatch_with_manager_scoped, ssh_hosts};
 pub use execution_loadout::{
     CapabilityCatalogSnapshot, CapabilityFamily, CapabilityRef, ExecutionCapabilityCatalogProvider,
     ExecutionLoadoutActivation, ExecutionLoadoutContext, ExecutionLoadoutCreate,

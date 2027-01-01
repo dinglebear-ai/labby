@@ -817,7 +817,10 @@ pub(super) fn service_surfaces(service: &str) -> SurfaceAvailability {
         cli: service != "stash",
         mcp: true,
         api: service_has_http_surface(service),
-        web_ui: matches!(service, "gateway" | "setup" | "artifacts" | "stash"),
+        web_ui: matches!(
+            service,
+            "gateway" | "setup" | "artifacts" | "oauth_relay" | "stash"
+        ),
     }
 }
 

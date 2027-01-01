@@ -147,6 +147,15 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
+| `oauth_relay` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `oauth_relay` | `oauth_relay.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target*: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`source: string` | `OauthRelayCheck` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.disable` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.enable` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `oauth_relay.update` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
+| `oauth_relay` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `server_logs` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `server_logs` | `server_logs.query` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `limit: integer`<br>`level: string`<br>`levels: string[]`<br>`target: string`<br>`service: string`<br>`action: string`<br>`kind: string`<br>`query: string`<br>`file: string`<br>`max_scan_bytes: integer`<br>`stop_after_limit: boolean`<br>`correlated_only: boolean` | `ServerLogsQueryResult` | cli, mcp, api |
@@ -178,7 +187,9 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
-| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`path: string`<br>`interval_secs: integer` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`root: string`<br>`path: string`<br>`interval_secs: integer`<br>`expose_skills: string[]`<br>`expose_agents: string[]`<br>`create: boolean` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.expose` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skills: string[]`<br>`agents: string[]` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.keep_server` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`plugin*: string`<br>`server*: string`<br>`files: string` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.read` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skill*: string` | `SkillSourceSkill` | mcp, api |
 | `skill_sources` | `skill_sources.remove` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string` | `SkillSourceList` | mcp, api |

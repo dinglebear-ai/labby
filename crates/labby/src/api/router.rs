@@ -511,6 +511,12 @@ fn build_v1_router(
             "/oauth/relay",
             services::oauth_relay::admin_routes(state.clone()),
         );
+        if state.enabled_services.contains("oauth_relay") {
+            v1 = v1.nest(
+                "/oauth_relay",
+                services::oauth_relay::actions::routes(state.clone()),
+            );
+        }
         #[cfg(feature = "skills")]
         {
             v1 = v1.nest("/artifacts", services::skills::routes(state.clone()));
@@ -1574,8 +1580,10 @@ mod tests {
         }
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
-            name @ ("access" | "artifacts" | "browser" | "doctor" | "gateway" | "server_logs"
-            | "setup" | "skill_sources" | "snippets") => service_dispatch_path(name),
+            name @ ("access" | "artifacts" | "browser" | "doctor" | "gateway" | "oauth_relay"
+            | "server_logs" | "setup" | "skill_sources" | "snippets") => {
+                service_dispatch_path(name)
+            }
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),

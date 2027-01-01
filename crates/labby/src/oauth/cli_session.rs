@@ -105,7 +105,7 @@ fn server_url_with_copy(raw: &str, copy: address_copy::AddressCopy) -> Result<Ur
     };
     let url = Url::parse(raw)
         .map_err(|error| refused(&format!("The server is not a web address: {error}")))?;
-    let local = copy.loopback_http && url.scheme() == "http" && is_loopback_url(&url);
+    let local = url.scheme() == "http" && is_loopback_url(&url);
     if !(url.scheme() == "https" || local) || url.host_str().is_none() {
         return Err(refused(copy.https).into());
     }
@@ -136,11 +136,13 @@ async fn choose_registration(
     server: &Url,
     metadata: &rmcp::transport::auth::AuthorizationMetadata,
 ) -> Result<UpstreamOauthRegistration> {
-    let supported = metadata
-        .additional_fields
-        .get("client_id_metadata_document_supported")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true);
+    // A client metadata document needs an https address of its own.
+    let supported = server.scheme() == "https"
+        && metadata
+            .additional_fields
+            .get("client_id_metadata_document_supported")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
     let available = if supported {
         let client_id = server.join(CLIENT_METADATA_PATH)?;
         match labby_auth::upstream::http_client::fetch_client_metadata_document(
@@ -376,7 +378,10 @@ pub(crate) async fn login_with_output(
         }
         Err(error) => {
             let logged = failure::for_log(&error);
-            let error = failure::of_login(server, &error);
+            let error = match own_address(server, &error).await {
+                Some(own) => failure::other_address(server, &own),
+                None => failure::of_login(server, &error),
+            };
             tracing::warn!(target: "labby::cli::audit", surface = "cli", service = "auth",
                 action = "login", %origin,
                 elapsed_ms = started.elapsed().as_millis(), kind = error.kind(),
@@ -384,6 +389,17 @@ pub(crate) async fn login_with_output(
             Err(error.into())
         }
     }
+}
+
+/// The address `server` signs people in at, when that is not the one asked.
+async fn own_address(server: &Url, error: &anyhow::Error) -> Option<Url> {
+    use labby_auth::upstream::{manager::published_resource, types::OauthError};
+    if !matches!(error.downcast_ref(), Some(OauthError::ResourceMismatch(_))) {
+        return None;
+    }
+    let mut own = published_resource(server.join("mcp").ok()?.as_str()).await?;
+    own.set_path("/");
+    server_url(own.as_str()).ok().filter(|own| own != server)
 }
 
 async fn login_to_profile(
@@ -602,12 +618,12 @@ async fn logout_of_profile(path: &Path) -> Result<bool> {
     clear_profile_credentials(path, &store).await
 }
 
-/// Returns no session only when this authority has never been configured.
+/// Returns no session only when none is saved for this authority.
 /// Broken/expired sessions fail closed and do not launch a browser implicitly.
 pub(crate) async fn token(server: &Url) -> Result<Option<String>> {
     let Ok(server) = server_url(server.as_str()) else {
-        // Existing loopback HTTP and mounted-base targets do not support this
-        // login profile; preserve their explicit-token/anonymous behavior.
+        // Mounted-base targets do not support this login profile; preserve
+        // their explicit-token/anonymous behavior.
         return Ok(None);
     };
     let root = crate::installation::InstallationPaths::resolve()?;
@@ -662,10 +678,11 @@ async fn client_at_profile(
     }
     crate::installation::InstallationPaths::from_root(path)?.prepare_root()?;
     let _lock = lock_profile(path, Doing::Using).await?;
-    let key = private_key(path, false)?;
-    let profile = read_profile(path)?;
     // A sign-in that never finished, or one that was signed out, leaves the folder.
-    let profile = profile.ok_or_else(|| failure::not_signed_in(server))?;
+    let Some(profile) = read_profile(path)? else {
+        return Ok(None);
+    };
+    let key = private_key(path, false)?;
     let mut config = upstream(server, &profile.registration)?;
     config.name = profile.upstream_name;
     let runtime = build_upstream_oauth_runtime_with_redirect(
@@ -986,7 +1003,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_sign_in_that_never_finished_is_not_a_broken_one() {
+    async fn a_sign_in_that_never_finished_is_none() {
         // Unit tests bypass the entrypoint that installs our TLS provider.
         drop(rustls::crypto::ring::default_provider().install_default());
         let root = tempfile::tempdir().unwrap();
@@ -997,13 +1014,8 @@ mod tests {
             .prepare_root()
             .unwrap();
         private_key(&path, true).unwrap();
-        let error = client_at_profile(&path, &server, reqwest::Client::new())
-            .await
-            .err()
-            .unwrap();
-        let error = failure::of_saved(&server, &error);
-        assert_eq!(error.kind(), "auth_required");
-        assert!(error.user_message().contains("not signed in"));
+        let found = client_at_profile(&path, &server, reqwest::Client::new()).await;
+        assert!(found.unwrap().is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1313,6 +1325,7 @@ mod tests {
 
     #[tokio::test]
     async fn non_login_targets_keep_existing_transport_behavior() {
+        drop(rustls::crypto::ring::default_provider().install_default());
         assert!(
             token(&Url::parse("http://127.0.0.1:8765/").unwrap())
                 .await
