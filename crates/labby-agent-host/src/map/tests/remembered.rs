@@ -131,6 +131,31 @@ async fn facts_of_a_message_the_agent_did_not_take_go_with_the_next() {
 }
 
 #[tokio::test]
+async fn facts_of_a_message_that_a_failed_change_held_back_go_with_the_next() {
+    let mut f = Fixture::started_with(edges::with_model("small", edges::MODELS)).await;
+    let memory = Facts::default();
+    memory.facts.lock().unwrap().push("Use pnpm".into());
+    f.host.set_recaller(Arc::new(memory));
+    f.mapper.config_timeout = Duration::from_millis(50);
+    f.pump();
+    f.adapter.hold_config(true);
+    edges::change_model(&f, "big").await;
+    f.eventually(|f| !f.mapper.lock()[&f.session].overdue.is_empty())
+        .await;
+    let start = f.answer_in_chat(&turn("t1"));
+    f.hear(&start).await;
+    f.eventually(|f| ended_with(f, "a settings change before it failed"))
+        .await;
+    assert_eq!(f.adapter.calls("session/prompt").len(), 0);
+
+    let start = f.answer_in_chat(&turn("t2"));
+    f.hear(&start).await;
+    f.eventually(|f| f.adapter.calls("session/prompt").len() == 1)
+        .await;
+    assert!(prompt(&f, 0)[1].contains("- Use pnpm"));
+}
+
+#[tokio::test]
 async fn facts_are_told_again_once_the_agent_compacted_the_conversation() {
     let (mut f, _) = remembering(&["Use pnpm"]).await;
     f.adapter

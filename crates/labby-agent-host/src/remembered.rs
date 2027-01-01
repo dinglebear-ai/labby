@@ -87,6 +87,8 @@ struct Sent {
     /// The message's own id, when it goes into a turn that runs.
     steer: Option<String>,
     facts: Vec<String>,
+    /// The agent was sent them. A message that waits can still be refused.
+    gone: bool,
 }
 
 impl Told {
@@ -109,13 +111,22 @@ impl Told {
         is_there: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         self.sent.retain(|sent| is_there(&sent.turn));
-        facts.retain(|fact| !self.sent.iter().any(|sent| sent.facts.contains(fact)));
+        let gone = self.sent.iter().filter(|sent| sent.gone);
+        facts.retain(|fact| !gone.clone().any(|sent| sent.facts.contains(fact)));
         self.sent.push(Sent {
             turn: turn.to_owned(),
             steer: steer.map(str::to_owned),
             facts: facts.clone(),
+            gone: steer.is_some(),
         });
         facts
+    }
+
+    /// The message that starts `turn` goes to the agent, and its facts with it.
+    pub(crate) fn went(&mut self, turn: &str) {
+        for sent in &mut self.sent {
+            sent.gone |= sent.turn == turn;
+        }
     }
 
     /// The message `steer` opens `turn`, out of the one that it went into.

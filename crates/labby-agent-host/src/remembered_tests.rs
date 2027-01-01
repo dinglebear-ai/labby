@@ -60,7 +60,11 @@ fn a_fact_is_told_once_while_its_turn_is_there() {
         told.add("1", None, facts(&["a", "b"]), |_| true),
         ["a", "b"]
     );
+    // It was not sent, so the agent has read nothing yet.
+    assert_eq!(told.add("0", None, facts(&["a"]), |_| true), ["a"]);
+    told.went("1");
     assert_eq!(told.add("2", None, facts(&["b", "c"]), |_| true), ["c"]);
+    told.went("2");
     // The same message goes again with the same facts.
     assert_eq!(told.with("1"), Some(&facts(&["a", "b"])[..]));
     // The person went back to before turn 1.
@@ -72,6 +76,7 @@ fn a_fact_is_told_once_while_its_turn_is_there() {
 fn a_message_into_a_turn_keeps_its_own_facts() {
     let mut told = Told::default();
     told.add("1", None, facts(&["a"]), |_| true);
+    told.went("1");
     assert_eq!(
         told.add("1", Some("p"), facts(&["a", "b"]), |_| true),
         ["b"]
