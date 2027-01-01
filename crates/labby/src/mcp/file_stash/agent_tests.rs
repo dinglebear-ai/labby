@@ -1165,7 +1165,7 @@ async fn a_teams_file_is_deleted_as_a_resource() {
         .unwrap();
     let mut context = fixture.context();
     context.meta.0.0.insert(
-        crate::mcp::file_stash::OWNER_META_KEY.to_owned(),
+        OWNER_META_KEY.to_owned(),
         json!({"kind":"team","id":"crew"}),
     );
     let service = fixture.running.service();
