@@ -286,6 +286,59 @@ async fn native_page_cache_keeps_artifact_callers_isolated() {
 }
 
 #[tokio::test]
+#[cfg(all(feature = "gateway", feature = "proxy-testkit", unix))]
+async fn a_slow_server_does_not_hold_up_a_person_and_is_asked_once() {
+    use crate::skills::registry::{FirstPartyGenerationManager, GenerationLimits};
+    use labby_gateway::gateway::manager::GatewayRuntimeHandle;
+    use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
+    use serde_json::json;
+    let runtime = GatewayRuntimeHandle::default();
+    runtime.swap(Some(Arc::new(UpstreamPool::new()))).await;
+    let gateway = Arc::new(
+        crate::dispatch::gateway::config_store::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ),
+    );
+    // It starts and never says a word.
+    let config: UpstreamConfig = serde_json::from_value(
+        json!({"name": "slow", "command": "sleep", "args": ["20"], "proxy_skills": true}),
+    )
+    .unwrap();
+    gateway
+        .seed_config_unchecked_for_tests(GatewayConfig {
+            upstream: vec![config],
+            ..GatewayConfig::default()
+        })
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let context = SkillRegistryContext::from_generation_with_manager(
+        FirstPartyGenerationManager::new(root.path().to_path_buf(), GenerationLimits::default())
+            .generation(),
+        gateway,
+        SkillCallerScope::root(Some("alice".to_string()), ToolAccess::Direct),
+    );
+    let key = native_catalog_identity(&context).await.unwrap().key;
+    let wait = std::time::Duration::from_millis(200);
+    let loads = || LOADING_CATALOGS.lock().unwrap().get(&key).cloned();
+    assert!(
+        skill_listing_within(&context, wait)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let first = loads().expect("the load goes on");
+    assert!(
+        skill_listing_within(&context, wait)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let second = loads().expect("the load still goes on");
+    assert!(first.same_channel(&second), "asking again joins it");
+}
+
+#[tokio::test]
 #[cfg(all(feature = "gateway", feature = "proxy-testkit"))]
 async fn native_page_cache_rejects_replaced_upstream_catalog() {
     use crate::skills::registry::{FirstPartyGenerationManager, GenerationLimits};

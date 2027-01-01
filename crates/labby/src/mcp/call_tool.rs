@@ -349,7 +349,7 @@ impl LabMcpServer {
     }
 
     #[cfg(feature = "skills")]
-    fn skill_library_http_action_allowed(
+    pub(super) fn skill_library_http_action_allowed(
         &self,
         context: &RequestContext<RoleServer>,
         action: &str,

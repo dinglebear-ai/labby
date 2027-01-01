@@ -2710,6 +2710,49 @@ pub struct GatewayPreferences {
     /// to discard. Overridden by `LABBY_GW_UPSTREAM_STDERR` env var.
     #[serde(default)]
     pub upstream_stderr_level: Option<String>,
+    /// Skills and snippets that get an entry of their own in the prompt menu of
+    /// MCP apps: `skill:NAME`, `snippet:NAME`, or the `skill://` address of a
+    /// connected server's skill. Each caller sees only those they can open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_menu: Vec<String>,
+}
+
+/// How many [`GatewayPreferences::prompt_menu`] entries are used. A longer menu
+/// is no longer one that a person can scan.
+pub const MAX_PROMPT_MENU_ITEMS: usize = 50;
+
+/// One entry of [`GatewayPreferences::prompt_menu`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptMenuItem<'a> {
+    /// A skill of this Labby, by name.
+    Skill(&'a str),
+    /// Any skill, by the `skill://` address of its `SKILL.md`.
+    SkillUri(&'a str),
+    /// A saved snippet, by name.
+    Snippet(&'a str),
+}
+
+impl<'a> PromptMenuItem<'a> {
+    /// Read one configured entry; `None` when it names nothing.
+    #[must_use]
+    pub fn parse(entry: &'a str) -> Option<Self> {
+        let entry = entry.trim();
+        if entry.starts_with("skill://") {
+            return crate::skills::parse_skill_uri(entry)
+                .is_ok_and(|uri| uri.is_skill_md())
+                .then_some(Self::SkillUri(entry));
+        }
+        let (kind, name) = entry.split_once(':')?;
+        let name = name.trim();
+        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == '/') {
+            return None;
+        }
+        match kind {
+            "skill" => Some(Self::Skill(name)),
+            "snippet" => Some(Self::Snippet(name)),
+            _ => None,
+        }
+    }
 }
 
 // ─── Resolved public URLs ────────────────────────────────────────────────────
@@ -3303,6 +3346,31 @@ expose_code_mode = true
         let enabled: GatewayPreferences =
             toml::from_str("auto_reconnect = true").expect("enabled preferences");
         assert!(enabled.auto_reconnect);
+    }
+
+    #[test]
+    fn prompt_menu_entries_name_a_skill_or_a_snippet() {
+        for (entry, item) in [
+            ("skill:review-pr", PromptMenuItem::Skill("review-pr")),
+            (" snippet: weekly ", PromptMenuItem::Snippet("weekly")),
+            (
+                "skill://team/review/SKILL.md",
+                PromptMenuItem::SkillUri("skill://team/review/SKILL.md"),
+            ),
+        ] {
+            assert_eq!(PromptMenuItem::parse(entry), Some(item), "{entry}");
+        }
+        for entry in [
+            "",
+            "review-pr",
+            "skill:",
+            "skill:two words",
+            "snippet:a/b",
+            "prompt:x",
+            "skill://team/review/notes.md",
+        ] {
+            assert_eq!(PromptMenuItem::parse(entry), None, "{entry}");
+        }
     }
 
     #[test]

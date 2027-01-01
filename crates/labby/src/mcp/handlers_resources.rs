@@ -6647,7 +6647,7 @@ for (const value of [
                 .service()
                 .complete(
                     CompleteRequestParams::new(
-                        Reference::for_prompt("service-discover"),
+                        Reference::for_prompt("run-action"),
                         ArgumentInfo::new("service", ""),
                     ),
                     scoped_context(running.peer().clone(), &["lab:read"]),
