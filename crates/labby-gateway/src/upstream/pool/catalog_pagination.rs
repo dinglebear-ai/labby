@@ -214,22 +214,18 @@ where
             })?;
         // An empty cursor is a valid one and must be followed. Some servers send
         // it to say that there is no more, and then refuse it or start over.
-        let after_empty = cursor.as_deref() == Some("");
         let (mut page, mut next_cursor) = match fetched {
             Err(ServiceError::McpError(error))
-                if after_empty && error.code == ErrorCode::INVALID_PARAMS =>
+                if cursor.as_deref() == Some("") && error.code == ErrorCode::INVALID_PARAMS =>
             {
                 return Ok(items);
             }
             fetched => fetched?,
         };
-        if after_empty
-            && next_cursor
-                .as_ref()
-                .is_some_and(|next| seen_cursors.contains(next))
-        {
+        if seen_cursors.contains("") {
             drop_listed(&mut page, &items);
-            next_cursor = None;
+            // A cursor that comes round again cannot lead anywhere new.
+            next_cursor = next_cursor.filter(|next| !seen_cursors.contains(next));
         }
 
         if page.len() > MAX_ITEMS_PER_PAGE {

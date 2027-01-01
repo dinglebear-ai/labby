@@ -88,6 +88,27 @@ async fn a_server_that_starts_over_in_another_order_lists_each_row_once() {
     assert_eq!(result.expect("the catalog is complete"), ["a", "b", "c"]);
 }
 
+#[tokio::test]
+async fn a_server_that_starts_over_with_new_cursors_lists_each_row_once() {
+    let mut requests = 0;
+    let result = collect_bounded(Duration::from_secs(1), 10, |params| {
+        requests += 1;
+        let answer = match params.and_then(|params| params.cursor).as_deref() {
+            None | Some("") => page(&["first"], Some(&format!("listing-{requests}"))),
+            _ => page(&["second"], Some("")),
+        };
+        async move { answer }
+    })
+    .await;
+    assert_eq!(
+        result.expect("the catalog is complete"),
+        ["first", "second"]
+    );
+
+    let then_none = walk(|cursor| page(&["only"], cursor.is_none().then_some(""))).await;
+    assert_eq!(then_none.expect("the catalog is complete"), ["only"]);
+}
+
 /// A server that filters after it pages can send several pages without rows.
 #[tokio::test]
 async fn empty_pages_do_not_hide_what_follows_them() {
