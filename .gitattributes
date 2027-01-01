@@ -4,3 +4,6 @@
 *.sh    text eol=lf
 *.bash  text eol=lf
 *.py    text eol=lf
+
+# App logos as data, copied into every client package.
+**/making-pages/references/logos.json -diff linguist-generated

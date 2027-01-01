@@ -2360,6 +2360,46 @@ async fn protected_route_dispatch_add_list_and_test_share_gateway_actions() {
 }
 
 #[tokio::test]
+async fn a_route_cannot_publish_a_server_that_has_no_web_address() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    let upstream = serde_json::from_value(json!({"name": "files", "command": "npx"}))
+        .expect("local command server");
+    manager
+        .seed_config_unchecked_for_tests(labby_runtime::gateway_config::GatewayConfig {
+            upstream: vec![upstream],
+            protected_mcp_routes: vec![protected_route_fixture("syslog")],
+            ..labby_runtime::gateway_config::GatewayConfig::default()
+        })
+        .await;
+    let mut route = protected_route_fixture("files");
+    route.public_path = "/files".to_string();
+    route.backend_url = String::new();
+    route.upstream = Some("files".to_string());
+
+    for (action, params) in [
+        ("test", json!({ "route": route })),
+        ("add", json!({ "route": route })),
+        ("update", json!({ "name": "syslog", "route": route })),
+    ] {
+        let error = dispatch_with_manager(
+            &manager,
+            &format!("gateway.protected_route.{action}"),
+            params,
+        )
+        .await
+        .expect_err(action);
+        assert_eq!(error.kind(), "invalid_param", "{action}");
+        let message = error.to_string();
+        assert!(message.contains("`files`"), "{action}: {message}");
+        assert!(message.contains("gateway_subset"), "{action}: {message}");
+    }
+}
+
+#[tokio::test]
 async fn protected_gateway_subset_hot_crud_requires_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(
@@ -5299,6 +5339,32 @@ async fn gateway_import_dry_run_returns_plan_without_mutating_config() {
     assert_eq!(result["planned"][0]["transport"], "stdio");
     assert!(!result.to_string().contains("secret"));
     assert!(manager.current_config().await.upstream.is_empty());
+}
+
+#[tokio::test]
+async fn gateway_import_reports_a_name_that_no_client_has() {
+    let manager = test_manager();
+    let home = tempfile::tempdir().expect("tempdir");
+    let config_path = home.path().join(".cursor").join("mcp.json");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_path,
+        r#"{"mcpServers":{"fixture":{"command":"fixture-command"}}}"#,
+    )
+    .unwrap();
+    let _home_guard = crate::gateway::discovery::TestHomeDirGuard::set(home.path().to_path_buf());
+
+    let result = dispatch_with_manager(
+        &manager,
+        "gateway.import",
+        json!({"names":["fixture", "fixtrue"], "clients":["cursor"], "dry_run":true}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result["planned"][0]["name"], "fixture");
+    assert_eq!(result["errors"][0]["name"], "fixtrue", "{result}");
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
 }
 
 // --- lab-l3cm regression: public dispatch() must handle built-ins before manager resolution ---

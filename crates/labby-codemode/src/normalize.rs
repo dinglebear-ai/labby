@@ -1,5 +1,9 @@
 //! User-code normalization for the Code Mode sandbox.
 
+mod script;
+
+use script::{Script, Statement, skip_blank};
+
 /// Normalize user-submitted code before sandbox execution.
 ///
 /// The execute wrapper evaluates `code` as a FUNCTION EXPRESSION
@@ -8,7 +12,8 @@
 /// expression with no trailing invocation*. A self-invoking IIFE or a trailing
 /// `main();` call would break the wrapper (the grouping would contain a Promise
 /// or two statements). Transforms:
-/// 1. Strip markdown fences (```javascript/typescript/``` wrappers).
+/// 1. Strip markdown fences (```javascript/typescript/``` wrappers), and the
+///    comments before and after the script.
 /// 2. Bare `function main` / `async function main` declarations are wrapped and
 ///    called from an async arrow.
 /// 3. `export default [async] function` → strip `export default ` and
@@ -16,9 +21,12 @@
 /// 4. A bare arrow `async () => {...}` passes through unchanged (it is already a
 ///    function expression).
 /// 5. Loose statements / trailing expressions are wrapped in `async () => { ... }`;
-///    if the trailing statement looks like an expression, it is returned.
+///    if the last statement is an expression, it is returned. Statements end
+///    where JavaScript ends them, with or without a `;`.
 /// 6. `export default <X>` preceded by prologue statements keeps the prologue
 ///    and invokes the default-export entry so it closes over those bindings.
+/// 7. Loose statements that define an entry function and never call it would
+///    run nothing and report success, so that function is called.
 ///
 /// Only `execute` normalizes the caller's code through this before handing it to
 /// the runner. `search` passes its code to the runner *raw* (no
@@ -28,207 +36,208 @@
 /// Exposed (`pub`) so integration tests can normalize a body form and pipe the
 /// exact post-normalize string through the runner end to end.
 pub fn normalize_user_code(code: &str) -> String {
-    let code = strip_code_fences(code.trim()).trim();
+    normalize(strip_code_fences(code.trim()), true)
+}
+
+/// `may_export` is false for the value of an `export default`, which cannot hold
+/// another one. Without it, a caller could make this recurse without end.
+fn normalize(code: &str, may_export: bool) -> String {
+    let code = &code[skip_blank(code, 0).0..];
+    if let Some(inner) = code
+        .strip_prefix("export default")
+        .filter(|inner| may_export && inner.starts_with(char::is_whitespace))
+    {
+        let inner = inner.trim_start();
+        if inner.starts_with("async function") || inner.starts_with("function") {
+            return call_default_function(inner);
+        }
+        if inner.starts_with("class") {
+            let inner = strip_tail(inner, &Script::read(inner));
+            return format!("async () => {{\nreturn ({inner});\n}}");
+        }
+        return normalize(inner, false);
+    }
+    let script = Script::read(code);
+    let code = strip_tail(code, &script);
     if code.is_empty() {
         return "async () => {}".to_string();
     }
-    if let Some(inner) = code.strip_prefix("export default ") {
-        let inner = inner.trim().trim_end_matches(';').trim();
-        if inner.starts_with("async function") || inner.starts_with("function") {
-            return format!("async () => {{\nreturn ({inner})();\n}}");
+    if let [only] = script.statements.as_slice() {
+        if let Some(name) = function_name(&script, only) {
+            return format!("async () => {{\n{code}\nreturn {name}();\n}}");
         }
-        if inner.starts_with("class") {
-            return format!("async () => {{\nreturn ({inner});\n}}");
+        if is_nameless_function(&script) || is_arrow(&script) {
+            return code.to_string();
         }
-        return normalize_user_code(inner);
     }
-    if let Some(name) = function_declaration_name(code) {
-        return format!("async () => {{\n{code}\nreturn {name}();\n}}");
-    }
-    if is_bare_function_expression(code) || is_bare_arrow_expression(code) {
-        return strip_trailing_statement_semicolon(code);
-    }
-    if let Some((prologue, value)) = split_prologue_export_default(code) {
+    if may_export && let Some((prologue, value)) = split_prologue_export_default(code, &script) {
         let value = strip_trailing_named_exports(value)
             .trim()
             .trim_end_matches(';')
             .trim();
         if !value.is_empty() {
             let prologue = strip_prologue_exports(prologue);
-            let entry = normalize_user_code(&format!("export default {value}"));
+            let entry = normalize(&format!("export default {value}"), true);
             return format!("async () => {{\n{prologue}\nreturn await ({entry})();\n}}");
         }
     }
-    wrap_loose_code_as_async_arrow(code)
+    wrap_loose_code_as_async_arrow(code, &script)
+}
+
+/// The body that calls the function which `code`, the text after an `export
+/// default`, starts with. What follows it, such as helpers, runs first, as in a
+/// module.
+fn call_default_function(code: &str) -> String {
+    let script = Script::read(code);
+    let code = strip_tail(code, &script);
+    let [function, rest @ ..] = script.statements.as_slice() else {
+        return "async () => {}".to_string();
+    };
+    if rest.is_empty() {
+        return format!("async () => {{\nreturn ({code})();\n}}");
+    }
+    let (function_code, rest_code) = code.split_at(script.end_of(function));
+    let rest_code = strip_prologue_exports(rest_code.trim_start_matches(';'));
+    let Some(name) = function_name(&script, function) else {
+        return format!("async () => {{\n{rest_code}\nreturn ({function_code})();\n}}");
+    };
+    if rest
+        .iter()
+        .any(|statement| script.mentions(name, statement.tokens.clone()))
+    {
+        let code = format!("{function_code}\n{rest_code}");
+        return wrap_loose_code_as_async_arrow(&code, &Script::read(&code));
+    }
+    format!("async () => {{\n{function_code}\n{rest_code}\nreturn {name}();\n}}")
+}
+
+/// `code` without the comments and `;`s after its last statement.
+fn strip_tail<'a>(code: &'a str, script: &Script<'_>) -> &'a str {
+    let end = script
+        .statements
+        .last()
+        .map_or(0, |last| script.end_of(last));
+    &code[..end]
 }
 
 const MAX_PROLOGUE_EXPORT_CANDIDATES: usize = 8;
 
 /// Split `{prologue} export default {value}` into the prologue and the
-/// default-export value, but only when `export default` appears at a statement
-/// boundary after a non-empty prologue (the prologue ends at a `;` or `}`).
+/// default-export value. The `export` has to start a statement of its own.
 ///
-/// This is a conservative textual fallback. String-literal safety does NOT come
-/// from this function — it comes from the caller: this runs only after both the
-/// module and script parses fail, so any valid script that merely contains
-/// `; export default` inside a string parses as a script first and never reaches
-/// here (see `normalize_user_code` and the `..._inside_a_string` test). The
-/// start-anchored `export default` case is also handled earlier, so this only
-/// fires when a real prologue precedes an otherwise-unparseable arrow default.
-///
-/// Each candidate rescans its whole prefix for comments, so only the first
-/// [`MAX_PROLOGUE_EXPORT_CANDIDATES`] in-code occurrences are tried. Valid
-/// source has at most one default export; without this bound, caller input
-/// made of many `export default ` occurrences costs O(k*n) on a runtime worker
-/// before the execution deadline exists.
-fn split_prologue_export_default(code: &str) -> Option<(&str, &str)> {
-    const NEEDLE: &str = "export default ";
-    for idx in export_default_indices(code, NEEDLE).take(MAX_PROLOGUE_EXPORT_CANDIDATES) {
-        let before = code[..idx].trim_end();
-        // A real statement terminator wins as-is. Only when `before` does not
-        // already end at a boundary do we retry after stripping a trailing
-        // comment, so `const x = 1; // note\nexport default ...` still splits —
-        // without letting a `//` *inside* a prologue string (e.g. a "http://"
-        // URL) corrupt an otherwise-terminated prologue.
-        let ends_at_boundary = |s: &str| s.ends_with(';') || s.ends_with('}');
-        // `strip_trailing_comment` bails on any earlier `//` (it can't tell a
-        // string-internal `//` from a comment). That defeats a prologue whose
-        // tail holds both a "http://" URL string and a real trailing comment.
-        // `strip_suffix_line_comment` inspects only the last `//` on the final
-        // line, so it strips the genuine trailing comment regardless. A spurious
-        // strip can only split here if the text before that `//` already ends at
-        // a `;`/`}` — gated by `ends_at_boundary` and by this running only after
-        // both real parses failed.
-        let comment_stripped = strip_trailing_comment(before).trim_end();
-        let suffix_stripped = strip_suffix_line_comment(before);
-        if (!before.is_empty() && ends_at_boundary(before))
-            || (!comment_stripped.is_empty() && ends_at_boundary(comment_stripped))
-            || (!suffix_stripped.is_empty() && ends_at_boundary(suffix_stripped))
+/// Valid source has at most one default export, so only the first
+/// [`MAX_PROLOGUE_EXPORT_CANDIDATES`] occurrences are tried.
+fn split_prologue_export_default<'a>(
+    code: &'a str,
+    script: &Script<'_>,
+) -> Option<(&'a str, &'a str)> {
+    script
+        .tokens
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0].text == "export" && pair[1].text == "default")
+        .take(MAX_PROLOGUE_EXPORT_CANDIDATES)
+        .find(|(index, _)| {
+            script
+                .statements
+                .binary_search_by_key(index, |statement| statement.tokens.start)
+                .is_ok()
+        })
+        .map(|(_, pair)| (code[..pair[0].start].trim_end(), &code[pair[1].end..]))
+}
+
+fn wrap_loose_code_as_async_arrow(code: &str, script: &Script<'_>) -> String {
+    if !ends_with_answer(code, script)
+        && let Some(call) = call_to_uncalled_entry(script)
+    {
+        return format!("async () => {{\n{code}\n{call}\n}}");
+    }
+    // Declarations are hoisted, so they may as well follow the answer.
+    let last = script
+        .statements
+        .iter()
+        .rfind(|statement| !is_function_declaration(script, statement))
+        .filter(|statement| is_returnable_expression(script, statement));
+    let Some(last) = last else {
+        return format!("async () => {{\n{code}\n}}");
+    };
+    let (start, end) = (script.start_of(last), script.end_of(last));
+    // A function is no answer: it was meant to run.
+    let answer = Script::read(&code[start..end]);
+    let call = if is_nameless_function(&answer) || is_arrow(&answer) {
+        "()"
+    } else {
+        ""
+    };
+    let mut body = String::new();
+    for part in [
+        code[..start].trim_end(),
+        &format!("return ({}){call}", &code[start..end]),
+        code[end..].trim_start_matches(';').trim(),
+    ] {
+        if !part.is_empty() {
+            body.push_str(part);
+            body.push('\n');
+        }
+    }
+    format!("async () => {{\n{body}}}")
+}
+
+/// Whether the script ends with an expression of its own to return. A function
+/// it also holds was then not forgotten, and running it could change things.
+fn ends_with_answer(code: &str, script: &Script<'_>) -> bool {
+    script.statements.last().is_some_and(|last| {
+        if is_function_declaration(script, last) || !is_returnable_expression(script, last) {
+            return false;
+        }
+        let answer = Script::read(&code[script.start_of(last)..script.end_of(last)]);
+        !is_nameless_function(&answer) && !is_arrow(&answer)
+    })
+}
+
+/// The call that a script forgot: it defines a function to run, mentions it
+/// nowhere else, and so would do nothing. That function is `main`, or the last
+/// one when the script holds nothing but functions.
+fn call_to_uncalled_entry(script: &Script<'_>) -> Option<String> {
+    let only_functions = script
+        .statements
+        .iter()
+        .all(|statement| is_function_declaration(script, statement));
+    let mut entries = std::collections::HashMap::new();
+    for (index, statement) in script.statements.iter().enumerate() {
+        let tokens = script.tokens_of(statement);
+        if let Some(name) = function_name(script, statement) {
+            if name == "main" || only_functions {
+                entries.insert(name, (index, format!("return {name}();")));
+            }
+        } else if let [keyword, name, equals, ..] = tokens
+            && matches!(keyword.text, "const" | "let" | "var")
+            && name.text == "main"
+            && equals.text == "="
         {
-            return Some((before, &code[idx + NEEDLE.len()..]));
+            // Only running the script shows whether it is a function.
+            let call = "return typeof main === \"function\" ? main() : undefined;".to_string();
+            entries.insert(name.text, (index, call));
         }
     }
-    None
-}
-
-/// Iterate over `code`'s character positions annotated with whether that
-/// position is in normal code (vs inside a string/template literal or a
-/// comment), so callers can safely pattern-match braces/needles without being
-/// fooled by an identical character sitting inside a string or comment.
-///
-/// Shared by [`export_default_indices`] (needle search) and
-/// [`matching_brace_end`] (brace-depth tracking) — both need the same
-/// string/comment-aware walk, just a different thing to do with each
-/// in-code character.
-fn scan_code_positions(code: &str) -> impl Iterator<Item = (usize, char)> + '_ {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum State {
-        Code,
-        Single,
-        Double,
-        Template,
-        LineComment,
-        BlockComment,
-    }
-
-    let mut hits = Vec::new();
-    let mut state = State::Code;
-    let mut escaped = false;
-    let mut iter = code.char_indices().peekable();
-    while let Some((idx, ch)) = iter.next() {
-        match state {
-            State::Code => {
-                hits.push((idx, ch));
-                match ch {
-                    '\'' => state = State::Single,
-                    '"' => state = State::Double,
-                    '`' => state = State::Template,
-                    '/' if iter.peek().is_some_and(|(_, next)| *next == '/') => {
-                        iter.next();
-                        state = State::LineComment;
-                    }
-                    '/' if iter.peek().is_some_and(|(_, next)| *next == '*') => {
-                        iter.next();
-                        state = State::BlockComment;
-                    }
-                    _ => {}
-                }
-            }
-            State::Single => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '\'' {
-                    state = State::Code;
-                }
-            }
-            State::Double => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    state = State::Code;
-                }
-            }
-            State::Template => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '`' {
-                    state = State::Code;
-                }
-            }
-            State::LineComment => {
-                if ch == '\n' {
-                    state = State::Code;
-                }
-            }
-            State::BlockComment => {
-                if ch == '*' && iter.peek().is_some_and(|(_, next)| *next == '/') {
-                    iter.next();
-                    state = State::Code;
-                }
+    for (index, statement) in script.statements.iter().enumerate() {
+        for (at, token) in statement
+            .tokens
+            .clone()
+            .zip(script.tokens_of(statement))
+            .filter(|(_, token)| token.is_word())
+        {
+            if entries.get(token.text).is_some_and(|(own, _)| {
+                (*own != index || script.follows_comma(statement, at)) && !script.is_property(at)
+            }) {
+                entries.remove(token.text);
             }
         }
     }
-    hits.into_iter()
-}
-
-fn export_default_indices<'a>(code: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
-    scan_code_positions(code)
-        .filter(move |(idx, _)| code[*idx..].starts_with(needle))
-        .map(|(idx, _)| idx)
-}
-
-fn wrap_loose_code_as_async_arrow(code: &str) -> String {
-    let code = code.trim().trim_end_matches(';').trim();
-    if code.is_empty() {
-        return "async () => {}".to_string();
-    }
-    let mut depth = 0usize;
-    let mut separator = None;
-    for (offset, ch) in scan_code_positions(code) {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ';' if depth == 0 => separator = Some(offset),
-            _ => {}
-        }
-    }
-    if let Some(offset) = separator {
-        let before = &code[..offset];
-        let trailing = code[offset + 1..].trim();
-        if !trailing.is_empty() && looks_like_returnable_expression(trailing) {
-            return format!("async () => {{\n{before};\nreturn ({trailing})\n}}");
-        }
-    } else if looks_like_returnable_expression(code) && !code.trim_start().starts_with("return ") {
-        return format!("async () => {{\nreturn ({code})\n}}");
-    }
-
-    format!("async () => {{\n{code}\n}}")
+    entries
+        .into_iter()
+        .max_by_key(|(name, (index, _))| (*name == "main", *index))
+        .map(|(_, (_, call))| call)
 }
 
 fn strip_code_fences(code: &str) -> &str {
@@ -274,260 +283,85 @@ fn strip_trailing_named_exports(value: &str) -> &str {
     value
 }
 
-fn strip_trailing_statement_semicolon(source: &str) -> String {
-    // Strip a trailing line/block comment first so `async () => 42; // note`
-    // does not leave a `;` (and the comment) inside the wrapper grouping, which
-    // would be a syntax error. After removing any trailing comment + whitespace,
-    // drop the statement-terminating semicolon.
-    let trimmed = strip_trailing_comment(source.trim_end()).trim_end();
-    trimmed.strip_suffix(';').map_or_else(
-        || trimmed.to_string(),
-        |without| without.trim_end().to_string(),
-    )
-}
-
-/// Strip a trailing `// ...` line comment, inspecting only the last `//` on the
-/// final line. Unlike [`strip_trailing_comment`], this tolerates an earlier `//`
-/// elsewhere in `source` (e.g. inside a `"http://..."` URL string in a prologue).
-///
-/// Only [`split_prologue_export_default`] uses this, where the result feeds a
-/// `;`/`}` boundary check — a string-internal last `//` produces a non-boundary
-/// remainder and is rejected there, so this loose strip is safe in that context
-/// but is NOT a general-purpose comment stripper.
-fn strip_suffix_line_comment(source: &str) -> &str {
-    let trimmed = source.trim_end();
-    let line_start = trimmed.rfind('\n').map_or(0, |i| i + 1);
-    match trimmed[line_start..].rfind("//") {
-        Some(rel) => trimmed[..line_start + rel].trim_end(),
-        None => trimmed,
+/// The token texts of `statement` after a leading `async`.
+fn after_async<'a>(script: &'a Script<'a>, statement: &Statement) -> &'a [script::Token<'a>] {
+    let tokens = script.tokens_of(statement);
+    match tokens {
+        [first, rest @ ..] if first.text == "async" => rest,
+        _ => tokens,
     }
 }
 
-/// Remove a single trailing `// ...` line comment or `/* ... */` block comment
-/// (and only when it is genuinely at the end of the source). Conservative: bails
-/// out unchanged if a `//` or `*/` also appears earlier, since a mid-source
-/// occurrence may be inside a string literal we must not disturb.
-fn strip_trailing_comment(source: &str) -> &str {
-    let trimmed = source.trim_end();
-    if let Some(start) = trailing_comment_start(trimmed) {
-        return trimmed[..start].trim_end();
-    }
-    trimmed
-}
-
-fn trailing_comment_start(source: &str) -> Option<usize> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum State {
-        Code,
-        Single,
-        Double,
-        Template,
-        LineComment(usize),
-        BlockComment(usize),
-    }
-
-    let mut state = State::Code;
-    let mut escaped = false;
-    let mut iter = source.char_indices().peekable();
-    while let Some((idx, ch)) = iter.next() {
-        match state {
-            State::Code => match ch {
-                '\'' => state = State::Single,
-                '"' => state = State::Double,
-                '`' => state = State::Template,
-                '/' if iter.peek().is_some_and(|(_, next)| *next == '/') => {
-                    iter.next();
-                    state = State::LineComment(idx);
-                }
-                '/' if iter.peek().is_some_and(|(_, next)| *next == '*') => {
-                    iter.next();
-                    state = State::BlockComment(idx);
-                }
-                _ => {}
-            },
-            State::Single => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '\'' {
-                    state = State::Code;
-                }
-            }
-            State::Double => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    state = State::Code;
-                }
-            }
-            State::Template => {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '`' {
-                    state = State::Code;
-                }
-            }
-            State::LineComment(start) => {
-                if ch == '\n' {
-                    state = State::Code;
-                } else if iter.peek().is_none() {
-                    return Some(start);
-                }
-            }
-            State::BlockComment(start) => {
-                if ch == '*' && iter.peek().is_some_and(|(_, next)| *next == '/') {
-                    iter.next();
-                    if iter.peek().is_none() {
-                        return Some(start);
-                    }
-                    state = State::Code;
-                }
-            }
-        }
-    }
-
-    match state {
-        State::LineComment(start) => Some(start),
+/// The name of the function that `statement` declares. A generator does no work
+/// when it is called, so it has none here.
+fn function_name<'a>(script: &'a Script<'a>, statement: &Statement) -> Option<&'a str> {
+    match after_async(script, statement) {
+        [function, name, ..] if function.text == "function" && name.is_word() => Some(name.text),
         _ => None,
     }
 }
 
-/// Returns the function's name, but ONLY when `code` is a *bare* declaration —
-/// i.e. the declaration's body brace-balances all the way to the end of
-/// `code` (aside from trailing whitespace/semicolons). Without this check, a
-/// prologue like `function mk() {...}\nconst tool = mk();\nexport default
-/// ...;` would be misidentified as a single wrapped declaration (matching
-/// only the `function ` prefix) and its trailing statements silently
-/// swallowed into a bogus `return mk();` — the multi-statement prologue path
-/// (`split_prologue_export_default`) must handle that case instead.
-fn function_declaration_name(code: &str) -> Option<&str> {
-    let code = code.trim_start();
-    let rest = code
-        .strip_prefix("async function ")
-        .or_else(|| code.strip_prefix("function "))?;
-    let name = rest.split_once('(')?.0.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let body_start = code.find('{')?;
-    let body_end = matching_brace_end(code, body_start)?;
-    code[body_end..]
-        .trim()
-        .trim_end_matches(';')
-        .trim()
-        .is_empty()
-        .then_some(name)
+fn is_function_declaration(script: &Script<'_>, statement: &Statement) -> bool {
+    matches!(after_async(script, statement),
+        [function, name, ..] if function.text == "function" && name.text != "(")
 }
 
-/// Given the byte index of an opening `{`, returns the index just past its
-/// matching `}`, tracking string/template/comment state so braces inside
-/// those do not throw off the depth count.
-/// Given the byte offset of an opening `{` in `code`, returns the offset just
-/// past its matching `}`, using [`scan_code_positions`] so braces inside a
-/// string/template literal or a comment don't throw off the depth count.
-fn matching_brace_end(code: &str, open_brace: usize) -> Option<usize> {
-    matching_delimiter_end(&code[open_brace..], '{', '}').map(|end| open_brace + end)
+/// Whether the script in its entirety is `[async] function (..) {..}`.
+fn is_nameless_function(script: &Script<'_>) -> bool {
+    let start = usize::from(script.tokens[0].text == "async");
+    script
+        .tokens
+        .get(start)
+        .is_some_and(|token| token.text == "function")
+        && script
+            .closing_of(start + 1, "(")
+            .and_then(|end| script.closing_of(end + 1, "{"))
+            .is_some_and(|end| script.end_of_tokens(end))
 }
 
-fn matching_paren_end(code: &str) -> Option<usize> {
-    matching_delimiter_end(code, '(', ')')
-}
-
-fn matching_delimiter_end(code: &str, open: char, close: char) -> Option<usize> {
-    let mut depth = 0;
-    for (offset, ch) in scan_code_positions(code) {
-        if ch == open {
-            depth += 1;
-        } else if ch == close {
-            depth -= 1;
-            if depth == 0 {
-                return Some(offset + 1);
-            }
-        }
-    }
-    None
-}
-
-/// Whether `code` IN ITS ENTIRETY is a single function expression (named or
-/// anonymous) — i.e. the function's body brace-balances all the way to the
-/// end of `code`. A prefix match alone would misidentify a prologue like
-/// `function mk() {...}\nconst tool = mk();` (a function decl followed by
-/// more statements) as a bare expression and silently drop everything after
-/// it — see [`function_declaration_name`] for the same failure mode.
-fn is_bare_function_expression(code: &str) -> bool {
-    let code = code.trim_start();
-    if !(code.starts_with("async function") || code.starts_with("function")) {
-        return false;
-    }
-    let Some(body_start) = code.find('{') else {
-        return false;
+/// Whether the script, which is one statement, is an arrow function.
+fn is_arrow(script: &Script<'_>) -> bool {
+    let is = |index: usize, text: &str| {
+        script
+            .tokens
+            .get(index)
+            .is_some_and(|token| token.text == text)
     };
-    matching_brace_end(code, body_start)
-        .is_some_and(|end| code[end..].trim().trim_end_matches(';').trim().is_empty())
-}
-
-fn is_bare_arrow_expression(code: &str) -> bool {
-    let code = strip_trailing_statement_semicolon(code);
-    if !code.contains("=>") {
-        return false;
-    }
-    let mut candidate = code.trim();
     // A single enclosing pair may group the entire arrow expression.
-    if candidate.starts_with('(') && matching_paren_end(candidate) == Some(candidate.len()) {
-        candidate = candidate[1..candidate.len() - 1].trim();
+    let grouped = script
+        .closing_of(0, "(")
+        .is_some_and(|end| script.end_of_tokens(end));
+    let mut at = usize::from(grouped);
+    if is(at, "async") && !is(at + 1, "=>") {
+        at += 1;
     }
-    if let Some(rest) = candidate.strip_prefix("async") {
-        if rest.starts_with(char::is_whitespace) || rest.starts_with('(') {
-            candidate = rest.trim_start();
-        }
+    match script.closing_of(at, "(") {
+        Some(end) => is(end + 1, "=>"),
+        None => script.tokens.get(at).is_some_and(script::Token::is_word) && is(at + 1, "=>"),
     }
-    if candidate.starts_with('(') {
-        return matching_paren_end(candidate)
-            .is_some_and(|end| candidate[end..].trim_start().starts_with("=>"));
-    }
-    candidate
-        .split_once("=>")
-        .is_some_and(|(params, _)| is_identifier(params.trim()))
 }
 
-fn is_identifier(candidate: &str) -> bool {
-    let mut chars = candidate.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first == '_' || first == '$' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
+fn is_returnable_expression(script: &Script<'_>, statement: &Statement) -> bool {
+    let texts: Vec<&str> = script
+        .tokens_of(statement)
+        .iter()
+        .take(3)
+        .map(|token| token.text)
+        .collect();
+    match texts.as_slice() {
+        [
+            "const" | "let" | "var" | "return" | "if" | "for" | "while" | "do" | "switch" | "try"
+            | "function" | "class" | "throw" | "export" | "import",
+            ..,
+        ] => false,
+        // An object, unless it can only be a block.
+        ["{", "}" | "[" | ".", ..] | ["{", _, "," | ":" | "}"] => true,
+        ["{", ..] => false,
+        // `label: for (..) ..`
+        [_, ":", ..] => false,
+        _ => true,
+    }
 }
 
-fn looks_like_returnable_expression(statement: &str) -> bool {
-    let statement = statement.trim();
-    !statement.is_empty()
-        // A semicolon inside the final nested block can leave closing braces
-        // in the suffix. Preserve the whole statement body in that case.
-        && !statement.starts_with('}')
-        && !matches!(
-            statement.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$').next(),
-            Some(
-                "const"
-                    | "let"
-                    | "var"
-                    | "return"
-                    | "if"
-                    | "for"
-                    | "while"
-                    | "switch"
-                    | "try"
-                    | "catch"
-                    | "function"
-                    | "class"
-                    | "throw"
-                    | "export"
-                    | "import"
-            )
-        )
-}
+#[cfg(test)]
+mod run_tests;

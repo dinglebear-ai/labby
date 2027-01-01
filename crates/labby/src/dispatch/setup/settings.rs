@@ -1722,6 +1722,42 @@ pub fn validate_env_previous(
     Ok(())
 }
 
+/// Refuse settings with which the next start would refuse the sign-in, by the
+/// check that the start itself runs. Settings that are already refused do not
+/// block the change: it may be one of the repairs they need.
+///
+/// `config` holds the settings of `config.toml` before and after the change,
+/// `changes` the new `.env` values.
+pub(super) fn ensure_sign_in_still_starts(
+    config: (&crate::config::LabConfig, &crate::config::LabConfig),
+    env_path: &std::path::Path,
+    changes: &[crate::dispatch::setup::DraftEntry],
+) -> anyhow::Result<()> {
+    // As the next start reads them: the file, except where the environment of
+    // the process was set outside it. The first of two assignments counts.
+    let mut saved = BTreeMap::new();
+    for (key, value) in labby_runtime::dotenv::valid_assignments(env_path) {
+        saved.entry(key).or_insert(value);
+    }
+    saved.retain(|key, _| !crate::dispatch::helpers::env_set_outside_dotenv(key));
+    let mut env: BTreeMap<_, _> = std::env::vars().collect();
+    env.extend(saved);
+    if crate::config::resolve_auth_for_config_with_env(config.0, env.clone()).is_err() {
+        return Ok(());
+    }
+    env.extend(
+        changes
+            .iter()
+            .filter(|entry| !crate::dispatch::helpers::env_set_outside_dotenv(&entry.key))
+            .map(|entry| (entry.key.clone(), entry.value.clone())),
+    );
+    crate::config::resolve_auth_for_config_with_env(config.1, env)
+        .map(drop)
+        .map_err(|error| {
+            anyhow::anyhow!("not saved, because Labby would not start with it: {error:#}")
+        })
+}
+
 fn require_previous(entry: &SettingsUpdateEntry) -> Result<(), ToolError> {
     if entry.previous_present {
         return Ok(());

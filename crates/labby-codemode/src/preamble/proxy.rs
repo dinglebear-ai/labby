@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{namespace_segment, tool_name_to_snake};
 use crate::types::{CatalogDescriptor, CodeModeCatalogKind};
 
@@ -11,6 +13,42 @@ const RAW_ALIAS_JS: &str = "function __codemodeRawAlias(target, raw, key) {
   });
 }
 ";
+
+/// The `codemode.<namespace>.<tool>` keys of one catalog. Names that make the
+/// same key leave it undefined, so neither tool has a helper.
+pub(crate) struct HelperKeys(BTreeMap<(String, String), usize>);
+
+impl HelperKeys {
+    pub(crate) fn of<'a>(entries: impl IntoIterator<Item = &'a CatalogDescriptor>) -> Self {
+        let mut counts = BTreeMap::new();
+        for entry in entries {
+            if entry.kind == CodeModeCatalogKind::Tool {
+                *counts.entry(Self::key(entry)).or_insert(0) += 1;
+            }
+        }
+        Self(counts)
+    }
+
+    fn key(tool: &CatalogDescriptor) -> (String, String) {
+        (
+            namespace_segment(&tool.namespace),
+            tool_name_to_snake(&tool.name),
+        )
+    }
+
+    fn is_shared(&self, tool: &CatalogDescriptor) -> bool {
+        self.0.get(&Self::key(tool)).is_some_and(|count| *count > 1)
+    }
+
+    /// The helper text to show for `entry`: a call by id where it has no key.
+    pub(crate) fn helper_of(&self, entry: &CatalogDescriptor) -> String {
+        if entry.kind == CodeModeCatalogKind::Tool && self.is_shared(entry) {
+            format!("callTool({:?}, params)", entry.id)
+        } else {
+            entry.discovery_helper()
+        }
+    }
+}
 
 /// Generate a JavaScript preamble string that defines the `codemode` proxy
 /// namespace for use inside the sandbox.
@@ -26,7 +64,6 @@ const RAW_ALIAS_JS: &str = "function __codemodeRawAlias(target, raw, key) {
 pub(crate) fn generate_js_proxy_from_catalog(
     tools: &[&CatalogDescriptor],
 ) -> Result<String, String> {
-    use std::collections::BTreeMap;
     use std::fmt::Write as _;
 
     let mut by_namespace: BTreeMap<&str, Vec<&CatalogDescriptor>> = BTreeMap::new();
@@ -52,17 +89,7 @@ pub(crate) fn generate_js_proxy_from_catalog(
             .or_default() += 1;
     }
     let mut by_snake_namespace: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut key_counts = BTreeMap::new();
-    for (namespace, entries) in &by_namespace {
-        for entry in entries {
-            *key_counts
-                .entry((
-                    namespace_segment(namespace),
-                    tool_name_to_snake(&entry.name),
-                ))
-                .or_insert(0) += 1;
-        }
-    }
+    let helper_keys = HelperKeys::of(tools.iter().copied());
     for (namespace_name, namespace_tools) in &by_namespace {
         let namespace_snake = namespace_segment(namespace_name);
         let method_defs = by_snake_namespace
@@ -73,7 +100,7 @@ pub(crate) fn generate_js_proxy_from_catalog(
         for tool in sorted_tools {
             let snake = tool_name_to_snake(&tool.name);
             let dotted = &tool.name;
-            if key_counts[&(namespace_snake.clone(), snake.clone())] > 1 {
+            if helper_keys.is_shared(tool) {
                 // Ambiguous helpers have no target. Their raw ids remain callable.
                 continue;
             }

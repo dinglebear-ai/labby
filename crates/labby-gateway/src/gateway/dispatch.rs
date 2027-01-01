@@ -545,6 +545,16 @@ async fn handle_import(
         discovered.retain(|s| filter.contains(s.source_client.as_str()));
     }
 
+    let unknown: Vec<ImportErrorView> = params
+        .names
+        .iter()
+        .filter(|name| !discovered.iter().any(|s| s.name == **name))
+        .map(|name| ImportErrorView {
+            name: name.clone(),
+            message: "no selected client configuration has a server with this name; `gateway.discover` lists them".to_string(),
+        })
+        .collect();
+
     // Reaching here: exactly one of `all=true` or a non-empty `names` list is set.
     // (both-provided is rejected above; neither-provided is rejected above)
     let to_import: Vec<_> = if params.all {
@@ -561,6 +571,7 @@ async fn handle_import(
     let cfg = manager.current_config().await;
     let (mut result, specs_to_add) =
         super::manager::partition_discovered_for_import(&cfg, to_import);
+    result.errors.extend(unknown);
 
     if params.dry_run {
         result.planned = specs_to_add

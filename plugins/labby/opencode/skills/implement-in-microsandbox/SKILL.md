@@ -59,6 +59,14 @@ version and current help and proving it preserves the intended sandbox policy.
 Record the adapter failure separately. Do not silently downgrade security,
 change backend, install a runtime, or claim the failed MCP operation passed.
 
+If no Microsandbox host is reachable, stop here and say so first. The person
+chose the isolation, so working on the host instead, pushing from it, or calling
+a plain folder "staging" is their decision. Installing a runtime is too. You may
+prepare the change as a patch in a throwaway clone and test it there, clearly
+labelled as made outside a sandbox. Leave their checkout, the remote, and
+production unchanged, and ask whether to push without a sandbox or which host
+to use.
+
 ## 2. Establish the persistent development workspace
 
 Discover or create a task-owned microVM with an immutable image digest. Record
@@ -144,6 +152,11 @@ explicitly requested. Reconcile changed upstream code rather than force-pushing
 or dropping another contributor's work.
 
 ## 6. Build and retain staging from the exact release
+
+A command-line tool or library has no service or health endpoint. Retain a
+staging microVM with the published release in it, run the real command there,
+and report how to try it. Say that the HTTP checks below do not apply; do not
+wrap the tool in a server to satisfy them.
 
 Build from the clean, published source SHA using locked inputs. Record the
 artifact SHA-256, runtime image digest, build command, and toolchain. Copy only

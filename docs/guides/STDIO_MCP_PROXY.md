@@ -541,9 +541,11 @@ to appear in Serve status. While running, Labby watches both the foreground
 Serve child and that exact mapping. A disappeared or changed mapping is a
 runtime failure.
 
-On Ctrl+C or a supervised component failure, cleanup stops HTTP, terminates the
+On Ctrl+C, SIGTERM, SIGHUP (a closed terminal, unless `nohup` started the proxy)
+or a supervised component failure, cleanup stops HTTP, terminates the
 Serve child, waits for the mapping to disappear, reaps the stdio child, and
-releases the OAuth lease. If the owned mapping remains, Labby re-reads status
+releases the OAuth lease. A signal during startup stops what has started; an
+OAuth lease taken by then ends with its TTL. If the owned mapping remains, Labby re-reads status
 and runs only:
 
 ```console

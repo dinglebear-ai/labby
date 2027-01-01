@@ -6,8 +6,8 @@ use crate::error::ToolError;
 use serde_json::{Map, Value};
 
 use super::{
-    MAX_SCHEMA_DEPTH, SchemaCheck, SchemaValidationBudget, canonical_json, defect,
-    json_value_matches_schema_type, mismatch, pattern_matches,
+    MAX_SCHEMA_DEPTH, SchemaCheck, SchemaValidationBudget, canonical_json, defect, json_equal,
+    json_value_matches_schema_type, mismatch, pattern_matches, resolve_local_ref,
 };
 
 pub(super) fn validate_json_schema_value_inner(
@@ -53,14 +53,16 @@ pub(super) fn validate_json_schema_value_inner(
     };
 
     if let Some(reference) = schema_object.get("$ref").and_then(Value::as_str) {
-        let pointer = reference
-            .strip_prefix('#')
-            .ok_or_else(|| defect(path, "uses an unsupported non-local $ref in inputSchema"))?;
+        if !reference.starts_with('#') {
+            return Err(defect(
+                path,
+                "uses an unsupported non-local $ref in inputSchema",
+            ));
+        }
         if !seen_refs.insert(reference.to_string()) {
             return Err(defect(path, "contains a cyclic $ref in inputSchema"));
         }
-        let referenced_schema = root_schema
-            .pointer(pointer)
+        let referenced_schema = resolve_local_ref(root_schema, reference)
             .ok_or_else(|| defect(path, "uses an unresolved local $ref in inputSchema"))?;
         validate_json_schema_value_inner(
             value,
@@ -127,12 +129,12 @@ pub(super) fn validate_json_schema_value_inner(
     }
 
     if let Some(values) = schema_object.get("enum").and_then(Value::as_array)
-        && !values.iter().any(|candidate| candidate == value)
+        && !values.iter().any(|candidate| json_equal(candidate, value))
     {
         return Err(mismatch(path, "must match enum"));
     }
     if let Some(const_value) = schema_object.get("const")
-        && const_value != value
+        && !json_equal(const_value, value)
     {
         return Err(mismatch(path, "must match const"));
     }

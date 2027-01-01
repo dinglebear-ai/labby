@@ -44,8 +44,16 @@ pub(super) async fn run_gateway_oauth_start(
 
     let theme = crate::output::theme::CliTheme::from_context(format.render_context());
 
-    if args.open {
-        open_in_browser(&start_view.authorization_url)?;
+    let opened = args.open
+        && match open_in_browser(&start_view.authorization_url) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(surface = "cli", error = %format!("{error:#}"), "browser launch failed");
+                eprintln!("{}", theme.warn("Could not open a browser automatically."));
+                false
+            }
+        };
+    if opened {
         eprintln!(
             "{}",
             theme.muted("Opened authorization URL in your browser.")
@@ -131,29 +139,21 @@ fn oauth_wait_outcome(
 
 fn open_in_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).status()?;
-        return Ok(());
-    }
-
+    let launcher = "open";
     #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open").arg(url).status()?;
-        return Ok(());
-    }
-
+    let launcher = "xdg-open";
     #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer.exe")
-            .arg(url)
-            .status()?;
-        return Ok(());
-    }
+    let launcher = "explorer.exe";
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    anyhow::bail!("opening a browser is not supported on this platform");
 
-    #[allow(unreachable_code)]
-    Err(anyhow::anyhow!(
-        "opening a browser is not supported on this platform"
-    ))
+    let status = std::process::Command::new(launcher).arg(url).status()?;
+    // Explorer exits with 1 also when it opened the browser.
+    anyhow::ensure!(
+        status.success() || cfg!(target_os = "windows"),
+        "{launcher} exited with {status}"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

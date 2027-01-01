@@ -233,3 +233,45 @@ async fn absent_expose_resources_leaves_subject_scoped_reads_alone() {
         "the read must reach the upstream when no allowlist is configured: {error}"
     );
 }
+
+/// `expose_resources` patterns compare text, so a URI that still holds a dot
+/// segment does not say which resource it names.
+#[tokio::test]
+async fn an_allowlist_refuses_uris_with_dot_segments() {
+    let patterns = || Some(vec!["file:///data/docs/*"]);
+    let pool = catalog_pool_with_expose_resources("static", patterns()).await;
+    let subject_pool = static_catalog_pool("static").await;
+    seed_subject_connection(&subject_pool, "static", "alice").await;
+    let config = oauth_upstream_config("static", patterns());
+
+    for path in [
+        "../private/s.txt",
+        "a/../../private/s.txt",
+        "%2e%2e/private/s.txt",
+        ".%2E/private/s.txt",
+        "..%2fprivate/s.txt",
+        "..\\private\\s.txt",
+        "..%5Cprivate/s.txt",
+        "%252e%252e/private/s.txt",
+        "./s.txt",
+        "..",
+    ] {
+        let uri = gateway_uri("static", &format!("file:///data/docs/{path}"));
+        assert!(
+            pool.read_upstream_resource(&uri).await.is_none(),
+            "{path} must not be read"
+        );
+        let refused = subject_pool
+            .subject_scoped_read_resource(&config, "alice", &uri)
+            .await
+            .expect_err("the fixture serves no reads");
+        assert!(refused.contains("not exposed"), "{path}: {refused}");
+    }
+    for path in ["s.txt", ".hidden", "..notes/v1..2.txt", "a%20b/c...txt"] {
+        let uri = gateway_uri("static", &format!("file:///data/docs/{path}"));
+        assert!(
+            pool.read_upstream_resource(&uri).await.is_some(),
+            "{path} must still reach the server"
+        );
+    }
+}

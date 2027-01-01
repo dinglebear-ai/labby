@@ -62,6 +62,24 @@ pub(super) fn route_resource_metadata_url(
     )
 }
 
+/// Give a caller of a gateway-subset route the gateway scopes that the default
+/// scopes of a route stand for: `mcp:read` reads, `mcp:write` runs tools. Only
+/// these routes do this; at Labby's main address the two scopes give nothing.
+pub(super) fn add_gateway_scopes(request: &mut Request<Body>) {
+    let Some(auth) = request
+        .extensions_mut()
+        .get_mut::<labby_auth::AuthContext>()
+    else {
+        return;
+    };
+    for (route_scope, gateway_scope) in [("mcp:read", "lab:read"), ("mcp:write", "lab")] {
+        let has = |name: &str| auth.scopes.iter().any(|scope| scope == name);
+        if has(route_scope) && !has(gateway_scope) {
+            auth.scopes.push(gateway_scope.to_owned());
+        }
+    }
+}
+
 pub(super) struct AuthenticatedProtectedRoute {
     pub(super) identity: Option<labby_auth::VerifiedIdentity>,
     pub(super) transport: Option<crate::mcp::bound_access::TransportCredentialBinding>,

@@ -717,7 +717,7 @@ pub(super) fn create_invitation(
             expires_at
         ],
     )
-    .map_err(map_sqlite_error)?;
+    .map_err(|error| map_insert_error("Team invitation", error))?;
     let revision = advance_global_revision(&tx, now)?;
     audit(
         &tx,
@@ -822,7 +822,10 @@ fn accept_invitation_at(
             digest.as_slice()
         ],
     )
-    .map_err(map_sqlite_error)?;
+    .map_err(|error| match map_insert_error("Team membership", error) {
+        AccessStoreError::IdentifierTaken(_) => AccessStoreError::TeamMembershipExists,
+        other => other,
+    })?;
     let changed = tx
         .execute(
             "UPDATE team_invitations

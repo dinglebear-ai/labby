@@ -86,6 +86,35 @@ fn find(
         .optional()?)
 }
 
+/// How many rows are kept, and how many of them are still open.
+struct Usage {
+    kept: i64,
+    open: i64,
+    owned_kept: i64,
+    owned_open: i64,
+}
+
+impl Usage {
+    /// `rows` selects the `owner_key` and the `open` flag of every kept row.
+    fn of(db: &Connection, rows: &str, owner: &str) -> Result<Self, NoticeError> {
+        Ok(db.query_row(
+            &format!(
+                "SELECT count(*),count(*) FILTER (WHERE open),count(*) FILTER (WHERE owner_key=?1),
+                        count(*) FILTER (WHERE owner_key=?1 AND open) FROM ({rows})"
+            ),
+            [owner],
+            |r| {
+                Ok(Self {
+                    kept: r.get(0)?,
+                    open: r.get(1)?,
+                    owned_kept: r.get(2)?,
+                    owned_open: r.get(3)?,
+                })
+            },
+        )?)
+    }
+}
+
 fn write(db: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<usize, NoticeError> {
     db.execute(sql, params)
         .map_err(|error| notice_write_error(error, true))
@@ -136,12 +165,16 @@ fn register(
         touch(db, &mut prior, binding.kind, now)?;
         return Ok(prior);
     }
-    let (total, owned): (i64, i64) = db.query_row(
-        "SELECT count(*),count(CASE WHEN owner_key=?1 THEN 1 END) FROM agent_message_sessions",
-        [&binding.owner_key],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+    let used = Usage::of(
+        db,
+        "SELECT owner_key,closed=0 AS open FROM agent_message_sessions",
+        &binding.owner_key,
     )?;
-    if total >= MAX_SESSIONS || owned >= MAX_SESSIONS_PER_OWNER {
+    if used.open >= MAX_SESSIONS
+        || used.owned_open >= MAX_SESSIONS_PER_OWNER
+        || used.kept >= MAX_KEPT_SESSIONS
+        || used.owned_kept >= MAX_KEPT_SESSIONS_PER_OWNER
+    {
         return Err(NoticeError::Full);
     }
     let address = register_in(
@@ -251,7 +284,7 @@ fn sessions(db: &Connection, owner: &str, now: i64) -> Result<Value, NoticeError
         "SELECT s.id,s.inbox_id,s.label,s.last_seen,s.active_until,s.retained_until,s.closed
          FROM agent_message_sessions s JOIN agent_inboxes i ON i.id=s.inbox_id
          WHERE s.owner_key=?1 AND s.retained_until>?2 AND i.expires>?2
-         ORDER BY s.label,s.id LIMIT 32",
+         ORDER BY s.closed,s.label,s.id LIMIT 32",
     )?;
     let values = query
         .query_map(params![owner, now], Session::from_row)?
@@ -366,12 +399,17 @@ fn send(
     let inboxes: Vec<_> = targets.iter().map(|(_, inbox)| inbox.clone()).collect();
     let recipients: Vec<_> = targets.iter().map(|(id, _)| id.clone()).collect();
     let mut admission = admit_notice_targets(db, &inboxes)?;
-    let (total, owned): (i64, i64) = db.query_row(
-        "SELECT count(*),count(CASE WHEN owner_key=?1 THEN 1 END) FROM agent_messages",
-        [owner],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+    let used = Usage::of(
+        db,
+        "SELECT owner_key,coalesce((SELECT min(acknowledged) FROM agent_notices
+            WHERE message_id=agent_messages.id),0)=0 AS open FROM agent_messages",
+        owner,
     )?;
-    if total >= MAX_MESSAGES || owned >= MAX_MESSAGES_PER_OWNER {
+    if used.open >= MAX_MESSAGES
+        || used.owned_open >= MAX_MESSAGES_PER_OWNER
+        || used.kept >= MAX_KEPT_MESSAGES
+        || used.owned_kept >= MAX_KEPT_MESSAGES_PER_OWNER
+    {
         return Err(NoticeError::Full);
     }
 

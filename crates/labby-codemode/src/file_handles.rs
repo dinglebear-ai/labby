@@ -36,7 +36,7 @@ pub fn file_descriptor<'a>(
             return Some(descriptor);
         }
         let reference = object.get("$ref").and_then(serde_json::Value::as_str)?;
-        schema = root.pointer(reference.strip_prefix('#')?)?;
+        schema = crate::schema::resolve_local_ref(root, reference)?;
     }
     None
 }

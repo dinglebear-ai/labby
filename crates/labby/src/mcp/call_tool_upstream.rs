@@ -658,6 +658,10 @@ impl LabMcpServer {
                         self.route_scope.allowed_upstreams(),
                         Some(&raw_runtime_owner),
                         raw_oauth_subject.as_deref(),
+                        |tool| {
+                            let auth = auth_context_from_extensions(&context.extensions);
+                            upstream_tool_allowed_for_scope(auth, tool)
+                        },
                     )
                     .await
                     .map(|(upstream_name, tool)| (upstream_name, tool, "upstream")),

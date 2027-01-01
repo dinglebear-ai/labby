@@ -175,6 +175,10 @@ impl GatewayManager {
         owner: Option<UpstreamRuntimeOwner>,
     ) -> Result<GatewayCatalogDiff, ToolError> {
         let _mutation_guard = self.acquire_config_mutation().await?;
+        let env_path = self.env_path();
+        tokio::task::spawn_blocking(move || refuse_invalid_dotenv(&env_path))
+            .await
+            .map_err(|e| ToolError::internal_message(format!("config read task failed: {e}")))??;
         self.reload_with_origin_unlocked(origin, owner).await
     }
 
@@ -486,7 +490,13 @@ impl GatewayManager {
         // names and normalized operator hints are intentionally rendered into
         // their descriptions. Snapshot those determinants so hint/name changes
         // publish a real tools/list_changed notification.
-        let (old_code_mode_enabled, old_mcp_ui_enabled, old_ns_tokens, lab_owned_surface_changed) = {
+        let (
+            old_code_mode_enabled,
+            old_mcp_ui_enabled,
+            old_ns_tokens,
+            lab_owned_surface_changed,
+            exposure_changes,
+        ) = {
             let current = self.config.read().await;
             (
                 current.code_mode.enabled,
@@ -498,6 +508,7 @@ impl GatewayManager {
                         .advertised_surface_differs(&runtime_cfg.code_mode)
                     || current.mcp_apps != runtime_cfg.mcp_apps
                     || current.protected_mcp_routes != runtime_cfg.protected_mcp_routes,
+                exposure_changes(&current, &runtime_cfg),
             )
         };
         let new_code_mode_enabled = runtime_cfg.code_mode.enabled;
@@ -707,9 +718,11 @@ impl GatewayManager {
                 &before,
                 &after,
                 new_code_mode_enabled,
-                lab_owned_surface_changed,
+                lab_owned_surface_changed || exposure_changes.tools_changed,
             );
-            let diff = observed.diff.clone();
+            let mut diff = observed.diff.clone();
+            diff.resources_changed |= exposure_changes.resources_changed;
+            diff.prompts_changed |= exposure_changes.prompts_changed;
             self.notify_catalog_changes(&diff, SOURCE_GATEWAY_RELOAD_SELECTIVE);
             tracing::info!(
                 surface = "dispatch",
@@ -891,9 +904,11 @@ impl GatewayManager {
             &before,
             &after,
             new_code_mode_enabled,
-            lab_owned_surface_changed,
+            lab_owned_surface_changed || exposure_changes.tools_changed,
         );
-        let diff = observed.diff.clone();
+        let mut diff = observed.diff.clone();
+        diff.resources_changed |= exposure_changes.resources_changed;
+        diff.prompts_changed |= exposure_changes.prompts_changed;
         self.notify_catalog_changes(&diff, SOURCE_GATEWAY_RELOAD_FULL);
         tracing::info!(
             surface = "dispatch",
@@ -1045,6 +1060,31 @@ fn upstream_fingerprint_map(cfg: &GatewayConfig) -> BTreeMap<String, String> {
             )
         })
         .collect()
+}
+
+/// The lists that change because an upstream enabled in both configurations
+/// exposes something else. The catalog snapshots do not show it: they hold only
+/// upstream names for resources and prompts, and under Code Mode no raw tools,
+/// although a raw protected route lists them. `tools_changed` is a hint; each
+/// peer's own contract decides whether it is told.
+fn exposure_changes(current: &GatewayConfig, next: &GatewayConfig) -> GatewayCatalogDiff {
+    let mut changes = GatewayCatalogDiff::default();
+    for new in next.upstream.iter().filter(|upstream| upstream.enabled) {
+        let Some(old) = current
+            .upstream
+            .iter()
+            .find(|upstream| upstream.enabled && upstream.name == new.name)
+        else {
+            continue;
+        };
+        changes.tools_changed |= old.expose_tools != new.expose_tools;
+        changes.resources_changed |= old.expose_resources != new.expose_resources
+            || old.proxy_resources != new.proxy_resources
+            || old.proxy_apps != new.proxy_apps;
+        changes.prompts_changed |=
+            old.expose_prompts != new.expose_prompts || old.proxy_prompts != new.proxy_prompts;
+    }
+    changes
 }
 
 /// Tokens mirroring the global config-derived determinants of each peer's
@@ -1241,8 +1281,10 @@ async fn file_change_reconcile(
         }
     };
     let path = manager.path.clone();
+    let env_path = manager.env_path();
     let (host, snapshot) = tokio::task::spawn_blocking(move || {
         let snapshot = read_config_snapshot(&path).and_then(|raw| {
+            refuse_invalid_dotenv(&env_path)?;
             host.prepare(&raw).map_err(|message| ToolError::Sdk {
                 sdk_kind: "invalid_param".to_string(),
                 message,
@@ -1263,6 +1305,20 @@ async fn file_change_reconcile(
     let result = reconcile_snapshot(&manager, &origin, &credentials_changed, snapshot).await;
     host.finish(result.is_ok());
     result
+}
+
+/// Refuse to reload while the `.env` beside `config.toml` does not parse, as
+/// startup does. Every credential from its first broken line on would read as
+/// missing, and the reload would drop the servers that use them.
+fn refuse_invalid_dotenv(path: &std::path::Path) -> Result<(), ToolError> {
+    let parsed = match dotenvy::from_path_iter(path) {
+        Err(error) if error.not_found() => return Ok(()),
+        parsed => parsed.and_then(|mut entries| entries.try_for_each(|entry| entry.map(drop))),
+    };
+    parsed.map_err(|error| ToolError::Sdk {
+        sdk_kind: "invalid_param".to_string(),
+        message: labby_runtime::dotenv::describe_file_error(path, &error),
+    })
 }
 
 fn read_config_snapshot(path: &std::path::Path) -> Result<String, ToolError> {

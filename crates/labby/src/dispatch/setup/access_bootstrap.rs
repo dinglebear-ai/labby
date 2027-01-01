@@ -163,7 +163,8 @@ async fn abort_partial_prepare<T>(
     }
 }
 
-/// Reconcile every bounded prepare journal before the daemon begins serving.
+/// Reconcile every prepare journal before the daemon begins serving. Finished
+/// ones stay on disk, so there can be more than may be active at once.
 ///
 /// The caller already owns the daemon lifecycle lock. This function performs
 /// no network work and returns only after each stale or partial state is either
@@ -175,7 +176,8 @@ pub(crate) async fn reconcile_daemon_prepares(paths: &InstallationPaths) -> anyh
         return Ok(());
     }
     let now = unix_seconds()?;
-    for entry in fs::read_dir(&directory)?.take(MAX_ACTIVE_PREPARES + 1) {
+    // Listed first: the loop replaces files in this folder.
+    for entry in fs::read_dir(&directory)?.collect::<Vec<_>>() {
         let path = entry?.path();
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
@@ -476,7 +478,7 @@ async fn tombstone_and_cleanup_owned(
     Ok(journal)
 }
 
-/// Authenticate proof possession against the bounded installation journal.
+/// Authenticate proof possession against the installation's journals.
 /// A manifest is supplied for consume and must match byte-for-byte after
 /// normalization; status/cleanup supply the public prepare ID instead.
 pub(crate) fn authenticate_daemon_prepare(
@@ -487,7 +489,7 @@ pub(crate) fn authenticate_daemon_prepare(
     let paths = InstallationPaths::resolve()?;
     let directory = paths.root().join(JOURNAL_DIR);
     let expected = Sha256::digest(proof.as_bytes());
-    for entry in fs::read_dir(directory)?.take(MAX_ACTIVE_PREPARES + 1) {
+    for entry in fs::read_dir(directory)? {
         let path = entry?.path();
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
@@ -592,7 +594,7 @@ fn read_journal(paths: &InstallationPaths, prepare_id: &str) -> anyhow::Result<P
 
 fn enforce_active_bound(directory: &Path) -> anyhow::Result<()> {
     let mut active = 0;
-    for entry in fs::read_dir(directory)?.take(MAX_ACTIVE_PREPARES + 1) {
+    for entry in fs::read_dir(directory)? {
         let path = entry?.path();
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
@@ -704,6 +706,10 @@ fn unix_seconds() -> anyhow::Result<i64> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
     )?)
 }
+
+#[cfg(all(test, unix))]
+#[path = "access_bootstrap_journal_tests.rs"]
+mod journal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -832,7 +838,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn crashed_allocating_prepare(paths: &InstallationPaths, output: &Path) -> PrepareJournal {
+    pub(super) fn crashed_allocating_prepare(
+        paths: &InstallationPaths,
+        output: &Path,
+    ) -> PrepareJournal {
         create_private_dir(paths.root()).unwrap();
         publish_new(&paths.root().join(INSTALLATION_ID_FILE), b"install-1").unwrap();
         let journal_dir = paths.root().join(JOURNAL_DIR);

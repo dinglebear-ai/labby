@@ -374,6 +374,24 @@ fn a_git_source_over_a_limit_is_refused_whole_and_every_other_root_loads() {
 }
 
 #[test]
+fn folders_and_files_that_tools_leave_behind_are_not_part_of_a_skill() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dir = temp.path().join("tool");
+    write(&dir, "SKILL.md", &valid_skill_md("tool"));
+    for file in [".git/config", "scripts/__pycache__/notes.txt", ".DS_Store"] {
+        write(&dir, file, "left behind");
+    }
+    // Many of them do not use up the skill's file limit either.
+    for index in 0..=limits::MAX_RESOURCES_PER_SKILL {
+        write(&dir, &format!(".git/objects/{index}"), "x");
+    }
+
+    let skill = load_test_skill("tool", &dir).expect("loads");
+    let served: Vec<&str> = skill.files.keys().map(String::as_str).collect();
+    assert_eq!(served, ["skill://labby/tool/SKILL.md"]);
+}
+
+#[test]
 fn an_extra_folder_over_a_limit_is_left_out_by_itself() {
     let temp = tempfile::tempdir().expect("tempdir");
     let folder = |name: &str, skills: &[&str]| {
