@@ -7,7 +7,7 @@ use super::*;
 #[cfg(feature = "gateway")]
 use crate::dispatch::codemode_notices::{NoticeLevel, NoticeProducer, NoticeStore, PublishNotice};
 #[cfg(feature = "gateway")]
-use crate::file_stash::{WatchRefused, covers};
+use crate::file_stash::{StillAllowed, WatchRefused, covers};
 
 const DEFAULT_WATCH_SECONDS: u64 = 3_600;
 const MAX_WATCH_SECONDS: u64 = 86_400;
@@ -55,7 +55,7 @@ pub(crate) struct WatchView {
 #[derive(Clone, Default)]
 pub(super) struct Notices {
     store: Option<NoticeStore>,
-    inbox: Option<String>,
+    inbox: Option<(String, StillAllowed)>,
 }
 
 fn notifications_off() -> ToolError {
@@ -74,10 +74,11 @@ impl FileStashService {
     }
 
     /// Name the caller's own notification inbox, taken from its authenticated
-    /// connection and never from its parameters.
+    /// connection and never from its parameters. `still_allowed` asks anew
+    /// whether that caller may watch the stash it selected.
     #[cfg(feature = "gateway")]
-    pub(crate) fn with_inbox(mut self, inbox: String) -> Self {
-        self.notices.inbox = Some(inbox);
+    pub(crate) fn with_inbox(mut self, inbox: String, still_allowed: StillAllowed) -> Self {
+        self.notices.inbox = Some((inbox, still_allowed));
         self
     }
 
@@ -103,7 +104,7 @@ impl FileStashService {
         }
         // Only a caller with an inbox can be told anything. The web and plain
         // HTTP have none.
-        let Some(inbox) = self.notices.inbox.clone() else {
+        let Some((inbox, still_allowed)) = self.notices.inbox.clone() else {
             return Err(invalid_because(
                 "action",
                 "stash.watch works only from an agent's MCP connection, where notices can reach the agent",
@@ -113,7 +114,14 @@ impl FileStashService {
         let expires_at = now + valid_for;
         self.runtime
             .watches()
-            .watch(owner.as_str(), &folder, &inbox, now, expires_at)
+            .watch(
+                owner.as_str(),
+                &folder,
+                &inbox,
+                still_allowed,
+                now,
+                expires_at,
+            )
             .map_err(|refused| {
                 service_error(
                     "quota_exceeded",
@@ -240,6 +248,14 @@ impl FileStashService {
             .watchers(owner.as_str(), &file.folder, now)
         {
             if from.is_some_and(|from| covers(&watcher.folder, from)) {
+                continue;
+            }
+            // Who left the Team since, or lost their access, hears nothing.
+            if !(watcher.still_allowed)().await {
+                tracing::debug!(
+                    file_id = %file.file_id,
+                    "file stash watcher may not watch this stash any more"
+                );
                 continue;
             }
             let notice = PublishNotice {

@@ -29,7 +29,7 @@ const TEMPORARY: [&str; 8] = [
 
 /// Variables that change which program runs, or whom it trusts, while its command
 /// looks the same.
-const STEERS: [&str; 20] = [
+const STEERS: [&str; 30] = [
     "ALL_PROXY",
     "BASH_ENV",
     "CURL_CA_BUNDLE",
@@ -37,28 +37,44 @@ const STEERS: [&str; 20] = [
     "DOCKER_CONTEXT",
     "DOCKER_HOST",
     "ENV",
+    "GIT_ASKPASS",
+    "GIT_EXEC_PATH",
     "GIT_PROXY_COMMAND",
     "HOME",
     "HTTPS_PROXY",
     "HTTP_PROXY",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
     "NODE_EXTRA_CA_CERTS",
     "NODE_OPTIONS",
     "NODE_PATH",
     "NODE_TLS_REJECT_UNAUTHORIZED",
     "PATH",
+    "PERL5LIB",
+    "PERL5OPT",
     "REQUESTS_CA_BUNDLE",
+    "RUBYLIB",
+    "RUBYOPT",
     "SHELL",
     "SSL_CERT_DIR",
     "SSL_CERT_FILE",
+    "XDG_CONFIG_HOME",
+    "_JAVA_OPTIONS",
 ];
-/// Beginnings of more such names: loaders, package runners, Python and git.
-const STEERS_BY: [&str; 9] = [
+/// Beginnings of more such names: loaders, package runners, Python, .NET and git.
+const STEERS_BY: [&str; 15] = [
+    "BUN_",
+    "CORECLR_",
+    "DENO_",
+    "DOTNET_STARTUP",
     "DYLD_",
     "GIT_CONFIG",
     "GIT_SSH",
     "LABBY_",
     "LD_",
     "NPM_CONFIG_",
+    "NUGET_",
+    "PIPX_",
     "PIP_",
     "PYTHON",
     "UV_",
