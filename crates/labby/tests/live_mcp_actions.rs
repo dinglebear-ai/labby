@@ -881,15 +881,23 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
                 "scopes": []
             }}),
         )),
+        // `snippets.remove` runs before it and takes the owned snippet away.
+        "snippets:snippets.set_agent_access" => Some((
+            "snippets.create",
+            serde_json::json!({
+                "name": "matrix-owned",
+                "body": action_scenarios::fixtures()["snippets"].parameters["body"].clone(),
+                "force": true
+            }),
+        )),
         _ => None,
     };
     let Some((action, params)) = prerequisite else {
         return;
     };
-    let service = if intent.service == "setup" {
-        "setup"
-    } else {
-        "gateway"
+    let service = match intent.service.as_str() {
+        service @ ("setup" | "snippets") => service,
+        _ => "gateway",
     };
     let result = runner
         .call(
