@@ -247,6 +247,61 @@ async fn a_text_is_never_read_on_into_another_version() {
 }
 
 #[tokio::test]
+async fn the_owner_gives_an_artifact_a_new_version_and_its_agent_the_one_after() {
+    let desk = desk().await;
+    let id = desk.save("one", Ok(())).await.unwrap().unwrap();
+    let mine = |text: &str| {
+        serde_json::json!({
+            "filename": "report.md", "folder": "artifacts", "content": text, "expires_in_seconds": 3600
+        })
+    };
+    let saved = desk.ask(&desk.person, "stash.save_text", mine("mine"));
+    let saved = saved.await.unwrap();
+    assert_eq!(saved["file_id"], id.as_str());
+    assert_eq!(saved["agent_access"], false);
+    assert_eq!(saved["artifact"]["version"], 2);
+    assert_eq!(saved["artifact"]["title"], "Report");
+    assert!(saved["expires_at"].is_null(), "an artifact never expires");
+
+    // A save that loses its authority leaves the version there was.
+    let deny = async { Err::<(), _>(service_error("not_found", "authority revoked")) };
+    dispatch_with_final_check(
+        &desk.person,
+        &desk.owner,
+        "test",
+        "stash.save_text",
+        mine("refused"),
+        None,
+        deny,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(desk.read(&id, None).await, "mine");
+    let now = desk.ask(&desk.person, "stash.metadata", json(&id));
+    assert_eq!(now.await.unwrap()["artifact"]["version"], 2);
+
+    // The same content as before is new again, after what the owner wrote.
+    assert_eq!(desk.save("one", Ok(())).await.unwrap(), Some(id.clone()));
+    let versions = desk.ask(&desk.person, "stash.versions", json(&id));
+    let versions = versions.await.unwrap();
+    let numbers: Vec<_> = versions.as_array().unwrap().iter().collect();
+    let numbers: Vec<_> = numbers.iter().map(|it| it["version"].as_i64()).collect();
+    assert_eq!(numbers, [Some(3), Some(2), Some(1)]);
+    for (version, text) in [(None, "one"), (Some(2), "mine"), (Some(1), "one")] {
+        assert_eq!(desk.read(&id, version).await, text);
+    }
+
+    // An agent may read what is on, and still not write over it.
+    let mut on = json(&id);
+    on["allowed"] = true.into();
+    let turned = desk.ask(&desk.person, "stash.set_agent_access", on);
+    turned.await.unwrap();
+    let refused = desk.ask(&desk.agents, "stash.save_text", mine("theirs"));
+    assert_eq!(refused.await.unwrap_err().kind(), "conflict");
+    desk.runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_agent_deletes_only_what_it_sees_in_a_folder() {
     let desk = desk().await;
     let folder = "artifacts";
