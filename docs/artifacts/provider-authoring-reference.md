@@ -18,11 +18,6 @@ Agent TOML writer, or a Skill `agents/openai.yaml` sidecar writer. Plugin JSON
 editing is not a provider-specific manifest exporter. The Creator requirements
 below therefore include work beyond the current editor.
 
-Labby's internal runtime materializers are separate contracts: `AGENT.md` with
-Labby runtime/activation/capability metadata, `PROMPT.md` with a required name,
-and inert `HOOK.json` are not interchangeable with provider-native Agent,
-Prompt, or Hook files. In particular, the editor's shell Hook path and its
-name-less Codex Prompt frontmatter are not those runtime materializer formats.
 The external format references below retain their recorded source-check date;
 they do not establish current provider compatibility or shipped export support.
 

@@ -401,7 +401,7 @@ impl ArtifactStore {
         ));
 
         prepare_empty_internal_dir(&staging)?;
-        if let Err(error) = write_tree(&staging, files, false)
+        if let Err(error) = write_tree(&staging, files)
             .and_then(|()| sync_directory(&staging).map_err(ArtifactError::from))
         {
             cleanup_recovery_dir(&staging, artifact_id, "staging");
@@ -506,7 +506,7 @@ impl ArtifactStore {
         let files_root = staging.join("files");
         ensure_private_dir(&files_root)?;
         fault(super::library::SkillTransactionBoundary::PromotionWrite)?;
-        write_tree(&files_root, files, false)?;
+        write_tree(&files_root, files)?;
         write_json_atomic(&staging.join("revision.json"), revision)?;
         fault(super::library::SkillTransactionBoundary::PromotionFileSync)?;
         sync_directory(&staging)?;

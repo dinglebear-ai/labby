@@ -399,18 +399,38 @@ pub(crate) fn entry_to_upstream(
     let normalized_name = normalize_discovered_name(name);
     let transport_fingerprint = transport_fingerprint(url.as_deref(), command.as_deref(), &args);
     Some(UpstreamConfig {
+        secret_env: Default::default(),
+        display_name: None,
+        lifecycle: None,
         name: normalized_name.clone(),
         enabled: false,
         url,
         command,
         args,
+        env: BTreeMap::new(),
+        transport: None,
+        socket_path: None,
+        headers: Default::default(),
+        headers_env: Default::default(),
+        agent_host_url: None,
+        bearer_token_env: None,
+        proxy_resources: true,
+        proxy_prompts: true,
+        expose_tools: None,
+        expose_resources: None,
+        expose_prompts: None,
+        proxy_skills: false,
         proxy_apps: false,
+        share_with_members: false,
+        expose_skills: None,
+        code_mode_hint: None,
+        oauth: None,
         imported_from: Some(
             ImportSource::new(source_client, source_path, imported_at)
                 .with_server_name(normalized_name)
                 .with_transport_fingerprint(transport_fingerprint),
         ),
-        ..UpstreamConfig::default()
+        priority: 1.0,
     })
 }
 

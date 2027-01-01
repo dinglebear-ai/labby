@@ -128,22 +128,6 @@ pub struct PruneStats {
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
 pub enum MergeError {
-    #[error("create temp file in {parent}: {source}")]
-    TempCreate {
-        parent: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("sync temp file: {source}")]
-    SyncFailed {
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("persist temp file across filesystems: {source}")]
-    PersistCrossFs {
-        #[source]
-        source: std::io::Error,
-    },
     #[error("write conflict ({reason}) on {path}")]
     WriteConflict {
         path: PathBuf,
@@ -153,12 +137,6 @@ pub enum MergeError {
     WriteFailed {
         path: PathBuf,
         reason: WriteFailReason,
-    },
-    #[error("rollback failed; backup retained at {backup_path}: {source}")]
-    CommitRollbackFailed {
-        backup_path: PathBuf,
-        #[source]
-        source: std::io::Error,
     },
     #[error(
         "commit replaced {path}, but the parent directory was not durably synced; recovery backup: {backup_path:?}: {source}"
@@ -217,21 +195,15 @@ impl MergeError {
     pub fn may_have_written(&self) -> bool {
         matches!(
             self,
-            Self::CommitRollbackFailed { .. }
-                | Self::CommittedNotDurable { .. }
-                | Self::CommittedMaintenanceFailed { .. }
+            Self::CommittedNotDurable { .. } | Self::CommittedMaintenanceFailed { .. }
         )
     }
 
     /// Stable error kind string for dispatch envelopes (see `docs/dev/ERRORS.md`).
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::TempCreate { .. } => "merge_temp_create",
-            Self::SyncFailed { .. } => "merge_sync_failed",
-            Self::PersistCrossFs { .. } => "merge_persist_cross_fs",
             Self::WriteConflict { .. } => "merge_write_conflict",
             Self::WriteFailed { .. } => "write_failed",
-            Self::CommitRollbackFailed { .. } => "commit_rollback_failed",
             Self::CommittedNotDurable { .. } => "merge_committed_not_durable",
             Self::CommittedMaintenanceFailed { .. } => "merge_committed_maintenance_failed",
         }
@@ -1409,25 +1381,6 @@ mod tests {
         // Pin the public stable kind strings used in docs/dev/ERRORS.md.
         let cases: &[(&str, MergeError)] = &[
             (
-                "merge_temp_create",
-                MergeError::TempCreate {
-                    parent: PathBuf::from("/x"),
-                    source: std::io::Error::other("e"),
-                },
-            ),
-            (
-                "merge_sync_failed",
-                MergeError::SyncFailed {
-                    source: std::io::Error::other("e"),
-                },
-            ),
-            (
-                "merge_persist_cross_fs",
-                MergeError::PersistCrossFs {
-                    source: std::io::Error::other("e"),
-                },
-            ),
-            (
                 "merge_write_conflict",
                 MergeError::WriteConflict {
                     path: PathBuf::from("/x"),
@@ -1439,13 +1392,6 @@ mod tests {
                 MergeError::WriteFailed {
                     path: PathBuf::from("/x"),
                     reason: WriteFailReason::Other("e".into()),
-                },
-            ),
-            (
-                "commit_rollback_failed",
-                MergeError::CommitRollbackFailed {
-                    backup_path: PathBuf::from("/x"),
-                    source: std::io::Error::other("e"),
                 },
             ),
         ];

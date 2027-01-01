@@ -85,12 +85,6 @@ pub enum ArtifactError {
     /// Library metadata committed, but the paired Artifact promotion did not finish.
     #[error("artifact Skill Library commit {committed_version} requires reconciliation")]
     CommittedPending { committed_version: u64 },
-    /// Safe-by-default export found content that resembles credential material.
-    #[error("artifact export blocked because secret-like material was detected in `{path}`")]
-    SecretMaterialDetected {
-        /// Relative package path only. Never file contents.
-        path: String,
-    },
     /// Existing Agent Skills verification rejected a projected resource.
     #[error("Agent Skill resource verification failed")]
     SkillVerification,

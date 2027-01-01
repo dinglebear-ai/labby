@@ -85,7 +85,6 @@ pub(crate) fn map_dispatch_error(error: dispatch::SkillLibraryDispatchError) -> 
         SkillLibraryDispatchError::Artifact(
             ArtifactError::UnsupportedSchema
             | ArtifactError::UnsafePath(_)
-            | ArtifactError::SecretMaterialDetected { .. }
             | ArtifactError::SkillVerification
             | ArtifactError::LogicalSkillFile { .. },
         )

@@ -459,12 +459,8 @@ fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bo
 }
 
 /// Write `files` below `root`, a directory the caller already validated and
-/// created: a checked export destination, or one inside the store's own root.
-pub(crate) fn write_tree(
-    root: &Path,
-    files: &[SnapshotFile],
-    allow_overwrite: bool,
-) -> Result<(), ArtifactError> {
+/// created inside the store's own root.
+pub(crate) fn write_tree(root: &Path, files: &[SnapshotFile]) -> Result<(), ArtifactError> {
     reject_existing_symlinks_in_path(root).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
     for file in files {
         validate_relative_path(&file.path)?;
@@ -476,14 +472,10 @@ pub(crate) fn write_tree(
             reject_existing_symlink_ancestors(root, parent)
                 .map_err(|_| ArtifactError::UnsafePath("symlink"))?;
         }
-        let mut options = OpenOptions::new();
-        options.write(true).create(true);
-        if allow_overwrite {
-            options.truncate(true);
-        } else {
-            options.create_new(true);
-        }
-        let mut output = options.open(&target)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
         output.write_all(&file.bytes)?;
         output.sync_all()?;
         apply_safe_mode(&target, file.unix_mode)?;

@@ -151,7 +151,7 @@ fn reject_symlink_rejects_symlink() {
 fn reject_path_traversal_rejects_dotdot() {
     let err = reject_path_traversal("../escape").unwrap_err();
     // Canonical path-escape kind, shared with this module's
-    // `canonicalize_and_reject_*` guards (see docs/dev/ERRORS.md).
+    // `canonicalize_and_reject_read_path` guard (see docs/dev/ERRORS.md).
     assert_eq!(err.kind(), "path_traversal");
 }
 
@@ -166,9 +166,9 @@ fn reject_path_traversal_accepts_relative_normal() {
 #[cfg(unix)]
 #[test]
 fn system_path_check_allows_operator_workspace_paths() {
-    assert!(canonicalize_and_reject_write_path(Path::new("/workspace")).is_ok());
-    assert!(canonicalize_and_reject_write_path(Path::new("/home/stash-src")).is_ok());
-    assert!(canonicalize_and_reject_write_path(Path::new("/tmp/stash-src")).is_ok());
+    assert!(canonicalize_and_reject_read_path(Path::new("/workspace")).is_ok());
+    assert!(canonicalize_and_reject_read_path(Path::new("/home/stash-src")).is_ok());
+    assert!(canonicalize_and_reject_read_path(Path::new("/tmp/stash-src")).is_ok());
 }
 
 /// Whether this account may look below `path`; only root can read `/root`.
