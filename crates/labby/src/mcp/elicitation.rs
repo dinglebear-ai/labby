@@ -9,7 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) const DESTRUCTIVE_CONFIRMATION_INPUT: &str = "destructive_confirmation";
-const CONFIRMATION_TTL: Duration = Duration::from_mins(2);
+/// Claude may take almost four minutes to bring an answer back, and asks servers
+/// to accept one for at least that long after the question.
+const CONFIRMATION_TTL: Duration = Duration::from_mins(5);
 const MAX_CONFIRMATIONS: usize =
     MAX_CONFIRMATIONS_PER_OWNER * labby_runtime::client_registry::MAX_CLIENTS;
 const MAX_CONFIRMATIONS_PER_OWNER: usize = 8;
@@ -51,6 +53,8 @@ pub(crate) enum DestructiveConfirmation {
     Proceed,
     InputRequired(InputRequiredResult),
     Refused,
+    /// The person never answered: the client cannot ask, or closed the question.
+    NotAsked,
     AtCapacity,
 }
 
@@ -89,7 +93,7 @@ pub(crate) fn confirmation(
     owner: &str,
 ) -> DestructiveConfirmation {
     if !supports_confirmation(request) {
-        return DestructiveConfirmation::Refused;
+        return DestructiveConfirmation::NotAsked;
     }
 
     let Some(codec) = confirmation_codec() else {
@@ -120,18 +124,24 @@ pub(crate) fn confirmation(
         {
             return DestructiveConfirmation::Refused;
         }
-        let accepted = responses
+        let answer = responses
             .get(DESTRUCTIVE_CONFIRMATION_INPUT)
-            .and_then(|value| serde_json::from_value::<ElicitResult>(value.clone()).ok())
-            .is_some_and(|result| {
-                result.action == ElicitationAction::Accept
-                    && result
-                        .content
-                        .as_ref()
-                        .and_then(|content| content.get("confirm"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
-            });
+            .and_then(|value| serde_json::from_value::<ElicitResult>(value.clone()).ok());
+        if answer
+            .as_ref()
+            .is_some_and(|result| result.action == ElicitationAction::Cancel)
+        {
+            return DestructiveConfirmation::NotAsked;
+        }
+        let accepted = answer.is_some_and(|result| {
+            result.action == ElicitationAction::Accept
+                && result
+                    .content
+                    .as_ref()
+                    .and_then(|content| content.get("confirm"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        });
         return if accepted {
             DestructiveConfirmation::Proceed
         } else {
@@ -140,7 +150,9 @@ pub(crate) fn confirmation(
     }
 
     let Ok(schema) = ElicitationSchema::builder()
-        .required_property(
+        // Not required: a client may leave out a box that nobody ticked, and a
+        // missing answer counts as no.
+        .property(
             "confirm",
             PrimitiveSchemaDefinition::Boolean(rmcp::model::BooleanSchema::default()),
         )
@@ -383,7 +395,7 @@ mod tests {
 
         assert!(matches!(
             destructive_confirmation(&request, "Delete it?", "binding-c", "owner-d"),
-            DestructiveConfirmation::Refused
+            DestructiveConfirmation::NotAsked
         ));
     }
 

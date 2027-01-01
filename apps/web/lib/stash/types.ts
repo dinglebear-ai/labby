@@ -62,3 +62,10 @@ export interface GrantPage {
 
 export interface StashFolder { folder: string; file_count: number }
 export interface StashFolderPage { folders: StashFolder[]; next_cursor: string | null }
+
+/** What an agent asks the signed-in person to approve. */
+export interface StashApproval {
+  question: string
+  state: 'waiting' | 'approved' | 'declined'
+  expires_in_seconds: number
+}
