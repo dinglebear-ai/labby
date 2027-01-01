@@ -138,11 +138,11 @@ pub(super) fn insert_secret_env_values(
 
 /// Replace every `--env` value with a marker before a preview is rendered.
 pub(super) fn redact_secret_env_values(mut params: serde_json::Value) -> serde_json::Value {
-    if let Some(values) = params
-        .get_mut("secret_env_values")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        for value in values.values_mut() {
+    for key in ["secret_env_values", "secret_header_values"] {
+        let values = params
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut);
+        for value in values.into_iter().flat_map(serde_json::Map::values_mut) {
             *value = serde_json::json!("[redacted]");
         }
     }

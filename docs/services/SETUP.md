@@ -246,6 +246,7 @@ directory synchronization guarantee through the portable filesystem API.
 | Bootstrap and repair | `bootstrap`, `check`, `repair`, `finalize` |
 | Draft configuration | `draft.get`, `draft.set`, `draft.commit`, `draft.discard` |
 | Settings | `settings.state`, `settings.schema`, `settings.env_schema`, `settings.update`, `settings.env.update`, `settings.config.update` |
+| Restart for settings | `settings.restart.state`, `settings.restart`, `settings.restart.confirm` ([how it works](../design/SETTINGS_RESTART.md)) |
 | Proxy | `proxy.configure` |
 | Setup state | `state` |
 

@@ -59,6 +59,15 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `browser` | `browser.status` | false | false | false |  | `transport` | `-` | `-` |  | `BrowserBridgeStatus` | mcp, api |
 | `browser` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `browser` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
+| `discover` | `discover.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `id*: string`<br>`on: boolean`<br>`run: string`<br>`parts: string[]`<br>`secret_values: object` | `DiscoverAdded` | mcp, api |
+| `discover` | `discover.add_source` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `url*: string`<br>`ref: string` | `DiscoverSources` | mcp, api |
+| `discover` | `discover.home` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `DiscoverHome` | mcp, api |
+| `discover` | `discover.peek` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `url*: string`<br>`ref: string` | `DiscoverPeek` | mcp, api |
+| `discover` | `discover.read` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `id*: string` | `DiscoverItem` | mcp, api |
+| `discover` | `discover.search` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `query: string`<br>`source: string`<br>`kind: server\|skill\|plugin\|agent`<br>`limit: integer` | `DiscoverResults` | mcp, api |
+| `discover` | `discover.sources` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `DiscoverSources` | mcp, api |
+| `discover` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `discover` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `doctor` | `access.check` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | mcp, api |
 | `doctor` | `audit.full` | false | false | false |  | `transport` | `-` | `-` |  | `stream&lt;Finding&gt;` | cli, mcp, api |
 | `doctor` | `auth.check` | false | false | false |  | `transport` | `-` | `-` | `live: boolean` | `DoctorReport` | cli, mcp, api |
@@ -69,7 +78,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `doctor` | `proxy.preflight` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | cli, mcp, api |
 | `doctor` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `doctor` | `system.checks` | false | false | false |  | `transport` | `-` | `-` |  | `DoctorReport` | cli, mcp, api |
-| `gateway` | `gateway.add` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `spec*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
+| `gateway` | `gateway.add` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `spec*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`secret_header_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.client_config.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string` | `McpClientConfigView` | mcp, api |
 | `gateway` | `gateway.clients.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `GatewayClientView[]` | cli, mcp, api, web |
 | `gateway` | `gateway.code_mode.get` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `CodeModeConfig` | cli, mcp, api, web |
@@ -139,7 +148,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.status` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name: string` | `GatewayRuntimeView[]` | mcp, api, web |
 | `gateway` | `gateway.supported_services` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `SupportedServiceView[]` | mcp, api, web |
 | `gateway` | `gateway.test` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name: string`<br>`spec: json` | `GatewayTestResult` | cli, mcp, api, web |
-| `gateway` | `gateway.update` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`patch*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
+| `gateway` | `gateway.update` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`patch*: json`<br>`bearer_token_value: string`<br>`secret_env_values: object`<br>`secret_header_values: object`<br>`protected_route: object` | `GatewayView` | cli, mcp, api, web |
 | `gateway` | `gateway.usage.calls` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `since_unix: integer`<br>`until_unix: integer`<br>`upstream: string`<br>`tool: string`<br>`capability: string`<br>`operation: string`<br>`subject_scoped: boolean`<br>`actor: string`<br>`client_name: string`<br>`client_version: string`<br>`agent_id: string`<br>`outcome: string`<br>`search: string`<br>`limit: integer`<br>`cursor: string`<br>`include_total: boolean` | `GatewayUsageCallsView` | cli, mcp, api, web |
 | `gateway` | `gateway.usage.metrics` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `since_unix: integer`<br>`until_unix: integer`<br>`upstream: string`<br>`tool: string`<br>`capability: string`<br>`operation: string`<br>`subject_scoped: boolean`<br>`actor: string`<br>`client_name: string`<br>`client_version: string`<br>`agent_id: string`<br>`outcome: string`<br>`search: string`<br>`bucket_count: integer`<br>`timezone: string`<br>`timezone_offset_minutes: integer`<br>`include_upstream_timeseries: boolean`<br>`include_client_edges: boolean`<br>`include_facets: boolean` | `GatewayUsageMetricsView` | cli, mcp, api, web |
 | `gateway` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
@@ -181,13 +190,16 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `settings.config.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsMutationOutcome` | mcp, api, web |
 | `setup` | `settings.env.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsState` | mcp, api, web |
 | `setup` | `settings.env_schema` | false | false | false |  | `transport` | `-` | `-` |  | `EnvSettingSpec[]` | mcp, api, web |
+| `setup` | `settings.restart` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `now: boolean` | `SettingsRestartState` | mcp, api |
+| `setup` | `settings.restart.confirm` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `id*: string` | `SettingsRestartState` | mcp, api |
+| `setup` | `settings.restart.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SettingsRestartState` | mcp, api |
 | `setup` | `settings.schema` | false | false | false |  | `transport` | `-` | `-` |  | `SettingsSchema` | mcp, api, web |
 | `setup` | `settings.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `section: string` | `SettingsState` | mcp, api, web |
 | `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api, web |
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
-| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`root: string`<br>`path: string`<br>`interval_secs: integer`<br>`expose_skills: string[]`<br>`expose_agents: string[]`<br>`create: boolean` | `SkillSourceList` | mcp, api |
+| `skill_sources` | `skill_sources.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`url*: string`<br>`ref: string`<br>`root: string`<br>`path: string`<br>`interval_secs: integer`<br>`expose_skills: string[]`<br>`expose_agents: string[]`<br>`only_skills: string[]`<br>`create: boolean` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.expose` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`skills: string[]`<br>`agents: string[]` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.keep_server` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `name*: string`<br>`plugin*: string`<br>`server*: string`<br>`files: string` | `SkillSourceList` | mcp, api |
 | `skill_sources` | `skill_sources.list` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SkillSourceList` | mcp, api |

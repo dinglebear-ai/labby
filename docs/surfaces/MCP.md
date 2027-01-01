@@ -593,7 +593,8 @@ passed through: Labby answers them and its advertisement for them wins.
 
 ## Supported Product Boundary
 
-The MCP server does not expose ACP, Marketplace, Registry-browser, Fleet/node,
+Finding servers, skills and plugins is the [`discover`](../services/DISCOVER.md)
+tool. The MCP server does not expose ACP, Marketplace, Registry-browser, Fleet/node,
 Deploy-product, or old Agent Artifact Manager tools. Historical contracts are
 preserved only under [../archive/retired-labby](../archive/retired-labby/).
 

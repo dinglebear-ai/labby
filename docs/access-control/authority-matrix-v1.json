@@ -158,6 +158,13 @@
       "manageCapability": "scope.manage"
     },
     {
+      "service": "discover",
+      "resourceFamily": "skill_source",
+      "readCapability": "platform.manage",
+      "operateCapability": "platform.manage",
+      "manageCapability": "platform.manage"
+    },
+    {
       "service": "doctor",
       "resourceFamily": "diagnostics",
       "readCapability": "platform.read",

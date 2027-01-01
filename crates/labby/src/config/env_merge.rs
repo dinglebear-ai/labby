@@ -212,6 +212,17 @@ impl WriteFailReason {
 }
 
 impl MergeError {
+    /// Whether the file may have been replaced although the call failed.
+    #[must_use]
+    pub fn may_have_written(&self) -> bool {
+        matches!(
+            self,
+            Self::CommitRollbackFailed { .. }
+                | Self::CommittedNotDurable { .. }
+                | Self::CommittedMaintenanceFailed { .. }
+        )
+    }
+
     /// Stable error kind string for dispatch envelopes (see `docs/dev/ERRORS.md`).
     pub fn kind(&self) -> &'static str {
         match self {
@@ -404,7 +415,16 @@ pub fn merge(path: &Path, req: MergeRequest) -> Result<MergeOutcome, MergeError>
 
 /// Remove one credential key through the canonical compensation primitive.
 pub fn remove_key(path: &Path, key: &str) -> Result<MergeOutcome, MergeError> {
-    restore_key(path, key, None)
+    rewrite_key(path, key, None, None)
+}
+
+/// Remove `key`, unless the file changed since `expected` was taken.
+pub fn remove_key_if_unchanged(
+    path: &Path,
+    key: &str,
+    expected: Option<SystemTime>,
+) -> Result<MergeOutcome, MergeError> {
+    rewrite_key(path, key, None, expected)
 }
 
 /// Restore the effective credential under one host lock. Canonicalize only this
@@ -414,12 +434,27 @@ pub fn restore_key(
     key: &str,
     previous: Option<&str>,
 ) -> Result<MergeOutcome, MergeError> {
+    rewrite_key(path, key, previous, None)
+}
+
+fn rewrite_key(
+    path: &Path,
+    key: &str,
+    previous: Option<&str>,
+    expected: Option<SystemTime>,
+) -> Result<MergeOutcome, MergeError> {
     let write_error = |error: super::host_write::HostWriteError| MergeError::WriteFailed {
         path: path.to_path_buf(),
         reason: WriteFailReason::Other(error.to_string()),
     };
     let lock = HostConfigLock::acquire(path).map_err(write_error)?;
     let raw = lock.read_raw().map_err(write_error)?;
+    if expected.is_some() && snapshot_mtime(path) != expected {
+        return Err(MergeError::WriteConflict {
+            path: path.to_path_buf(),
+            reason: WriteConflictReason::MtimeSkew,
+        });
+    }
     let replacement = previous.map(|value| format!("{key}={}", quote_value(value)));
     let output =
         labby_runtime::dotenv::rewrite_key(&raw, key, replacement.as_deref()).map_err(|_| {

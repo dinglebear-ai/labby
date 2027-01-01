@@ -31,6 +31,7 @@ pub(crate) mod saved_token;
 mod secret_mask;
 use crate::installation::secure_file;
 mod settings;
+pub mod settings_restart;
 mod state;
 mod token;
 mod types;

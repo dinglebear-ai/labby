@@ -19,6 +19,13 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
+  Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
+  a server, a skill, a subagent or parts of a plugin. Everything stays off until it is
+  turned on. See [Discover](docs/services/DISCOVER.md). A skill source can name the only
+  skills it uses with `only_skills`; an older Labby refuses a config file with that key.
+- **gateway:** `secret_header_values` keeps the value of any request header, such as
+  `X-API-Key`, outside the config file, like bearer tokens and environment values.
 - **stash:** public links. `stash.public_links.create` makes an address,
   `/s/<slug>`, that opens one file for whoever has it. The owner can choose the
   slug and set an end, a password, email domains a visitor must sign in with, and

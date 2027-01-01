@@ -40,6 +40,7 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 | `access` | [services/ACCESS.md](./services/ACCESS.md) and [access-control/](./access-control/) | Principals, Teams, invitations, platform administration, onboarding, and owner recovery; design packet and data model |
 | agent host (`/v1/agent-host`) | [services/AGENT_HOST.md](./services/AGENT_HOST.md) | AHP host driving Claude and Codex over ACP; accounts and linked-Labby relay (in development) |
 | `browser` | [services/BROWSER.md](./services/BROWSER.md) | Rust-native WebMCP browser bridge, pairing, discovery, consent, and bounded invocation |
+| `discover` | [services/DISCOVER.md](./services/DISCOVER.md) | Finding servers, skills and plugins in public lists and Stash, and adding them |
 | `doctor` | [services/DOCTOR.md](./services/DOCTOR.md) | Always-on system, auth, OAuth relay, and proxy diagnostics |
 | `gateway` | [services/GATEWAY.md](./services/GATEWAY.md) | Upstream catalog, protected routes, OAuth, Code Mode host |
 | upstream proxy runtime | [services/UPSTREAM.md](./services/UPSTREAM.md) | HTTP/Unix/stdio upstream MCP connections, discovery, filtering, health, OAuth, skills |
@@ -128,6 +129,7 @@ Normative cross-surface contracts live under [contracts/](./contracts/):
 - [Google credential broker](./design/GOOGLE_CREDENTIAL_BROKER.md)
 - [Remote gateway target](./design/REMOTE_GATEWAY_TARGET.md)
 - [In-place updates](./design/IN_PLACE_UPDATES.md)
+- [Restart for changed settings](./design/SETTINGS_RESTART.md)
 - [Add a device over SSH](./design/AGENT_HOST_DEVICES.md)
 - [Brand assets](./assets/brand/README.md)
 
