@@ -305,7 +305,7 @@ fn large_inline_catalogs_do_not_take_the_catalog_ids_with_them() {
         bounded_passthrough_map(Some([(A2UI_EXTENSION_ID.to_owned(), client)].into())).unwrap();
     assert_eq!(
         kept[A2UI_EXTENSION_ID]["rendererCapabilities"]["1.0"],
-        json!({ "supportedCatalogIds": ["basic"] })
+        json!({ "supportedCatalogIds": ["basic", "mine"] })
     );
 
     let small = settings(json!({ "rendererCapabilities": { "1.0": { "inlineCatalogs": [{}] } } }));
@@ -313,6 +313,34 @@ fn large_inline_catalogs_do_not_take_the_catalog_ids_with_them() {
         bounded_passthrough_map(Some([(A2UI_EXTENSION_ID.to_owned(), small.clone())].into()))
             .unwrap();
     assert_eq!(kept[A2UI_EXTENSION_ID], small);
+}
+
+#[test]
+fn a_client_that_names_its_catalogs_only_inline_still_says_which_it_draws() {
+    let limit = super::super::extensions::MAX_PASSTHROUGH_SETTINGS_BYTES;
+    let bounded = |version: Value| {
+        let client = settings(json!({ "rendererCapabilities": { "1.0": version } }));
+        bounded_passthrough_map(Some([(A2UI_EXTENSION_ID.to_owned(), client)].into())).unwrap()
+            [A2UI_EXTENSION_ID]["rendererCapabilities"]["1.0"]
+            .clone()
+    };
+    let text = "x".repeat(limit);
+    assert_eq!(
+        bounded(json!({ "inlineCatalogs": [
+            { "catalogId": "mine", "description": text },
+            { "catalogId": "mine" }, { "catalogId": 7 }, {}, { "catalogId": "other" }
+        ] })),
+        json!({ "supportedCatalogIds": ["mine", "other"] })
+    );
+
+    // More ids than fit: as many as do, and the settings still pass.
+    let many: Vec<Value> = (0..2_000)
+        .map(|id| json!({ "catalogId": format!("catalog-{id}") }))
+        .collect();
+    let kept = bounded(json!({ "supportedCatalogIds": ["basic"], "inlineCatalogs": many }));
+    let ids = kept["supportedCatalogIds"].as_array().unwrap();
+    assert_eq!(ids[..2], [json!("basic"), json!("catalog-0")]);
+    assert!(ids.len() > 200, "{}", ids.len());
 }
 
 const LAYOUT: &str = "a2ui://layouts/recipe";

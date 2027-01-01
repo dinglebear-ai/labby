@@ -229,7 +229,7 @@ pub fn bounded_passthrough_map(
         .into_iter()
         .map(|(key, mut settings)| {
             if key == super::a2ui::A2UI_EXTENSION_ID && !settings_fit(&key, &settings) {
-                super::a2ui::without_inline_catalogs(&mut settings);
+                super::a2ui::without_inline_catalogs(&mut settings, MAX_PASSTHROUGH_SETTINGS_BYTES);
             }
             (key, settings)
         })
