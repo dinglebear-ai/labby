@@ -23,29 +23,8 @@ updated: "2026-12-23"
 `labby-primitives` is a workspace-dependency leaf crate: `ActionSpec`/`ParamSpec`
 (action metadata), `PluginMeta`/`EnvVar`/`Category` (plugin metadata),
 `UiSchema` (Bootstrap wizard field schemas), and the static SSRF preflight
-checks. These types are shared by both `labby-apis` (which re-exports them
-from `core/`) and the gateway-extraction crates (`labby-gateway` depends on it
-directly), so they live below both rather than in either — avoiding a choice
-between forcing the gateway crates to pull in the full SDK, or forcing SDK
-service modules to pull in gateway/runtime machinery just to declare
-`pub const META: PluginMeta`.
-
-### `crates/labby-apis`
-
-`labby-apis` is the pure SDK layer for shared core primitives, setup/doctor contracts, and the provider-neutral Artifact control-plane client, not a general one-module-per-external-service SDK. It owns:
-
-- typed service clients
-- request and response models
-- auth handling
-- shared HTTP behavior
-- shared error taxonomy
-- health-check contracts
-
-Action and plugin metadata (`ActionSpec`, `PluginMeta`, etc.) are re-exported
-from `labby-primitives` rather than owned here — see above.
-
-It does not own CLI parsing, MCP transport, HTTP routing, `.env` file loading,
-or shell-facing UX.
+checks. These types are shared by the product and the gateway-extraction crates,
+so they live below both rather than in either.
 
 ### `crates/labby-auth`
 
@@ -57,8 +36,7 @@ or shell-facing UX.
 - axum middleware and route handlers
 - upstream OAuth manager/cache/runtime helpers
 
-It is separated from `labby-apis` because it depends on `axum`, which is
-forbidden in the pure SDK crate. It does not own CLI parsing or MCP transport.
+It does not own CLI parsing or MCP transport.
 
 ### `crates/labby-runtime`
 
@@ -153,11 +131,10 @@ web-serving, and runtime helpers stay in their extracted crates.
 
 ## Golden Rule
 
-If behavior is shared across product surfaces, it belongs in one shared execution layer. Pure setup/doctor SDK contracts belong in `labby-apis`; reusable gateway, auth, browser, OpenAPI, runtime, and Code Mode behavior belongs in the owning extracted `labby-*` crates; product-surface dispatch belongs in `crates/labby/src/dispatch`. The CLI, MCP, HTTP, and web layers are adapters, not logic owners.
+If behavior is shared across product surfaces, it belongs in one shared execution layer. Reusable gateway, auth, browser, OpenAPI, runtime, and Code Mode behavior belongs in the owning extracted `labby-*` crates; product-surface dispatch belongs in `crates/labby/src/dispatch`. The CLI, MCP, HTTP, and web layers are adapters, not logic owners.
 
 That rule is structural, not aspirational:
 
-- `labby-apis` has no `clap`, `rmcp`, or `axum`
 - `labby-auth` has no `clap`; its optional `rmcp-client` dependency supports upstream OAuth through the `upstream-oauth-rmcp` feature, not product MCP server handlers
 - `labby-runtime` has no product-surface transport dependencies
 - `labby` depends on extracted crates rather than duplicating runtime logic
@@ -170,7 +147,7 @@ The workspace uses modern Rust module layout:
 - a module `foo` is declared in `foo.rs`
 - its submodules live in `foo/`
 
-`labby-apis` contains `core`, `doctor`, and `setup`. Do not add a new SDK module merely to connect another external capability: normally configure an upstream MCP server. For a genuine Labby-owned lifecycle, follow [Service Onboarding](./dev/SERVICE_ONBOARDING.md).
+To connect another external capability, normally configure an upstream MCP server. For a genuine Labby-owned lifecycle, follow [Service Onboarding](./dev/SERVICE_ONBOARDING.md).
 
 Per-service layout in `labby` typically includes:
 
@@ -247,7 +224,7 @@ admin-authenticated `gateway` action surface on a live daemon.
 
 Registered surfaces consume shared action metadata and operation semantics. An adapter may use the owning reusable runtime directly where appropriate; it must not duplicate business rules or invent a second service catalog.
 
-The canonical ownership and dependency rules between `labby-apis`, extracted runtime crates, the shared dispatch layer, and the product surfaces live in [DISPATCH.md](./dev/DISPATCH.md).
+The canonical ownership and dependency rules between extracted runtime crates, the shared dispatch layer, and the product surfaces live in [DISPATCH.md](./dev/DISPATCH.md).
 
 ## Logging Shape
 
@@ -258,7 +235,6 @@ The canonical source of truth is [OBSERVABILITY.md](./dev/OBSERVABILITY.md).
 High-level ownership is:
 
 - `labby` owns caller context and dispatch logging
-- `labby-apis::core::HttpClient` owns SDK request logging and transport failure detail
 - gateway and OpenAPI transports own equivalent logging at their specialized outbound boundaries
 
 Required boundary rules:
@@ -297,7 +273,7 @@ the stable wire and CLI vocabulary.
 
 ## Config Boundary
 
-`labby-apis` never reads config files or ambient env on its own. Config loading lives in `labby`.
+Config loading lives in `labby`.
 
 - secrets: `$LABBY_HOME/.env` (normally `~/.labby/.env`)
 - preferences: exactly `$LABBY_HOME/config.toml` when the absolute override is
@@ -323,7 +299,7 @@ workspace, provider, deploy-target, Marketplace-fork, or drift semantics.
 For a first-class service or capability, add only the surfaces it actually
 supports:
 
-- stable vocabulary in the lowest reusable crate that needs it, not an automatic new `labby-apis` service module
+- stable vocabulary in the lowest reusable crate that needs it
 - one shared dispatch entry in `crates/labby/src/dispatch`
 - CLI, MCP, API, and web adapters only when the service exposes those surfaces
 - one `PluginMeta` when it participates in generated env/service metadata

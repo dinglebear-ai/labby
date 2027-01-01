@@ -5,8 +5,7 @@ static web serving, configuration, installation lifecycle, and shared product
 operations. This crate builds the `labby` binary and a library used by that
 binary, integration tests, and product composition code.
 
-Start here when changing how a caller reaches a Labby operation. For reusable
-SDK contracts, use [labby-apis](../labby-apis/README.md); for upstream transport
+Start here when changing how a caller reaches a Labby operation. For upstream transport
 and gateway state, use [labby-gateway](../labby-gateway/README.md). The library's
 public modules expose product wiring rather than a separate host-neutral SDK.
 

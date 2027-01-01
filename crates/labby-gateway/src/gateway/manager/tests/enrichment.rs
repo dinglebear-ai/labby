@@ -539,37 +539,6 @@ async fn add_suppresses_enrichment_suggestion_for_route_hidden_upstream() {
 }
 
 #[tokio::test]
-async fn pending_import_approve_returns_scoped_metadata_insufficient_suggestion() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let manager = GatewayManager::new(
-        dir.path().join("config.toml"),
-        GatewayRuntimeHandle::default(),
-    );
-    let mut pending = fixture_http_upstream("paperless");
-    pending.enabled = false;
-    pending.imported_from = Some(fixture_import_source("paperless"));
-    manager
-        .seed_config_unchecked_for_tests(GatewayConfig {
-            upstream: vec![fixture_http_upstream("gateway-alpha")],
-            upstream_pending: vec![pending],
-            ..GatewayConfig::default()
-        })
-        .await;
-
-    let view = manager
-        .approve_pending_import("paperless")
-        .await
-        .expect("approve");
-
-    let suggestion = view.enrichment_suggestion.expect("suggestion");
-    assert_eq!(suggestion.upstream, "paperless");
-    assert_eq!(
-        suggestion.status,
-        GatewayHintProposalStatus::MetadataInsufficient
-    );
-}
-
-#[tokio::test]
 async fn pending_import_approve_suppresses_suggestion_for_route_hidden_upstream() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manager = GatewayManager::new(

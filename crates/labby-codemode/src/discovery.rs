@@ -87,15 +87,6 @@ struct SearchResponseRef<'a> {
     hint: Option<&'static str>,
 }
 
-pub fn search_visible_catalog(
-    entries: &[CatalogDescriptor],
-    scope: &ToolScope,
-    query: &str,
-    limit: usize,
-) -> Result<CodeModeSearchResponse, ToolError> {
-    search_visible_catalog_with_kinds(entries, scope, query, limit, &[])
-}
-
 pub fn search_visible_catalog_with_kinds(
     entries: &[CatalogDescriptor],
     scope: &ToolScope,
@@ -178,14 +169,6 @@ pub fn search_visible_catalog_with_kinds(
         total,
         hint: None,
     })
-}
-
-pub fn describe_visible_catalog(
-    entries: &[CatalogDescriptor],
-    scope: &ToolScope,
-    target: &str,
-) -> Result<CodeModeDescribeResponse, ToolError> {
-    describe_entries(entries.iter(), scope, target)
 }
 
 fn describe_entries<'a>(

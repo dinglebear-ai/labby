@@ -24,7 +24,9 @@ upstream-oauth-rmcp = ["dep:rmcp-client", "dep:oauth2", "dep:anyhow", "dep:labby
 http-axum = ["dep:axum", "dep:tower"]
 # Explicit real-daemon fixture injection. Activated only by Labby's test-only
 # proxy-testkit feature; never part of a production feature slice.
-testkit = []
+testkit = ["test-helpers"]
+# Store helpers for tests in this workspace. Dev-dependencies turn it on.
+test-helpers = []
 
 [dependencies]
 axum = { workspace = true, optional = true }

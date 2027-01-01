@@ -25,7 +25,6 @@ use super::team::{
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const AUTHORIZED_OWNERS_CTE: &str = "authorized_owners(owner_kind,owner_id) AS (SELECT 'personal',?3 UNION SELECT 'team',g.group_id FROM groups g JOIN team_memberships tm ON tm.organization_id=g.organization_id AND tm.team_id=g.group_id WHERE tm.principal_id=?3 AND tm.status='active' AND g.kind='team' AND g.status='active' UNION SELECT 'project',p.project_id FROM projects p JOIN project_memberships pm ON pm.organization_id=p.organization_id AND pm.project_id=p.project_id WHERE pm.principal_id=?3 AND pm.status='active' AND p.status='active' UNION SELECT 'project',p.project_id FROM projects p JOIN team_project_assignments a ON a.organization_id=p.organization_id AND a.project_id=p.project_id JOIN groups g ON g.organization_id=a.organization_id AND g.group_id=a.team_id JOIN team_memberships tm ON tm.organization_id=g.organization_id AND tm.team_id=g.group_id WHERE tm.principal_id=?3 AND tm.status='active' AND a.status='active' AND g.kind='team' AND g.status='active' AND p.status='active' UNION SELECT 'personal',p.principal_id FROM principals p WHERE ?4 AND p.status='active' UNION SELECT 'team',g.group_id FROM groups g WHERE ?4 AND g.kind='team' AND g.status='active' UNION SELECT 'project',p.project_id FROM projects p WHERE ?4 AND p.status='active')";
 #[derive(Clone)]
 pub(crate) struct AccessStore {
     connection: Arc<Mutex<Connection>>,
@@ -68,32 +67,6 @@ impl AccessStore {
                 )
                 .optional()
                 .map_err(map_sqlite_error)
-        })
-        .await
-    }
-
-    pub(crate) async fn authorize_action_batch(
-        &self,
-        requests: Vec<super::AuthorityRequest>,
-    ) -> AccessStoreResult<Vec<bool>> {
-        #[cfg(test)]
-        let transaction_count = Arc::clone(&self.authorization_transactions);
-        self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(map_sqlite_error)?;
-            #[cfg(test)]
-            transaction_count.fetch_add(1, Ordering::Relaxed);
-            let mut authorized = Vec::with_capacity(requests.len());
-            for request in requests {
-                match super::authority::authorize_action_in_transaction(&transaction, request) {
-                    Ok(_) => authorized.push(true),
-                    Err(AccessStoreError::NotAuthorized) => authorized.push(false),
-                    Err(error) => return Err(error),
-                }
-            }
-            transaction.commit().map_err(map_sqlite_error)?;
-            Ok(authorized)
         })
         .await
     }
@@ -1500,20 +1473,6 @@ mod tests {
                 Capability::ScopeRead,
             )],
         )
-    }
-
-    #[tokio::test]
-    async fn bulk_authorization_uses_one_transaction_for_a_full_page() {
-        let directory = super::super::test_support::secure_tempdir();
-        let store = AccessStore::open(secure_test_path(&directory))
-            .await
-            .unwrap();
-        let decisions = store
-            .authorize_action_batch((0..100).map(denied_batch_request).collect())
-            .await
-            .unwrap();
-        assert_eq!(decisions, vec![false; 100]);
-        assert_eq!(store.authorization_transaction_count(), 1);
     }
 
     fn secure_test_path(directory: &tempfile::TempDir) -> PathBuf {

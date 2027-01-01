@@ -204,4 +204,4 @@ Regenerate artifacts through `cargo run -p labby --features all -- docs generate
 
 ## Supported product boundary
 
-The CLI does not include ACP sessions, Registry browsing/installing, Marketplace product commands, Fleet enrollment, Deploy-product commands, or retired Agent Artifact Manager workspaces. Historical contracts remain in [the archive](../archive/retired-labby/). File Stash has no bespoke CLI tree; its shared actions use authenticated API/MCP adapters and its file bytes use HTTP upload/download routes.
+The CLI does not include ACP sessions, Registry browsing/installing, Marketplace product commands, Fleet enrollment, Deploy-product commands, or retired Agent Artifact Manager workspaces. Historical contracts remain in Git history. File Stash has no bespoke CLI tree; its shared actions use authenticated API/MCP adapters and its file bytes use HTTP upload/download routes.

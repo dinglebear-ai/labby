@@ -18,7 +18,7 @@ the product's Code Mode surfaces.
 | Process lifecycle and protocol | [runner.rs](src/runner.rs), [runner_drive.rs](src/runner_drive.rs), [protocol.rs](src/protocol.rs), [pool.rs](src/pool.rs) |
 | Errors and final response | [error_contract.rs](src/error_contract.rs), [types.rs](src/types.rs), [shape.rs](src/shape.rs), [truncate.rs](src/truncate.rs) |
 | Saved workflows and output files | [snippet](src/snippet.rs), [artifacts.rs](src/artifacts.rs), [artifact access](src/artifact_access.rs) |
-| Reserved providers | [local_provider.rs](src/local_provider.rs), [state](src/state.rs), [git](src/git.rs), [sandbox](src/sandbox.rs) |
+| Reserved providers | [local_provider.rs](src/local_provider.rs), [state](src/state.rs), [git](src/git.rs) |
 | Product adapter | [gateway CodeModeHost implementation](../labby-gateway/src/gateway/code_mode/code_mode_host.rs) |
 
 ## Public API and host responsibilities

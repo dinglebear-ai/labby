@@ -496,19 +496,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake3"
-version = "1.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae"
-dependencies = [
- "arrayvec",
- "cc",
- "cfg-if",
- "constant_time_eq",
- "cpufeatures 0.3.0",
-]
-
-[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -810,12 +797,6 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "convert_case"
@@ -1151,16 +1132,6 @@ dependencies = [
  "console",
  "shell-words",
  "zeroize",
-]
-
-[[package]]
-name = "diffy-imara"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4429f9205ee235ccaac635400e19507240477be615c4631e3f18a0690881d6db"
-dependencies = [
- "imara-diff",
- "nu-ansi-term",
 ]
 
 [[package]]
@@ -2038,15 +2009,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "imara-diff"
-version = "0.1.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17d34b7d42178945f775e84bc4c36dde7c1c6cdfea656d3354d009056f2bb3d2"
-dependencies = [
- "hashbrown 0.15.5",
-]
-
-[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2408,7 +2370,6 @@ dependencies = [
  "clap_complete",
  "dashmap",
  "dialoguer",
- "diffy-imara",
  "dirs",
  "dotenvy",
  "ed25519-dalek",
@@ -2426,7 +2387,6 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken 10.3.0",
  "labby-agent-host",
- "labby-apis",
  "labby-auth",
  "labby-browser",
  "labby-codemode",
@@ -2459,10 +2419,8 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2 0.11.0",
- "sse-stream",
  "strip-ansi-escapes",
  "subtle",
- "tar",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2484,9 +2442,7 @@ dependencies = [
  "utoipa",
  "uuid",
  "verify-core",
- "walkdir",
  "wiremock",
- "xxhash-rust",
  "zeroize",
 ]
 
@@ -2524,27 +2480,6 @@ dependencies = [
  "vt100",
  "wiremock",
  "zstd",
-]
-
-[[package]]
-name = "labby-apis"
-version = "2.11.0"
-dependencies = [
- "jiff 0.2.24",
- "labby-primitives",
- "percent-encoding",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "wiremock",
 ]
 
 [[package]]
@@ -2635,7 +2570,6 @@ dependencies = [
  "sha2 0.11.0",
  "tar",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2659,7 +2593,6 @@ dependencies = [
  "glob",
  "hex",
  "jiff 0.2.24",
- "labby-apis",
  "labby-auth",
  "labby-codemode",
  "labby-openapi",
@@ -2681,7 +2614,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "sse-stream",
- "strip-ansi-escapes",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2711,7 +2643,6 @@ dependencies = [
  "serde",
  "serde_json",
  "verify-core",
- "verify-scenario",
 ]
 
 [[package]]
@@ -2725,7 +2656,6 @@ dependencies = [
  "reqwest",
  "rustix",
  "rustls",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
@@ -2775,7 +2705,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 
@@ -5262,18 +5191,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "toml",
-]
-
-[[package]]
-name = "verify-scenario"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "schemars 1.2.1",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "verify-core",
 ]
 
 [[package]]

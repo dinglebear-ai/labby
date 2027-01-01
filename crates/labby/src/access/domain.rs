@@ -83,26 +83,6 @@ impl AuthorityEpoch {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PlatformRole {
-    Administrator,
-}
-
-impl PlatformRole {
-    pub(super) const fn as_persisted(self) -> &'static str {
-        match self {
-            Self::Administrator => "platform_admin",
-        }
-    }
-
-    pub(super) fn from_persisted(value: &str) -> Option<Self> {
-        match value {
-            "platform_admin" => Some(Self::Administrator),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TeamRole {
     Owner,
     Admin,
@@ -252,76 +232,6 @@ impl Team {
 
     pub(super) fn note_membership_change(&mut self) -> Result<(), DomainError> {
         self.membership_epoch.advance()?;
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct TeamMembership {
-    organization_id: OrganizationId,
-    team_id: TeamId,
-    principal_id: PrincipalId,
-    role: TeamRole,
-    status: MembershipStatus,
-    authority_epoch: AuthorityEpoch,
-}
-
-impl TeamMembership {
-    pub(super) fn new(
-        principal: &Principal,
-        team: &Team,
-        role: TeamRole,
-    ) -> Result<Self, DomainError> {
-        if principal.organization_id() != team.organization_id() {
-            return Err(DomainError::OrganizationMismatch);
-        }
-        Ok(Self {
-            organization_id: team.organization_id().clone(),
-            team_id: team.id().clone(),
-            principal_id: principal.id().clone(),
-            role,
-            status: MembershipStatus::Active,
-            authority_epoch: AuthorityEpoch::INITIAL,
-        })
-    }
-
-    pub(super) fn organization_id(&self) -> &OrganizationId {
-        &self.organization_id
-    }
-
-    pub(super) fn team_id(&self) -> &TeamId {
-        &self.team_id
-    }
-
-    pub(super) fn principal_id(&self) -> &PrincipalId {
-        &self.principal_id
-    }
-
-    pub(super) const fn role(&self) -> TeamRole {
-        self.role
-    }
-
-    pub(super) const fn status(&self) -> MembershipStatus {
-        self.status
-    }
-
-    pub(super) const fn authority_epoch(&self) -> AuthorityEpoch {
-        self.authority_epoch
-    }
-
-    pub(super) fn set_role(&mut self, role: TeamRole) -> Result<(), DomainError> {
-        if self.role != role {
-            self.authority_epoch.advance()?;
-            self.role = role;
-        }
-        Ok(())
-    }
-
-    pub(super) fn set_status(&mut self, status: MembershipStatus) -> Result<(), DomainError> {
-        if self.status != status {
-            self.authority_epoch.advance()?;
-            self.status = status;
-        }
         Ok(())
     }
 }
@@ -519,35 +429,6 @@ impl ProjectRole {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum InvitationStatus {
-    Pending,
-    Accepted,
-    Revoked,
-    Expired,
-}
-
-impl InvitationStatus {
-    pub(super) const fn as_persisted(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Accepted => "accepted",
-            Self::Revoked => "revoked",
-            Self::Expired => "expired",
-        }
-    }
-
-    pub(super) fn from_persisted(value: &str) -> Option<Self> {
-        match value {
-            "pending" => Some(Self::Pending),
-            "accepted" => Some(Self::Accepted),
-            "revoked" => Some(Self::Revoked),
-            "expired" => Some(Self::Expired),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ProjectMembership {
     organization_id: OrganizationId,
@@ -640,21 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn platform_and_team_role_vocabulary_is_closed() {
-        assert_eq!(
-            PlatformRole::from_persisted("platform_admin"),
-            Some(PlatformRole::Administrator)
-        );
-        assert_eq!(PlatformRole::Administrator.as_persisted(), "platform_admin");
-        assert_eq!(PlatformRole::from_persisted("admin"), None);
-
-        for role in [TeamRole::Owner, TeamRole::Admin, TeamRole::Member] {
-            assert_eq!(TeamRole::from_persisted(role.as_persisted()), Some(role));
-        }
-        assert_eq!(TeamRole::from_persisted("viewer"), None);
-    }
-
-    #[test]
     fn team_and_membership_status_vocabulary_is_closed() {
         for status in [
             TeamStatus::Active,
@@ -706,53 +572,6 @@ mod tests {
         assert_eq!(team.status(), TeamStatus::Active);
         assert_eq!(team.policy_epoch().get(), 0);
         assert_eq!(team.membership_epoch().get(), 0);
-    }
-
-    #[test]
-    fn team_membership_requires_one_organization() {
-        let org_a = Organization::new(OrganizationId::new("org-a").unwrap());
-        let org_b = Organization::new(OrganizationId::new("org-b").unwrap());
-        let principal = Principal::new(PrincipalId::new("alice").unwrap(), org_a.id().clone());
-        let team = Team::new(TeamId::new("team-b").unwrap(), org_b.id().clone(), "Team B").unwrap();
-
-        assert_eq!(
-            TeamMembership::new(&principal, &team, TeamRole::Member),
-            Err(DomainError::OrganizationMismatch)
-        );
-    }
-
-    #[test]
-    fn authority_changes_advance_only_their_owned_epoch() {
-        let organization = Organization::new(OrganizationId::new("org-a").unwrap());
-        let principal = Principal::new(
-            PrincipalId::new("alice").unwrap(),
-            organization.id().clone(),
-        );
-        let mut team = Team::new(
-            TeamId::new("team-a").unwrap(),
-            organization.id().clone(),
-            "Team A",
-        )
-        .unwrap();
-        let mut membership = TeamMembership::new(&principal, &team, TeamRole::Member).unwrap();
-
-        team.set_status(TeamStatus::Active).unwrap();
-        assert_eq!(team.policy_epoch().get(), 0);
-        team.set_status(TeamStatus::Suspended).unwrap();
-        assert_eq!(team.policy_epoch().get(), 1);
-        team.note_membership_change().unwrap();
-        assert_eq!(team.membership_epoch().get(), 1);
-
-        membership.set_role(TeamRole::Member).unwrap();
-        assert_eq!(membership.authority_epoch().get(), 0);
-        membership.set_role(TeamRole::Admin).unwrap();
-        membership.set_status(MembershipStatus::Suspended).unwrap();
-        assert_eq!(membership.authority_epoch().get(), 2);
-        assert_eq!(membership.organization_id(), organization.id());
-        assert_eq!(membership.team_id(), team.id());
-        assert_eq!(membership.principal_id(), principal.id());
-        assert_eq!(membership.role(), TeamRole::Admin);
-        assert_eq!(membership.status(), MembershipStatus::Suspended);
     }
 
     #[test]

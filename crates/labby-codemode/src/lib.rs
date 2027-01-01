@@ -99,8 +99,7 @@ pub use discovery::{
     CodeModeDescribeResponse, CodeModeSearchHit, CodeModeSearchResponse,
     DESCRIBE_RESPONSE_MAX_BYTES, DESCRIPTION_MAX_BYTES, DTS_MAX_BYTES, QUERY_MAX_BYTES,
     SEARCH_RESPONSE_MAX_BYTES, SIGNATURE_MAX_BYTES, TAG_MAX_BYTES, TAGS_MAX, TARGET_MAX_BYTES,
-    describe_visible_catalog, describe_visible_tool, search_visible_catalog,
-    search_visible_catalog_with_kinds, search_visible_tools,
+    describe_visible_tool, search_visible_catalog_with_kinds, search_visible_tools,
 };
 /// Single source of truth for the discovery-catalog scope formulas. Hosts
 /// recomputing the sandbox's scope-filtered entry set (e.g. a gateway's
@@ -147,6 +146,5 @@ pub use types::{
     CodeModeSourceStore, CodeModeSurface, CodeModeToolAccess, CodeModeToolSafety, ToolScope,
     UiLink, destructive_permitted, namespaced_tool_id, split_namespaced_id,
 };
-pub use util::serialized_catalog_size;
 
 mod response_artifacts;

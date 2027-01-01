@@ -30,12 +30,6 @@ use crate::skills::limits::{
 
 const MAX_SKILL_FRONTMATTER_DEPTH: usize = 32;
 
-/// Reverse-domain prefix reserved inside `metadata` for MCP extensions.
-///
-/// Note the dot before `skills` — this differs from the extension *capability*
-/// key `io.modelcontextprotocol/skills`, which uses a slash.
-pub const RESERVED_METADATA_PREFIX: &str = "io.modelcontextprotocol/";
-
 fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::Sdk {
         sdk_kind: "validation_failed".to_string(),

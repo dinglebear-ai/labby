@@ -121,7 +121,6 @@ mod views;
 // the manager tree, so the re-exports are allowed to be unused in non-test
 // builds (the test suite imports them through these paths).
 pub use self::code_mode_resolve::CallbackToolLookup;
-#[allow(unused_imports)]
 pub use self::config_ops::BatchAddOutcome;
 pub use self::config_transaction::with_config_mutation_lease;
 pub use self::core::{GatewayManagerConfig, GatewayOauthConfig};
@@ -130,7 +129,6 @@ pub use self::core::{
 };
 pub use self::import_matchers::ImportTombstoneSelector;
 pub(crate) use self::import_matchers::{discovered_is_tombstoned, partition_discovered_for_import};
-#[allow(unused_imports)]
 pub use self::pool_lifecycle::{
     FileChangeHost, GatewayCatalogSnapshot, GatewayReloadOutcome, diff_catalogs,
 };

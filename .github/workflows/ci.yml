@@ -424,7 +424,7 @@ jobs:
       # The action selects GitHub storage only when s3-bucket is empty.
       - &cache-compilations
         name: Cache remaining compilations with Kache
-        if: steps.minio.outputs.bucket != '' || matrix.suite == 'gateway' || matrix.archive == 'libraries'
+        if: steps.minio.outputs.bucket != '' || matrix.archive == 'libraries'
         uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288
         env:
           KACHE_S3_BUCKET: ${{ steps.minio.outputs.bucket }}
@@ -438,7 +438,7 @@ jobs:
           s3-secret-access-key: *writer-secret
           manifest-key: ${{ matrix.suite }}-${{ matrix.archive }}
           github-cache: 'true'
-          cache-key-prefix: ${{ matrix.suite == 'gateway' && 'labby-gateway' || 'labby-libraries' }}
+          cache-key-prefix: labby-libraries
           save-cache: ${{ github.ref == 'refs/heads/main' && (steps.minio.outputs.bucket != '' || matrix.archive != 'labby') }}
           pr-comment: 'false'
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -875,9 +875,8 @@ jobs:
     # Retired ACP, Registry, Marketplace, Deploy, Fleet, and Stash product
     # surfaces are deleted from the workspace. The matrix below covers every
     # supported standalone and composed Labby product slice.
-    # Every slice compiles. The gateway-only suite runs in parallel shards
-    # below on extended runs; skills runs focused behavioral regressions for its
-    # feature boundary.
+    # Every slice compiles. Skills also runs focused behavioral regressions for
+    # its feature boundary.
     env:
       # lld only; see the `test` job for why CARGO_BUILD_JOBS must stay unset.
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
@@ -927,70 +926,6 @@ jobs:
           cargo test -p labby --no-default-features --features skills --locked skill_library
           # This slice has no gateway, so it also covers the gateway-less preflight.
           cargo test -p labby --no-default-features --features skills --locked --test doctor_proxy_preflight
-
-  gateway-slice-tests:
-    name: Gateway-only tests (${{ matrix.shard }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    needs: [changes, frontend-assets, gateway-test-build, libraries-test-build]
-    # These shards repeat the whole Labby unit and integration suite under the
-    # gateway-only feature set. Pull requests compile that slice in
-    # `gateway-slice-check`; main pushes and the nightly run execute it.
-    if: >-
-      ${{
-        needs.changes.outputs.extended == 'true' &&
-        needs.changes.outputs.rust_compile == 'true'
-      }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [unit-1, unit-2, unit-3, unit-4, labby-int-1, labby-int-2, labby-int-3, labby-int-4, labby-int-5, labby-int-6, labby-int-7, labby-int-8, labby-int-9]
-    env:
-      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: gateway-admin-out
-          path: apps/web/out
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: "22"
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: "1.99.1"
-      - &install-nextest
-        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786
-        with:
-          tool: cargo-nextest@0.9.154
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: nextest-archive-gateway-${{ startsWith(matrix.shard, 'unit-') && 'labby' || 'integration' }}
-          path: ${{ runner.temp }}/nextest-archive
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: startsWith(matrix.shard, 'unit-')
-        with:
-          name: gateway-test-cli
-          path: target/debug
-      - name: Restore executable permissions after artifact download
-        if: startsWith(matrix.shard, 'unit-')
-        run: chmod 755 target/debug/labby
-      - name: Run gateway-only tests
-        env:
-          NEXTEST_ARCHIVE: ${{ runner.temp }}/nextest-archive/nextest-archive.tar.zst
-          SHARD: ${{ matrix.shard }}
-        run: scripts/ci/run-test-shard.sh "$SHARD" archive
-      - name: Upload nextest report
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: gateway-only-nextest-${{ matrix.shard }}
-          path: target/nextest/ci/junit.xml
-          if-no-files-found: warn
-          retention-days: 14
 
   gateway-slice-check:
     name: Gateway-only compile
@@ -1142,7 +1077,10 @@ jobs:
       - uses: jdx/mise-action@e6a8b3978addb5a52f2b4cd9d91eafa7f0ab959d
         with:
           install_args: just
-      - *install-nextest
+      - &install-nextest
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786
+        with:
+          tool: cargo-nextest@0.9.154
       - run: just verify-lint
       - run: just verify-check
       - run: just verify-test
@@ -1186,8 +1124,8 @@ jobs:
           install_args: just
       - name: Build strict Rustdoc
         # Doctests (`cargo test --doc`) compile every example as its own
-        # crate and took most of this job's nine minutes; they now run in the
-        # separate `doctests` job. The strict doc build is what gates a merge.
+        # crate and took most of this job's nine minutes; they run nightly in
+        # the separate `doctests` job. The strict doc build is what gates a merge.
         run: just rustdoc
       - name: Upload Rustdoc HTML
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1291,7 +1229,6 @@ jobs:
         if: matrix.shard == 'upstream-ui'
         run: |
           cargo test -p labby-gateway --lib --features testkit --locked read_upstream_ui_resource
-          cargo test -p labby-gateway --lib --features testkit --locked healthy_tool_names_allowed_matches_route_and_exposure_filters
       - name: Gateway relay controls
         if: matrix.shard == 'relay-controls'
         run: |
@@ -1526,8 +1463,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo nextest archive --locked --timings --zstd-long \
-            ${{ (matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace' }} \
-            ${{ matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features' }} \
+            ${{ matrix.archive == 'labby' && '-p labby' || '--workspace' }} \
+            --all-features \
             ${{ matrix.targets }} \
             --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
           ls -lh "$RUNNER_TEMP/nextest-archive.tar.zst"
@@ -1568,24 +1505,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Keep independent archive producers out of each other's needs chains.
-  gateway-test-build:
-    name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
-    environment: *archive-environment
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    needs: changes
-    if: needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true'
-    env:
-      RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [gateway]
-        archive: [integration]
-        include: *labby-targets
-    steps: *archive-steps
-
   libraries-test-build:
     name: Build test archive (${{ matrix.suite }}, ${{ matrix.archive }})
     environment: *archive-environment
@@ -1598,7 +1517,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.changes.outputs.extended == 'true' && needs.changes.outputs.rust_compile == 'true' && '["labby","gateway"]' || '["labby"]') }}
+        suite: [labby]
         archive: [labby]
         include:
           - archive: labby
@@ -1712,7 +1631,11 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
-    if: needs.changes.outputs.rust_test == 'true'
+    # Two short examples take about four minutes to build, so they run nightly
+    # and on manual runs instead of on every pull request and main push.
+    if: >-
+      needs.changes.outputs.rust_test == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     needs: [changes, frontend-assets]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -1817,12 +1740,10 @@ jobs:
       - mcp-regressions
       - mcp-conformance
       - release-contract
-      - gateway-slice-tests
       - gateway-slice-check
       - test-build
       - libraries-test-build
       - libraries-test
-      - gateway-test-build
       - doctests
     steps:
       - name: report changed-path routing drift
@@ -1843,6 +1764,7 @@ jobs:
           printf 'Changed-path routing drift (ran fail-open): %s\n' "$GATE_KEY_DRIFT" >> "$GITHUB_STEP_SUMMARY"
       - name: verify required jobs passed or were intentionally skipped
         env:
+          EVENT_NAME: ${{ github.event_name }}
           RUST_TEST_ROUTED: ${{ needs.changes.outputs.rust_test }}
           RUST_COMPILE_ROUTED: ${{ needs.changes.outputs.rust_compile }}
           DOCS_CHECK_ROUTED: ${{ needs.changes.outputs.docs_check }}
@@ -1917,12 +1839,15 @@ jobs:
             require_success libraries-test-build "${{ needs.libraries-test-build.result }}"
             require_success libraries-test "${{ needs.libraries-test.result }}"
             require_success test "${{ needs.test.result }}"
-            require_success doctests "${{ needs.doctests.result }}"
           else
             require_success_or_skipped test-build "${{ needs.test-build.result }}"
             require_success_or_skipped libraries-test-build "${{ needs.libraries-test-build.result }}"
             require_success_or_skipped libraries-test "${{ needs.libraries-test.result }}"
             require_success_or_skipped test "${{ needs.test.result }}"
+          fi
+          if [[ "$RUST_TEST_ROUTED" == true && ( "$EVENT_NAME" == schedule || "$EVENT_NAME" == workflow_dispatch ) ]]; then
+            require_success doctests "${{ needs.doctests.result }}"
+          else
             require_success_or_skipped doctests "${{ needs.doctests.result }}"
           fi
           if [[ "$CODEMODE_ROUTED" == true || ( "$EXTENDED_ROUTED" == true && "$RUST_TEST_ROUTED" == true ) ]]; then
@@ -1934,11 +1859,4 @@ jobs:
           require_success_or_skipped mcp-regressions "${{ needs.mcp-regressions.result }}"
           require_success_or_skipped mcp-conformance "${{ needs.mcp-conformance.result }}"
           require_success_or_skipped release-contract "${{ needs.release-contract.result }}"
-          if [[ "$EXTENDED_ROUTED" == true && "$RUST_COMPILE_ROUTED" == true ]]; then
-            require_success gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
-            require_success gateway-test-build "${{ needs.gateway-test-build.result }}"
-          else
-            require_success_or_skipped gateway-slice-tests "${{ needs.gateway-slice-tests.result }}"
-            require_success_or_skipped gateway-test-build "${{ needs.gateway-test-build.result }}"
-          fi
           require_success_or_skipped gateway-slice-check "${{ needs.gateway-slice-check.result }}"

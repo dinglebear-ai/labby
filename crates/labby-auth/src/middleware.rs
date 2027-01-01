@@ -321,12 +321,6 @@ impl AuthLayer {
         self.with(|inner| inner.login_path = path.into())
     }
 
-    /// Override the session cookie name read from inbound requests.
-    #[must_use]
-    pub fn with_session_cookie_name(self, name: impl Into<String>) -> Self {
-        self.with(|inner| inner.session_cookie_name = name.into())
-    }
-
     /// Project authentication failures into a consumer-specific response
     /// envelope without duplicating authentication policy in the consumer.
     #[must_use]

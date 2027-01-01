@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md"}
-EXCLUDED = ("docs/sessions/", "docs/superpowers/", "docs/archive/", "docs/references/", ".full-review/", ".full-review-archive/", "vendor/")
+EXCLUDED = ("docs/sessions/", "docs/superpowers/", "docs/references/", ".full-review/", ".full-review-archive/", "vendor/")
 
 
 def fingerprint(path: Path) -> tuple | None:

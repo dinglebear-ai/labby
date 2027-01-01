@@ -1,4 +1,4 @@
-//! MCP transport layer — the translation between `labby-apis` clients and
+//! MCP transport layer — the translation between Labby operations and
 //! the Model Context Protocol. See `crates/labby/src/mcp/CLAUDE.md` for
 //! the full rulebook on dispatch, envelopes, and the shared catalog.
 
@@ -92,7 +92,5 @@ pub mod upstream;
 #[cfg(all(test, feature = "gateway"))]
 mod upstream_error_passthrough_tests;
 
-#[allow(unused_imports)]
 pub use envelope::{ToolEnvelope, ToolError};
-#[allow(unused_imports)]
 pub use registry::ToolRegistry;

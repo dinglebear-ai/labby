@@ -1,6 +1,6 @@
 [package]
 name = "labby-primitives"
-description = "Leaf crate of shared vocabulary types with no internal workspace dependencies: action/param catalog metadata and static SSRF preflight checks, used by both the labby-apis product SDK and the gateway-extraction crates."
+description = "Leaf crate of shared vocabulary types with no internal workspace dependencies: action/param catalog metadata and static SSRF preflight checks, used by the product and the gateway-extraction crates."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

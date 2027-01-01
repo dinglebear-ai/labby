@@ -41,8 +41,7 @@ the owning runtime's filesystem checks.
 Public variants, fields, wire labels, schema versions, URI/scope compatibility
 names, cancellation identifiers, and error-prefix strings are contracts. Keep
 names such as `lab://`, `lab:read`, `lab`, and `lab:admin` across the product
-rename. SDK compatibility re-exports in `labby-apis::core` refer to these same
-types; change the canonical definitions here rather than creating another copy.
+rename. Change the canonical definitions here rather than creating another copy.
 
 ## Digests
 

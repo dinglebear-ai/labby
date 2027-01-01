@@ -287,7 +287,7 @@ pub fn ssh_hosts() -> Result<Vec<String>, ToolError> {
 }
 
 fn ssh_host_aliases(contents: &str) -> Vec<String> {
-    labby_apis::core::ssh::parse_ssh_config(contents)
+    crate::ssh_config::parse_ssh_config(contents)
         .into_iter()
         .map(|host| host.alias)
         .filter(|alias| {

@@ -8,7 +8,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-use crate::path_safety::{canonicalize_and_reject_read_path, rel_to_unix_string};
+use crate::path_safety::rel_to_unix_string;
 use crate::path_safety::{
     canonicalize_and_reject_write_path, reject_existing_symlink_ancestors,
     reject_existing_symlinks_in_path, reject_symlink,

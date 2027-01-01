@@ -368,12 +368,12 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     )
     # `just docs-check` validates both generated inventories and local links in
     # maintained Markdown. Canonical prose participates in the check; explicit
-    # historical/work-product trees (archive, sessions, superpowers) do not.
+    # historical/work-product trees (sessions, superpowers) do not.
     docs_check = any_match(
         paths,
         lambda p: (
             starts(p, "docs/")
-            and not starts(p, "docs/archive/", "docs/sessions/", "docs/superpowers/")
+            and not starts(p, "docs/sessions/", "docs/superpowers/")
         )
         # `just docs-check` also checks the license every manifest declares and
         # the address the installer plugin suggests.

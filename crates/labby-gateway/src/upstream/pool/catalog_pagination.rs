@@ -415,19 +415,6 @@ pub(super) async fn list_prompts(
     .await
 }
 
-pub(super) async fn list_prompts_with_budget(
-    peer: &Peer<RoleClient>,
-    deadline: Duration,
-    item_limit: usize,
-    budget: &SharedCatalogBudget,
-) -> Result<Vec<Prompt>, CatalogPaginationError> {
-    collect_bounded_with_budget(deadline, item_limit, Some(budget), |params| async move {
-        let result = peer.list_prompts(params).await?;
-        Ok((result.prompts, result.next_cursor))
-    })
-    .await
-}
-
 pub(super) async fn list_resources(
     peer: &Peer<RoleClient>,
     deadline: Duration,
@@ -439,19 +426,6 @@ pub(super) async fn list_resources(
     collect_bounded(deadline, item_limit, |params| async move {
         let mut result = peer.list_resources(asked_for(linked, params, via)).await?;
         note_link(linked, &mut result.resources, |row| &mut row.meta);
-        Ok((result.resources, result.next_cursor))
-    })
-    .await
-}
-
-pub(super) async fn list_resources_with_budget(
-    peer: &Peer<RoleClient>,
-    deadline: Duration,
-    item_limit: usize,
-    budget: &SharedCatalogBudget,
-) -> Result<Vec<Resource>, CatalogPaginationError> {
-    collect_bounded_with_budget(deadline, item_limit, Some(budget), |params| async move {
-        let result = peer.list_resources(params).await?;
         Ok((result.resources, result.next_cursor))
     })
     .await

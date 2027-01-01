@@ -1268,8 +1268,8 @@ additional per-call confirmation or pause step on top of that. Concretely:
 - **CLI:** Code Mode execution is operator-driven and always execute-capable,
   so destructive upstream calls are permitted unconditionally.
 
-Code Mode keeps a best-effort **append-only step journal** and read-only notebook
-projection for each `codemode.step(name, fn)` boundary (owner-scoped and
+Code Mode keeps a best-effort **append-only step journal**
+for each `codemode.step(name, fn)` boundary (owner-scoped and
 redacted at rest). The callback executes in the current run; current runtime
 code never reads an older journal row to resume or replay it. Persistence is
 detached after the response, so a successful Code Mode response is not proof

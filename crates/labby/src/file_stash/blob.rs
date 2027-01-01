@@ -2078,7 +2078,9 @@ mod tests {
                 .await
                 .wait_for_recovery()
                 .await,
-            super::super::FileStashStatus::Blocked(super::super::FileStashBlockedReason::Corrupt)
+            super::super::FileStashStatus::Blocked(
+                super::super::runtime::FileStashBlockedReason::Corrupt
+            )
         );
     }
 

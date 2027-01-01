@@ -17,16 +17,6 @@ pub async fn stream_audit_full(
     send_local_findings(&tx, super::system::run_auth_checks()).await;
 }
 
-pub async fn stream_audit_full_with_relay(
-    _clients: Arc<ServiceClients>,
-    public_relay: Option<Arc<crate::oauth::public_relay::PublicRelayRegistryManager>>,
-    tx: tokio::sync::mpsc::Sender<Finding>,
-) {
-    if send_local_findings(&tx, super::system::run_auth_checks()).await {
-        send_remote_findings(&tx, public_relay).await;
-    }
-}
-
 /// Run the full audit using the caller's already-resolved auth configuration.
 pub async fn stream_audit_full_with_relay_and_auth(
     _clients: Arc<ServiceClients>,

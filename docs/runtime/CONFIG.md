@@ -940,6 +940,5 @@ the retired Agent Artifact Manager's Stash workspace configuration. The newly
 approved File Stash contract has distinct configuration and does not revive that
 schema. The [Discover service](../services/DISCOVER.md) reads the public MCP
 Registry and plugin marketplaces without any setting, and does not bring the old
-ones back. Historical schemas are preserved under
-[../archive/retired-labby](../archive/retired-labby/) and must not be
-reintroduced as compatibility aliases.
+ones back. Historical schemas remain in Git history
+and must not be reintroduced as compatibility aliases.

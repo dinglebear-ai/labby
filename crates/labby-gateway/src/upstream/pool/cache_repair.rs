@@ -26,10 +26,6 @@ enum RuntimeKind {
     Uvx,
 }
 
-pub(super) fn is_repaired(outcome: &CacheRepairOutcome) -> bool {
-    matches!(outcome, CacheRepairOutcome::Repaired { .. })
-}
-
 pub(super) async fn maybe_repair(command: &str, diagnostics: &str) -> CacheRepairOutcome {
     let Some(kind) = runtime_kind(command) else {
         return CacheRepairOutcome::NotApplicable;

@@ -25,19 +25,7 @@ pub enum AssetSource {
     Embedded,
 }
 
-impl AssetSource {
-    /// Serve from `dir` when a directory is configured, otherwise fall back to
-    /// the embedded bundle. This mirrors the previous Labby precedence: a
-    /// configured directory always wins; the embedded bundle is the no-config
-    /// fallback.
-    #[must_use]
-    pub fn from_configured_dir_or_embedded(dir: Option<PathBuf>) -> Self {
-        match dir {
-            Some(dir) => Self::Directory(dir),
-            None => Self::Embedded,
-        }
-    }
-}
+impl AssetSource {}
 
 /// Strip a request path down to a safe relative path, dropping any leading
 /// slashes and rejecting traversal (`..`), absolute, prefix, and root

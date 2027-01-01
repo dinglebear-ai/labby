@@ -24,6 +24,7 @@ pub mod net;
 pub mod process;
 pub mod registry;
 pub mod security;
+mod ssh_config;
 pub mod trace_context;
 pub mod upstream;
 pub mod usage;

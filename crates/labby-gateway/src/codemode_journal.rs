@@ -5,11 +5,9 @@
 //! and `replayed_from` are reserved for the future v2 replay-auth path (epic
 //! lab-5dtw9); v1 never reads them to resume or replay work.
 
-pub mod notebook;
 pub mod receipts;
 pub mod store;
 
-pub use notebook::{CallSummary, Notebook, NotebookCell, project_notebook};
 pub use store::{StepJournalStore, redact_journal_text};
 
 /// One persisted `codemode.step` boundary. `value` is redacted, bounded JSON text.

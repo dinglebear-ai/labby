@@ -40,9 +40,7 @@ Preserve the owning runtime's bounded cancellation and cleanup contract. Droppin
 
 ## HTTP Client Rules
 
-`labby-apis::core::HttpClient` is the shared HTTP primitive for the pure SDK. It owns auth injection, request timeouts, transport error mapping, and request logging. It does **not** implement automatic retry/backoff; operation owners decide whether an attempt is safe to repeat.
-
-The upstream gateway and OpenAPI executor own their specialized hardened transports in `labby-gateway` and `labby-openapi`. Do not force every product operation through the setup/doctor SDK or duplicate a transport in a CLI/MCP/API adapter. Preserve SSRF, redirect, response-size, timeout, credential, and redaction contracts at the owning boundary.
+The upstream gateway and OpenAPI executor own their specialized hardened transports in `labby-gateway` and `labby-openapi`. Do not duplicate a transport in a CLI/MCP/API adapter. Preserve SSRF, redirect, response-size, timeout, credential, and redaction contracts at the owning boundary.
 
 Retry only retryable failures with bounded backoff, and never repeat an unsafe write merely because its transport timed out. Build queries with structured URL APIs rather than string concatenation.
 
@@ -108,18 +106,7 @@ Rules:
 
 Long-running CLI operations may use the shared progress abstraction. MCP relays may forward protocol progress when a caller supplies a progress token; preserve request correlation and transport cancellation. Never print human progress text into an MCP stdio stream or reinterpret progress as proof of successful completion.
 
-## Public API Surface
-
-At the `labby-apis` crate root:
-
-- re-export client types
-- re-export core primitives
-- do not flatten every service type into the crate root
-- keep service-specific errors and models in service modules
-
 ## Documentation Policy
-
-`labby-apis` is a real SDK and must behave like one.
 
 Rules:
 
@@ -142,13 +129,11 @@ Rules:
 
 - CI must not require real services
 - live integration tests must be opt-in
-- shared client logic must be tested in `labby-apis`
 - snapshot tests are appropriate for wire-shape stability
 
 ## Output Rules
 
 - formatting belongs in the output layer
-- `labby-apis` types stay free of presentation concerns
 - avoid ad-hoc `println!`-driven UX logic
 
 The canonical serialization and output-boundary contract lives in [design/SERIALIZATION.md](./design/SERIALIZATION.md).

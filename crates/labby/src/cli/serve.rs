@@ -592,7 +592,7 @@ async fn run_server(
     };
     // Hermetic live-test binaries need a durable principal behind the static bearer so the
     // protected API/MCP/CLI adapters exercise their real authority paths. This hook is compiled
-    // out of product builds and only active in test-support (`proxy-testkit`) builds, where it
+    // out of product builds and only active in test-helpers (`proxy-testkit`) builds, where it
     // still requires the explicit `LABBY_E2E_BOOTSTRAP_STATIC_OWNER=1` opt-in; production owner
     // bootstrap continues to require an authenticated browser session.
     if cfg!(feature = "proxy-testkit")

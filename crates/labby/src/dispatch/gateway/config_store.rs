@@ -27,7 +27,6 @@ use crate::dispatch::error::ToolError;
 
 // `load_gateway_config` is consumed by the gateway API integration tests.
 // Allow the bin-target unused-import lint for the test-only re-export.
-#[allow(unused_imports)]
 pub use host_config::load_gateway_config;
 #[cfg(test)]
 pub(crate) use host_config::write_gateway_config;

@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _, Unit};
 use serde::{Deserialize, Serialize};
 
-use super::counts::{Counts, sum};
+use super::counts::Counts;
 use super::row::{TurnState, UsageRow};
 use crate::{AgentHostError, OwnerId, Result};
 
@@ -489,13 +489,4 @@ pub(super) fn starts(
     Ok(starts)
 }
 
-impl Use {
-    /// Input, cached input included.
-    #[must_use]
-    pub fn all_input(&self) -> Option<u64> {
-        sum(
-            self.input_tokens,
-            sum(self.cache_read_tokens, self.cache_write_tokens),
-        )
-    }
-}
+impl Use {}

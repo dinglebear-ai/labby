@@ -50,8 +50,7 @@ wildcards = "allow"
 name = "unsafe-libyaml"
 reason = "Untrusted YAML must be parsed by the workspace pure-Rust parser."
 
-# Convention enforcement — codifies rules from /CLAUDE.md and
-# crates/labby-apis/CLAUDE.md that clippy can't enforce on its own.
+# Convention enforcement — codifies rules from /CLAUDE.md that clippy can't enforce on its own.
 # `wrappers` whitelists *direct* dep-graph parents allowed to pull the
 # banned crate in. Any other crate in the workspace doing so fails.
 #
@@ -63,12 +62,12 @@ reason = "Untrusted YAML must be parsed by the workspace pure-Rust parser."
 [[bans.deny]]
 name = "clap"
 wrappers = ["labby", "clap_complete"]
-reason = "Binary-only: labby-apis must stay pure. CLI parsing lives in `labby`."
+reason = "CLI parsing lives in `labby`."
 
 [[bans.deny]]
 name = "rmcp"
 wrappers = ["labby", "labby-auth", "labby-gateway"]
-reason = "Binary-only: labby-apis must stay pure. MCP server lives in `labby`."
+reason = "MCP server lives in `labby`."
 
 [[bans.deny]]
 name = "anyhow"
@@ -81,11 +80,11 @@ wrappers = [
     "agent-client-protocol",
     "agent-client-protocol-schema",
 ]
-reason = "labby-apis uses `thiserror`. anyhow is for the binary only."
+reason = "Library crates use `thiserror`."
 
 [[bans.deny]]
 name = "tabled"
-reason = "Binary-only: table formatting happens in `crates/labby/src/output/`, not labby-apis."
+reason = "Binary-only: table formatting happens in `crates/labby/src/output/`."
 
 [sources]
 unknown-registry = "deny"
