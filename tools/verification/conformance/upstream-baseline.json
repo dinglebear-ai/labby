@@ -27,8 +27,8 @@
   },
   "rmcp_production_base": {
     "repository": "modelcontextprotocol/rust-sdk",
-    "release_tag": "rmcp-v3.17.1",
-    "commit": "07b4ea9142046aa33d202ec3bc5a86ab64b606ce",
-    "crate_version": "3.17.1"
+    "release_tag": "rmcp-v3.9.0",
+    "commit": "5596a8a0bba2a1ec5519cc855cdadf23e4dcecdc",
+    "crate_version": "3.9.0"
   }
 }

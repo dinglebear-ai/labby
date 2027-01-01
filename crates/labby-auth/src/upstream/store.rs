@@ -706,6 +706,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: true,
                 requested_scopes: vec!["mcp:read".to_string()],
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now,
                 expires_at: now + 300,
             })
@@ -744,6 +746,8 @@ mod tests {
             expected_issuer: None,
             require_issuer: false,
             requested_scopes: Vec::new(),
+            token_endpoint: None,
+            redirect_uri: None,
             created_at: now - 400,
             expires_at: now - 1, // already expired
         };

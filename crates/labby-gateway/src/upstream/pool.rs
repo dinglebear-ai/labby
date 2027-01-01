@@ -173,6 +173,7 @@ mod task_route_record;
 mod task_route_schema;
 mod task_route_store;
 mod tasks;
+pub use tasks::is_task_acknowledgement;
 pub use tasks::task_protocol_error;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod testsupport;
