@@ -108,7 +108,6 @@ fn validate_generation(
         Err(FileStashStoreError::Corrupt)
     }
 }
-/// Schema v3. A new database takes this and then the steps after it.
 /// Schema v4. A new database gets it and then the steps after it.
 const SCHEMA: &str = r"
 CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
