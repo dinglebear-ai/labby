@@ -1198,6 +1198,45 @@ async fn reminted_unlisted_supporting_uri_resolves_and_reads_through_gateway() {
             .iter()
             .any(|entry| entry.uri.ends_with("/parent/child/SKILL.md"))
     );
+    let folder = async |uri: &str| {
+        let params = crate::skills::directory::DirectoryParams {
+            uri: uri.to_owned(),
+            cursor: None,
+        };
+        let listing = directory_skill_listing(&context, uri).await?;
+        crate::skills::directory::directory_page(
+            &listing,
+            &params,
+            &context.catalog_visibility_key(),
+        )
+        .map(|page| {
+            page.resources
+                .into_iter()
+                .map(|child| (child.name, child.mime_type))
+                .collect::<Vec<_>>()
+        })
+    };
+    let kind = |kind: &str| Some(kind.to_owned());
+    assert_eq!(
+        folder("skill://up/skill/native/parent").await.unwrap(),
+        [
+            ("SKILL.md".to_owned(), kind("text/markdown")),
+            ("child".to_owned(), kind("inode/directory")),
+            ("unique.txt".to_owned(), None),
+        ],
+        "a connected server's folder shows its own files and skills"
+    );
+    assert!(
+        folder("skill://labby/generation-marker")
+            .await
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "SKILL.md"),
+        "Labby's own folders stay open beside it"
+    );
+    for unknown in ["skill://up/skill/native/none", "skill://other/skill/a"] {
+        assert_eq!(folder(unknown).await.unwrap_err().kind(), "invalid_param");
+    }
     let listed_owner = resolve_visible_skill(&context, "skill://up/skill/native/parent/unique.txt")
         .await
         .unwrap()

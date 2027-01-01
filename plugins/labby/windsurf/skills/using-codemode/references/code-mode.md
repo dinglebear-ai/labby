@@ -195,6 +195,21 @@ Unscoped admin/trusted-local callers can discover Labby-owned JSON resources wit
 Read these with `codemode.readResource(uri)` and parse `contents[].text` inside
 the sandbox. Namespace/tool-scoped runs cannot access these operator views.
 
+Where the operator turned on the experimental filesystems extension, a Stash is also
+a folder tree: `codemode.listDirectory("stash://me/tree")`,
+`codemode.searchResources("stash://me/tree", { glob: "**/*.md", query: "words" })`,
+`codemode.statResource(uri)`, and `codemode.readResource(uri)` on the returned URIs.
+Pass a returned `nextCursor` as `{ cursor }` until there is none: a search page can
+be empty and still have more after it.
+To change a file, keep the `revision` from `statResource` and pass it:
+`codemode.writeResource(uri, text, { ifMatch: revision })`, or
+`{ ifNoneMatch: "*" }` for a new file. A `conflict` error means the file changed:
+read it again, merge, and write with the new revision. Never retry with the new
+revision and the old text. `codemode.deleteResource(uri, { ifMatch: revision })` asks the
+person first. If it fails with `confirmation_required` and an address, give them the
+address, and run the same delete again once they say they approved. A `not_found`
+error that names `mcp.extensions.filesystems` means it is off; use `labby::stash`.
+
 `writeArtifact(relativePath, stringContent, { contentType })` writes on the gateway
 host under `$LABBY_HOME/code-mode-artifacts/<run>/<relativePath>`. Writes by
 trusted-local or authenticated callers return an opaque `artifact_id` in the
@@ -275,6 +290,13 @@ persist between executions.
   `callTool("labby::snippets", { action: "snippets.exec", params: { name, params } })`.
 - `codemode.getPrompt(id, args)` resolves a discovered Prompt using its exact
   `prompt::<upstream>::<name>` ID.
+- `codemode.request(upstream, method, params)` calls a method of an MCP
+  extension that the named server declares and Labby does not implement, and
+  returns the server's result object. It needs execution authority and a run that
+  is not limited by `tools`. It rejects core methods such as `tools/call` and those
+  of extensions Labby implements, such as `skills/list`; use their helpers. It
+  counts as a call and may have effects. A server cannot ask for input here, and a script cannot receive
+  an extension's notifications.
 - `codemode.listSkills()` lists caller-visible Agent Skills;
   `codemode.getSkill(uri)` returns authorized metadata, with the files of the
   skill under `skill.resources`, and `codemode.readSkill(uri)` reads one file as

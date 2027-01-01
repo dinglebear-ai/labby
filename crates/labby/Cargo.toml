@@ -64,6 +64,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 schemars.workspace = true
 percent-encoding.workspace = true
+globset = { version = "0.4", default-features = false }
 serde-saphyr.workspace = true
 flate2 = "1"
 anyhow.workspace = true

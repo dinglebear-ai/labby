@@ -23,6 +23,10 @@
 //! server-to-client request (there is no session to route the client's reply
 //! to), and rmcp gives such a request no declared capabilities, so it always
 //! takes that error path.
+//!
+//! A 2026-07-28 client gets `input_required` itself, unless it holds a question
+//! whose capability the request did not declare: see
+//! [`refuse_undeclared_questions`].
 
 // Sampling and roots are deprecated by SEP-2577, but they are exactly the
 // legacy requests this module exists to send.
@@ -32,9 +36,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolResponse, ClientCapabilities, ClientResult, ElicitRequestParams, ErrorCode,
-    GetPromptResponse, InputRequest, InputRequiredResult, InputResponses, ProtocolVersion,
-    ReadResourceResponse, RequestMetaObject, ServerRequest, ServerResult,
+    CallToolResponse, ClientCapabilities, ClientResult, ElicitRequestParams, ElicitationCapability,
+    ErrorCode, GetPromptResponse, InputRequest, InputRequests, InputRequiredResult, InputResponses,
+    ProtocolVersion, ReadResourceResponse, RequestMetaObject, ServerRequest, ServerResult,
 };
 use rmcp::service::{PeerRequestOptions, RequestContext};
 use rmcp::{ErrorData, RoleServer};
@@ -140,6 +144,8 @@ pub(crate) fn advertise_declared_capabilities_in(
 pub(crate) trait MrtrOutcome: Sized {
     fn into_input_required(self) -> Result<InputRequiredResult, Self>;
 
+    fn from_input_required(required: InputRequiredResult) -> Self;
+
     /// The questions of such a result.
     #[cfg(feature = "gateway")]
     fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult>;
@@ -157,6 +163,10 @@ fn drop_approval_marks(outcome: &mut impl MrtrOutcome) {
 }
 
 impl MrtrOutcome for CallToolResponse {
+    fn from_input_required(required: InputRequiredResult) -> Self {
+        Self::InputRequired(required)
+    }
+
     #[cfg(feature = "gateway")]
     fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
         match self {
@@ -174,6 +184,10 @@ impl MrtrOutcome for CallToolResponse {
 }
 
 impl MrtrOutcome for GetPromptResponse {
+    fn from_input_required(required: InputRequiredResult) -> Self {
+        Self::InputRequired(required)
+    }
+
     #[cfg(feature = "gateway")]
     fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
         match self {
@@ -191,6 +205,10 @@ impl MrtrOutcome for GetPromptResponse {
 }
 
 impl MrtrOutcome for ReadResourceResponse {
+    fn from_input_required(required: InputRequiredResult) -> Self {
+        Self::InputRequired(required)
+    }
+
     #[cfg(feature = "gateway")]
     fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
         match self {
@@ -208,6 +226,10 @@ impl MrtrOutcome for ReadResourceResponse {
 }
 
 impl MrtrOutcome for ServerResult {
+    fn from_input_required(required: InputRequiredResult) -> Self {
+        Self::InputRequiredResult(required)
+    }
+
     #[cfg(feature = "gateway")]
     fn input_required_mut(&mut self) -> Option<&mut InputRequiredResult> {
         match self {
@@ -247,7 +269,15 @@ where
     #[cfg(feature = "gateway")]
     drop_approval_marks(&mut outcome);
     if !is_legacy_request(context) {
-        return Ok(outcome);
+        return match outcome.into_input_required() {
+            Ok(required) => {
+                if let Some(requests) = &required.input_requests {
+                    refuse_undeclared_questions(context, action, requests)?;
+                }
+                Ok(T::from_input_required(required))
+            }
+            Err(done) => Ok(done),
+        };
     }
     for round in 0..rmcp::model::DEFAULT_MRTR_MAX_ROUNDS {
         let required = match outcome.into_input_required() {
@@ -318,25 +348,67 @@ async fn fulfil_input_requests(
     };
     // Check every request before sending any, so a call the client cannot
     // complete never shows the user a prompt it will then discard.
-    for request in requests.values() {
-        if let Some(missing) = missing_capability(&capabilities, request) {
-            return Err(error(
-                ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY,
-                "input_required_unsupported",
-                format!(
-                    "`{action}` needs the client to answer `{}`, but this session did not declare the `{missing}` capability at initialize. Use a client that supports it, or one that speaks MCP 2026-07-28.",
-                    request_method(request)
-                ),
-                Some(json!({ "required_capability": missing })),
-                action,
-            ));
-        }
+    if let Some(error) = undeclared_question_error(&capabilities, action, requests, LEGACY_REMEDY) {
+        return Err(error);
     }
     for (key, request) in requests {
         let value = send_legacy_request(context, timeout, action, request).await?;
         responses.insert(key.clone(), value);
     }
     Ok(responses)
+}
+
+const LEGACY_REMEDY: &str = "this session did not declare the capability at initialize. Use a client that supports it, or one that speaks MCP 2026-07-28.";
+const MODERN_REMEDY: &str =
+    "this request did not declare the capability. Use a client that supports it.";
+
+/// Refuse a server's questions that a 2026-07-28 client never said it can
+/// answer.
+///
+/// The spec forbids sending such a question, whoever asks it, and a connected
+/// server may ask without checking. The client gets `-32021` naming what it
+/// would have to support. A direct in-process call has no negotiated version
+/// and keeps its result.
+pub(crate) fn refuse_undeclared_questions(
+    context: &RequestContext<RoleServer>,
+    action: &str,
+    requests: &InputRequests,
+) -> Result<(), ErrorData> {
+    if is_legacy_request(context) || context.protocol_version().is_none() {
+        return Ok(());
+    }
+    let declared = context.meta.client_capabilities().unwrap_or_default();
+    undeclared_question_error(&declared, action, requests, MODERN_REMEDY).map_or(Ok(()), Err)
+}
+
+fn undeclared_question_error(
+    declared: &ClientCapabilities,
+    action: &str,
+    requests: &InputRequests,
+    remedy: &str,
+) -> Option<ErrorData> {
+    let (request, missing) = requests
+        .values()
+        .find_map(|request| Some((request, missing_capability(declared, request)?)))?;
+    Some(error(
+        ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY,
+        "input_required_unsupported",
+        format!(
+            "`{action}` needs the client to answer `{}`, which takes the `{missing}` capability, and {remedy}",
+            request_method(request)
+        ),
+        Some(json!({
+            "required_capability": missing,
+            "requiredCapabilities": capability_object(missing),
+        })),
+        action,
+    ))
+}
+
+/// `elicitation.form` as the `ClientCapabilities` object that declares it.
+fn capability_object(path: &str) -> Value {
+    path.rsplit('.')
+        .fold(json!({}), |inner, key| json!({ key: inner }))
 }
 
 fn request_method(request: &InputRequest) -> &'static str {
@@ -361,13 +433,10 @@ fn missing_capability(
         InputRequest::Elicitation(request) => {
             let elicitation = capabilities.elicitation.as_ref();
             match &request.params {
-                ElicitRequestParams::UrlElicitationParams { .. } => elicitation
-                    .and_then(|elicitation| elicitation.url.as_ref())
-                    .is_none()
-                    .then_some("elicitation.url"),
-                _ => elicitation
-                    .and_then(|elicitation| elicitation.form.as_ref())
-                    .is_none()
+                ElicitRequestParams::UrlElicitationParams { .. } => (!elicitation
+                    .is_some_and(ElicitationCapability::supports_url))
+                .then_some("elicitation.url"),
+                _ => (!elicitation.is_some_and(ElicitationCapability::supports_form))
                     .then_some("elicitation.form"),
             }
         }

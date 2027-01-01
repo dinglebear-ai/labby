@@ -534,6 +534,77 @@ pub(crate) fn first_party_skill_listing(context: &SkillRegistryContext) -> Skill
     listing
 }
 
+/// The Skills that the directory URI can belong to: Labby's own, or those of
+/// the one connected server that the URI names. No other server is asked.
+pub(crate) async fn directory_skill_listing(
+    context: &SkillRegistryContext,
+    uri: &str,
+) -> Result<SkillsListResult, ToolError> {
+    #[cfg_attr(not(feature = "gateway"), allow(unused_mut))]
+    let mut listing = first_party_skill_listing(context);
+    #[cfg(feature = "gateway")]
+    {
+        let prefix = format!("{uri}/");
+        let own = listing
+            .skills
+            .iter()
+            .flat_map(|skill| skill.resources.iter().flatten())
+            .any(|file| file.uri == uri || file.uri.starts_with(&prefix));
+        if !own {
+            listing.skills = proxied_directory_skills(context, uri).await?;
+        }
+    }
+    #[cfg(not(feature = "gateway"))]
+    let _ = uri;
+    Ok(listing)
+}
+
+#[cfg(feature = "gateway")]
+async fn proxied_directory_skills(
+    context: &SkillRegistryContext,
+    uri: &str,
+) -> Result<Vec<SkillEntry>, ToolError> {
+    let origin = parse_skill_uri(uri)
+        .map_err(|error| ToolError::InvalidParam {
+            message: error.user_message().to_string(),
+            param: "uri".to_string(),
+        })?
+        .origin()
+        .to_string();
+    if !context.scope.allows_upstream(&origin) {
+        return Ok(Vec::new());
+    }
+    let Some(manager) = context.manager.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let Some(config) = manager
+        .upstream_config(&origin)
+        .await
+        .filter(|config| config.enabled && config.proxy_skills)
+    else {
+        return Ok(Vec::new());
+    };
+    let pool = manager.current_pool().await.ok_or_else(|| ToolError::Sdk {
+        sdk_kind: "runtime_unavailable".into(),
+        message: "gateway runtime is unavailable while reading a skill directory".into(),
+    })?;
+    let provider = SepSkillProvider::new(
+        pool,
+        config.clone(),
+        context.scope.subject().map(str::to_string),
+    );
+    let skills = provider
+        .discover(&SkillDiscoverRequest::default())
+        .await
+        .map_err(provider_error_to_tool)?
+        .skills
+        .into_iter()
+        .map(SkillProviderEntry::into_validated)
+        .collect::<Vec<_>>();
+    let minted = aggregate::mint_proxied_entries(&config, &skills, None);
+    Ok(context.scope.held(minted.entries))
+}
+
 /// List caller-visible Skills while optionally bounding each proxied provider
 /// before federation. Product paths that already own a small result budget
 /// (notably query-driven Code Mode search) must pass it here rather than

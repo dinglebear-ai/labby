@@ -113,7 +113,7 @@ pub(super) async fn handle_tool_call_event<'a, H: CodeModeHost>(
     // Full-result calls cannot enter reserved/local providers or snippet routing.
     // Admit/count first, then reject before any host-visible operation.
     if full_result
-        && (is_internal
+        && (is_reserved_tool_id(&id)
             || crate::local_provider::try_parse_local_provider_call(&id)
                 .ok()
                 .flatten()
@@ -279,7 +279,19 @@ fn internal_call_over_ceiling_response(
 }
 
 /// Keep admission and completion aligned with the namespace used by dispatch.
+///
+/// A reserved call that only looks something up has its own ceiling and no trace
+/// row. One that changes a resource, or that a connected server gets and can act
+/// on, is admitted, traced and counted like a tool call.
 pub(super) fn is_internal_tool_id(id: &str) -> bool {
+    is_reserved_tool_id(id)
+        && crate::types::split_namespaced_id(id).is_none_or(|(_, tool)| {
+            tool != "extension_request" && !crate::host::changes_resource(tool)
+        })
+}
+
+/// Whether ID is in the namespace that scripts can't give a tool of their own.
+fn is_reserved_tool_id(id: &str) -> bool {
     // Use dispatch's canonical, allocation-free namespace splitter. Parsing is
     // bounded by the byte guard; oversized IDs keep their bounded rejection path.
     if id.len() <= crate::protocol::MAX_TOOL_ID_BYTES {
@@ -293,6 +305,17 @@ pub(super) fn is_internal_tool_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_that_changes_a_resource_is_metered_like_a_tool() {
+        for id in ["stat_resource", "list_directory", "read_resource"] {
+            assert!(is_internal_tool_id(&format!("__lab_internal::{id}")));
+        }
+        for id in ["write_resource", "delete_resource"] {
+            let id = format!("__lab_internal::{id}");
+            assert!(!is_internal_tool_id(&id) && is_reserved_tool_id(&id));
+        }
+    }
 
     #[test]
     fn over_ceiling_fallback_is_limited_to_discovery_contracts() {

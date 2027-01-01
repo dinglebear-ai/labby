@@ -18,6 +18,7 @@ use super::super::types::UpstreamCapability;
 use super::super::types::UpstreamRuntimeOwner;
 use super::UpstreamPool;
 use super::bounded_connect::BoundedConnectError;
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::connect::stable_jitter_seed;
 use super::helpers::{
@@ -396,13 +397,27 @@ impl UpstreamPool {
         if self.upstream_call_slots(&config.name).await.free() == 0 {
             return Heartbeat::Stale;
         }
-        match catalog_pagination::list_tools(&observed.peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-            .await
+        let freshness = PageFreshness::default();
+        self.forget_list_freshness(&config.name, None, UpstreamListing::Tools);
+        match catalog_pagination::list_tools_noting(
+            &observed.peer,
+            DISCOVERY_TIMEOUT,
+            MAX_UPSTREAM_TOOLS,
+            &freshness,
+        )
+        .await
         {
             Ok(tools) => {
                 if !self.publish_observed_tools(&observed, tools).await {
                     return Heartbeat::Stale;
                 }
+                self.record_list_freshness(
+                    &config.name,
+                    None,
+                    &observed.peer,
+                    UpstreamListing::Tools,
+                    &freshness,
+                );
                 tracing::info!(
                     surface = "dispatch",
                     service = "upstream.pool",

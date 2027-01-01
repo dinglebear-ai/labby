@@ -152,14 +152,55 @@ Inside the sandbox:
   [Stash files as tool arguments](../surfaces/MCP.md#stash-files-as-tool-arguments).
 - `await codemode.readResource("lab://upstream/<name>/<uri>")` reads an
   upstream MCP resource and returns its normal `ReadResourceResult` object.
+- `await codemode.statResource(uri)`, `codemode.listDirectory(uri, { cursor })`,
+  `codemode.searchResources(uri, { glob, query, cursor })`,
+  `codemode.writeResource(uri, text, { ifMatch })` and
+  `codemode.deleteResource(uri, { ifMatch })` use the experimental
+  [filesystems extension](../surfaces/MCP.md#filesystems-extension-experimental) on
+  `stash://me/...` and `lab://upstream/<name>/<uri>`. They fail with `not_found` while
+  it is off. A write takes `ifMatch` or `ifNoneMatch: "*"` and fails with `conflict`,
+  naming the current revision, when the resource changed. Instead of text it takes
+  `{ text | blob, mimeType }`. A listing or search has more while it returns a
+  `nextCursor`, even when its page is empty. Deleting a Stash file asks the person, like
+  `stash.delete`, and fails with `confirmation_required` if they have not said yes. Writes and deletes count as tool calls, appear in the
+  run's trace, and are refused in a read-only run.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
   exposed MCP Prompt through the same exposure and OAuth-subject policy as the
   native prompt surface.
+- `await codemode.request(upstream, method, params)` calls a method of an MCP
+  extension that Labby doesn't implement; see
+  [Extension methods](#extension-methods).
 - `await codemode.listSkills()` lists caller-visible Agent Skills from the
   canonical Skills registry.
 - `await codemode.getSkill("skill://...")` fetches one authorized Skill
   entry, and `await codemode.readSkill("skill://...")` reads its verified
   manifest-bound content.
+
+### Extension methods
+
+`codemode.request("server", "foo/do", { ... })` sends one request of an
+extension, or of an `experimental` key, that the named server declares, and
+returns the server's result object. It follows the rules of a direct extension
+request (see [Upstream Extensions](../surfaces/MCP.md#upstream-extensions)): the
+caller's own sign-in where the server needs one, and execution rights. It is
+refused in `codemode_read`, in a run limited to certain tools, and for a server
+outside the run's scope. Methods of the protocol itself (`tools/call`,
+`resources/read` and so on) and of extensions Labby implements are refused too;
+those have their own helpers.
+
+The server may change something, so a request counts toward the run's call limit
+and appears in its trace as `__lab_internal::extension_request`, unlike Labby's
+own helpers. A run that fails after one reports that it may have had effects.
+
+A script speaks for itself, so the server is told only that the extension of
+this method is supported, with empty settings, and nothing about the person's
+app. Two things can't work here. The server can't ask a question: a result that
+asks for input becomes `input_required_unsupported`. And a script can't receive
+the extension's notifications, because a run has nothing that listens; an app
+does that with `subscriptions/listen`.
+
+For a server behind a linked Labby, use the name that the run knows it by. A
+server behind two or more links can't be reached this way.
 
 ### Identical runs at the same time
 

@@ -254,7 +254,7 @@ fn classify_regular_upstream_resource_templates_with(
 }
 
 #[cfg(any(feature = "gateway", test))]
-fn is_ui_resource_uri(uri: &str) -> bool {
+pub(super) fn is_ui_resource_uri(uri: &str) -> bool {
     uri.get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ui://"))
 }
@@ -917,8 +917,14 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(
+                    crate::mcp::cache_hints::UpstreamListing::Resources,
+                    &context,
+                )
+                .await;
             let mut result = ListResourcesResult::with_all_items(resources)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -1353,8 +1359,14 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(
+                crate::mcp::cache_hints::UpstreamListing::Resources,
+                &context,
+            )
+            .await;
         let mut result = ListResourcesResult::with_all_items(resources)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)
@@ -1454,8 +1466,14 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(
+                    crate::mcp::cache_hints::UpstreamListing::ResourceTemplates,
+                    &context,
+                )
+                .await;
             let mut result = ListResourceTemplatesResult::with_all_items(templates)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -1488,7 +1506,12 @@ impl LabMcpServer {
                 Err(error) => Err(error),
             };
             match authority {
-                Ok(()) => templates.accept(crate::mcp::file_stash::template()),
+                Ok(()) => {
+                    templates.accept(crate::mcp::file_stash::template());
+                    if crate::mcp::resource_operations::is_enabled() {
+                        templates.accept(crate::mcp::resource_operations::tree_template());
+                    }
+                }
                 Err(error) if error.kind() == "not_found" => {}
                 Err(error) => {
                     return Err(crate::mcp::file_stash::list_error(&error)).inspect_err(failure);
@@ -1586,8 +1609,14 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(
+                crate::mcp::cache_hints::UpstreamListing::ResourceTemplates,
+                &context,
+            )
+            .await;
         let mut result = ListResourceTemplatesResult::with_all_items(templates)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)

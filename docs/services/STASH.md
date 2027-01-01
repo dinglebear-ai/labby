@@ -805,6 +805,64 @@ shows pictures, text, and HTML. HTML runs in a frame without an origin that can 
 neither Labby nor the session, and cannot send itself to another site. As behind a public
 link, it may load pictures, fonts, styles, and scripts over https.
 
+## Files and folders as MCP resources
+
+**Experimental, off by default.** With this in `config.toml`, an MCP client can use
+the Stash like a folder tree, through the draft
+[filesystems extension](../surfaces/MCP.md#filesystems-extension-experimental):
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+| Address | What it is |
+| --- | --- |
+| `stash://me` | The top: `tree` and `shared`. |
+| `stash://me/tree/<folder>/<name>` | A file or folder of the caller's own, each part percent-encoded. |
+| `stash://me/shared` | What others shared with the caller, for reading. Its files have ID addresses. |
+| `stash://me/files/<id>` | One file, wherever it is moved to. |
+
+A folder exists while a file that the caller can see is in it or below it. When a
+folder and a file have the same path, the path is the folder's and the file is
+listed by its ID address.
+
+Access is the same as everywhere else in the Stash. A file that is off for agents,
+or not on a loadout's list, is missing from listings, search results, lookups and
+reads, and so is a folder that holds nothing else. A name such a file holds cannot
+be taken; the answer says only that the name is not available. While an upload that
+is under way holds a name, the answer is that the Stash is busy, and a retry helps.
+
+Each file has a `revision` that changes with every save, through any door. Only
+restoring an older version brings back the revision that content had. A write
+names either the revision it starts from (`ifMatch`) or that nothing may be there
+yet (`ifNoneMatch: "*"`). Labby checks it again in the transaction that stores the
+file, so of two writers that read the same revision only one succeeds. The other gets
+the current revision and has changed nothing. The replaced content stays as an
+[older version](#older-versions).
+
+A file that deletes itself keeps its remaining time when it is written this way, except
+that a write in a temp folder leaves it at least 7 days. A file there that does not
+expire goes on lasting. The time is in `_meta["ai.dinglebear.labby/expires-at"]`.
+
+Deleting a file needs its revision too, and the person's yes, as `stash.delete` does; see
+[how it is asked](../surfaces/MCP.md#filesystems-extension-experimental). `stash.delete`
+takes the same revision as `if_revision`, for one file. Older versions go with the file.
+
+What it refuses:
+
+- Deleting a folder. Use `stash.delete` with `folder`.
+- Writing a folder, a file shared by someone else, or an agent's
+  [artifact](#agents-artifacts), and any write over a connection whose loadout
+  lists its files or that has tools turned off.
+- More than 8 MiB in one write. Use `stash.upload_link` for a larger file.
+
+A client can [listen](#hearing-about-changes) to these addresses, except `stash://me`,
+whose two folders are always there. A path can be listened to before anything is there.
+`updated` comes for a path when a file appears there, changes, or leaves, for a folder
+when that happens in it or below it, and for `stash://me/shared` when a file that others
+share changes or is no longer shared. Read or list the address again then.
+
 ## Operations and metadata
 
 Stash supports upload, text and file save, text read, picture view and compare, one-time links, folder watches, folder enumeration and moves, list/search,

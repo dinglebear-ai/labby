@@ -743,7 +743,7 @@ async fn pooled_extension_notifications_follow_route_and_client_capability() {
 
     let mut ping = CustomNotification::new("notifications/bar/ping", Some(json!({"n": 2})));
     crate::dispatch::upstream::pool::extensions::attribute_notification(&mut ping, B);
-    crate::mcp::extension_proxy::notify_extension_peers(&fixture.peers, B, ping).await;
+    crate::mcp::extension_proxy::notify_extension_peers(&fixture.peers, B, false, ping).await;
 
     let received = tokio::time::timeout(Duration::from_secs(5), root_seen.recv())
         .await
@@ -754,7 +754,7 @@ async fn pooled_extension_notifications_follow_route_and_client_capability() {
     // is the first thing that session hears only if ext-b's was filtered.
     let mut foo = CustomNotification::new("notifications/foo/ping", Some(json!({"n": 3})));
     crate::dispatch::upstream::pool::extensions::attribute_notification(&mut foo, A);
-    crate::mcp::extension_proxy::notify_extension_peers(&fixture.peers, A, foo).await;
+    crate::mcp::extension_proxy::notify_extension_peers(&fixture.peers, A, false, foo).await;
     let first = tokio::time::timeout(Duration::from_secs(5), team_seen.recv())
         .await
         .expect("team session hears ext-a")
