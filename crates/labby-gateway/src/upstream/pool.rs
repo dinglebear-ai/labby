@@ -137,6 +137,7 @@ mod relay_cancellation;
 #[cfg(test)]
 mod relay_cancellation_tests;
 mod resource_links;
+mod resource_templates;
 #[cfg(test)]
 mod resources_exposure_tests;
 mod resources_list;

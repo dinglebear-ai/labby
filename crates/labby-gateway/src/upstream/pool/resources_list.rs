@@ -97,7 +97,7 @@ pub(super) fn catalog_listing_timeout(request_timeout: Duration) -> Duration {
     request_timeout.min(CATALOG_LISTING_TIMEOUT)
 }
 
-fn rewrite_resource_template(template: &mut ResourceTemplate, upstream_name: &str) {
+pub(super) fn rewrite_resource_template(template: &mut ResourceTemplate, upstream_name: &str) {
     template.name = format!("{upstream_name}/{}", template.name);
     if !template.uri_template.starts_with("ui://") {
         template.uri_template = format!("lab://upstream/{upstream_name}/{}", template.uri_template);

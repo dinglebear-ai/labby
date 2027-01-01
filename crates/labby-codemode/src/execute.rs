@@ -50,7 +50,7 @@ const LAB_INTERNAL_NAMESPACE: &str = "__lab_internal";
 const MAX_SEMANTIC_QUERY_BYTES: usize = 8 * 1024;
 
 /// Maximum identifier/URI size accepted by progressive-disclosure bridges.
-const MAX_CAPABILITY_IDENTIFIER_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CAPABILITY_IDENTIFIER_BYTES: usize = 8 * 1024;
 
 /// Reserve time for the host to serialize and return the final MCP result.
 ///

@@ -527,8 +527,12 @@ pub(super) async fn list_resource_templates(
     deadline: Duration,
     item_limit: usize,
 ) -> Result<Vec<ResourceTemplate>, CatalogPaginationError> {
+    let linked = linked_instance(peer);
+    let linked = linked.as_deref();
     collect_bounded(deadline, item_limit, |params| async move {
-        let result = peer.list_resource_templates(params).await?;
+        let result = peer
+            .list_resource_templates(asked_for(linked, params, &[]))
+            .await?;
         Ok((result.resource_templates, result.next_cursor))
     })
     .await

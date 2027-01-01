@@ -179,6 +179,13 @@ An ACK stops pending retries for that notice. See the [ChatGPT MCP Events
 profile](https://developers.openai.com/plugins/build/mcp-events) for the client
 and workspace requirements; local Codex sessions do not use that receiver.
 
+#### From a Code Mode script
+
+A script lists and reads events with `codemode.listEvents(upstream?)` and
+`codemode.pollEvents(name, options)`, as the caller of its run and with the
+checks of `events/list`, `events/poll` and `events/stream`. See
+[Code Mode events](CODE_MODE.md#events).
+
 #### Upstream servers' events
 
 When an enabled upstream declares the Events extension, the root route lists

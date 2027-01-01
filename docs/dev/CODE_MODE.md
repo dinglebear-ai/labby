@@ -143,6 +143,12 @@ Inside the sandbox:
 - `await callTool("github::list_pull_requests", params)` calls the raw bridge.
 - `await codemode.listResources("upstream-name")` lists that upstream's exposed
   MCP resources as `{ resources: [...] }`, including each exact read-ready `uri`.
+- `await codemode.listResourceTemplates("upstream-name")` lists its URI patterns,
+  and `await codemode.complete(target, { argument, value })` asks it for suggested
+  values; see [Templates and suggested values](#templates-and-suggested-values).
+- `await codemode.listEvents("upstream-name")` and
+  `await codemode.pollEvents(name, { cursor, waitMs })` list and read MCP Events;
+  see [Events](#events).
 - `await codemode.readResource("stash://me/files/<id>")` reads a File Stash file as
   the caller, wherever `labby::stash` can be called; see
   [File Stash](../services/STASH.md#looking-at-a-picture-and-reading-any-file).
@@ -350,6 +356,78 @@ uses the native MCP listing bounds and failure behavior; an empty list is not
 proof of provider health. Resource reads still enforce access at call time. For
 OAuth upstreams, discovery and reads require a non-empty caller OAuth subject;
 a missing subject fails closed before opening a subject-scoped connection.
+
+### Templates and suggested values
+
+Some servers list URI patterns (resource templates) instead of every resource.
+Many can also suggest values for a pattern's variable or a prompt's argument.
+
+```javascript
+const { resourceTemplates } = await codemode.listResourceTemplates("github");
+const template = resourceTemplates.find(t => t.name === "github/repo").uriTemplate;
+// "lab://upstream/github/repo://{owner}/{name}"
+const { values } = await codemode.complete(template, {
+  argument: "name", value: "lab", arguments: { owner: "jmagar" },
+});
+const uri = template.replace("{owner}", "jmagar").replace("{name}", values[0]);
+return await codemode.readResource(uri);
+```
+
+- `arguments` holds the variables that already have a value. The answer is the
+  MCP completion: `{ values, total?, hasMore? }`, with at most 100 values.
+- For a prompt, pass its `getPrompt` ID, `prompt::<upstream>::<name>`, as the target.
+- Both use the checks of the capability they belong to: a template those of
+  listing that upstream's resources, a prompt those of fetching it. An OAuth
+  upstream is asked as the caller. `expose_resources` does not filter templates,
+  as on the native surface, and still gates the read.
+- A failing upstream is an error here. The native `resources/templates/list`
+  leaves it out instead, and never includes OAuth upstreams.
+- A server that suggests nothing for a target answers with no values, or with
+  `not_found` when it does not support suggestions at all. `ui://` templates have none.
+- `codemode.listResourceTemplates("labby")` lists Labby's own: `stash://me/files/{file_id}`
+  where the run may use `labby::stash`, and `lab://gateway/{name}/schema` for an
+  unscoped admin or trusted-local caller.
+
+### Events
+
+A script can read [MCP Events](AGENT_NOTIFICATIONS.md#mcp-events), Labby's own
+and those of upstreams, in batches:
+
+```javascript
+const { events } = await codemode.listEvents("ci");
+const build = await codemode.pollEvents("ci/build.finished", { waitMs: 60000 });
+return { events: build.events, cursor: build.cursor };
+```
+
+- `pollEvents` answers `{ events, cursor, truncated, hasMore }`. Without a
+  `cursor` it starts from now. Pass the returned `cursor` in a later call, also
+  in a later run, to go on from there. `arguments`, `maxEvents` and `maxAgeMs`
+  are the `events/poll` fields.
+- `waitMs` waits for the first event. Without it the answer comes at once.
+  Connecting the server counts as waiting, and the wait ends at the latest 5
+  seconds before the run's time limit. Labby reads the event again every second,
+  or less often if its server asks for that (`nextPollMs`), and a last time when
+  the wait ends. One `pollEvents` is one internal call, however long it waits.
+- An event whose `delivery` has only `push` needs `waitMs`: Labby opens the
+  server's stream for that time and returns what arrives up to 200 ms after the
+  first event, at most 256 events or 1 MiB. This needs an upstream in relay mode.
+- If the server fails during a wait, the error message holds the cursor to go on from.
+  A wait that gets no answer at all ends with `timeout`, and the cursor it was given still holds.
+- A `cursor` of `null` means the server cannot replay: the next call starts from
+  its own "now". A wait for such an event uses the server's stream, and is
+  refused with `invalid_param` if there is none, because it could miss events.
+- `listEvents(upstream)` connects that upstream and fails if it cannot list.
+  `listEvents()` covers the servers that are already connected and leaves out one
+  that fails.
+- The events of a server behind a linked Labby are named `<link>/<server>/<event>`
+  and listed under the link's name.
+- `webhook` is left out of `delivery`: a script has no address to deliver to.
+- Scope applies as for resources: a run narrowed to some upstreams sees only
+  their events, and Labby's own only where `labby::events` is in scope.
+- Events belong to a signed-in MCP request. They are available where Labby's own
+  services are ([native Labby actions](#native-labby-actions)) on the
+  root HTTP route, also through the `labby mcp` bridge. A run from the CLI, on a
+  protected or Project route, or by a caller with only `lab:read` gets `forbidden`.
 
 ### Local State And Git Providers
 

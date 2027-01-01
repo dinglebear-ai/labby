@@ -78,6 +78,13 @@ identifiers were removed. Commit links remain the authoritative historical recor
   tasks, questions included.
 - **code mode:** one person may have 16 long runs or 16 waiting questions at
   once, up from 4 and 2.
+- **code mode:** scripts can list a server's resource templates
+  (`codemode.listResourceTemplates`) and ask it for suggested values of a template
+  variable or prompt argument (`codemode.complete`), also on servers that need a
+  sign-in. See [Templates and suggested values](docs/dev/CODE_MODE.md#templates-and-suggested-values).
+- **code mode:** scripts can list MCP Events (`codemode.listEvents`) and read or
+  wait for them (`codemode.pollEvents`), including events a server only pushes.
+  See [Events](docs/dev/CODE_MODE.md#events).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

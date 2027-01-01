@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::CodeModeCallError;
 use crate::error::ToolError;
+use crate::mcp_helpers::{CompletionQuery, EventPoll};
 use crate::pool::RunnerPool;
 use crate::types::{CatalogDescriptor, CodeModeCaller, CodeModeSurface, ToolScope, UiLink};
 use labby_runtime::CodeModeConfig;
@@ -356,6 +357,75 @@ pub trait CodeModeHost: Send + Sync {
             Err(ToolError::Sdk {
                 sdk_kind: "not_found".to_string(),
                 message: "operations on resources are not available".to_string(),
+            })
+        }
+    }
+
+    /// List one upstream's resource templates as `{ resourceTemplates }`, with
+    /// each `uriTemplate` in the form that [`Self::read_resource`] takes once
+    /// it is filled in. Same restrictions as [`Self::list_resources`].
+    fn list_resource_templates(
+        &self,
+        _upstream: String,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode resource templates are not available".to_string(),
+            })
+        }
+    }
+
+    /// Ask for suggested values for one template variable or prompt argument.
+    /// The returned value is the serialized MCP `CompleteResult`.
+    fn complete(
+        &self,
+        _query: CompletionQuery,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode completion is not available".to_string(),
+            })
+        }
+    }
+
+    /// List the events the caller may read as `{ events }`: one upstream's, or
+    /// all of them.
+    fn list_events(
+        &self,
+        _upstream: Option<String>,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode events are not available".to_string(),
+            })
+        }
+    }
+
+    /// Read one event's occurrences, waiting for the first if asked to. The
+    /// returned value has the fields of an MCP `events/poll` result.
+    fn poll_events(
+        &self,
+        _poll: EventPoll,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode events are not available".to_string(),
             })
         }
     }
