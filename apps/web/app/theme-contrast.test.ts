@@ -131,7 +131,8 @@ for (const [name, theme] of Object.entries({ dark, light })) {
       ['--success-foreground', '--success'],
       ['--success-foreground', '--aurora-success'],
       ['--destructive-foreground', '--destructive'],
-      // .orbit-btn-primary, at rest and on hover
+      // The primary button on hover
+      ['--primary-foreground', '--aurora-accent-pink-strong'],
       ['--aurora-page-bg', '--aurora-accent-primary'],
       ['--aurora-page-bg', '--aurora-accent-strong'],
     ]

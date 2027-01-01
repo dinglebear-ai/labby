@@ -145,6 +145,7 @@ export function OverviewHead({
   onRefresh,
   loadedAt,
   metricsStale = false,
+  children,
 }: {
   gateways: Gateway[]
   /** Until the server list is `ready`, server counts are unknown rather than zero. */
@@ -157,6 +158,8 @@ export function OverviewHead({
   /** Epoch ms of the last successful metrics load, for the "updated Ns ago" ticker. */
   loadedAt: number | null
   metricsStale?: boolean
+  /** Shown between the title and the figures: the map, on a phone. */
+  children?: React.ReactNode
 }) {
   const secondsSinceLoad = useSecondsSince(loadedAt)
   const mayOpen = useMayOpenPage()
@@ -274,6 +277,7 @@ export function OverviewHead({
         }
       />
 
+      {children}
       <div className="hs-tiles" data-mobile-grid2="1">
         {stats.map((stat) => <StatTile key={stat.label} stat={stat} />)}
       </div>

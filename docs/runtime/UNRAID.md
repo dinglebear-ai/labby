@@ -45,7 +45,7 @@ host toolchain.
 ## Layout
 
 ```text
-docs/assets/brand/icon.svg                    brand mark (dinglebear-ai mark system) — the CA repository icon
+docs/assets/brand/icon.svg                    brand mark (Crossing) — the CA repository icon
                                                ca_profile.xml points at, and the vector source for both PNGs below
 ca_profile.xml                                 repo-root Community Applications repository profile
 unraid/
@@ -145,7 +145,7 @@ though its Tailwind/Vue tokens aren't directly usable from a classic
   in any genuine first-party `.page`; the core stylesheet styles submit/
   button inputs automatically.
 - **Icon**: `Icon="labby.png"` + `Tag="labby.png"` — the real Labby brand
-  mark (dinglebear-ai mark system, generated from the `docs/assets/brand/icon.svg`).
+  mark (Crossing, generated from the `docs/assets/brand/icon.svg`).
   Verified against a live 7.3.x install's core code: these are **two
   different resolution paths**. `Icon=".png"` (Settings panel grid, via
   `MainContent.php`'s `process_icon()`) and the plugin manager's `icon`

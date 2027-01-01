@@ -33,7 +33,7 @@ type OwnerSetupScreenProps = {
 const PRIMARY_BUTTON =
   'mt-6 inline-flex h-10 w-full items-center justify-center gap-2 whitespace-nowrap ' +
   'rounded-md bg-primary px-6 text-sm font-medium text-primary-foreground ' +
-  'transition-all hover:bg-aurora-accent-strong/95 disabled:pointer-events-none disabled:opacity-60 ' +
+  'transition-all hover:bg-aurora-accent-pink-strong disabled:pointer-events-none disabled:opacity-60 ' +
   'focus-visible:ring-aurora-accent-primary/34 focus-visible:ring-[3px] outline-none'
 const FIELD_INPUT = cn(
   AURORA_CONTROL_SURFACE,

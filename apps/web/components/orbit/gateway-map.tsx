@@ -20,7 +20,7 @@ import { useOrbitDrift } from './use-orbit-drift'
 import { CoreHeartbeat } from './orbit-backdrop'
 
 /** The prototype's donut palette, one colour per server in name order. */
-export const DONUT_COLORS = ['#29b6f6', '#67cbfa', '#7dd3c7', '#1c7fac', '#4dd0e1', '#a5e8df', '#c6a36b', '#c78490']
+export const DONUT_COLORS = ['#29b6f6', '#67cbfa', '#7dd3c7', '#2f7fb5', '#4dd0e1', '#a5e8df', '#e8c66b', '#ff8f7a']
 
 /** Outer dashed ring the satellite dot rides, and the counter-spinning inner ring. */
 const SPIN_RING = 392
@@ -162,11 +162,10 @@ export function MapCoreDisc({
         </g>
       </g>
       <circle cx={core.x} cy={core.y} r={42} className="orbit-core-disc" filter={`url(#${glow})`} />
-      <g transform={`translate(${core.x - 22} ${core.y - 23}) scale(.92)`}>
-        <path d="M8 13L24 7L40 13L24 19Z" fill="#24536c" />
-        <path d="M8 21L24 15L40 21L24 27Z" fill="#1c7fac" />
-        <path d="M8 29L24 23L40 29L24 35Z" fill="#29b6f6" />
-        <path d="M8 37L24 31L40 37L24 43Z" fill="#67cbfa" />
+      <g transform={`translate(${core.x - 24} ${core.y - 24}) scale(.75)`} fill="none" strokeWidth={10} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14 25v14a11 11 0 0 0 11 11h14" stroke="#eaf6fc" />
+        <path d="M25 14h14a11 11 0 0 1 11 11v14" stroke="#29b6f6" />
+        <circle cx={32} cy={32} r={7.5} fill="#f9a8c4" />
       </g>
     </>
   )

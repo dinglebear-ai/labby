@@ -782,7 +782,7 @@ impl ServerHandler for LabMcpServer {
             .with_title(super::native_metadata::LABBY_TITLE)
             .with_description(super::native_metadata::LABBY_DESCRIPTION)
             .with_website_url(super::native_metadata::LABBY_REPOSITORY_URL)
-            .with_icons(vec![super::native_metadata::server_icon()]);
+            .with_icons(super::native_metadata::server_icons());
         // `instructions` depend on the caller, so `initialize` and `discover`
         // add them with `caller_instructions`.
         info

@@ -774,7 +774,7 @@ div[data-palette] {
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  background: #07131c;
+  background: #0d1c2f;
   transition: left 160ms;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }

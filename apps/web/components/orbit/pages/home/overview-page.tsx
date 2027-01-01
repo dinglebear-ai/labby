@@ -12,6 +12,7 @@ import { RecentServers } from '@/components/dashboard/recent-servers'
 import { ReorderableOverview } from '@/components/dashboard/reorderable-overview'
 import { AppHeader } from '@/components/app-header'
 import { useMayOpenPage } from '@/components/auth/page-access'
+import { useIsDesktop } from '@/components/console/console-shell-context'
 import { Skeleton } from '@/components/ui/skeleton'
 import { OverviewHead } from './overview-head'
 import { LeastUsedPanel, MostActivePanel } from '@/components/dashboard/activity-insight-panels'
@@ -39,6 +40,7 @@ const TopToolsChart = dynamic(() =>
 const ToolDetailDrawer = dynamic(() =>
   import('@/components/dashboard/tool-detail-drawer').then((module) => module.ToolDetailDrawer),
 )
+const GatewayRoute = dynamic(() => import('@/components/orbit/gateway-route'), { ssr: false })
 const AgentDetailDrawer = dynamic(() =>
   import('@/components/dashboard/agent-detail-drawer').then((module) => module.AgentDetailDrawer),
 )
@@ -60,6 +62,7 @@ function MetricsUnavailable({ message }: { message: string }) {
 export function OverviewSheetPage() {
   const router = useRouter()
   const runtime = useOverviewRuntime()
+  const phone = !useIsDesktop()
   const [chartMode, setChartMode] = useState<'servers' | 'volume' | 'outcomes' | 'errors'>('volume')
   const { data: gateways, isLoading: gatewaysLoading, error: gatewaysError, mutate: reloadGateways } = useGateways(true, false, false)
   const [activeWindow, setActiveWindow] = useState<MetricsWindow>('1h')
@@ -102,7 +105,10 @@ export function OverviewSheetPage() {
           onRefresh={() => { reloadGateways(); reloadMetrics(); runtime.clients.mutate(); runtime.health.mutate(); runtime.host.mutate(); serverVolume.mutate() }}
           loadedAt={metricsLoadedAt}
           metricsStale={Boolean(metricsError)}
-        />
+        >
+          {/* The round map behind the sheet needs a desktop's width. */}
+          {phone ? <GatewayRoute /> : null}
+        </OverviewHead>
 
         {gatewaysError && !gateways ? (
           <OrbitBanner

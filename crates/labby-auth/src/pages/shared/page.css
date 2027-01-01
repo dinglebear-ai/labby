@@ -1,6 +1,6 @@
 /* The look of the Labby app's own login screen: a form on the page, a picture on the sunset ground beside it. */
 :root{color-scheme:dark light;--page:#0d1c2f;--strong:#edf5fc;--body:#dfeaf4;--muted:#bbcde0;--field:#132336;--edge:#85a7c9b3;--rose:#f9a8c4;--rose-lit:#fbc4d6;--on-rose:#0d1c2f;--warn:#d2b07a;--violet-light:#6b4bd85c;--rose-light:#c93d7030;--ring:#f9a8c466;--card:#1b304c8c;--line:#edf5fc1f}
-@media (prefers-color-scheme:light){:root{--page:#e6f2fb;--strong:#171e25;--body:#26313a;--muted:#4c6070;--field:#fff;--edge:#415466b3;--rose:#9e3a62;--rose-lit:#8a2f54;--on-rose:#fff;--warn:#6f530c;--violet-light:#6b4bd82e;--rose-light:#f9a8c44d;--ring:#9e3a6259;--card:#ffffffb3;--line:#171e251f}}
+@media (prefers-color-scheme:light){:root{--page:#e6f2fb;--strong:#171e25;--body:#26303a;--muted:#445767;--field:#fff;--edge:#415466b3;--rose:#8e4463;--rose-lit:#78364f;--on-rose:#fff;--warn:#6f530c;--violet-light:#6b4bd82e;--rose-light:#f9a8c44d;--ring:#8e446359;--card:#ffffffb3;--line:#171e251f}}
 *{box-sizing:border-box}
 html{height:100%;-webkit-text-size-adjust:100%;background:var(--page)}
 body{margin:0;min-height:100%;min-height:100dvh;display:grid;grid-template-rows:auto 1fr;color:var(--body);font:400 15px/23px "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:radial-gradient(460px 300px at 8% 0,var(--violet-light),#0000),radial-gradient(520px 320px at 46% 0,var(--rose-light),#0000),var(--page)}

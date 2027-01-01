@@ -12,6 +12,9 @@ pub use shared_file::{
 };
 
 const CSS: &str = include_str!("pages/aurora/oauth.css");
+/// What makes the Aurora page look like Labby: its colors, corners and text font.
+const LABBY_CSS: &str = include_str!("pages/labby.css");
+const FONTS: &str = include_str!("pages/shared/fonts.css");
 
 /// Presentation state only; callers retain ownership of OAuth validation.
 #[derive(Clone, Copy, Debug)]
@@ -77,7 +80,9 @@ fn document_response(status: StatusCode, html: String) -> Response {
 }
 
 fn render(page: OAuthPage, title: &str, message: &str, action: Option<&str>) -> String {
-    let mut output = String::with_capacity(CSS.len() + page.template().len() + message.len());
+    let mut output = String::with_capacity(
+        CSS.len() + FONTS.len() + LABBY_CSS.len() + page.template().len() + message.len(),
+    );
     let mut remainder = page.template();
     // Expand source placeholders only. Substituted text may itself contain
     // placeholder-looking strings and must never become a second template pass.
@@ -87,7 +92,9 @@ fn render(page: OAuthPage, title: &str, message: &str, action: Option<&str>) -> 
             .split_once("}}")
             .expect("generated template placeholder");
         match key {
-            "STYLE" => output.push_str(CSS),
+            "STYLE" => [CSS, FONTS, LABBY_CSS]
+                .iter()
+                .for_each(|css| output.push_str(css)),
             "TITLE" => escape_into(title, &mut output),
             "MESSAGE" => escape_into(message, &mut output),
             "ACTION" => escape_into(action.unwrap_or_default(), &mut output),

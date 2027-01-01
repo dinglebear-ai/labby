@@ -228,7 +228,7 @@ export function ToolExposureTable({
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-              <Wrench className="size-4 text-primary" />
+              <Wrench className="size-4 text-aurora-accent-primary" />
               {exposureLabel}
             </div>
             <span className="text-sm text-aurora-text-muted tabular-nums">
@@ -292,7 +292,7 @@ export function ToolExposureTable({
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-              <Wrench className="size-4 text-primary" />
+              <Wrench className="size-4 text-aurora-accent-primary" />
               {exposureLabel}
             </div>
             <span className="text-sm text-aurora-text-muted tabular-nums">
@@ -321,7 +321,7 @@ export function ToolExposureTable({
         ) : (
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-            <Wrench className="size-4 text-primary" />
+            <Wrench className="size-4 text-aurora-accent-primary" />
             {exposureLabel}
           </div>
           <span className="text-sm text-aurora-text-muted tabular-nums">

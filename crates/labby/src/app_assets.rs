@@ -154,6 +154,21 @@ pub(crate) const LABBY_APP_HOST_JS: &str = r#"(() => {
     if (data.error) callbacks.reject(new Error(data.error.message || "MCP app request failed"));
     else callbacks.resolve(data.result);
   });
+  // The look of the app around this page. Without one, the system's.
+  const systemLight = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  let hostTheme = "";
+  function applyTheme(theme) {
+    if (theme === "light" || theme === "dark") hostTheme = theme;
+    const light = hostTheme ? hostTheme === "light" : !!(systemLight && systemLight.matches);
+    document.documentElement.classList.toggle("light", light);
+  }
+  applyTheme(window.openai && window.openai.theme);
+  if (systemLight && systemLight.addEventListener) systemLight.addEventListener("change", () => applyTheme());
+  window.addEventListener("openai:set_globals", () => applyTheme(window.openai && window.openai.theme));
+  window.addEventListener("message", event => {
+    if (event.source !== window.parent || !event.data) return;
+    if (event.data.method === "ui/notifications/host-context-changed") applyTheme(event.data.params && event.data.params.theme);
+  });
   function paramsToSearch(params) {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params || {})) {
@@ -195,6 +210,7 @@ pub(crate) const LABBY_APP_HOST_JS: &str = r#"(() => {
         appCapabilities: window.__LABBY_APP_CAPABILITIES || {},
         protocolVersion: MCP_PROTOCOL_VERSION
       }).then(result => {
+        applyTheme(result && result.hostContext && result.hostContext.theme);
         mcpNotify("ui/notifications/initialized", {});
         return result;
       }).catch(err => {
@@ -309,7 +325,9 @@ pub(crate) const APPS_LAUNCHER_HTML: &str = r#"<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Labby Apps</title>
 <style>
-:root{color-scheme:dark;--bg:#07131c;--panel:#13293a;--panel2:#173245;--border:#1d3d4e;--text:#e6f4fb;--muted:#a7bcc9;--accent:#29b6f6;--ok:#7dd3c7;font-family:Inter,"Segoe UI",system-ui,sans-serif;color:var(--text)}
+:root{color-scheme:dark;--bg:#0d1c2f;--panel:#1b304c;--panel2:#1f3857;--border:#2c4a69;--text:#edf5fc;--muted:#bbcde0;--accent:#29b6f6;--ok:#7dd3c7;--action:#f9a8c4;--action2:#fbc4d6;--on-action:#0d1c2f;font-family:"IBM Plex Sans",Inter,"Segoe UI",system-ui,sans-serif;color:var(--text)}
+html.light{color-scheme:light;--bg:#e6f2fb;--panel:#ffffff;--panel2:#f3f9fe;--border:#bed5e9;--text:#171e25;--muted:#445767;--accent:#025f92;--ok:#205f52;--action:#8e4463;--action2:#78364f;--on-action:#ffffff}
+
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;background:var(--bg);padding:24px}
 .shell{max-width:1100px;margin:0 auto;display:grid;gap:18px}
@@ -324,7 +342,7 @@ h1{font-size:22px;line-height:1.1;margin:0}
 .title{font-weight:800}
 .desc{font-size:12.5px;color:var(--muted);line-height:1.45}
 .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:auto}
-.chip{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:3px 7px}
+.chip{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:3px 7px}
 .status{font-size:12px;color:var(--muted)}
 </style>
 </head>
