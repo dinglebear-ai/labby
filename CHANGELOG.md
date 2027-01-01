@@ -33,6 +33,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   and turn off links. An agent makes one without a question from Labby, in any app,
   and it ends after 7 days unless the agent says otherwise. See
   [Public links](docs/services/STASH.md#public-links).
+- **interceptors (experimental, off by default):** Labby can have interceptors that a
+  connected server hosts check, change or record tool calls, prompts and resource
+  reads, in direct calls and in Code Mode (draft SEP-2624). Turn it on with
+  `[mcp.extensions.interceptors]`; `gateway.interceptors.status` shows what each one
+  did. See [Interceptors](docs/services/INTERCEPTORS.md).
 - **host service:** `labby host service restart` and `install` wait until Labby
   has nothing to do before they restart it (`--wait <MINUTES>`, 30 by default;
   `--now` restarts at once). With `--install-self`, the new version first copies

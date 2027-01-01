@@ -561,8 +561,10 @@ enabled = true
 | `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
 | `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
 
-The registry only holds the switches. None of the five is implemented yet, so
-turning one on announces nothing and adds no method.
+`interceptors` is implemented: Labby calls the interceptors of connected servers
+and has more settings for it, see [Interceptors](../services/INTERCEPTORS.md). It
+announces nothing and adds no method. The other four only have their switch so
+far, so turning one on does neither.
 
 Saving `config.toml` applies a switch without a restart. A disabled extension
 changes nothing on the wire. While one is on, its server keys belong to Labby
@@ -619,11 +621,6 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   [Agent Notifications](../dev/AGENT_NOTIFICATIONS.md#list-changes)); event
   occurrences travel on `events/stream`. The stdio bridge relays these to its
   own client.
-
-With `[mcp.extensions.interceptors]` on, Labby calls the interceptors of
-connected servers itself (`io.modelcontextprotocol/interceptors`, SEP-2624).
-It announces nothing for that, and no longer passes a server's own declaration
-on. See [Interceptors](../services/INTERCEPTORS.md).
 
 ## Supported Product Boundary
 

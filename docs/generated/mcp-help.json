@@ -1927,6 +1927,17 @@
           "returns": "GatewayRuntimeView[]"
         },
         {
+          "name": "gateway.interceptors.status",
+          "description": "Show each MCP interceptor set under [mcp.extensions.interceptors] (experimental): whether it works, its resolved policy, and how often it ran, refused, changed or failed",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [],
+          "returns": "InterceptorsStatus"
+        },
+        {
           "name": "gateway.discovered_tools",
           "description": "List discovered upstream tool metadata and exposure state for one gateway",
           "destructive": false,
