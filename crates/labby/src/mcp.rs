@@ -68,6 +68,7 @@ pub mod registry;
 pub(crate) mod resource_errors;
 #[cfg(feature = "gateway")]
 pub(crate) mod resource_execution;
+pub(crate) mod resource_operations;
 #[cfg(feature = "gateway")]
 pub mod resource_proxy;
 pub mod result_format;

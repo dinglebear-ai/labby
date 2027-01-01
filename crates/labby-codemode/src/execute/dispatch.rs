@@ -205,6 +205,27 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 host.read_resource(uri.to_string(), caller, surface, scope)
                     .await
             }
+            "stat_resource" | "list_directory" | "search_resources" | "write_resource"
+            | "delete_resource" => {
+                let uri = params
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .filter(|uri| !uri.trim().is_empty())
+                    .ok_or_else(|| ToolError::MissingParam {
+                        message: format!("{tool} requires a non-empty `uri`"),
+                        param: "uri".to_string(),
+                    })?;
+                if uri.len() > MAX_CAPABILITY_IDENTIFIER_BYTES {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "invalid_param".to_string(),
+                        message: format!(
+                            "resource URI exceeds max length {MAX_CAPABILITY_IDENTIFIER_BYTES} bytes"
+                        ),
+                    });
+                }
+                host.resource_operation(tool, params, caller, surface, scope)
+                    .await
+            }
             "get_prompt" => {
                 let prompt = params
                     .get("prompt")

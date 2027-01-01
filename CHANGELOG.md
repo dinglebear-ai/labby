@@ -19,6 +19,12 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **mcp:** experimental support for the MCP filesystems extension, off until
+  `[mcp.extensions.filesystems] enabled = true`. Clients and Code Mode can list, look
+  up, search, read and write Stash files as resources by folder and name, and a write
+  is refused when the file changed since it was read. It also passes through to
+  connected servers that offer it. See
+  [Filesystems extension](docs/surfaces/MCP.md#filesystems-extension-experimental).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

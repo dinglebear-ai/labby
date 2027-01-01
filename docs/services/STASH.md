@@ -696,6 +696,52 @@ also offers stash files, after what the agent host offers: a picture, supported
 audio, or a text file goes with the message itself, and any other file, or one too
 large for a message, goes as its `stash://` link.
 
+## Files and folders as MCP resources
+
+**Experimental, off by default.** With this in `config.toml`, an MCP client can use
+the Stash like a folder tree, through the draft
+[filesystems extension](../surfaces/MCP.md#filesystems-extension-experimental):
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+| Address | What it is |
+| --- | --- |
+| `stash://me` | The top: `tree` and `shared`. |
+| `stash://me/tree/<folder>/<name>` | A file or folder of the caller's own, each part percent-encoded. |
+| `stash://me/shared` | What others shared with the caller, for reading. Its files have ID addresses. |
+| `stash://me/files/<id>` | One file, wherever it is moved to. |
+
+A folder exists while a file that the caller can see is in it or below it. When a
+folder and a file have the same path, the path is the folder's and the file is
+listed by its ID address.
+
+Access is the same as everywhere else in the Stash. A file that is off for agents,
+or not on a loadout's list, is missing from listings, search results, lookups and
+reads, and so is a folder that holds nothing else. A name such a file holds cannot
+be taken; the answer says only that the name is not available.
+
+Each file has a `revision` that changes with every save, through any door. A write
+names either the revision it starts from (`ifMatch`) or that nothing may be there
+yet (`ifNoneMatch: "*"`). Labby checks it again in the transaction that stores the
+file, so of two writers that read the same revision only one succeeds. The other gets
+the current revision and has changed nothing. The replaced content stays as an
+[older version](#older-versions).
+
+What it refuses:
+
+- **Deleting.** Labby asks the person before it deletes a file, and only
+  `stash.delete` can ask. `resources/delete` answers `notSupported` and says so.
+- Writing a folder, a file shared by someone else, or an agent's
+  [artifact](#agents-artifacts), and any write over a connection whose loadout
+  lists its files.
+- More than 8 MiB in one write. Use `stash.upload_link` for a larger file.
+
+Watching an address for changes is not part of it: a client that subscribes to a
+Stash address gets no updates. Use [`stash.watch`](#watching-a-folder).
+
 ## Operations and metadata
 
 Stash supports upload, text and file save, text read, picture view and compare, one-time links, folder watches, folder enumeration and moves, list/search,

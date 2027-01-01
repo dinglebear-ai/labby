@@ -1448,7 +1448,12 @@ impl LabMcpServer {
                 Err(error) => Err(error),
             };
             match authority {
-                Ok(()) => templates.accept(crate::mcp::file_stash::template()),
+                Ok(()) => {
+                    templates.accept(crate::mcp::file_stash::template());
+                    if crate::mcp::resource_operations::is_enabled() {
+                        templates.accept(crate::mcp::resource_operations::tree_template());
+                    }
+                }
                 Err(error) if error.kind() == "not_found" => {}
                 Err(error) => {
                     return Err(crate::mcp::file_stash::list_error(&error)).inspect_err(failure);

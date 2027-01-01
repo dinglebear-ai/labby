@@ -32,7 +32,7 @@ impl SearchIn {
 /// The query as an FTS5 expression: every word must begin a word of the text.
 /// Each word is quoted, so nothing in it is read as search syntax. `None`
 /// when the query holds nothing a text could match.
-fn match_expression(query: &str) -> Option<String> {
+pub(super) fn match_expression(query: &str) -> Option<String> {
     let terms: Vec<String> = query
         .split_whitespace()
         .filter(|term| term.chars().any(char::is_alphanumeric))
@@ -45,7 +45,7 @@ fn match_expression(query: &str) -> Option<String> {
 }
 
 /// A stored excerpt as plain text on one line, at most `SNIPPET_CHARS` long.
-fn excerpt(raw: &str) -> String {
+pub(super) fn excerpt(raw: &str) -> String {
     let mut plain = String::new();
     for word in raw
         .split(|c: char| c.is_whitespace() || c.is_control())

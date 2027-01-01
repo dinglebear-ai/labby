@@ -1,4 +1,5 @@
 mod public_links;
+mod resource_tree;
 mod text;
 pub(super) mod versions;
 
@@ -24,6 +25,7 @@ const ADMISSION_TIMEOUT: Duration = Duration::from_millis(100);
 /// quota reserved until the pending TTL.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) use public_links::{NewPublicLink, PublicLink, Visit};
+pub(crate) use resource_tree::{DirectoryRows, TreeMatch, TreePosition, TreeQuery};
 pub(crate) use text::{TEXT_INDEX_MAX_BYTES, TextCandidate};
 pub(super) type Result<T> = std::result::Result<T, FileStashStoreError>;
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +132,10 @@ pub(crate) enum UploadKind {
     /// The next version of the owner's file of the same name, if there is one
     /// that this reader may save over; otherwise a new file.
     Replace(Reader),
+    /// The next version of the owner's file of the same name, only while that
+    /// file still holds this blob. Anything else is a conflict, checked again
+    /// in the transaction that stores the upload.
+    ReplaceExact(Reader, String),
     /// The first or next version of the artifact with this ID.
     Artifact(String),
 }
@@ -687,11 +693,22 @@ impl FileStashStore {
                 UploadKind::Replace(reader) => {
                     versions::replaceable_file(&tx, &owner, &collision_key, reader.clone())?
                 }
+                UploadKind::ReplaceExact(reader, blob_key) => {
+                    let file_id =
+                        versions::replaceable_file(&tx, &owner, &collision_key, reader.clone())?
+                            .ok_or(FileStashStoreError::Conflict)?;
+                    if !versions::holds(&tx, &file_id, blob_key)? {
+                        return Err(FileStashStoreError::Conflict);
+                    }
+                    Some(file_id)
+                }
                 UploadKind::New | UploadKind::Artifact(_) => None,
             };
             // The next version of an artifact or a file makes no other file.
             let adds_file = match &kind {
-                UploadKind::New | UploadKind::Replace(_) => replaces.is_none(),
+                UploadKind::New | UploadKind::Replace(_) | UploadKind::ReplaceExact(..) => {
+                    replaces.is_none()
+                }
                 UploadKind::Artifact(id) => tx
                     .query_row(
                         "SELECT NOT EXISTS(SELECT 1 FROM artifacts WHERE owner_principal_id=?1 AND artifact_id=?2)",
@@ -733,7 +750,11 @@ impl FileStashStore {
             // The file keeps its name while the upload is under way, so the
             // upload claims one that no name can be.
             let pending_key = if replaces.is_some() {
-                versions::replacing_key(&collision_key, &upload_id)
+                let expected = match &kind {
+                    UploadKind::ReplaceExact(_, blob_key) => Some(blob_key.as_str()),
+                    _ => None,
+                };
+                versions::replacing_key(&collision_key, &upload_id, expected)
             } else {
                 collision_key.clone()
             };
@@ -828,8 +849,14 @@ impl FileStashStore {
                 tx.commit().map_err(FileStashStoreError::sqlite)?;
                 return Ok(committed);
             }
+            let expected = versions::expected_blob(&key).map(str::to_owned);
             let key = versions::real_key(&key).to_owned();
             if let Some(file_id) = replaces {
+                if let Some(expected) = &expected
+                    && !versions::holds(&tx, &file_id, expected)?
+                {
+                    return Err(FileStashStoreError::Conflict);
+                }
                 let content = versions::Content {
                     blob_key: &upload_id,
                     size_bytes: size,
@@ -840,6 +867,10 @@ impl FileStashStore {
                 if let Some(pruned) = versions::replace_content(&tx, &owner, &file_id, &key, &content)? {
                     tx.commit().map_err(FileStashStoreError::sqlite)?;
                     return Ok(Committed { file_id, pruned });
+                }
+                // A save that named what it replaces never becomes a new file.
+                if expected.is_some() {
+                    return Err(FileStashStoreError::Conflict);
                 }
                 // The file went away meanwhile, so this is a save under its
                 // name; an expired file of that name must not hold it.

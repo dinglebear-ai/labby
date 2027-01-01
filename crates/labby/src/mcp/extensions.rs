@@ -43,9 +43,9 @@ impl LabMcpServer {
         match extension {
             McpExtension::OpenAi
             | McpExtension::Interceptors
-            | McpExtension::Filesystems
             | McpExtension::Labels
             | McpExtension::Dpop => Vec::new(),
+            McpExtension::Filesystems => super::resource_operations::capabilities(),
         }
     }
 
@@ -68,11 +68,18 @@ impl LabMcpServer {
     /// of the server, so the route's limits apply.
     pub(crate) async fn handle_extension_request(
         &self,
-        _request: &CustomRequest,
-        _context: &RequestContext<RoleServer>,
+        request: &CustomRequest,
+        context: &RequestContext<RoleServer>,
     ) -> Option<Result<CustomResult, ErrorData>> {
-        // One arm per method, guarded by the extension's switch:
-        // "resources/stat" if enabled(McpExtension::Filesystems) => Some(..)
+        // One arm per method, guarded by the extension's switch.
+        if enabled(McpExtension::Filesystems)
+            && let Some(method) = super::resource_operations::Method::parse(&request.method)
+        {
+            return Some(
+                self.handle_resource_operation(method, request, context)
+                    .await,
+            );
+        }
         None
     }
 }

@@ -10,6 +10,7 @@ mod files;
 mod links;
 mod pictures;
 mod public_links;
+mod resource_ops;
 mod search;
 mod versions;
 mod visiting;
@@ -22,6 +23,10 @@ pub(crate) use files::{
 };
 pub(crate) use links::TakenLink;
 pub(crate) use pictures::{shows_pictures, take_pictures};
+pub(crate) use resource_ops::{
+    NewContents, Precondition, ResourceEntry, ResourceOpError, ResourcePage, ResourceTarget,
+    SearchRequest, WrittenResource,
+};
 pub(crate) use search::SearchIn;
 pub(crate) use versions::SavedContent;
 pub(crate) use visiting::{PASSED_SECONDS, Passed, USE_SECONDS, Visited};

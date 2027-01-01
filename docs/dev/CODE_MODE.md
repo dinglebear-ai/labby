@@ -152,6 +152,16 @@ Inside the sandbox:
   [Stash files as tool arguments](../surfaces/MCP.md#stash-files-as-tool-arguments).
 - `await codemode.readResource("lab://upstream/<name>/<uri>")` reads an
   upstream MCP resource and returns its normal `ReadResourceResult` object.
+- `await codemode.statResource(uri)`, `codemode.listDirectory(uri, { cursor })`,
+  `codemode.searchResources(uri, { glob, query, cursor })`,
+  `codemode.writeResource(uri, text, { ifMatch })` and
+  `codemode.deleteResource(uri, { ifMatch })` use the experimental
+  [filesystems extension](../surfaces/MCP.md#filesystems-extension-experimental) on
+  `stash://me/...` and `lab://upstream/<name>/<uri>`. They fail with `not_found` while
+  it is off. A write takes `ifMatch` or `ifNoneMatch: "*"` and fails with `conflict`,
+  naming the current revision, when the resource changed. Instead of text it takes
+  `{ text | blob, mimeType }`. Writes and deletes count as tool calls, appear in the
+  run's trace, and are refused in a read-only run.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
   exposed MCP Prompt through the same exposure and OAuth-subject policy as the
   native prompt surface.

@@ -219,6 +219,12 @@ pub enum StepDecision {
     },
 }
 
+/// Whether a [`CodeModeHost::resource_operation`] changes the resource.
+#[must_use]
+pub fn changes_resource(operation: &str) -> bool {
+    matches!(operation, "write_resource" | "delete_resource")
+}
+
 /// Injects the tool source into the Code Mode kernel.
 ///
 /// Implementations live entirely outside this crate. Methods take the neutral
@@ -285,6 +291,26 @@ pub trait CodeModeHost: Send + Sync {
             Err(ToolError::Sdk {
                 sdk_kind: "not_found".to_string(),
                 message: "Code Mode resource reads are not available".to_string(),
+            })
+        }
+    }
+
+    /// Look up, list, search, write or delete a resource. `operation` is one of
+    /// `stat_resource`, `list_directory`, `search_resources`, `write_resource`
+    /// and `delete_resource`; `params` holds the `uri` and what the operation
+    /// needs. Hosts that serve none reject the call by default.
+    fn resource_operation(
+        &self,
+        _operation: &str,
+        _params: Value,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "operations on resources are not available".to_string(),
             })
         }
     }

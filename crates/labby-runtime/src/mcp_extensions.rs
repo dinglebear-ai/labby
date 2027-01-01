@@ -86,7 +86,12 @@ impl McpExtension {
                 spec: "https://github.com/modelcontextprotocol/experimental-ext-filesystems",
                 revision: "386ba00c1dc25e6f94753a237e430b16381ac086",
                 on_by_default: false,
-                server_keys: &["io.modelcontextprotocol/resource-operations"],
+                server_keys: &[
+                    "io.modelcontextprotocol/resource-operations",
+                    // The specification leaves search out, so Labby's own is
+                    // a separate key.
+                    "ai.dinglebear.labby/resource-search",
+                ],
                 client_keys: &[],
             },
             Self::Labels => &ExtensionSpec {

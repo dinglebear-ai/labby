@@ -74,7 +74,11 @@ fn routing_error(message: String, candidates: Vec<String>) -> ErrorData {
     )
 }
 
-fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallError) -> ErrorData {
+pub(super) fn extension_call_error(
+    upstream: &str,
+    method: &str,
+    error: &CapabilityCallError,
+) -> ErrorData {
     if let Some(passthrough) = crate::mcp::upstream::upstream_rpc_error(error) {
         return passthrough;
     }
@@ -167,6 +171,45 @@ impl LabMcpServer {
         added
     }
 
+    /// Send an extension request over the connection `upstream` is set up for.
+    /// The caller has checked that this request may reach it. `None` when it is
+    /// not connected.
+    pub(super) async fn send_extension_request(
+        &self,
+        pool: &UpstreamPool,
+        upstream: &str,
+        request: CustomRequest,
+        capabilities: rmcp::model::ClientCapabilities,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<Result<CustomResult, CapabilityCallError>> {
+        let relay_config = match &self.gateway_manager {
+            Some(manager) => manager
+                .upstream_config(upstream)
+                .await
+                .filter(crate::mcp::context::upstream_uses_capability_relay),
+            None => None,
+        };
+        let cancel = crate::mcp::call_tool_upstream::request_cancellation_token(context);
+        match relay_config {
+            Some(config) => {
+                pool.custom_request_relayed(
+                    &config,
+                    request,
+                    context.peer.clone(),
+                    context.id.clone(),
+                    cancel,
+                    self.relay_session_id,
+                    capabilities,
+                )
+                .await
+            }
+            None => {
+                pool.custom_request_pooled(upstream, request, capabilities, &cancel)
+                    .await
+            }
+        }
+    }
+
     /// Route a request whose method Labby does not own to the exposed upstream
     /// that declared the owning extension. `None` when no visible upstream
     /// declared one, so the caller keeps returning `-32601`.
@@ -242,32 +285,9 @@ impl LabMcpServer {
             method = %method,
             "routing extension request to its declaring upstream"
         );
-        let relay_config = match &self.gateway_manager {
-            Some(manager) => manager
-                .upstream_config(&upstream)
-                .await
-                .filter(crate::mcp::context::upstream_uses_capability_relay),
-            None => None,
-        };
-        let cancel = crate::mcp::call_tool_upstream::request_cancellation_token(context);
-        let outcome = match relay_config {
-            Some(config) => {
-                pool.custom_request_relayed(
-                    &config,
-                    request,
-                    context.peer.clone(),
-                    context.id.clone(),
-                    cancel,
-                    self.relay_session_id,
-                    capabilities,
-                )
-                .await
-            }
-            None => {
-                pool.custom_request_pooled(&upstream, request, capabilities, &cancel)
-                    .await
-            }
-        };
+        let outcome = self
+            .send_extension_request(&pool, &upstream, request, capabilities, context)
+            .await;
         Some(match outcome {
             Some(Ok(result)) => Ok(result),
             Some(Err(error)) => Err(extension_call_error(&upstream, &method, &error)),

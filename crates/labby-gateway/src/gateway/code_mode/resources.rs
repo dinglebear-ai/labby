@@ -39,6 +39,7 @@ pub(super) fn validate_read_uri(uri: &str) -> Result<(), ToolError> {
             .is_some_and(|name| !name.is_empty() && !name.contains('/'))
     }) || uri.starts_with("ui://")
         || uri.starts_with("stash://me/files/")
+        || uri.starts_with("stash://me/tree/")
         || uri.strip_prefix("lab://upstream/").is_some_and(|rest| {
             rest.split_once('/')
                 .is_some_and(|(name, resource)| !name.is_empty() && !resource.is_empty())
@@ -93,6 +94,64 @@ pub(super) async fn read_stash_resource(
     serde_json::to_value(result).map_err(|error| {
         ToolError::internal_message(format!("failed to serialize resource: {error}"))
     })
+}
+
+/// One operation on a resource, as the caller. The host checks the request's
+/// own rights; this checks what the run was narrowed to.
+pub(super) async fn resource_operation(
+    manager: &GatewayManager,
+    operation: &str,
+    params: Value,
+    surface: CodeModeSurface,
+    scope: &ToolScope,
+) -> Result<Value, ToolError> {
+    let uri = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let forbidden = |message: &str| ToolError::Sdk {
+        sdk_kind: "forbidden".into(),
+        message: message.into(),
+    };
+    let (token, provider) = if uri.starts_with("stash://") {
+        stash_provider(manager, surface, scope).await?
+    } else if let Some((upstream, _)) = uri
+        .strip_prefix("lab://upstream/")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        let in_scope = scope.allows_resources()
+            && manager
+                .scope_upstreams(scope)
+                .await
+                .is_none_or(|allowed| allowed.contains(upstream));
+        if !in_scope {
+            return Err(forbidden(
+                "this server's resources are outside this Code Mode scope",
+            ));
+        }
+        // A run held to some tools, or to reading, must not change through a
+        // resource what it could not change through a tool.
+        if labby_codemode::changes_resource(operation)
+            && (scope.is_read_only() || scope.allowed_tools().is_some())
+        {
+            return Err(forbidden(
+                "this Code Mode run may not change a server's resources",
+            ));
+        }
+        manager
+            .code_mode_native_token(scope, surface)
+            .await
+            .ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "not_found".into(),
+                message: "operations on resources are not available to this Code Mode run".into(),
+            })?
+    } else {
+        return Err(ToolError::Sdk {
+            sdk_kind: "invalid_param".into(),
+            message: "give a stash://me/ URI or a lab://upstream/<name>/<uri> URI".into(),
+        });
+    };
+    provider.resource_operation(token, operation, params).await
 }
 
 pub(super) async fn read_local_resource(

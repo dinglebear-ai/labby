@@ -327,6 +327,39 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
         })
     }
 
+    fn resource_operation<'a>(
+        &'a self,
+        token: &'a str,
+        operation: &'a str,
+        params: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, ToolError>> + Send + 'a>> {
+        use crate::mcp::resource_operations as operations;
+        Box::pin(async move {
+            if !operations::is_enabled() {
+                return Err(ToolError::Sdk {
+                    sdk_kind: "not_found".to_owned(),
+                    message: "operations on resources are off on this Labby; the setting is [mcp.extensions.filesystems] enabled = true".to_owned(),
+                });
+            }
+            let method = operations::Method::of_code_mode(operation)
+                .ok_or_else(|| ToolError::internal_message("unknown operation on a resource"))?;
+            let stash = params
+                .get("uri")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|uri| uri.starts_with("stash://"));
+            let native = if stash {
+                stash_request(token).await?
+            } else {
+                request(token)?
+            };
+            native
+                .server
+                .resource_operation(method, params, &native.context)
+                .await
+                .map_err(|error| operations::code_mode_error(&error))
+        })
+    }
+
     fn open_stash_file<'a>(
         &'a self,
         token: &'a str,

@@ -62,6 +62,16 @@ fn discovery_preamble_advertises_search_describe_read_resource_step_and_batch_se
     assert!(js.contains("codemode.batch = async function(jobs)"));
     assert!(js.contains("codemode.readResource = async function(uri)"));
     assert!(js.contains("__lab_internal::read_resource"));
+    for (helper, call) in [
+        ("statResource", "stat_resource"),
+        ("listDirectory", "list_directory"),
+        ("searchResources", "search_resources"),
+        ("writeResource", "write_resource"),
+        ("deleteResource", "delete_resource"),
+    ] {
+        assert!(js.contains(&format!("codemode.{helper} = async function(uri")));
+        assert!(js.contains(&format!("__lab_internal::{call}")));
+    }
     assert!(js.contains("codemode.getPrompt = async function(prompt, args)"));
     assert!(js.contains("__lab_internal::get_prompt"));
     assert!(js.contains("codemode.listSkills = async function()"));

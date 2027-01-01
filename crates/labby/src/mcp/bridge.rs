@@ -581,6 +581,49 @@ fn bridge_session_is_persistent(extensions: &rmcp::model::Extensions) -> bool {
     extensions.get::<axum::http::request::Parts>().is_none()
 }
 
+impl BridgeServerHandler {
+    /// Mirror the real daemon's actual advertised `ServerConfig` -- fetched
+    /// from the connection's `peer_info()`, populated by the initialize
+    /// handshake when the bridge connected -- rather than hand-declaring a
+    /// capability subset that could drift from what the daemon truly
+    /// supports (e.g. the `extensions` capability mcp-ui widgets need).
+    fn daemon_info(&self) -> ServerConfig {
+        let mut info = self
+            .peer
+            .peer_info()
+            .map(|info| {
+                let mut server_info = ServerConfig::new(info.capabilities.clone())
+                    .with_protocol_version(info.protocol_version.clone())
+                    .with_server_info(
+                        info.server_info
+                            .clone()
+                            .unwrap_or_else(Implementation::from_build_env),
+                    );
+                if let Some(instructions) = info.instructions.clone() {
+                    server_info = server_info.with_instructions(instructions);
+                }
+                server_info.meta = info.meta.clone();
+                server_info
+            })
+            .unwrap_or_else(|| ServerConfig::new(Default::default()));
+        // The legacy `events` key promised webhook registration, which needs a
+        // direct HTTP caller. The SEP-3415 extension stays: the bridge relays
+        // list, poll and stream, and reports webhook delivery as unsupported.
+        info.capabilities.extra.remove("events");
+        if let Some(meta) = &mut info.meta {
+            meta.remove(super::claude_channel::BRIDGE_BINDING_META);
+        }
+        if self.stdio_channel.is_some() {
+            super::claude_channel::ChannelSession::advertise(&mut info.capabilities);
+            super::claude_channel::ChannelSession::add_instructions(
+                &mut info.instructions,
+                self.local_messages.is_some(),
+            );
+        }
+        info
+    }
+}
+
 impl ServerHandler for BridgeServerHandler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         if self.stdio_channel.is_some() {
@@ -605,7 +648,7 @@ impl ServerHandler for BridgeServerHandler {
             "adapting legacy MCP initialize lifecycle on stdio bridge"
         );
         context.peer.set_peer_info(request.clone());
-        let mut info = self.get_info();
+        let mut info = self.daemon_info();
         info.protocol_version = request.protocol_version;
         // A legacy session hears about changes only on the session itself.
         // `on_initialized` relays list changes on a persistent (stdio) session;
@@ -627,7 +670,7 @@ impl ServerHandler for BridgeServerHandler {
     ) -> Result<DiscoverResult, ErrorData> {
         Ok(DiscoverResult::from_server_info(
             self.supported_protocol_versions().into_owned(),
-            self.get_info(),
+            self.daemon_info(),
         ))
     }
 
@@ -706,44 +749,9 @@ impl ServerHandler for BridgeServerHandler {
         }
     }
 
-    /// Mirror the real daemon's actual advertised `ServerConfig` -- fetched
-    /// from the connection's `peer_info()`, populated by the initialize
-    /// handshake when the bridge connected -- rather than hand-declaring a
-    /// capability subset that could drift from what the daemon truly
-    /// supports (e.g. the `extensions` capability mcp-ui widgets need).
     fn get_info(&self) -> ServerConfig {
-        let mut info = self
-            .peer
-            .peer_info()
-            .map(|info| {
-                let mut server_info = ServerConfig::new(info.capabilities.clone())
-                    .with_protocol_version(info.protocol_version.clone())
-                    .with_server_info(
-                        info.server_info
-                            .clone()
-                            .unwrap_or_else(Implementation::from_build_env),
-                    );
-                if let Some(instructions) = info.instructions.clone() {
-                    server_info = server_info.with_instructions(instructions);
-                }
-                server_info.meta = info.meta.clone();
-                server_info
-            })
-            .unwrap_or_else(|| ServerConfig::new(Default::default()));
-        // The legacy `events` key promised webhook registration, which needs a
-        // direct HTTP caller. The SEP-3415 extension stays: the bridge relays
-        // list, poll and stream, and reports webhook delivery as unsupported.
-        info.capabilities.extra.remove("events");
-        if let Some(meta) = &mut info.meta {
-            meta.remove(super::claude_channel::BRIDGE_BINDING_META);
-        }
-        if self.stdio_channel.is_some() {
-            super::claude_channel::ChannelSession::advertise(&mut info.capabilities);
-            super::claude_channel::ChannelSession::add_instructions(
-                &mut info.instructions,
-                self.local_messages.is_some(),
-            );
-        }
+        let mut info = self.daemon_info();
+        super::resource_operations::open_directory_read(&mut info.capabilities);
         info
     }
 

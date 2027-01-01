@@ -795,6 +795,53 @@ Current limits:
   example managed MCP servers in Claude Desktop with uploads and downloads
   enabled), so a Labby URL added as a custom connector may see no transfers.
 
+## Filesystems extension (experimental)
+
+Labby implements the
+[resource operations draft](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/386ba00c1dc25e6f94753a237e430b16381ac086/docs/proposals/resource-operations.md)
+of the Filesystems Working Group at commit `386ba00`. The draft is not accepted and
+may change without notice, so it is off until `config.toml` turns it on. Saving the
+file is enough; there is no restart.
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+While it is off, nothing of it is announced or answered.
+
+| Method | What it does |
+| --- | --- |
+| `resources/stat` | One file or folder and its revision, without the content. |
+| `resources/directory/read` | The direct children of a folder. Skills share this method; `skill://` addresses still go to them. |
+| `resources/write` | Create (`ifNoneMatch: "*"`) or replace (`ifMatch`) a file. Needs `lab` or `lab:admin`. |
+| `resources/delete` | For connected servers. Stash files answer `notSupported`, because deleting one asks the person first. |
+| `ai.dinglebear.labby/resources/search` | Labby's own, since the draft leaves search out. Takes `uri` and a `glob`, a `query` for words in the text, or both, and `cursor`. |
+
+Labby announces `io.modelcontextprotocol/resource-operations` with
+`directoryRead: true`, and `ai.dinglebear.labby/resource-search` for its search.
+`resources/read` adds the revision to
+`contents[]._meta["io.modelcontextprotocol/resource-revision"]`. Errors are the
+draft's: `-32602` with `notFound` or `invalidUri`, `-32010` with `revisionMismatch` or
+`alreadyExists` and `currentRevision`, and `-32011` with `notSupported`.
+
+**The Stash.** Addresses, access and limits are in
+[Files and folders as MCP resources](../services/STASH.md#files-and-folders-as-mcp-resources).
+
+**Connected servers.** The same methods work on `lab://upstream/<name>/<uri>` when that
+server declares the extension itself. Labby checks the route, `proxy_resources`,
+`expose_resources` and the caller's scope, leaves children it does not expose out of
+listings, and puts its own addresses in the answer. Three things do not work there:
+
+- Search. Labby would have to read every resource to answer.
+- Servers each person signs in to with OAuth. Extension requests go over
+  connections that carry nobody's sign-in, so they answer `notSupported`.
+- A plain `resources/stat` with the server's native URI and a routing hint. Use the
+  `lab://upstream/` address.
+
+**Code Mode.** See [helpers](../dev/CODE_MODE.md). They need the run to reach Labby's own
+services, so they do not work from the CLI or on a route with an upstream allowlist.
+
 ## Server Cards (SEP-2127)
 
 Labby publishes [MCP Server Cards](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)

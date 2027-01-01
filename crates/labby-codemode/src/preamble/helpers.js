@@ -10,6 +10,24 @@ codemode.readResource = async function(uri) {
   }
   return callTool("__lab_internal::read_resource", { uri: uri });
 };
+codemode.statResource = async function(uri) {
+  return callTool("__lab_internal::stat_resource", { uri: uri });
+};
+codemode.listDirectory = async function(uri, options) {
+  return callTool("__lab_internal::list_directory", Object.assign({}, options || {}, { uri: uri }));
+};
+codemode.searchResources = async function(uri, options) {
+  return callTool("__lab_internal::search_resources", Object.assign({}, options || {}, { uri: uri }));
+};
+codemode.writeResource = async function(uri, contents, options) {
+  return callTool("__lab_internal::write_resource", Object.assign({}, options || {}, {
+    uri: uri,
+    contents: typeof contents === "string" ? { text: contents } : contents,
+  }));
+};
+codemode.deleteResource = async function(uri, options) {
+  return callTool("__lab_internal::delete_resource", Object.assign({}, options || {}, { uri: uri }));
+};
 codemode.callToolResult = async function(id, params) {
   return callTool(id, params == null ? {} : params, true);
 };

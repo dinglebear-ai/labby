@@ -189,6 +189,28 @@ impl BlobStore {
         .await
     }
 
+    /// Like [`Self::reserve_replacing`], but only while the file still holds
+    /// `expected_blob`. Any other state of that name is a conflict, when the
+    /// upload is reserved and again when it is stored.
+    pub(crate) async fn reserve_replacing_exact(
+        &self,
+        owner: &super::PrincipalId,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+        reader: super::Reader,
+        expected_blob: String,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(
+            owner.as_str(),
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::ReplaceExact(reader, expected_blob),
+        )
+        .await
+    }
+
     async fn reserve_for_owner(
         &self,
         owner: &str,

@@ -809,6 +809,17 @@ impl CodeModeHost for GatewayManager {
         })
     }
 
+    async fn resource_operation(
+        &self,
+        operation: &str,
+        params: Value,
+        _caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        super::resources::resource_operation(self, operation, params, surface, scope).await
+    }
+
     async fn get_prompt(
         &self,
         prompt: String,

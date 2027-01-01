@@ -3212,6 +3212,7 @@ dependencies = [
  "flate2",
  "futures",
  "getrandom 0.4.2",
+ "globset",
  "hex",
  "hmac",
  "http-body-util",

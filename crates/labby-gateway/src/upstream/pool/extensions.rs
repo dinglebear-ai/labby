@@ -426,6 +426,41 @@ impl UpstreamPool {
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
         declarations
     }
+
+    /// Whether `upstream` serves the filesystems extension, and with it whether
+    /// it lists directories. Labby owns that key while it serves the extension
+    /// itself, so it is not among the declarations above. Connects the upstream
+    /// when it is not connected.
+    pub async fn resource_operations_of(
+        &self,
+        upstream: &str,
+    ) -> Result<Option<bool>, super::CapabilityCallError> {
+        const KEY: &str = "io.modelcontextprotocol/resource-operations";
+        const SKILLS_KEY: &str = "io.modelcontextprotocol/skills";
+        let peer = match self
+            .acquire_request_peer(
+                upstream,
+                crate::upstream::types::UpstreamCapability::Resources,
+                "extension.declared",
+            )
+            .await
+        {
+            Some(peer) => peer?,
+            None => return Ok(None),
+        };
+        Ok(peer.peer_info().and_then(|info| {
+            let extensions = info.capabilities.extensions.as_ref()?;
+            let lists = |key: &str| {
+                extensions
+                    .get(key)
+                    .and_then(|settings| settings.get("directoryRead"))
+                    == Some(&Value::Bool(true))
+            };
+            extensions
+                .contains_key(KEY)
+                .then(|| lists(KEY) || lists(SKILLS_KEY))
+        }))
+    }
 }
 
 #[cfg(test)]
