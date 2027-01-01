@@ -8,6 +8,7 @@ use labby_codemode::{CatalogDescriptor, CodeModeCatalogKind, NamespaceResolution
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::UpstreamConfig;
 
+use super::labels::CODE_TOOLS;
 use super::snippets::LinkedSnippetTarget;
 use crate::gateway::linked_names::{leading_link, public_names, qualified};
 use crate::upstream::pool::entries::resolve_request_exposure_policy;
@@ -183,10 +184,9 @@ impl LinkedView {
                 continue;
             };
             gaps.extend(catalog.gaps.iter().cloned());
-            if !catalog.hidden.is_empty()
-                && resolve_request_exposure_policy(&upstream.name, upstream.expose_tools.clone())
-                    .matches(CODE_MODE_TOOL)
-            {
+            let exposed =
+                resolve_request_exposure_policy(&upstream.name, upstream.expose_tools.clone());
+            if !catalog.hidden.is_empty() && CODE_TOOLS.iter().any(|tool| exposed.matches(tool)) {
                 gaps.insert(vec![catalog.instance.clone()]);
             }
         }

@@ -2102,27 +2102,28 @@ impl GatewayManager {
         if let Some((run, called, rules)) = &labels
             && !connected
             && reconnect_error.is_none()
-            && !undo.as_ref().is_some_and(|label| {
-                label.undo == Undo::Impossible || label.source == LabelSource::Settings
-            })
         {
+            let settled = undo.as_ref().is_some_and(|label| {
+                label.undo == Undo::Impossible || label.source == LabelSource::Settings
+            });
             let known_sensitive = rules.sensitive(called);
             let mut called = called.clone();
             self.name_linked_copy(rules, &mut called, &previewed_tool.tool, oauth_subject)
                 .await;
-            if rules
-                .undo(&called)
-                .is_some_and(|label| label.undo == Undo::Impossible)
-                || self
-                    .code_reaches(
-                        rules,
-                        upstream,
-                        &previewed_tool.tool,
-                        &arguments,
-                        oauth_subject,
-                    )
-                    .await
-                    .is_some()
+            if !settled
+                && (rules
+                    .undo(&called)
+                    .is_some_and(|label| label.undo == Undo::Impossible)
+                    || self
+                        .code_reaches(
+                            rules,
+                            upstream,
+                            &previewed_tool.tool,
+                            &arguments,
+                            oauth_subject,
+                        )
+                        .await
+                        .is_some())
             {
                 return Err(contract_changed_call_error(&id).into());
             }

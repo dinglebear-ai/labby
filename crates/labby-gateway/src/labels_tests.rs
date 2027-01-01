@@ -172,6 +172,15 @@ fn while_a_link_cannot_be_listed_a_rule_counts_by_the_tools_name_alone() {
         Some(Undo::Possible),
         "your own word about this very tool stands"
     );
+    let sensitive = |pattern: &str| {
+        LabelRules::new(&LabelsPreferences {
+            sensitive: vec![pattern.to_owned()],
+            ..Default::default()
+        })
+        .sensitive(&called)
+    };
+    assert!(sensitive("mail::send"));
+    assert!(!sensitive("mail::read"));
 }
 
 #[test]

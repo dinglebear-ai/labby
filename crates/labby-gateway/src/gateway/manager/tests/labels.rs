@@ -506,3 +506,35 @@ async fn code_on_a_linked_labby_cannot_go_around_the_question() {
         assert_eq!(run.asked.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn code_that_can_call_back_counts_a_server_that_is_down_as_unknown() {
+    let _off = Labels::off();
+    let far = fixture_http_upstream("far");
+    let upstreams = vec![far.clone(), fixture_http_upstream("github")];
+    let (manager, pool) = code_mode_manager_with_upstreams(upstreams).await;
+    let server = Far {
+        lists: Some(json!({"leadsBack": true})),
+        ..Default::default()
+    };
+    pool.install_tool_server_for_tests("far", server).await;
+    pool.reprobe_tools_for_upstream(&far)
+        .await
+        .expect("it answers");
+    // What a handshake leaves behind.
+    for (name, tool) in [("far", "codemode"), ("github", "find")] {
+        let mut entry = healthy_entry_with_tool(name, tool);
+        entry.supports_skills = Some(false);
+        pool.insert_entry_for_tests(name, entry).await;
+    }
+    let rules = crate::labels::LabelRules::default();
+    let code = Tool::new("codemode", "Code", Arc::new(serde_json::Map::new()));
+    let arguments = serde_json::Map::new();
+    let reaches = || manager.code_reaches(&rules, "far", &code, &arguments, None);
+    assert!(reaches().await.is_none());
+    for _ in 0..crate::upstream::types::CIRCUIT_BREAKER_THRESHOLD {
+        pool.record_failure("github", "down").await;
+    }
+    let label = reaches().await.expect("it can be back before the call");
+    assert_eq!(label.reaches, crate::labels::Reach::Unlisted);
+}

@@ -18,6 +18,10 @@ use crate::upstream::pool::linked::{CODE_MODE_TOOL, LinkedLookup, LinkedState, i
 use labby_codemode::labels::LabelSource;
 use labby_runtime::gateway_config::UpstreamConfig;
 
+/// The tools of a Labby that run code, under every name its own ones have.
+pub(super) const CODE_TOOLS: [&str; 4] =
+    [CODE_MODE_TOOL, "codemode_ui", "snippets", "labby::snippets"];
+
 /// Whether a call of NAME on a linked Labby runs code there that can call other
 /// tools. Without ARGUMENTS, whether some call of it can.
 fn runs_code(name: &str, arguments: Option<&Map<String, Value>>) -> bool {
@@ -180,12 +184,15 @@ impl GatewayManager {
             return Some(label);
         }
         // Another person's sign-in can show other tools, and a server that is
-        // down shows none.
+        // down shows none, but can be back before that code calls it.
+        if view.links.values().any(|(_, state)| unknown(state)) {
+            return Some(unlisted());
+        }
         let (config, pool) = self.published_config_and_pool().await;
         let pool = pool?;
         let usable = |upstream: &&UpstreamConfig| upstream.enabled && upstream.priority > 0.0;
         for upstream in config.upstream.iter().filter(usable) {
-            if upstream.oauth.is_some() || !pool.has_answered(&upstream.name).await {
+            if upstream.oauth.is_some() || !pool.lists_tools(&upstream.name).await {
                 return Some(unlisted());
             }
         }

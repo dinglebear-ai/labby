@@ -177,11 +177,7 @@ impl LabelRules {
     /// takes a question away, needs the tool's own name.
     #[must_use]
     pub fn undo(&self, tool: &CalledTool) -> Option<UndoLabel> {
-        let may_mean = tool.unlisted
-            && self
-                .irreversible
-                .iter()
-                .any(|rule| tool.own.iter().any(|(_, name)| rule.tool.matches(name)));
+        let may_mean = may_cover(&self.irreversible, tool);
         let possible = tool
             .own
             .iter()
@@ -224,7 +220,7 @@ impl LabelRules {
     /// Whether the settings call this tool's answers sensitive.
     #[must_use]
     pub fn sensitive(&self, tool: &CalledTool) -> bool {
-        covered(&self.sensitive, tool)
+        covered(&self.sensitive, tool) || may_cover(&self.sensitive, tool)
     }
 }
 
@@ -242,6 +238,14 @@ fn covered(rules: &[Rule], tool: &CalledTool) -> bool {
         .iter()
         .chain(&tool.other)
         .any(|name| rules.iter().any(|rule| rule.covers(name)))
+}
+
+/// Whether RULES may mean TOOL by a name that is not known now.
+fn may_cover(rules: &[Rule], tool: &CalledTool) -> bool {
+    tool.unlisted
+        && rules
+            .iter()
+            .any(|rule| tool.own.iter().any(|(_, name)| rule.tool.matches(name)))
 }
 
 /// Whether a call can be taken back, as far as anyone has said.

@@ -527,6 +527,15 @@ impl UpstreamPool {
             .is_some_and(|entry| entry.supports_skills.is_some())
     }
 
+    /// Whether the tools of NAME are known and a listing has them now.
+    pub(crate) async fn lists_tools(&self, name: &str) -> bool {
+        self.catalog
+            .read()
+            .await
+            .get(name)
+            .is_some_and(|entry| entry.supports_skills.is_some() && entry.tool_health.is_routable())
+    }
+
     /// The open connection a call to CONFIG for SUBJECT would use. Never opens
     /// one.
     async fn connected_peer(
