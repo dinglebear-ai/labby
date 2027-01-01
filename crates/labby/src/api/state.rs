@@ -264,6 +264,7 @@ impl AppState {
         runtime: Arc<crate::file_stash::FileStashRuntime>,
     ) -> Self {
         self.file_stash_runtime = runtime;
+        self.announce_visitor_sign_in();
         self
     }
 
@@ -381,7 +382,20 @@ impl AppState {
     pub fn with_oauth_state(mut self, auth_state: labby_auth::state::AuthState) -> Self {
         self.access_runtime.bind_sign_ins(auth_state.store.clone());
         self.oauth_state = Some(Arc::new(auth_state));
+        self.announce_visitor_sign_in();
         self
+    }
+
+    /// Public links of the File Stash can ask visitors to sign in once both
+    /// halves are here, in whichever order they came.
+    fn announce_visitor_sign_in(&self) {
+        if self
+            .oauth_state
+            .as_ref()
+            .is_some_and(|auth| labby_auth::visitor::vouches_for_domains(auth))
+        {
+            self.file_stash_runtime.visits().allow_sign_in();
+        }
     }
 
     #[must_use]

@@ -9,7 +9,7 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Upgrade notes
 
-- **file stash:** the metadata database moves to schema v6 at the first start.
+- **file stash:** the metadata database moves to schema v7 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
 
@@ -19,6 +19,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **stash:** public links. `stash.public_links.create` makes an address,
+  `/s/<slug>`, that opens one file for whoever has it. The owner can choose the
+  slug and set an end, a password, email domains a visitor must sign in with, and
+  a number of uses. `stash.public_links.list` and `stash.public_links.revoke` show
+  and turn off links. See [Public links](docs/services/STASH.md#public-links).
 - **host service:** `labby host service restart` and `install` wait until Labby
   has nothing to do before they restart it (`--wait <MINUTES>`, 30 by default;
   `--now` restarts at once). With `--install-self`, the new version first copies
@@ -27,7 +32,6 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **skills:** `making-pages` teaches an agent to turn tool data into an A2UI page: one
   finding first, the drawing that fits the data, and a script that draws the page as a
   picture without a browser and names its faults.
-
 - **cli:** one manifest of `labby cli serve` can run its tools on several machines
   over SSH: each tool takes a `device`, and one that only reads takes `all`. Tools can
   look a command up by name, take values that the device itself lists, and change

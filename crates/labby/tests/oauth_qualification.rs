@@ -440,3 +440,149 @@ fn github_inbound_and_upstream_support_are_decided_separately() {
     assert_eq!(decisions["github_inbound"]["status"], "unsupported");
     assert_eq!(decisions["github_upstream"]["status"], "unknown");
 }
+
+/// A visitor of a domain-limited stash link signs in at the provider Labby
+/// uses, gets the file, and gets nothing else.
+#[tokio::test]
+#[cfg(all(feature = "proxy-testkit", target_os = "linux"))]
+async fn a_domain_limited_stash_link_opens_only_for_an_account_the_domain_runs() {
+    for hosted in [Some("example.test"), None] {
+        const PUBLIC: &str = "http://127.0.0.1:7777";
+        const EMAIL: &str = "visitor@example.test";
+        // Unlike any word Labby itself stores: the harness looks for it in
+        // everything the daemon wrote.
+        const SECRET: &str = "visitor-google-client-credential";
+        let fixture = GoogleFixture::start_hosted("client", "visitor", EMAIL, hosted).await;
+        let daemon = LiveLabbyBuilder::new()
+            .env("LABBY_AUTH_MODE", "oauth")
+            .env("LABBY_PUBLIC_URL", PUBLIC)
+            .env("LABBY_AUTH_ADMIN_EMAIL", EMAIL)
+            .env("LABBY_GOOGLE_CLIENT_ID", "client")
+            .env("LABBY_GOOGLE_CLIENT_SECRET", SECRET)
+            .env("LABBY_TOKEN_ENCRYPTION_KEY", "11".repeat(32))
+            .env("LABBY_TEST_GOOGLE_TOKEN_ENDPOINT", fixture.token_endpoint())
+            .env("LABBY_TEST_GOOGLE_JWKS_ENDPOINT", fixture.jwks_endpoint())
+            .start()
+            .await
+            .expect("OAuth daemon");
+        let base = daemon.connection().base_url.clone();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let get = async |path: &str, cookies: &str| {
+            client
+                .get(format!("{base}{path}"))
+                .header("cookie", cookies)
+                .send()
+                .await
+                .unwrap()
+        };
+        let next = |response: &reqwest::Response| {
+            response.headers()["location"].to_str().unwrap().to_owned()
+        };
+        let cookies = |response: &reqwest::Response| {
+            response
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .map(|one| one.to_str().unwrap().split(';').next().unwrap())
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        // Go to the provider and come back, as a browser would.
+        let through_google = async |start: &reqwest::Response| {
+            let upstream = reqwest::Url::parse(&next(start)).unwrap();
+            assert_eq!(upstream.host_str(), Some("accounts.google.com"));
+            let query = unique_query(&upstream);
+            fixture.expect_exchange(
+                "client",
+                SECRET,
+                &format!("{PUBLIC}/auth/google/callback"),
+                &query["code_challenge"],
+            );
+            let callback = format!(
+                "/auth/google/callback?state={}&code=fixture-code",
+                query["state"]
+            );
+            (get(&callback, "").await, callback)
+        };
+
+        let login = get("/auth/login?return_to=%2Fgateway", "").await;
+        let (owner, _) = through_google(&login).await;
+        let owner = cookies(&owner);
+        let session: serde_json::Value = get("/auth/session", &owner).await.json().await.unwrap();
+        let csrf = session["csrf_token"].as_str().expect("CSRF token");
+        let post = async |path: &str, body: serde_json::Value| {
+            client
+                .post(format!("{base}{path}"))
+                .header("cookie", &owner)
+                .header("x-csrf-token", csrf)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+        };
+        let setup = serde_json::json!({"organization_name": "Home", "project_name": "Default"});
+        let setup = post("/v1/access/bootstrap-owner", setup).await;
+        assert_eq!(setup.status(), StatusCode::CREATED);
+        let stash = async |action: &str, params: serde_json::Value| -> serde_json::Value {
+            let body = serde_json::json!({"action": action, "params": params});
+            let response = post("/v1/stash", body).await;
+            assert_eq!(response.status(), StatusCode::OK, "{action}");
+            response.json().await.unwrap()
+        };
+        let file = stash(
+            "stash.save_file",
+            serde_json::json!({"filename": "plan.html", "data": "PGgxPlBsYW48L2gxPg=="}),
+        )
+        .await;
+        let link = stash(
+            "stash.public_links.create",
+            serde_json::json!({
+                "file_id": file["file_id"], "slug": "plan", "email_domains": ["example.test"],
+            }),
+        )
+        .await;
+        assert_eq!(link["url"], format!("{PUBLIC}/s/plan"));
+
+        assert_eq!(get("/s/plan", "").await.status(), StatusCode::FORBIDDEN);
+        // The owner's own Labby session is no way around the limit either.
+        assert_eq!(get("/s/plan", &owner).await.status(), StatusCode::FORBIDDEN);
+        let start = get("/s/plan/sign-in?download=1", "").await;
+        let nonce = cookies(&start);
+        let (back, callback) = through_google(&start).await;
+        assert_eq!(cookies(&back), "", "a visitor gets no Labby session");
+        let back = next(&back);
+        let back = back.strip_prefix(PUBLIC).unwrap();
+        if hosted.is_none() {
+            assert_eq!(back, "/s/plan?refused=1&download=1");
+            let refused = get(back, &nonce).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+            assert!(refused.text().await.unwrap().contains("Try another one"));
+            let stopped = daemon.finish().await;
+            assert!(stopped.is_clean(), "{stopped:?}");
+            continue;
+        }
+        // Someone who only saw the address cannot use it.
+        assert_eq!(cookies(&get(back, "").await), "");
+        let welcomed = get(back, &nonce).await;
+        assert_eq!(next(&welcomed), format!("{PUBLIC}/s/plan?download=1"));
+        let welcomed = cookies(&welcomed);
+        let domain = welcomed.split("; ").next().unwrap();
+        assert!(domain.starts_with("labby_share_domain="));
+        let opened = get("/s/plan", domain).await;
+        assert_eq!(opened.status(), StatusCode::OK);
+        assert_eq!(opened.text().await.unwrap(), "<h1>Plan</h1>");
+        // What the visitor holds opens this link and nothing of Labby.
+        assert_eq!(
+            get("/v1/stash", domain).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        // The sign-in cannot be used again.
+        assert_eq!(get(&callback, "").await.status(), StatusCode::BAD_REQUEST);
+        let stopped = daemon.finish().await;
+        assert!(stopped.is_clean(), "{stopped:?}");
+    }
+}

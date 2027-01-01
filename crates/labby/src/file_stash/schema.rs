@@ -1,12 +1,13 @@
 use super::store::{FileStashStoreError, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 pub(super) const APPLICATION_ID: i64 = 0x4c_46_53_31;
-pub(crate) const SCHEMA_VERSION: i64 = 6;
-pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v6-replace-text";
+pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(super) const SCHEMA_FINGERPRINT: &str = "labby-file-stash-v7-public-links";
 const V2_FINGERPRINT: &str = "labby-file-stash-v2-20260906-quota-counters";
 const V3_FINGERPRINT: &str = "labby-file-stash-v3-context-folders";
 const V4_FINGERPRINT: &str = "labby-file-stash-v4-expiry-links";
 const V5_FINGERPRINT: &str = "labby-file-stash-v5-artifacts";
+const V6_FINGERPRINT: &str = "labby-file-stash-v6-replace-text";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
     let found: i64 = connection
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -20,7 +21,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             .map_err(FileStashStoreError::sqlite)?;
         tx.execute_batch(SCHEMA)
             .map_err(FileStashStoreError::sqlite)?;
-        for step in [MIGRATE_V4_TO_V5, MIGRATE_V5_TO_V6] {
+        for step in [MIGRATE_V4_TO_V5, MIGRATE_V5_TO_V6, MIGRATE_V6_TO_V7] {
             tx.execute_batch(step)
                 .map_err(FileStashStoreError::sqlite)?;
         }
@@ -43,6 +44,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             3 => validate_generation(&tx, snapshot_id, 3, V3_FINGERPRINT)?,
             4 => validate_generation(&tx, snapshot_id, 4, V4_FINGERPRINT)?,
             5 => validate_generation(&tx, snapshot_id, 5, V5_FINGERPRINT)?,
+            6 => validate_generation(&tx, snapshot_id, 6, V6_FINGERPRINT)?,
             // v1 databases carry several fingerprints; the checks after the
             // upgrade still reject a foreign or damaged one.
             _ => {}
@@ -53,6 +55,7 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             (3, MIGRATE_V3_TO_V4),
             (4, MIGRATE_V4_TO_V5),
             (5, MIGRATE_V5_TO_V6),
+            (6, MIGRATE_V6_TO_V7),
         ] {
             if found <= from {
                 tx.execute_batch(step)
@@ -230,12 +233,26 @@ CREATE TABLE file_text_state(file_id TEXT PRIMARY KEY REFERENCES files(file_id) 
 CREATE TRIGGER stash_text_state_delete AFTER DELETE ON file_text_state WHEN OLD.text_rowid IS NOT NULL BEGIN DELETE FROM file_text WHERE rowid=OLD.text_rowid; END;
 ";
 
+/// Links that open a file for anyone who has the address, until they are turned
+/// off. The slug is kept as it is, so that the owner can copy the address again;
+/// whoever can read this database can read the files next to it anyway.
+/// `email_domains` is a JSON list, empty for no limit.
+const MIGRATE_V6_TO_V7: &str = r"
+ALTER TABLE stash_metadata RENAME TO stash_metadata_v6;
+CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5,6,7)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
+INSERT INTO stash_metadata SELECT * FROM stash_metadata_v6;
+DROP TABLE stash_metadata_v6;
+CREATE TABLE public_links(link_id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE CHECK(length(slug)>0),file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),password_hash TEXT,email_domains TEXT NOT NULL DEFAULT '[]',max_uses INTEGER CHECK(max_uses>0),uses INTEGER NOT NULL DEFAULT 0 CHECK(uses>=0),show_name INTEGER NOT NULL DEFAULT 0 CHECK(show_name IN(0,1)),expires_at INTEGER,created_at INTEGER NOT NULL) STRICT;
+CREATE INDEX stash_public_links_owner ON public_links(owner_principal_id,created_at); CREATE INDEX stash_public_links_file ON public_links(file_id); CREATE INDEX stash_public_links_expiry ON public_links(expires_at) WHERE expires_at IS NOT NULL;
+";
+
 #[cfg(test)]
 #[path = "schema"]
 mod tests {
     mod v3;
     mod v5;
     mod v6;
+    mod v7;
 
     use super::*;
 
