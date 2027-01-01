@@ -286,7 +286,7 @@ impl UpstreamPool {
         drop(_publication);
         let result = handle.await_response().await;
         cancellation.disarm();
-        result
+        result.map(|result| routes.resource_links().server_result(result))
     }
 
     pub(super) async fn task_publication_guard(
