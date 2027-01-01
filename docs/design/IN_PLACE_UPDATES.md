@@ -47,8 +47,14 @@ and a WebSocket stop counting as requests once they are established, since they
 never end by themselves. What is asked for over them counts as its own kind.
 Jobs in the background of a terminal or an agent do not count.
 
+While the door is closed, a message over a WebSocket or the relay, a due
+automation and a due event delivery wait too: `work::admit` lets nothing begin
+between the last look and the stop. If the connection ends before the message
+was dealt with, the client got no answer and sends it again.
+
 New work must begin a `Work` where it runs if nothing above covers it.
-Otherwise an update cuts it off.
+Otherwise an update cuts it off. Work that neither a request nor other work
+starts comes in through `work::admit`.
 
 ## Steps
 

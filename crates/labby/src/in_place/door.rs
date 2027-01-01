@@ -5,12 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use labby_runtime::work::{self, Kind, Work};
+use labby_runtime::work::{self, CLOSED_FOR, Kind, Work};
 use tokio_util::sync::CancellationToken;
 
-/// A closed door opens by itself after this: the controller is gone, or
-/// systemd never stopped the process.
-const CLOSED_FOR: Duration = Duration::from_secs(20);
 /// How long a request waits at a held door. The process before this one would
 /// have given it as long to finish.
 const WAITS: Duration = Duration::from_secs(60);
@@ -69,6 +66,7 @@ impl Door {
         if inner.position == Position::Closed && inner.closed_at.elapsed() >= CLOSED_FOR {
             tracing::warn!("nobody stopped Labby for the update; serving again");
             inner.position = Position::Open;
+            work::open();
         }
         inner
     }
@@ -126,10 +124,11 @@ impl Door {
         self.lock().position
     }
 
-    /// Close the door if nothing runs. Returns whether it is closed.
+    /// Close the door if nothing runs, also for what comes over connections that
+    /// are in already or starts by the clock. Returns whether it is closed.
     pub(crate) fn close_if_idle(&self) -> bool {
         let mut inner = self.lock();
-        if inner.position == Position::Open && work::running().is_empty() {
+        if inner.position == Position::Open && work::close_if_idle() {
             inner.position = Position::Closed;
             inner.closed_at = Instant::now();
         }
@@ -141,7 +140,7 @@ impl Door {
         let mut inner = self.lock();
         match inner.position {
             Position::Open => return Ok(()),
-            Position::Closed => {}
+            Position::Closed => work::open(),
             Position::Copying => anyhow::bail!("the state is still being copied"),
             // From here on the copied state is out of date, and nobody may put
             // it back. So the order goes first.

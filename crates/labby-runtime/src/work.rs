@@ -12,6 +12,9 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
 
 /// The kinds of work that an update waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +55,54 @@ impl Drop for Work {
     fn drop(&mut self) {
         COUNTS[self.0 as usize].fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Nothing new starts for this long after [`close_if_idle`]. Then whoever asked
+/// for it is gone, or the process was never stopped.
+pub const CLOSED_FOR: Duration = Duration::from_secs(20);
+static CLOSED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static OPENED: Notify = Notify::const_new();
+
+fn closed_at() -> MutexGuard<'static, Option<Instant>> {
+    CLOSED_AT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`begin`] for work that comes from outside or from a clock, and not from
+/// other work. It waits while an update is about to stop this process: what
+/// has not begun is not cut off, and nobody was told that it has.
+pub async fn admit(kind: Kind) -> Work {
+    loop {
+        let opened = OPENED.notified();
+        tokio::pin!(opened);
+        opened.as_mut().enable();
+        let left = {
+            let mut closed = closed_at();
+            let left = closed.and_then(|at| CLOSED_FOR.checked_sub(at.elapsed()));
+            let Some(left) = left.filter(|left| !left.is_zero()) else {
+                *closed = None;
+                // Counted under the lock, so that it never closes on it.
+                return begin(kind);
+            };
+            left
+        };
+        drop(tokio::time::timeout(left, opened).await);
+    }
+}
+
+/// Have [`admit`] wait, if nothing runs. Returns whether it does.
+pub fn close_if_idle() -> bool {
+    let mut closed = closed_at();
+    let idle = running().is_empty();
+    if idle {
+        *closed = Some(Instant::now());
+    }
+    idle
+}
+
+/// Let work begin again after [`close_if_idle`].
+pub fn open() {
+    *closed_at() = None;
+    OPENED.notify_waiters();
 }
 
 type Probe = Box<dyn Fn() -> bool + Send>;

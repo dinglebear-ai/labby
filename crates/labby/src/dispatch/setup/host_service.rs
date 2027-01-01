@@ -1165,14 +1165,11 @@ pub(crate) async fn install_self_transaction(
             let Err(error) = outcome else {
                 return outcome;
             };
+            // Also when it was told to serve: it may have ended before that.
+            let undone = handoff.undo().await;
             if !handoff.released() {
                 mark_restore_started();
             }
-            let undone = if handoff.released() {
-                Ok(())
-            } else {
-                handoff.undo().await
-            };
             match undone {
                 // It has answered requests since. Going back now would lose
                 // them, or leave the older version a state it cannot read.

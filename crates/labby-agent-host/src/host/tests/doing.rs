@@ -315,4 +315,16 @@ async fn an_update_waits_for_an_open_turn() {
     host.dispatcher().dispatch(&chat, action(end)).unwrap();
     alice.wait(|m| action_of(m, "chat/turnComplete")).await;
     agents_at_work(0).await;
+
+    // What arrives once it is about to restart waits, without an answer.
+    while !labby_runtime::work::close_if_idle() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut start = turn("t2");
+    start["message"]["text"] = json!("hold");
+    alice.dispatch(&chat, 2, start).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(labby_runtime::work::running().is_empty());
+    labby_runtime::work::open();
+    agents_at_work(1).await;
 }

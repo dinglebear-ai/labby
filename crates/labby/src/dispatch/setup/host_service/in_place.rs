@@ -96,7 +96,7 @@ impl Handoff {
     }
 
     /// Whether the new version may have answered a request. The state from
-    /// before it is then out of date.
+    /// before it is then out of date. Certain only after [`Self::undo`].
     pub(super) fn released(&self) -> bool {
         self.released.get()
     }
@@ -224,13 +224,21 @@ impl Handoff {
             return Ok(());
         }
         match undo_unfinished(&self.root).await {
-            Ok(Undone::Yes) => Ok(()),
-            // It released itself just before it was stopped.
+            Ok(Undone::Yes) => {
+                self.released.set(false);
+                Ok(())
+            }
+            // It released itself just before it was stopped. Whether it starts
+            // again or not, the older version cannot come back on its state.
             Ok(Undone::Served) => {
                 self.released.set(true);
-                run_systemctl(&["start", SERVICE_NAME]).await.map(drop)
+                if let Err(error) = run_systemctl(&["start", SERVICE_NAME]).await {
+                    tracing::warn!(kind = error.kind(), "the new version did not start again");
+                }
+                Ok(())
             }
             Err(error) => {
+                self.released.set(false);
                 self.stuck.set(true);
                 Err(error)
             }
