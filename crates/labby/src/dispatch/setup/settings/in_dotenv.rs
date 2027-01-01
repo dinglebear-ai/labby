@@ -4,12 +4,14 @@
 //! the value. Only a variable from outside `.env` cannot be changed here.
 
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde_json::Value;
 
 use super::{
-    SettingsBackend, SettingsFieldSpec, SettingsUpdateEntry, config_patch_for_field,
-    env_file_value_by_name, env_override_value, invalid_field, settings_fields_by_key,
+    SettingsApplyMode, SettingsBackend, SettingsControl, SettingsFieldSpec, SettingsRisk,
+    SettingsUpdateEntry, config_patch_for_field, env_file_value_by_name, env_override_value,
+    invalid_field, settings_fields_by_key,
 };
 use crate::config::ConfigScalarValue;
 use crate::config::env_merge::{self, EnvEntry, MergeRequest, snapshot_mtime};
@@ -41,8 +43,9 @@ pub(super) fn holder(
     Ok(env_file_value_by_name(env_path, name)?.map(|value| Holder::Dotenv(name, value)))
 }
 
-/// The one setting whose variable adds to config.toml instead of replacing it.
-const ADDS_UP: &str = "mcp.allowed_hosts";
+/// Settings whose variable adds to config.toml instead of replacing it: the
+/// names of both lists count, and the SDK is installed if either file says so.
+const ADD_UP: [&str; 2] = ["mcp.allowed_hosts", "setup.install_android_sdk"];
 
 /// What holds when a variable has the value `raw`.
 pub(super) fn effective(
@@ -54,18 +57,43 @@ pub(super) fn effective(
     if raw.is_empty() {
         return in_config();
     }
-    let mut value = env_override_value(field, raw);
-    if field.key == ADDS_UP
-        && let (Value::Array(mut all), Value::Array(more)) = (in_config(), &value)
-    {
-        for name in more {
-            if !all.contains(name) {
-                all.push(name.clone());
-            }
-        }
-        value = Value::Array(all);
+    let value = env_override_value(field, raw);
+    if !ADD_UP.contains(&field.key) {
+        return value;
     }
-    value
+    match (in_config(), value) {
+        (Value::Array(mut all), Value::Array(more)) => {
+            for name in more {
+                if !all.contains(&name) {
+                    all.push(name);
+                }
+            }
+            Value::Array(all)
+        }
+        (config, _) if field.control == SettingsControl::Bool => {
+            Value::Bool(crate::config::env_flag_is_on(raw) || config == Value::Bool(true))
+        }
+        (_, value) => value,
+    }
+}
+
+/// Say of each setting that a variable holds that it needs a restart: Labby
+/// reads its environment only when it starts.
+pub(in crate::dispatch::setup) fn mark_restarts(
+    env_path: &Path,
+    fields: &mut [SettingsFieldSpec],
+) -> Result<(), ToolError> {
+    use crate::dispatch::helpers::env_non_empty;
+
+    for field in fields {
+        let held = holder(env_path, field)?.is_some()
+            || field.env_override.and_then(env_non_empty).is_some();
+        if held && field.apply_mode != SettingsApplyMode::ReadOnly {
+            field.apply_mode = SettingsApplyMode::Restart;
+            field.risk = SettingsRisk::Restart;
+        }
+    }
+    Ok(())
 }
 
 /// One change of a variable in `.env`; `None` removes it.
@@ -120,9 +148,9 @@ pub(in crate::dispatch::setup) fn split(
             }
         };
         let previous = crate::config::config_json_value_for_path(cfg, field.key);
-        if value.is_none() || field.key == ADDS_UP && !previous.is_null() {
+        if value.is_none() || ADD_UP.contains(&field.key) && !previous.is_null() {
             // Nothing in config.toml may take the place of a value that is
-            // removed, or add to the list that was saved.
+            // removed, or add to what was saved.
             config.push(SettingsUpdateEntry {
                 previous,
                 value: Value::Null,
@@ -138,25 +166,31 @@ pub(in crate::dispatch::setup) fn split(
     Ok((config, dotenv))
 }
 
+/// `seen` is when the file had last changed before its old values were checked;
+/// a file that changed since is left alone.
 pub(in crate::dispatch::setup) fn write(
     env_path: &Path,
     changes: &[Change],
+    seen: Option<SystemTime>,
 ) -> Result<(), ToolError> {
     let map = crate::dispatch::setup::dispatch::map_merge_err;
     let set: Vec<_> = changes
         .iter()
         .filter_map(|change| Some(EnvEntry::new(&change.name, change.value.clone()?)))
         .collect();
+    let mut expected = seen;
     if !set.is_empty() {
         let request = MergeRequest {
             entries: set,
             force: true,
-            expected_mtime: snapshot_mtime(env_path),
+            expected_mtime: expected,
         };
         env_merge::merge(env_path, request).map_err(map)?;
+        expected = snapshot_mtime(env_path);
     }
     for change in changes.iter().filter(|change| change.value.is_none()) {
-        env_merge::remove_key(env_path, &change.name).map_err(map)?;
+        env_merge::remove_key_if_unchanged(env_path, &change.name, expected).map_err(map)?;
+        expected = snapshot_mtime(env_path);
     }
     Ok(())
 }

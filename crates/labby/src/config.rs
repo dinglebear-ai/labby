@@ -131,8 +131,11 @@ pub(crate) fn process_code_mode_enabled() -> bool {
 /// Parse a boolean env flag using the standard truthy set
 /// (`1` / `true` / `TRUE` / `yes` / `YES`). Absent or any other value is false.
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+    std::env::var(name).is_ok_and(|value| env_flag_is_on(&value))
+}
+
+pub(crate) fn env_flag_is_on(value: &str) -> bool {
+    matches!(value, "1" | "true" | "TRUE" | "yes" | "YES")
 }
 
 fn parse_bounded_ms(raw: &str, max: u64) -> Option<u64> {
@@ -3231,6 +3234,7 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
         "gateway.extra_stdio_commands" => serde_json::json!(cfg.gateway.extra_stdio_commands),
         "upstream_request_timeout_ms" => serde_json::json!(cfg.upstream_request_timeout_ms),
         "upstream_relay_timeout_ms" => serde_json::json!(cfg.upstream_relay_timeout_ms),
+        "setup.install_android_sdk" => serde_json::json!(cfg.setup.install_android_sdk),
         "web.disable_auth" => serde_json::json!(cfg.web.disable_auth),
         "auth" => serde_json::to_value(&cfg.auth).unwrap_or(serde_json::Value::Null),
         "code_mode.enabled" => serde_json::json!(cfg.code_mode.enabled),

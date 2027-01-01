@@ -55,7 +55,7 @@ impl Home {
         };
         before_write(&files, config, &mut env).unwrap();
         crate::config::patch_config_scalars(&config_path, config).unwrap();
-        in_dotenv::write(&env_path, &env).unwrap();
+        in_dotenv::write(&env_path, &env, None).unwrap();
     }
 
     fn phase(&self) -> Option<Phase> {
