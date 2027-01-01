@@ -300,10 +300,10 @@ async fn a_rule_put_in_the_file_by_hand_is_still_held_to_the_checks() {
         .await
         .unwrap();
     let file = rusqlite::Connection::open(s.file()).unwrap();
-    for (tool, matches) in [("Bash", "sudo"), ("Bash", ""), ("Bash", "git")] {
+    for matches in ["sudo", "", "git"] {
         file.execute(
-            "INSERT INTO approval_rules VALUES ('made-up-me', ?2, ?1, ?2, 1, 'claude', 0, NULL)",
-            [tool, matches],
+            "INSERT INTO approval_rules VALUES ('made-up-me', ?1, 'Bash', ?1, 1, 'claude', 0, NULL)",
+            [matches],
         )
         .unwrap();
     }

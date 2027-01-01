@@ -143,12 +143,13 @@ impl AcpMapper {
         let shown = dispatcher.session_state(&uri)?.config?.values;
         let (modes, folder, fresh) = self.with(session, |live| {
             let mut modes = live.modes(&shown)?;
-            let mut folder = None;
-            if let Some(child) = child {
+            let folder = if let Some(child) = child {
                 // The agent says its mode before the subagent's first tool.
                 modes.push(live.children.get(child)?.mode.clone()?);
-                folder = live.children.folder(child).map(PathBuf::from);
-            }
+                live.children.folder(child).map(PathBuf::from)
+            } else {
+                None
+            };
             let lane = live.lane(child)?;
             // The agent streams a call of its own before it asks. A subagent's
             // that is not announced, or a workflow's, is only reported for the

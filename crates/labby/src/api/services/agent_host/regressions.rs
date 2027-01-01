@@ -469,8 +469,13 @@ fn only_a_person_who_signed_in_answers_an_agent_for_good() {
         VerifiedIdentity::local_credential(Authenticator::ProductCredential, "made-up").unwrap();
     let token = VerifiedIdentity::local_credential(Authenticator::StaticBearer, "made-up").unwrap();
     let caller = |via_session: bool| AuthContext {
+        sub: "made-up".into(),
+        actor_key: None,
+        scopes: vec!["lab:admin".into()],
+        issuer: "local".into(),
         via_session,
-        ..admin()
+        csrf_token: None,
+        email: None,
     };
     for (session, who, may) in [
         (false, Some(&credential), Rights::Once),
@@ -480,10 +485,6 @@ fn only_a_person_who_signed_in_answers_an_agent_for_good() {
         // This Labby's own token.
         (false, Some(&token), Rights::ForGood),
     ] {
-        assert_eq!(
-            super::rights(&caller(session), who),
-            may,
-            "{session} {who:?}"
-        );
+        assert_eq!(rights(&caller(session), who), may, "{session} {who:?}");
     }
 }

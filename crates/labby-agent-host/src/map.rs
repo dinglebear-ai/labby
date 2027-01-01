@@ -2779,8 +2779,7 @@ impl AcpMapper {
             .await;
             return;
         }
-        let mut offer = None;
-        if method == "session/request_permission"
+        let offer = if method == "session/request_permission"
             && !cancelled
             && let Some(approvals) = dispatcher.approvals()
             && let Some(ruled) = self
@@ -2804,8 +2803,10 @@ impl AcpMapper {
                 .await;
                 return;
             }
-            offer = ruled.offer;
-        }
+            ruled.offer
+        } else {
+            None
+        };
         let shown = match method.as_str() {
             "session/request_permission" => {
                 self.permission(dispatcher, session, child, &request_id, &params, offer)

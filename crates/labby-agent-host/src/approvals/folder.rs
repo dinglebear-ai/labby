@@ -348,7 +348,7 @@ pub(super) fn is_tame(pattern: &str) -> bool {
     let climbs = lower.contains("..") || lower.contains('\\') || lower.contains('~');
     let absolute = lower.split(starts).any(|part| part.starts_with('/'));
     let named = lower
-        .split(|c: char| matches!(c, '/' | '{' | '}' | ',' | '(' | ')' | '|' | '!'))
+        .split(['/', '{', '}', ',', '(', ')', '|', '!'])
         .any(is_settings);
     // A `.` with a pattern right after it can be any of them.
     let hidden = [".*", ".?", ".[", ".{", "[.", "}."]
