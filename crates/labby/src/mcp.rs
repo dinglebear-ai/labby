@@ -66,6 +66,7 @@ pub(crate) mod labels;
 pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;
+mod memory;
 // These tests drive the stdio bridge, which only exists with the gateway.
 #[cfg(feature = "gateway")]
 mod interceptors;

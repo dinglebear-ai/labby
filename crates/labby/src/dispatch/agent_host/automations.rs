@@ -18,6 +18,7 @@ use labby_gateway::gateway::palette::{PaletteCaller, PaletteExecuteRequest};
 use tracing::instrument::WithSubscriber as _;
 
 use super::artifacts::StashKeeper;
+use super::memory::MemoryRecaller;
 use crate::access::AccessRuntime;
 use crate::dispatch::error::ToolError;
 use crate::file_stash::FileStashRuntime;
@@ -66,6 +67,11 @@ impl AdministratorGate {
             Arc::clone(&self.access),
             stash,
         ))
+    }
+
+    /// What finds the facts that people keep in Labby.
+    pub(super) fn recaller(&self) -> MemoryRecaller {
+        MemoryRecaller::new(self.clone(), Arc::clone(&self.access))
     }
 
     /// The sign-in of an owner as this Labby verified it, administrator or not.
@@ -203,11 +209,14 @@ impl OwnerGate for AdministratorGate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::access::test_support::{fixture, secure_tempdir};
 
-    async fn auth(directory: &tempfile::TempDir, admins: &[&str]) -> Arc<AuthState> {
+    pub(in crate::dispatch::agent_host) async fn auth(
+        directory: &tempfile::TempDir,
+        admins: &[&str],
+    ) -> Arc<AuthState> {
         let root = directory.path().canonicalize().unwrap();
         let config = labby_auth::config::AuthConfig {
             mode: labby_auth::config::AuthMode::OAuth,

@@ -997,7 +997,7 @@ prove which server sent it. A missing label never means safe, public or undoable
 
 | Where | What happens while it is on |
 |---|---|
-| Labby as a server | Announces `io.modelcontextprotocol/data-labels` and `io.modelcontextprotocol/primitive-annotations` with the schemes it may write. Its own tools carry `webmcp.tool-annotations.v1` (`effectHint`), set by the furthest-reaching action. Answers of `stash`, `artifacts` and `access` are `basic.v1` `sensitive`, those of `server_logs` and `messages` also `untrusted`, and those of `discover` `untrusted` |
+| Labby as a server | Announces `io.modelcontextprotocol/data-labels` and `io.modelcontextprotocol/primitive-annotations` with the schemes it may write. Its own tools carry `webmcp.tool-annotations.v1` (`effectHint`), set by the furthest-reaching action. Answers of `stash`, `artifacts`, `memory` and `access` are `basic.v1` `sensitive`, those of `server_logs` and `messages` also `untrusted`, and those of `discover` `untrusted` |
 | Labby as a gateway | Labels of connected servers pass through unchanged, known scheme or not. A listed tool also gets `_meta["ai.dinglebear.labby/labels"]`: whether its calls can be undone and your `sensitive` label, each with its source. A server cannot write that entry on a listed tool or an answer itself; one inside a single content block is not Labby's. A linked Labby passes its entries on, and here they count as that Labby's claims. Labby asks nothing on a direct call: the app sees the labels and decides |
 | Code Mode | Asks before a call marked as impossible to undo, and puts the labels of everything the run touched on the final answer, failed runs included |
 

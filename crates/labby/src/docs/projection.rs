@@ -698,12 +698,12 @@ fn service_feature(service: &str, matrix: &FeatureMatrix) -> Option<String> {
 
 pub(super) fn service_surfaces(service: &str) -> SurfaceAvailability {
     SurfaceAvailability {
-        cli: service != "stash",
+        cli: !matches!(service, "stash" | "memory"),
         mcp: true,
         api: service_has_http_surface(service),
         web_ui: matches!(
             service,
-            "gateway" | "setup" | "artifacts" | "oauth_relay" | "stash"
+            "gateway" | "setup" | "artifacts" | "memory" | "oauth_relay" | "stash"
         ),
     }
 }

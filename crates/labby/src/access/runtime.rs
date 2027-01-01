@@ -805,7 +805,34 @@ impl AccessRuntime {
         capability: labby_primitives::access::Capability,
         now_millis: u64,
     ) -> Result<FileStashOwnerAuthorization, FileStashPrincipalResolutionError> {
-        use labby_primitives::access::{ActionRef, ResourceFamily, ResourceId, ResourceRef};
+        self.authorize_owner(
+            "stash",
+            labby_primitives::access::ResourceFamily::Stash,
+            identity,
+            ceiling,
+            owner,
+            action,
+            capability,
+            now_millis,
+        )
+        .await
+    }
+
+    /// [`Self::authorize_file_stash_owner`] for another `service` whose things
+    /// belong to people.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn authorize_owner(
+        &self,
+        service: &str,
+        family: labby_primitives::access::ResourceFamily,
+        identity: labby_auth::VerifiedIdentity,
+        ceiling: super::AuthorityCeiling,
+        owner: labby_primitives::access::OwnerScope,
+        action: &str,
+        capability: labby_primitives::access::Capability,
+        now_millis: u64,
+    ) -> Result<FileStashOwnerAuthorization, FileStashPrincipalResolutionError> {
+        use labby_primitives::access::{ActionRef, ResourceId, ResourceRef};
         let store = self.store().await?;
         let personal_principal =
             if let labby_primitives::access::OwnerScope::Personal(expected) = &owner {
@@ -820,7 +847,7 @@ impl AccessRuntime {
             } else {
                 None
             };
-        let action_ref = ActionRef::new("stash", action)
+        let action_ref = ActionRef::new(service, action)
             .map_err(|_| FileStashPrincipalResolutionError::IdentityUnavailable)?;
         let lease = super::authorize_action(
             &store,
@@ -830,7 +857,7 @@ impl AccessRuntime {
                 action_ref.clone(),
                 ResourceRef::new(
                     owner.clone(),
-                    ResourceFamily::Stash,
+                    family,
                     ResourceId::new(owner.id())
                         .map_err(|_| FileStashPrincipalResolutionError::IdentityUnavailable)?,
                 ),
@@ -842,9 +869,7 @@ impl AccessRuntime {
                     labby_runtime::authority::AuthoritySafeBoundary::BeforeCommit,
                 ],
                 vec![super::ActionAuthoritySpec::new(
-                    action_ref,
-                    ResourceFamily::Stash,
-                    capability,
+                    action_ref, family, capability,
                 )],
             ),
         )

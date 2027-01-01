@@ -724,6 +724,23 @@ async fn assert_mcp_transition_readback(
             );
             true
         }
+        "memory:memory.edit" | "memory:memory.forget" => {
+            let params = mcp_transition_params(intent);
+            let (ok, text) = read("memory", "memory.list", serde_json::json!({})).await;
+            assert!(ok, "{key} readback: {text}");
+            let page = mcp_action_data(&text, "memory", "memory.list");
+            let fact = page["facts"]
+                .as_array()
+                .expect("a page of facts")
+                .iter()
+                .find(|fact| fact["id"] == params["id"]);
+            if intent.action == "memory.edit" {
+                assert_eq!(fact.expect("the edited fact")["text"], params["text"]);
+            } else {
+                assert!(fact.is_none(), "the forgotten fact is still there: {text}");
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -1595,6 +1612,7 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
     let guard = live_labby::LiveLabbyBuilder::new()
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
         .env("LABBY_DISCOVER_OFFLINE", "1")
+        .env("LABBY_MEMORY_OFFLINE", "1")
         .start()
         .await
         .expect("disposable snippet daemon");
@@ -1694,6 +1712,7 @@ async fn selected_daemon_snippet_failure_keeps_receipt_identity() {
     let guard = live_labby::LiveLabbyBuilder::new()
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
         .env("LABBY_DISCOVER_OFFLINE", "1")
+        .env("LABBY_MEMORY_OFFLINE", "1")
         .start()
         .await
         .unwrap();

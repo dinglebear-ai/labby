@@ -129,6 +129,11 @@ tokio-tungstenite = { version = "0.29", features = [
 ] }
 
 unicode-normalization = { workspace = true }
+regex.workspace = true
+# Runs the small model that finds memory facts by meaning. Pure Rust: it adds
+# about 4 MB, where ONNX Runtime adds 24 MB and a native library.
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
 unicode-casefold = { workspace = true }
 rustix = { version = "1", features = ["fs", "process", "system"] }
 toml_edit = "0.23"
