@@ -221,7 +221,7 @@ impl std::fmt::Debug for Accounts {
 
 impl Accounts {
     /// Open or create the account file at `database`, keep Codex homes under
-    /// `codex_root` and those of Claude Code in `claude` beside it.
+    /// `codex_root` and those of Claude Code in `claude-logins` beside it.
     pub fn open(
         database: &Path,
         codex_root: PathBuf,
@@ -418,17 +418,23 @@ impl Accounts {
         // Before its login is deleted.
         borrowed::can_be_removed(&record.account)?;
         self.cancel_sign_in_to(owner, account);
-        let is_codex =
-            record.account.provider == ProviderKind::Codex && !record.account.machine_login;
-        let has_home = is_codex || record.account.claude_code;
-        if has_home {
-            let home = if record.account.claude_code {
-                let home = claude::home(&self.codex_root, account)?;
+        // A sign-in that is just being stored cannot be stopped, and can turn a
+        // Claude account with a token into one with a folder. Held until the
+        // account is gone, so that none starts either.
+        let _turn = self
+            .turn_of(account, || self.cancel_sign_in_to(owner, account))
+            .await;
+        let home = match record.account.provider {
+            _ if record.account.machine_login => None,
+            ProviderKind::Codex => Some(codex::home(&self.codex_root, account)?),
+            // An id that names no folder has none.
+            _ => claude::home(&self.codex_root, account).ok(),
+        };
+        let has_home = home.is_some();
+        if let Some(home) = home {
+            if record.account.provider == ProviderKind::Claude {
                 self.claude_code_sign_out(account, &home).await;
-                home
-            } else {
-                codex::home(&self.codex_root, account)?
-            };
+            }
             crate::remove_tree(&home).await?;
         }
         let (owner, id) = (owner.clone(), account.clone());

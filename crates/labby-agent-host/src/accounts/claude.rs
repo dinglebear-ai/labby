@@ -35,9 +35,26 @@ const SHARED_IF_THERE: &[&str] = &[
 ];
 
 /// The folder with the homes of these accounts, beside the one with Codex's.
-/// Labby's state export leaves it out, by this name.
+/// Labby's state export leaves it out, by this name. It is not called `claude`:
+/// operators keep the folder that the adapter shares between chats there.
 pub(super) fn root(codex_root: &Path) -> PathBuf {
-    codex_root.with_file_name("claude")
+    codex_root.with_file_name("claude-logins")
+}
+
+/// Whether the user Labby runs as may write in `folder`, which is made if it is
+/// not there. Labby's own Linux service keeps `~/.claude` from itself.
+fn is_open(folder: &Path) -> bool {
+    if codex::private_dir(folder, true).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::Access;
+        let all = Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK;
+        rustix::fs::access(folder, all).is_ok()
+    }
+    #[cfg(not(unix))]
+    true
 }
 
 /// The home of the account `id`.
@@ -99,10 +116,15 @@ impl Accounts {
     /// Claude Code's folder under the accounts with a stored token. Labby's own
     /// `CLAUDE_CONFIG_DIR` is not it: the adapters do not get that one.
     pub(super) fn shared_claude_folder(&self) -> Result<PathBuf> {
-        match &self.claude_folder {
-            Some(folder) => Ok(folder.clone()),
-            None => Ok(self.machine.home()?.join(".claude")),
+        if let Some(folder) = &self.claude_folder {
+            return Ok(folder.clone());
         }
+        let usual = self.machine.home()?.join(".claude");
+        if is_open(&usual) {
+            return Ok(usual);
+        }
+        // No other account can keep chats there either, so these share their own.
+        Ok(root(&self.codex_root).join("shared"))
     }
 
     /// How to start Claude Code under `record`, an account of this kind.
@@ -118,8 +140,8 @@ impl Accounts {
                 login::sign_in_again(&record.account)
             )));
         }
-        let (prepared, user) = (home.clone(), self.shared_claude_folder()?);
-        tokio::task::spawn_blocking(move || prepare(&prepared, &user))
+        let (accounts, prepared) = (self.clone(), home.clone());
+        tokio::task::spawn_blocking(move || prepare(&prepared, &accounts.shared_claude_folder()?))
             .await
             .map_err(super::join_error)??;
         Ok(AccountLaunch {

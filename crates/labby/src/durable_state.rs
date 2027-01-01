@@ -22,7 +22,7 @@ const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
 const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 /// Claude accounts whose login Claude Code keeps: that login, which Labby does
 /// not copy, and links into the user's own `~/.claude`.
-const CLAUDE_CODE_HOMES: &str = "agent-host/claude";
+const CLAUDE_CODE_HOMES: &str = "agent-host/claude-logins";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
 const AGENT_LIBRARY: &str = "agent-library";

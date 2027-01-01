@@ -676,6 +676,22 @@ impl Accounts {
 }
 
 impl Accounts {
+    /// The folder of `account`, once no sign-in uses it. `stop` is called while
+    /// one still does; one that is being stored ends by itself.
+    pub(super) async fn turn_of(
+        &self,
+        account: &AccountId,
+        stop: impl Fn(),
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = self.sign_ins.turn(account);
+        loop {
+            if let Ok(held) = tokio::time::timeout(TURN_WAIT, turn.clone().lock_owned()).await {
+                return held;
+            }
+            stop();
+        }
+    }
+
     /// Wait until no other sign-in uses the folder of `target`, and read the
     /// account again, which one that just finished can have changed.
     async fn take_turn(
@@ -687,14 +703,8 @@ impl Accounts {
             Target::New { id, .. } => id.clone(),
             Target::Existing(account) => account.id.clone(),
         };
-        let turn = self.sign_ins.turn(&id);
-        let held = loop {
-            if let Ok(held) = tokio::time::timeout(TURN_WAIT, turn.clone().lock_owned()).await {
-                break held;
-            }
-            // Two can start at once: the one that came first has to go too.
-            self.cancel_running(owner, None);
-        };
+        // Two can start at once: the one that came first has to go too.
+        let held = self.turn_of(&id, || self.cancel_running(owner, None)).await;
         let target = match target {
             Target::Existing(_) => Target::Existing(self.owned(owner, &id).await?.account),
             new @ Target::New { .. } => new,

@@ -201,7 +201,10 @@ account keeps its token until the sign-in has worked.
   [pools](#pools) work as with the others. MCP servers that `~/.claude.json` names
   are not among them, since Claude Code keeps that file with the login.
   Where `[agent_host.claude]` `env` sets `CLAUDE_CONFIG_DIR` or `HOME`, the links
-  lead to that folder, which the accounts with a stored token use too.
+  lead to that folder, which the accounts with a stored token use too. Where Labby
+  cannot write in `~/.claude`, as under [its own Linux
+  service](../runtime/HOST_GATEWAY.md), and nothing is set, these accounts share
+  `agent-host/claude-logins/shared/` among themselves.
 - **Other machines.** The login cannot be shared. In a shared pool, the account is
   left out for the other machines. Sign in on each machine instead.
 - **When it ends.** Claude Code renews the login by itself. Once it cannot, the
@@ -733,7 +736,7 @@ Everything lives under `<root>/agent-host/`:
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` and `.tmp/` are not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
-| `claude/<account id>/` | the `CLAUDE_CONFIG_DIR` of each Claude account with [Claude Code's own login](#claude-codes-own-login), with that login and links to what it shares with `~/.claude`; not part of a [state export](../runtime/DISASTER_RECOVERY.md), so sign in again after a move to another host |
+| `claude-logins/<account id>/` | the `CLAUDE_CONFIG_DIR` of each Claude account with [Claude Code's own login](#claude-codes-own-login), with that login and links to what it shares with `~/.claude`; not part of a [state export](../runtime/DISASTER_RECOVERY.md), so sign in again after a move to another host |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `shells/` | the startup file of each open terminal's shell, see [Commands and folder](#commands-and-folder) |
 | `incoming/<session id in hex>/` | the copy of a session that is [moving here](#moving-a-session), until it is in place. One whose move broke off halfway goes with the next move to this Labby; a complete one stays until its move is finished |

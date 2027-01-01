@@ -42,11 +42,11 @@ fn named(label: &str) -> SignInFor {
 }
 
 fn home(dir: &tempfile::TempDir, account: &Account) -> PathBuf {
-    dir.path().join("claude").join(account.id.as_str())
+    dir.path().join("claude-logins").join(account.id.as_str())
 }
 
 fn homes(dir: &tempfile::TempDir) -> usize {
-    std::fs::read_dir(dir.path().join("claude")).map_or(0, Iterator::count)
+    std::fs::read_dir(dir.path().join("claude-logins")).map_or(0, Iterator::count)
 }
 
 #[tokio::test]
@@ -275,4 +275,50 @@ async fn a_start_deletes_what_is_left_of_a_removed_account() {
     start();
     assert!(!home(&dir, &gone).exists());
     assert!(home(&dir, &stays).join(LOGIN_FILE).is_file());
+}
+
+/// As under Labby's own Linux service, which keeps `~/.claude` from itself.
+#[tokio::test]
+async fn accounts_share_a_folder_of_their_own_where_the_users_is_closed() {
+    let (dir, mut accounts) = signing_in();
+    let closed = dir.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    // A file, as the tests can run as root, whom no permission stops.
+    std::fs::write(closed.join(".claude"), "").unwrap();
+    accounts.machine.home = Some(closed);
+    let jake = owner("user-jake");
+    let one = finish(&accounts, &jake, named("one"), "a#b").await.unwrap();
+    let two = finish(&accounts, &jake, named("two"), "a#b").await.unwrap();
+    let shared = dir.path().join("claude-logins/shared/projects");
+    for account in [&one, &two] {
+        let projects = std::fs::read_link(home(&dir, account).join("projects")).unwrap();
+        assert_eq!(projects, shared);
+        assert!(accounts.check(&jake, &account.id).await.unwrap().ready);
+    }
+    accounts.remove(&jake, &one.id).await.unwrap();
+    assert!(shared.is_dir());
+}
+
+#[tokio::test]
+async fn an_account_removed_while_its_sign_in_is_stored_leaves_no_login() {
+    let (dir, accounts) = signing_in();
+    let jake = owner("user-jake");
+    let account = accounts
+        .add_claude(&jake, "work", SecretValue::new("old-token"))
+        .await
+        .unwrap();
+    // The sign-in has its login and is past the point where it can be stopped.
+    let storing = accounts.sign_ins.turn(&account.id).lock_owned().await;
+    let (removing, by, id) = (accounts.clone(), jake.clone(), account.id.clone());
+    let removed = tokio::spawn(async move { removing.remove(&by, &id).await });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let home = home(&dir, &account);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(LOGIN_FILE), "live").unwrap();
+    signed_in(&home).unwrap();
+    assert!(!removed.is_finished());
+    drop(storing);
+    removed.await.unwrap().unwrap();
+    assert!(!home.exists());
+    assert_eq!(accounts.list(&jake, None).await.unwrap(), []);
 }

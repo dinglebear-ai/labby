@@ -1419,7 +1419,7 @@ fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
     write_private(&plugins.join("README.md"), b"plugins").unwrap();
     symlink("README.md", plugins.join("AGENTS.md")).unwrap();
     // A Claude account whose login Claude Code keeps.
-    let claude = root.join("agent-host/claude/0c1d");
+    let claude = root.join("agent-host/claude-logins/0c1d");
     private_dir(&claude).unwrap();
     write_private(&claude.join(".credentials.json"), b"claude's").unwrap();
     symlink(temp.path(), claude.join("projects")).unwrap();
