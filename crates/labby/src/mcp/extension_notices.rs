@@ -20,7 +20,7 @@ use rmcp::model::{ClientCapabilities, CustomNotification, SubscriptionFilter};
 use rmcp::service::{SubscriptionContext, SubscriptionSink};
 
 use labby_gateway::upstream::pool::UpstreamPool;
-use labby_gateway::upstream::pool::extension_subjects::{
+use labby_gateway::upstream::pool::extension_listen::{
     ExtensionListener, ExtensionNotices, passthrough_listen_fields,
 };
 use labby_gateway::upstream::pool::extensions::{

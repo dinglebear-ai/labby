@@ -1,24 +1,16 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use rmcp::model::{
-    ErrorData, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
-    ServerCapabilities, ServerConfig,
-};
-use rmcp::service::RequestContext;
-use rmcp::{RoleServer, ServerHandler};
-
-use super::super::entries::healthy_in_process_entry;
-use super::super::testsupport::{catalog_pool_with_server, test_upstream_tool};
+use super::super::testsupport::test_upstream_tool;
 use super::super::tools::mcp_tool_resource_bindings;
-use super::super::{MAX_UPSTREAM_TOOLS, UpstreamPool};
 use super::*;
+
+pub(super) const LAYOUT: &str = "a2ui://layouts/recipe";
 
 fn meta(value: Value) -> MetaObject {
     serde_json::from_value(value).unwrap()
 }
 
-fn tool(name: &str, metadata: Value) -> Tool {
+pub(super) fn tool(name: &str, metadata: Value) -> Tool {
     let mut tool = test_upstream_tool(&Arc::from("cards"), name).tool;
     tool.meta = Some(meta(metadata));
     tool
@@ -264,191 +256,6 @@ fn an_untrusted_tool_keeps_only_who_may_call_it() {
         withhold_tool_surfaces(&mut tool);
         assert_eq!(json!(tool.meta), kept, "{listed}");
     }
-}
-
-#[test]
-fn catalogs_of_all_servers_are_advertised_together() {
-    let server = |ids: &[&str], inline: bool| {
-        settings(
-            json!({ "agentCapabilities": { "1.0": { "supportedCatalogIds": ids, "acceptsInlineCatalogs": inline } } }),
-        )
-    };
-    let own = ["basic".to_owned()];
-    let (one, two) = (server(&["basic", "one"], true), server(&["two"], true));
-
-    assert_eq!(
-        Value::Object(advertised_settings(Some(&own), [&one, &two]).unwrap()),
-        json!({ "agentCapabilities": { "1.0": {
-            "supportedCatalogIds": ["basic", "one", "two"], "acceptsInlineCatalogs": false
-        } } })
-    );
-    let upstreams_only = advertised_settings(None, [&one, &two]).unwrap();
-    assert_eq!(
-        upstreams_only["agentCapabilities"]["1.0"]["acceptsInlineCatalogs"],
-        true
-    );
-    // A server that lists no catalogs still has the extension.
-    assert_eq!(
-        advertised_settings(None, [&JsonObject::new()]),
-        Some(JsonObject::new())
-    );
-    assert_eq!(advertised_settings(None, []), None);
-}
-
-#[test]
-fn large_inline_catalogs_do_not_take_the_catalog_ids_with_them() {
-    let inline = json!([{ "catalogId": "mine", "description": "x".repeat(super::super::extensions::MAX_PASSTHROUGH_SETTINGS_BYTES) }]);
-    let client = settings(json!({ "rendererCapabilities": { "1.0": {
-        "supportedCatalogIds": ["basic"], "inlineCatalogs": inline
-    } } }));
-    let kept =
-        bounded_passthrough_map(Some([(A2UI_EXTENSION_ID.to_owned(), client)].into())).unwrap();
-    assert_eq!(
-        kept[A2UI_EXTENSION_ID]["rendererCapabilities"]["1.0"],
-        json!({ "supportedCatalogIds": ["basic", "mine"] })
-    );
-
-    let small = settings(json!({ "rendererCapabilities": { "1.0": { "inlineCatalogs": [{}] } } }));
-    let kept =
-        bounded_passthrough_map(Some([(A2UI_EXTENSION_ID.to_owned(), small.clone())].into()))
-            .unwrap();
-    assert_eq!(kept[A2UI_EXTENSION_ID], small);
-}
-
-#[test]
-fn a_client_that_names_its_catalogs_only_inline_still_says_which_it_draws() {
-    let limit = super::super::extensions::MAX_PASSTHROUGH_SETTINGS_BYTES;
-    let bounded = |version: Value| {
-        let client = settings(json!({ "rendererCapabilities": { "1.0": version } }));
-        bounded_passthrough_map(Some([(A2UI_EXTENSION_ID.to_owned(), client)].into())).unwrap()
-            [A2UI_EXTENSION_ID]["rendererCapabilities"]["1.0"]
-            .clone()
-    };
-    let text = "x".repeat(limit);
-    assert_eq!(
-        bounded(json!({ "inlineCatalogs": [
-            { "catalogId": "mine", "description": text },
-            { "catalogId": "mine" }, { "catalogId": 7 }, {}, { "catalogId": "other" }
-        ] })),
-        json!({ "supportedCatalogIds": ["mine", "other"] })
-    );
-
-    // More ids than fit: as many as do, and the settings still pass.
-    let many: Vec<Value> = (0..2_000)
-        .map(|id| json!({ "catalogId": format!("catalog-{id}") }))
-        .collect();
-    let kept = bounded(json!({ "supportedCatalogIds": ["basic"], "inlineCatalogs": many }));
-    let ids = kept["supportedCatalogIds"].as_array().unwrap();
-    assert_eq!(ids[..2], [json!("basic"), json!("catalog-0")]);
-    assert!(ids.len() > 200, "{}", ids.len());
-}
-
-const LAYOUT: &str = "a2ui://layouts/recipe";
-
-struct LayoutServer;
-impl ServerHandler for LayoutServer {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_resources().build())
-    }
-    async fn read_resource(
-        &self,
-        params: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResponse, ErrorData> {
-        Ok(ReadResourceResult::new(vec![
-            ResourceContents::text("[]", params.uri).with_mime_type(A2UI_MIME),
-        ])
-        .into())
-    }
-}
-
-async fn set_tools(pool: &UpstreamPool, tools: Vec<Tool>, trusted: bool) {
-    let name = Arc::<str>::from("cards");
-    let tools = tools
-        .into_iter()
-        .map(|tool| {
-            let mut upstream = test_upstream_tool(&name, &tool.name);
-            upstream.tool = tool;
-            (upstream.tool.name.to_string(), upstream)
-        })
-        .collect::<HashMap<_, _>>();
-    let mut entry = healthy_in_process_entry(name, tools);
-    entry.proxy_apps = trusted;
-    pool.catalog_write().await.insert("cards".into(), entry);
-}
-
-#[tokio::test]
-async fn a_layout_is_read_from_the_server_whose_tool_names_it() {
-    let pool = catalog_pool_with_server("cards", LayoutServer).await;
-    let recipe = || {
-        tool(
-            "recipe",
-            json!({ "org.a2ui/ui": { "resourceUri": [LAYOUT] } }),
-        )
-    };
-    set_tools(&pool, vec![recipe()], true).await;
-
-    let read = pool
-        .read_upstream_ui_resource(LAYOUT)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(&read.contents).unwrap(),
-        json!([{ "uri": LAYOUT, "mimeType": A2UI_MIME, "text": "[]" }])
-    );
-    // A layout that only a result names is found by its host.
-    assert!(
-        pool.read_upstream_ui_resource("a2ui://cards/other")
-            .await
-            .is_some()
-    );
-    assert!(
-        pool.read_upstream_ui_resource("a2ui://nobody/other")
-            .await
-            .is_none()
-    );
-
-    // Two servers claim the layout and its host names neither.
-    let mut rival = healthy_in_process_entry(Arc::from("rival"), HashMap::new());
-    rival.resource_uris.push(LAYOUT.into());
-    pool.catalog_write().await.insert("rival".into(), rival);
-    assert!(pool.read_upstream_ui_resource(LAYOUT).await.is_none());
-    pool.catalog_write().await.remove("rival");
-
-    set_tools(&pool, vec![recipe()], false).await;
-    assert!(pool.read_upstream_ui_resource(LAYOUT).await.is_none());
-}
-
-#[tokio::test]
-async fn hosts_get_a_trusted_servers_layout_and_surface_tools() {
-    let pool = UpstreamPool::new();
-    let tools = || {
-        vec![
-            tool(
-                "recipe",
-                json!({ "org.a2ui/ui": { "resourceUri": LAYOUT } }),
-            ),
-            tool(
-                "a2ui_action",
-                json!({ "org.a2ui/ui": { "visibility": ["app"] } }),
-            ),
-            tool("plain", json!({})),
-        ]
-    };
-    let listed = async |trusted| {
-        set_tools(&pool, tools(), trusted).await;
-        let mut names = pool
-            .cached_mcp_app_tools_allowed(None, &[], None, MAX_UPSTREAM_TOOLS)
-            .await
-            .into_iter()
-            .map(|tool| tool.tool.name.to_string())
-            .collect::<Vec<_>>();
-        names.sort();
-        names
-    };
-    assert_eq!(listed(true).await, ["a2ui_action", "recipe"]);
-    assert_eq!(listed(false).await.len(), 0);
 }
 
 fn drawn_result() -> JsonObject {
