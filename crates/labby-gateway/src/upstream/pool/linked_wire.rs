@@ -66,6 +66,9 @@ pub struct LinkedListResult {
     /// Something was still being fetched and is missing: ask again soon.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// Rows that lead back to a Labby in [`LinkedListParams::via`] are left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub leads_back: bool,
     /// Largest `_meta["ai.dinglebear.labby/responseBudget"]` a `codemode` call
     /// may ask for. Zero when budgets are off.
     pub max_programmatic_response_bytes: u64,

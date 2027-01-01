@@ -111,6 +111,9 @@ pub struct CalledTool {
     /// Names that a person may well mean it by, but that can also be another
     /// tool's: what a linked Labby itself calls it.
     other: Vec<(String, String)>,
+    /// What else its linked Labby calls it is not known now, so a rule for a
+    /// tool of this name may mean it, whatever server the rule names.
+    pub(crate) unlisted: bool,
 }
 
 impl CalledTool {
@@ -123,6 +126,7 @@ impl CalledTool {
             shown: shown.to_owned(),
             own: vec![(server.to_owned(), tool.to_owned())],
             other: Vec::new(),
+            unlisted: false,
         };
         called.own.extend(split(shown));
         if let Some((namespace, tool)) = split(tool) {
@@ -173,7 +177,12 @@ impl LabelRules {
     /// takes a question away, needs the tool's own name.
     #[must_use]
     pub fn undo(&self, tool: &CalledTool) -> Option<UndoLabel> {
-        let (undo, word) = if covered(&self.irreversible, tool) {
+        let may_mean = tool.unlisted
+            && self
+                .irreversible
+                .iter()
+                .any(|rule| tool.own.iter().any(|(_, name)| rule.tool.matches(name)));
+        let (undo, word) = if may_mean || covered(&self.irreversible, tool) {
             (Undo::Impossible, "impossible")
         } else if tool
             .own
@@ -189,7 +198,24 @@ impl LabelRules {
             scheme: UNDO_SCHEME,
             value: json!({"undo": word}),
             source: LabelSource::Settings,
-            reaches: None,
+            reaches: Reach::Itself,
+        })
+    }
+
+    /// Whether a rule could gain from more names of a tool.
+    pub(crate) fn cover_any(&self) -> bool {
+        !self.irreversible.is_empty() || !self.sensitive.is_empty()
+    }
+
+    /// The first entry of `irreversible`, as what code somewhere else can reach.
+    pub(crate) fn first_irreversible(&self) -> Option<UndoLabel> {
+        let rule = self.irreversible.first()?;
+        Some(UndoLabel {
+            undo: Undo::Impossible,
+            scheme: UNDO_SCHEME,
+            value: json!({"undo": "impossible"}),
+            source: LabelSource::Settings,
+            reaches: Reach::Tool(format!("{}::{}", rule.server, rule.tool.as_str())),
         })
     }
 
@@ -198,6 +224,15 @@ impl LabelRules {
     pub fn sensitive(&self, tool: &CalledTool) -> bool {
         covered(&self.sensitive, tool)
     }
+}
+
+/// Whether ACTION of the `snippets` service runs code.
+#[must_use]
+pub fn snippet_action_runs_code(action: &str) -> bool {
+    matches!(
+        action,
+        "snippets.exec" | "snippets.test" | "snippets.replay" | "snippets.preview"
+    )
 }
 
 fn covered(rules: &[Rule], tool: &CalledTool) -> bool {
@@ -222,9 +257,19 @@ pub struct UndoLabel {
     pub scheme: &'static str,
     pub value: Value,
     pub source: LabelSource,
-    /// The label is on this other tool, which the code that the call runs on a
-    /// linked Labby can use.
-    pub reaches: Option<String>,
+    pub reaches: Reach,
+}
+
+/// Which tool an [`UndoLabel`] is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// The one that is called.
+    Itself,
+    /// This other one, which the code that the call runs on a linked Labby can
+    /// use.
+    Tool(String),
+    /// The call runs code there too, and nobody knows what it can use.
+    Unlisted,
 }
 
 /// What is known about undoing calls of TOOL, which is called CALLED. `None`
@@ -242,7 +287,7 @@ pub fn undo_label(rules: &LabelRules, called: &CalledTool, tool: &Tool) -> Optio
         scheme,
         value,
         source: LabelSource::Server(called.server.clone()),
-        reaches: None,
+        reaches: Reach::Itself,
     })
 }
 
@@ -511,9 +556,12 @@ pub(crate) async fn ask_before_irreversible(
 /// Why Labby asks about a call of ID.
 fn why(id: &str, label: &UndoLabel) -> String {
     match &label.reaches {
-        None => format!("`{id}` is marked as impossible to undo"),
-        Some(other) => format!(
+        Reach::Itself => format!("`{id}` is marked as impossible to undo"),
+        Reach::Tool(other) => format!(
             "`{id}` runs code on a linked Labby that can call `{other}`, which is marked as impossible to undo"
+        ),
+        Reach::Unlisted => format!(
+            "`{id}` runs code on a linked Labby, and this Labby cannot tell whether that code can do something that is impossible to undo"
         ),
     }
 }
@@ -592,13 +640,21 @@ fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Stri
     let (shown, notice) = shown_arguments(arguments);
     let id = plain(id);
     let what = match &label.reaches {
-        None => format!("A script wants to call `{id}`, which cannot be undone."),
-        Some(other) => format!(
+        Reach::Itself => format!("A script wants to call `{id}`, which cannot be undone."),
+        Reach::Unlisted => format!(
+            "A script wants to run code on a linked Labby with `{id}`. This Labby could not list what that code can call, so it may do something that cannot be undone."
+        ),
+        Reach::Tool(other) => format!(
             "A script wants to run code on a linked Labby with `{id}`. That code can call `{}`, which cannot be undone, and this Labby does not see which calls it makes.",
             plain(other)
         ),
     };
-    format!("{what} {who}\n\n{notice}It would send:\n{shown}")
+    let who = if label.reaches == Reach::Unlisted {
+        String::new()
+    } else {
+        format!(" {who}")
+    };
+    format!("{what}{who}\n\n{notice}It would send:\n{shown}")
 }
 
 fn form(text: &str) -> Value {

@@ -148,16 +148,15 @@ async fn fetch_pages(
             }
             Some(cursor) => params.cursor = Some(cursor),
             None => {
-                return Ok(Fetched::New(
-                    build_catalog(
-                        config,
-                        page.instance,
-                        page.revision,
-                        page.max_programmatic_response_bytes,
-                        entries,
-                    ),
-                    page.partial,
-                ));
+                let mut catalog = build_catalog(
+                    config,
+                    page.instance,
+                    page.revision,
+                    page.max_programmatic_response_bytes,
+                    entries,
+                );
+                catalog.leads_back = page.leads_back;
+                return Ok(Fetched::New(catalog, page.partial));
             }
         }
     }
@@ -206,8 +205,10 @@ pub(super) fn build_catalog(
     let mut skipped = 0_usize;
     for entry in entries {
         let bytes = serialized_len(&entry);
+        let is_tool = entry.get("kind").and_then(serde_json::Value::as_str) == Some("tool");
         let Ok(entry) = serde_json::from_value::<LinkedEntry>(entry) else {
             skipped += 1;
+            catalog.unreadable |= is_tool;
             continue;
         };
         let through = |path: Vec<String>| {
@@ -231,13 +232,19 @@ pub(super) fn build_catalog(
                     || !address.iter().all(|name| usable_name(name))
                 {
                     skipped += 1;
+                    catalog.unreadable = true;
                     continue;
                 }
                 let id = labby_codemode::namespaced_tool_id(&namespace, &name);
-                if !exposure.matches(&id) {
+                tool.name = id.into();
+                if !exposure.matches(&tool.name) {
+                    tool.description = None;
+                    tool.input_schema = Arc::default();
+                    tool.output_schema = None;
+                    tool.icons = None;
+                    catalog.hidden.push(tool);
                     continue;
                 }
-                tool.name = id.into();
                 let mut tool = cached_upstream_tool(tool, &link).1;
                 mark_linked(&mut tool.tool);
                 if !address.is_empty() {

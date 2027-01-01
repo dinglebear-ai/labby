@@ -2,23 +2,59 @@
 //! tool, and what code that runs over there can use.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use rmcp::model::Tool;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::view::LinkedView;
 use super::{GatewayManager, RESOLVE_WAIT};
 use crate::gateway::code_mode::native::NATIVE_NAMESPACE;
-use crate::labels::{CalledTool, LabelRules, UNDO_SCHEME, Undo, UndoLabel, undo_label};
-use crate::upstream::pool::linked::{CODE_MODE_TOOL, LinkedLookup, is_linked_tool};
+use crate::labels::{
+    CalledTool, LabelRules, Reach, UNDO_SCHEME, Undo, UndoLabel, snippet_action_runs_code,
+    undo_label,
+};
+use crate::upstream::pool::linked::{CODE_MODE_TOOL, LinkedLookup, LinkedState, is_linked_tool};
 use labby_codemode::labels::LabelSource;
 
-/// Whether the tool that a linked Labby takes as NAME runs code there that can
-/// call other tools.
-fn runs_code(name: &str) -> bool {
+/// Whether a call of NAME on a linked Labby runs code there that can call other
+/// tools.
+fn runs_code(name: &str, arguments: &Map<String, Value>) -> bool {
     let (namespace, tool) = name.rsplit_once("::").unwrap_or(("", name));
     let own = namespace.is_empty() || namespace.rsplit('.').next() == Some(NATIVE_NAMESPACE);
-    matches!(tool, CODE_MODE_TOOL | "codemode_ui") || (own && tool == "snippets")
+    let action = arguments.get("action").and_then(Value::as_str);
+    matches!(tool, CODE_MODE_TOOL | "codemode_ui")
+        || (own && tool == "snippets" && action.is_some_and(snippet_action_runs_code))
+}
+
+/// Whether the list of what is behind the linked Labby is missing or has gaps.
+/// Another server never gets this far: once connected, it has neither.
+fn unknown(state: &LinkedState) -> bool {
+    state.failure.is_some()
+        || ((state.labby || state.pending) && (state.catalog.is_none() || state.partial))
+}
+
+fn impossible(rules: &LabelRules, called: &CalledTool, tool: &Tool) -> Option<UndoLabel> {
+    undo_label(rules, called, tool)
+        .filter(|label| label.undo == Undo::Impossible)
+        .map(|label| UndoLabel {
+            reaches: Reach::Tool(called.shown.clone()),
+            ..label
+        })
+}
+
+fn impossible_behind(rules: &LabelRules, view: &LinkedView) -> Option<UndoLabel> {
+    view.namespaces.iter().find_map(|namespace| {
+        namespace.tools().find_map(|(name, linked)| {
+            let tool = &linked.tool.tool;
+            let shown = format!("{}::{name}", namespace.name);
+            impossible(
+                rules,
+                &CalledTool::new(&namespace.link, &shown, &tool.name),
+                tool,
+            )
+        })
+    })
 }
 
 impl GatewayManager {
@@ -48,14 +84,20 @@ impl GatewayManager {
     /// that TOOL then has over there to CALLED.
     pub(crate) async fn name_linked_copy(
         &self,
+        rules: &LabelRules,
         called: &mut CalledTool,
         tool: &Tool,
         subject: Option<&str>,
     ) {
-        if is_linked_tool(tool) {
+        if is_linked_tool(tool) || !rules.cover_any() {
             return;
         }
-        let view = Box::pin(self.one_link(&called.server, subject, false)).await;
+        // The call connects it anyway.
+        let view = Box::pin(self.one_link(&called.server, subject, true)).await;
+        called.unlisted = view
+            .links
+            .get(&called.server)
+            .is_some_and(|(_, state)| unknown(state));
         for namespace in &view.namespaces {
             if namespace.tools().any(|(name, _)| *name == tool.name) {
                 called.also(&namespace.remote, &tool.name);
@@ -70,34 +112,60 @@ impl GatewayManager {
         rules: &LabelRules,
         link: &str,
         tool: &Tool,
+        arguments: &Map<String, Value>,
         subject: Option<&str>,
     ) -> Option<UndoLabel> {
-        if !runs_code(&tool.name) {
+        if !runs_code(&tool.name, arguments) {
             return None;
         }
         let view = Box::pin(self.one_link(link, subject, true)).await;
         let (_, state) = view.links.get(link)?;
-        for namespace in &view.namespaces {
-            for (name, linked) in namespace.tools() {
-                let shown = format!("{}::{name}", namespace.name);
-                let called = CalledTool::new(link, &shown, &linked.tool.tool.name);
-                if let Some(label) = undo_label(rules, &called, &linked.tool.tool)
-                    && label.undo == Undo::Impossible
-                {
-                    return Some(UndoLabel {
-                        reaches: Some(shown),
-                        ..label
-                    });
+        let catalog = state.catalog.as_deref();
+        let found = impossible_behind(rules, &view).or_else(|| {
+            let hidden = catalog.map_or(&[][..], |catalog| &catalog.hidden);
+            hidden.iter().find_map(|tool| {
+                let shown = format!("{link}.{}", tool.name);
+                impossible(rules, &CalledTool::new(link, &shown, &tool.name), tool)
+            })
+        });
+        if found.is_some() {
+            return found;
+        }
+        if unknown(state) || catalog.is_some_and(|catalog| catalog.unreadable) {
+            return Some(UndoLabel {
+                undo: Undo::Impossible,
+                scheme: UNDO_SCHEME,
+                value: json!({"undo": "impossible"}),
+                source: LabelSource::Labby,
+                reaches: Reach::Unlisted,
+            });
+        }
+        if catalog.is_some_and(|catalog| catalog.leads_back) {
+            return self.reaches_back(rules, subject).await;
+        }
+        None
+    }
+
+    /// The same for code on a Labby that links back to this one, where it can
+    /// call what this Labby has.
+    async fn reaches_back(&self, rules: &LabelRules, subject: Option<&str>) -> Option<UndoLabel> {
+        // Also Labby's own services can be in the list.
+        if let Some(label) = rules.first_irreversible() {
+            return Some(label);
+        }
+        if let Some(pool) = self.current_pool().await {
+            for tool in pool.healthy_tools().await {
+                let server = tool.upstream_name.as_ref();
+                let shown = format!("{server}::{}", tool.tool.name);
+                let called = CalledTool::new(server, &shown, &tool.tool.name);
+                let label = impossible(rules, &called, &tool.tool);
+                if label.is_some() {
+                    return label;
                 }
             }
         }
-        // Its list is missing or not complete yet, so nobody can say.
-        (state.labby && (state.catalog.is_none() || state.partial)).then(|| UndoLabel {
-            undo: Undo::Impossible,
-            scheme: UNDO_SCHEME,
-            value: json!({"undo": "impossible"}),
-            source: LabelSource::Labby,
-            reaches: Some(format!("tools of {link} that this Labby could not list")),
-        })
+        let lookup = LinkedLookup::Connected(Duration::ZERO);
+        let view = Box::pin(self.linked_view(None, None, subject, lookup, &BTreeSet::new())).await;
+        impossible_behind(rules, &view)
     }
 }

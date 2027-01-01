@@ -7,7 +7,8 @@ use rmcp::model::{CallToolResult, Tool};
 use serde_json::{Map, Value, json};
 
 use crate::labels::{
-    CalledTool, LABELS_KEY, LabelRules, Undo, UndoLabel, ask_before_irreversible, tool_claims,
+    CalledTool, LABELS_KEY, LabelRules, Reach, Undo, UndoLabel, ask_before_irreversible,
+    tool_claims,
 };
 
 /// Note every label in the definition of a tool that is about to be called.
@@ -34,7 +35,7 @@ pub(super) async fn before_call(
 ) -> Result<(), Box<CodeModeCallError>> {
     let id = called.shown.as_str();
     if let Some(label) =
-        undo.filter(|label| label.source == LabelSource::Settings && label.reaches.is_none())
+        undo.filter(|label| label.source == LabelSource::Settings && label.reaches == Reach::Itself)
     {
         run.note_tool(id, label.scheme, label.value.clone(), LabelSource::Settings);
     }
@@ -77,7 +78,9 @@ pub(super) async fn before_local_call(
     let Some((namespace, tool)) = labby_codemode::split_namespaced_id(id) else {
         return Ok(());
     };
-    let called = CalledTool::new(namespace, id, tool);
+    // Spaces around the id make no other call of it.
+    let (namespace, tool) = (namespace.trim(), tool.trim());
+    let called = CalledTool::new(namespace, &format!("{namespace}::{tool}"), tool);
     let arguments = match params {
         Value::Object(arguments) => arguments.clone(),
         other => Map::from_iter([("params".to_owned(), other.clone())]),

@@ -184,7 +184,7 @@ fn asked(arguments: Value, id: &str, source: LabelSource) -> String {
         scheme: ACTION_METADATA_KEY,
         value: Value::Null,
         source,
-        reaches: None,
+        reaches: Reach::Itself,
     };
     let text = question(id, arguments.as_object().unwrap(), &label);
     let form = form(&text);
@@ -266,7 +266,7 @@ fn the_question_about_code_names_what_it_can_reach() {
         scheme: ACTION_METADATA_KEY,
         value: Value::Null,
         source: LabelSource::Settings,
-        reaches: Some("far.mail::send".to_owned()),
+        reaches: Reach::Tool("far.mail::send".to_owned()),
     };
     let text = question("far::codemode", &Map::new(), &label);
     assert!(
@@ -364,7 +364,7 @@ async fn ask_in(run: &RunLabels, app: Option<App>) -> Result<(), Box<CodeModeCal
         scheme: ACTION_METADATA_KEY,
         value: Value::Null,
         source: server(),
-        reaches: None,
+        reaches: Reach::Itself,
     };
     let input = app.map(|app| {
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(60);

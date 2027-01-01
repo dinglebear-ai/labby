@@ -352,7 +352,8 @@ async fn the_settings_also_cover_the_local_providers() {
 #[derive(Clone, Default)]
 struct Far {
     calls: Mail,
-    lists: bool,
+    /// What its list holds beside the usual, or `None` when it cannot list.
+    lists: Option<Value>,
 }
 
 impl ServerHandler for Far {
@@ -381,15 +382,19 @@ impl ServerHandler for Far {
         _request: rmcp::model::CustomRequest,
         _context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CustomResult, ErrorData> {
-        if !self.lists {
+        let Some(more) = &self.lists else {
             return Err(ErrorData::internal_error("busy", None));
-        }
+        };
         let tool = |name| Tool::new(name, "Mail", Arc::new(serde_json::Map::new()));
         let entry = |name| json!({"kind": "tool", "namespace": "mail", "tool": tool(name)});
-        Ok(rmcp::model::CustomResult::new(json!({
+        let mut list = json!({
             "instance": "far", "revision": "1",
             "entries": [entry("send"), entry("delete"), {"kind": "snippet", "name": "parts"}],
-        })))
+        });
+        for (key, value) in more.as_object().expect("object") {
+            list[key] = value.clone();
+        }
+        Ok(rmcp::model::CustomResult::new(list))
     }
 
     async fn call_tool(
@@ -401,8 +406,10 @@ impl ServerHandler for Far {
     }
 }
 
-async fn call_far(lists: bool, tool: &str) -> Run {
-    let upstream = fixture_http_upstream("far");
+async fn call_far(lists: Option<Value>, expose: Option<&[&str]>, tool: &str) -> Run {
+    let mut upstream = fixture_http_upstream("far");
+    upstream.expose_tools =
+        expose.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
     let (manager, pool) = code_mode_manager_with_pool(upstream.clone()).await;
     let far = Far {
         lists,
@@ -461,23 +468,35 @@ async fn code_on_a_linked_labby_cannot_go_around_the_question() {
             "mail::send",
             "far::delete",
         ] {
-            let run = call_far(true, tool).await;
+            let run = call_far(Some(json!({})), None, tool).await;
             let error = run.result.expect_err("refused");
             assert_eq!(error.kind(), "confirmation_required", "{tool}");
             assert_eq!(run.asked.len(), 1, "{tool}");
             assert_eq!(run.received, [], "{tool}");
         }
-        let run = call_far(true, "far::codemode").await;
+        let run = call_far(Some(json!({})), None, "far::codemode").await;
         let message = run.asked[0].1["params"]["message"].as_str().expect("text");
         assert!(message.contains("can call `mail::"), "{message}");
+        // Not shown here, but the code over there can still call it.
+        let run = call_far(Some(json!({})), Some(&["codemode"]), "far::codemode").await;
+        let message = run.asked[0].1["params"]["message"].as_str().expect("text");
+        assert!(message.contains("can call `far.mail::"), "{message}");
+        // Its copy of a tool whose other name is not known now.
+        let run = call_far(None, None, "far::delete").await;
+        assert_eq!(run.asked.len(), 1);
     }
     {
         let _on = rule("other::*");
-        let run = call_far(true, "far::codemode").await;
+        let run = call_far(Some(json!({})), None, "far::codemode").await;
         run.result.expect("sent");
         assert_eq!(run.asked, []);
+        // It can call back into this Labby, past the rules here.
+        let back = Some(json!({"leadsBack": true}));
+        let run = call_far(back, None, "far::codemode").await;
+        let message = run.asked[0].1["params"]["message"].as_str().expect("text");
+        assert!(message.contains("can call `other::*`"), "{message}");
         // What it can reach is not known, so the person decides.
-        let run = call_far(false, "far::codemode").await;
+        let run = call_far(None, None, "far::codemode").await;
         run.result.expect_err("refused");
         assert_eq!(run.asked.len(), 1);
     }

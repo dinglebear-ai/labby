@@ -89,6 +89,13 @@ pub(crate) struct LinkedCatalog {
     /// ones that are not its own upstreams.
     pub(crate) addresses: BTreeMap<String, Vec<String>>,
     pub(crate) snippets: BTreeMap<String, LinkedSnippet>,
+    /// Tools that this Labby does not show, but that code over there can call.
+    /// Only their names and labels are kept.
+    pub(crate) hidden: Vec<Tool>,
+    /// It listed a tool that this Labby cannot read or name.
+    pub(crate) unreadable: bool,
+    /// It can also call tools of this Labby, which it does not list.
+    pub(crate) leads_back: bool,
 }
 
 impl LinkedCatalog {

@@ -732,7 +732,9 @@ your `irreversible` list. The draft's
 `<link>::codemode`, its `snippets` service or one of its saved snippets. This Labby
 does not see which tools that code calls. It asks before the whole run if a tool
 behind that link is marked as impossible to undo, or if it cannot list them, and
-names the tool. To avoid the question, call the tools by their own names, use
+names the tool. Tools that `expose_tools` hides here count too, since that code can
+still call them, and so do this Labby's own when the other one links back to it.
+Of the `snippets` service only the actions that run a snippet count. To avoid the question, call the tools by their own names, use
 `codemode_read`, or list `<link>::codemode` under `reversible`. A linked Labby that
 is too old to list its tools is not recognized, so nothing is asked for its code.
 
@@ -743,7 +745,8 @@ another out; lines before the arguments name the ones concerned.
 Invisible and text-reordering characters are written out. Only an accepted
 form with its switch turned on sends the call. A no is `confirmation_required`.
 Each call asks for itself, but a call that the person refused is not asked about
-again in that run, and after three refusals no other is: they all fail at once.
+again in that run, and after three refusals no further one is: they all fail at
+once. Questions already on the screen stay.
 
 An app that cannot show the form, or closes it with `cancel`, gets
 `confirmation_required` with an `approval_url`, as for
@@ -764,7 +767,9 @@ refresh of its tools.
 **The final answer's `_meta`** holds the combined labels in
 `io.modelcontextprotocol/data-labels`. They only ever ask for care: `sensitive`,
 `untrusted`, the data classes `confidential` and `restricted`, and for
-`ifc.fides.v1` always `untrusted` with `private`, once an answer claimed either. A
+`ifc.fides.v1` always `untrusted` with `private`, once an answer claimed either.
+`data-class.v1` also collects the `regulatory` scopes and other `labels` of all
+answers. A
 claim that data is public, internal or trusted is never made for the whole run.
 Beside it is the full list in `ai.dinglebear.labby/labels`, where such claims do
 appear, each with its source:

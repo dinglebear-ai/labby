@@ -235,11 +235,7 @@ fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
         .and_then(|arguments| arguments.get("action"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    call.name == "snippets"
-        && matches!(
-            action,
-            "snippets.exec" | "snippets.test" | "snippets.replay" | "snippets.preview"
-        )
+    call.name == "snippets" && labby_gateway::labels::snippet_action_runs_code(action)
 }
 
 /// Keep the JSON-RPC error's class (invalid params, a policy denial, …) instead

@@ -413,6 +413,9 @@ struct Combined {
 /// Classes that ask for care, the mildest first.
 const STRICT_CLASSES: [&str; 2] = ["confidential", "restricted"];
 
+/// Words that would promise that data needs no care.
+const OPEN_WORDS: [&str; 3] = ["public", "internal", "trusted"];
+
 impl Combined {
     /// Take up VALUE, and say how many of its list items had no room.
     fn add(&mut self, scheme: &str, value: &Value) -> u64 {
@@ -483,6 +486,11 @@ fn extend(into: &mut BTreeSet<String>, values: Option<&Value>) -> u64 {
     for value in values.and_then(Value::as_array).into_iter().flatten() {
         match value.as_str() {
             Some(known) if into.contains(known) => {}
+            // Only the records, which name who claims it, say so.
+            Some(open)
+                if OPEN_WORDS
+                    .iter()
+                    .any(|word| open.eq_ignore_ascii_case(word)) => {}
             Some(value)
                 if value.len() <= MAX_LIST_ITEM_BYTES
                     && !value.contains(|c: char| c.is_control() || matches!(c, '"' | '\\'))

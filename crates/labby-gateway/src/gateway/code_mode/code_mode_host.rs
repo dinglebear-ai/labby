@@ -2028,7 +2028,7 @@ impl GatewayManager {
             Some((run, shown)) => match LabelRules::current() {
                 Some(rules) => {
                     let mut called = CalledTool::new(upstream, shown, tool);
-                    self.name_linked_copy(&mut called, &previewed_tool.tool, oauth_subject)
+                    self.name_linked_copy(&rules, &mut called, &previewed_tool.tool, oauth_subject)
                         .await;
                     Some((run, called, rules))
                 }
@@ -2043,7 +2043,13 @@ impl GatewayManager {
             if !undo.as_ref().is_some_and(|label| {
                 label.undo == Undo::Impossible || label.source == LabelSource::Settings
             }) && let Some(reached) = self
-                .code_reaches(rules, upstream, &previewed_tool.tool, oauth_subject)
+                .code_reaches(
+                    rules,
+                    upstream,
+                    &previewed_tool.tool,
+                    &arguments,
+                    oauth_subject,
+                )
                 .await
             {
                 undo = Some(reached);

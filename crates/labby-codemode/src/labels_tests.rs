@@ -105,7 +105,7 @@ fn the_strictest_data_class_wins_and_an_unknown_one_is_not_guessed() {
 #[test]
 fn claims_of_open_data_are_listed_but_never_become_the_runs_own() {
     let open = labelled(json!({
-        "data-class.v1": {"class": "public"},
+        "data-class.v1": {"class": "public", "labels": ["Public"]},
         "ifc.fides.v1": {"integrity": "trusted", "confidentiality": "public"},
         "basic.v1": {"sensitive": false},
     }));
