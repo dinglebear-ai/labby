@@ -348,6 +348,14 @@ async fn rules_that_cannot_be_read_leave_the_question_to_the_person() {
 }
 
 #[tokio::test]
+async fn after_the_disk_hung_questions_go_to_the_person_for_a_while() {
+    let (f, rules) = usual().await;
+    rules.store.rest();
+    asks(&f, 1, question("a", "git status")).await;
+    waits(&f);
+}
+
+#[tokio::test]
 async fn always_allow_makes_a_rule_that_the_next_question_gets() {
     let (mut f, rules) = usual().await;
     connect(&mut f, Rights::ForGood).await;
