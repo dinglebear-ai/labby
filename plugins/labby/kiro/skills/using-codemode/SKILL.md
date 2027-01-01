@@ -1,6 +1,6 @@
 ---
 name: using-codemode
-description: Use when calling a tool, prompt, resource, or skill of a server connected to Labby, or batching such calls, with Code Mode; when saving a file for the person, giving them a link to it, sharing it, making a public link, handing it to another agent or tool, or finding a file, plan, or note saved earlier in their Stash; when a response carries notifications; or when Code Mode reports a scope, schema, or execution error. For saved reusable workflows, use using-snippets.
+description: Use when calling a tool, prompt, resource, or skill of a server connected to Labby, or running several tool calls in one script, with Code Mode; when saving or uploading a file or image for the person, giving them a download link to it, sharing it, making a public link, handing it to another agent or tool, or finding a file, plan, or note saved earlier in their Stash; when a response carries notifications; or when Code Mode reports a scope, schema, or execution error. For saved reusable workflows, use using-snippets.
 ---
 
 # Using Labby Code Mode
