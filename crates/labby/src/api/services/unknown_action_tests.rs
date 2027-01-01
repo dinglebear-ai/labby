@@ -9,15 +9,7 @@ use tower::ServiceExt;
 use crate::api::state::AppState;
 
 async fn post(router: Router<AppState>, scope: &str, body: Value) -> (StatusCode, Value) {
-    let auth = AuthContext {
-        sub: "person".to_owned(),
-        actor_key: None,
-        scopes: vec![scope.to_owned()],
-        issuer: "test".to_owned(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+    let auth = AuthContext::new("person", vec![scope.to_owned()], "test");
     let identity =
         VerifiedIdentity::local_credential(Authenticator::StaticBearer, "static-bearer:primary")
             .unwrap();

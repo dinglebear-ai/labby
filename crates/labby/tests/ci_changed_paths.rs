@@ -676,7 +676,7 @@ fn generated_client_plugin_inputs_route_to_drift_check() {
     for path in [
         "plugins/labby/.apm/skills/using-labby/SKILL.md",
         "plugins/labby/codex/plugin.json",
-        "plugins/labby/copilot/mcp.json",
+        "plugins/labby/claude/mcp.json",
         "plugins/labby/.claude-plugin/plugin.json",
         "plugins/install-labby/skills/install-labby/SKILL.md",
         "plugins/labby/apm.yml",

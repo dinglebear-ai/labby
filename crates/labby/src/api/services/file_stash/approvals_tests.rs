@@ -66,13 +66,13 @@ impl Labby {
         csrf: bool,
     ) -> (u16, serde_json::Value) {
         let auth = AuthContext {
-            sub: "owner".into(),
-            issuer: "https://accounts.google.com".into(),
-            scopes: vec!["lab".into(), "lab:admin".into()],
-            actor_key: None,
-            email: None,
             via_session,
             csrf_token: via_session.then(|| "token".into()),
+            ..AuthContext::new(
+                "owner",
+                vec!["lab".into(), "lab:admin".into()],
+                "https://accounts.google.com",
+            )
         };
         let mut request = axum::http::Request::builder()
             .uri(format!("/v1/stash/approvals/{id}"))

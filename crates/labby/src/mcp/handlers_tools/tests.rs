@@ -56,45 +56,13 @@ use std::sync::{
 };
 
 const TEST_ACTIONS_ONE: &[ActionSpec] = &[
-    ActionSpec {
-        name: "status.get",
-        description: "Get status",
-        destructive: false,
-        requires_admin: false,
-        params: &[],
-        returns: "object",
-        output_schema: None,
-    },
-    ActionSpec {
-        name: "health.get",
-        description: "Get health",
-        destructive: false,
-        requires_admin: false,
-        params: &[],
-        returns: "object",
-        output_schema: None,
-    },
+    ActionSpec::new("status.get", "Get status", "object"),
+    ActionSpec::new("health.get", "Get health", "object"),
 ];
 
 const TEST_ACTIONS_TWO: &[ActionSpec] = &[
-    ActionSpec {
-        name: "status.list",
-        description: "List status entries",
-        destructive: false,
-        requires_admin: false,
-        params: &[],
-        returns: "object",
-        output_schema: None,
-    },
-    ActionSpec {
-        name: "health.list",
-        description: "List health entries",
-        destructive: false,
-        requires_admin: false,
-        params: &[],
-        returns: "object",
-        output_schema: None,
-    },
+    ActionSpec::new("status.list", "List status entries", "object"),
+    ActionSpec::new("health.list", "List health entries", "object"),
 ];
 
 // One counter per test, never shared.
@@ -118,15 +86,10 @@ static DESTRUCTIVE_DISPATCH_COUNT_NO_ELICITATION: AtomicUsize = AtomicUsize::new
 static DESTRUCTIVE_DISPATCH_COUNT_MRTR: AtomicUsize = AtomicUsize::new(0);
 static DESTRUCTIVE_DISPATCH_COUNT_CROSS_SESSION: AtomicUsize = AtomicUsize::new(0);
 
-const DESTRUCTIVE_ACTIONS: &[ActionSpec] = &[ActionSpec {
-    name: "danger.delete",
-    description: "Delete danger",
-    destructive: true,
-    requires_admin: false,
-    params: &[],
-    returns: "object",
-    output_schema: Some(labby_primitives::action::schema_for::<Value>),
-}];
+const DESTRUCTIVE_ACTIONS: &[ActionSpec] =
+    &[ActionSpec::new("danger.delete", "Delete danger", "object")
+        .destructive()
+        .output(labby_primitives::action::schema_for::<Value>)];
 
 fn noop_dispatch(
     _action: String,
@@ -247,21 +210,11 @@ fn test_server(
         .map(|manager| manager.code_mode_app_state())
         .unwrap_or_default();
     LabMcpServer {
-        installation_id: None,
         registry: Arc::new(registry),
-        access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
         gateway_manager,
-        peers: Default::default(),
         code_mode_app_state,
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
-        transport_label: "test",
         route_scope,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     }
 }
 
@@ -429,34 +382,10 @@ async fn code_mode_manager_with_pool_and_upstreams(
 
 fn fixture_upstream_config(name: &str) -> crate::config::UpstreamConfig {
     crate::config::UpstreamConfig {
-        secret_env: Default::default(),
-        display_name: None,
-        lifecycle: None,
-        enabled: true,
         name: name.to_string(),
         url: Some("http://127.0.0.1:9/mcp".to_string()),
-        transport: None,
-        socket_path: None,
-        headers: Default::default(),
-        headers_env: Default::default(),
-        agent_host_url: None,
-        bearer_token_env: None,
-        command: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
-        proxy_resources: true,
         proxy_prompts: false,
-        expose_tools: None,
-        expose_resources: None,
-        expose_prompts: None,
-        proxy_skills: false,
-        proxy_apps: true,
-        share_with_members: false,
-        expose_skills: None,
-        code_mode_hint: None,
-        oauth: None,
-        imported_from: None,
-        priority: 1.0,
+        ..crate::config::UpstreamConfig::default()
     }
 }
 
@@ -551,13 +480,12 @@ fn scoped_context(
     parts
         .extensions
         .insert(labby_auth::auth_context::AuthContext {
-            sub: "reader".to_string(),
-            actor_key: None,
-            scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
-            issuer: "https://lab.example.com".to_string(),
             via_session: true,
-            csrf_token: None,
-            email: None,
+            ..labby_auth::auth_context::AuthContext::new(
+                "reader",
+                scopes.iter().map(|scope| scope.to_string()).collect(),
+                "https://lab.example.com",
+            )
         });
     context.extensions.insert(parts);
     context
@@ -635,15 +563,11 @@ async fn call_tool_server_logs_requires_admin_scope() {
     assert!(text.contains("lab:admin"));
 }
 
-const ECHO_ACTIONS: &[ActionSpec] = &[ActionSpec {
-    name: "echo.run",
-    description: "Return the received params",
-    destructive: false,
-    requires_admin: false,
-    params: &[],
-    returns: "object",
-    output_schema: Some(labby_primitives::action::schema_for::<Value>),
-}];
+const ECHO_ACTIONS: &[ActionSpec] =
+    &[
+        ActionSpec::new("echo.run", "Return the received params", "object")
+            .output(labby_primitives::action::schema_for::<Value>),
+    ];
 
 fn echo_dispatch(
     action: String,
@@ -7019,21 +6943,12 @@ async fn server_reads_current_pool_from_gateway_manager() {
     );
     let notifier = crate::mcp::peers::PeerNotifier::default();
     let server = LabMcpServer {
-        installation_id: None,
         registry: Arc::new(ToolRegistry::new()),
-        access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
         gateway_manager: Some(Arc::clone(&manager)),
         peers: Arc::clone(&notifier.peers),
         code_mode_app_state: notifier.code_mode_app_state.clone(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
         client_registry: notifier.client_registry.clone(),
-        transport_label: "test",
-        route_scope: crate::mcp::route_scope::McpRouteScope::Root,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
 
     assert!(server.current_upstream_pool().await.is_none());
@@ -7491,15 +7406,11 @@ async fn authenticated_http_gets_scoped_artifact_management_while_local_peers_do
     let (mut parts, ()) = request.into_parts();
     parts
         .extensions
-        .insert(labby_auth::auth_context::AuthContext {
-            sub: "owner".to_string(),
-            actor_key: None,
-            scopes: vec!["lab:admin".to_string()],
-            issuer: "static".to_string(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        });
+        .insert(labby_auth::auth_context::AuthContext::new(
+            "owner",
+            vec!["lab:admin".to_string()],
+            "static",
+        ));
     parts.extensions.insert(
         labby_auth::VerifiedIdentity::local_credential(
             labby_auth::Authenticator::StaticBearer,
@@ -9166,15 +9077,12 @@ async fn raw_upstream_tools_respect_the_read_execute_ceiling() {
 
 static GATED_DESTRUCTIVE_DISPATCH_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-const ADMIN_DESTRUCTIVE_ACTIONS: &[ActionSpec] = &[ActionSpec {
-    name: "gated.purge",
-    description: "Purge gated state",
-    destructive: true,
-    requires_admin: true,
-    params: &[],
-    returns: "object",
-    output_schema: None,
-}];
+const ADMIN_DESTRUCTIVE_ACTIONS: &[ActionSpec] =
+    &[
+        ActionSpec::new("gated.purge", "Purge gated state", "object")
+            .admin()
+            .destructive(),
+    ];
 
 fn gated_destructive_counting_dispatch(
     _action: String,

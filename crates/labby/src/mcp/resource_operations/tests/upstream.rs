@@ -303,15 +303,11 @@ impl Gateway {
             let (mut parts, ()) = axum::http::Request::new(()).into_parts();
             parts
                 .extensions
-                .insert(labby_auth::auth_context::AuthContext {
-                    sub: person.into(),
-                    issuer: "local".into(),
-                    scopes: vec![scope.into()],
-                    actor_key: None,
-                    email: None,
-                    via_session: false,
-                    csrf_token: None,
-                });
+                .insert(labby_auth::auth_context::AuthContext::new(
+                    person,
+                    vec![scope.into()],
+                    "local",
+                ));
             context.extensions.insert(parts);
         }
         running

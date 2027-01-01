@@ -847,8 +847,7 @@ async fn legacy_plaintext_google_provider_row_is_not_served_without_a_key() {
                         generation, created_at, updated_at
                      ) VALUES (?1, ?2, '[]', ?3, ?4, 1, ?5, ?5)",
                 params!["legacy-no-key", "google-client", "access", "refresh", now],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -874,8 +873,7 @@ async fn malformed_google_provider_scopes_fail_as_storage_corruption() {
                     generation, created_at, updated_at
                  ) VALUES (?1, ?2, '{not-json', ?3, 1, ?4, ?4)",
                 params!["corrupt-scopes", "google-client", "refresh", now],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -915,8 +913,7 @@ async fn opening_with_a_key_encrypts_legacy_plaintext_provider_tokens() {
                     now + 3600,
                     "https://accounts.google.com"
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -1002,8 +999,7 @@ async fn legacy_encryption_snapshot_cannot_overwrite_a_newer_cross_store_bundle(
                     now,
                     now + 3600
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -1674,8 +1670,7 @@ async fn fresh_and_v8_upgraded_schemas_include_v11_refresh_replays() {
                          WHERE \"table\" = 'refresh_tokens'",
                         [],
                         |row| row.get(0),
-                    )
-                    .map_err(sqlite_error)?;
+                    )?;
                 assert_eq!(foreign_key_action, "CASCADE");
                 let has_expiry_index: bool = conn
                     .query_row(
@@ -1683,22 +1678,19 @@ async fn fresh_and_v8_upgraded_schemas_include_v11_refresh_replays() {
                          WHERE name = 'idx_refresh_token_replays_expiry')",
                         [],
                         |row| row.get(0),
-                    )
-                    .map_err(sqlite_error)?;
+                    )?;
                 assert!(has_expiry_index);
                 conn.execute(
                     "INSERT OR IGNORE INTO registered_clients (client_id, redirect_uris, created_at)
                      VALUES ('client', '[]', 1)",
                     [],
-                )
-                .map_err(sqlite_error)?;
+                )?;
                 conn.execute(
                     "INSERT INTO refresh_tokens
                      (refresh_token_hash, client_id, subject, resource, scope, created_at, expires_at)
                      VALUES ('replacement-hash', 'client', 'subject', '', 'lab', 1, 9999999999)",
                     [],
-                )
-                .map_err(sqlite_error)?;
+                )?;
                 conn.execute(
                     "INSERT INTO refresh_token_replays
                      (predecessor_token_hash, client_id, resource, response,
@@ -1706,16 +1698,13 @@ async fn fresh_and_v8_upgraded_schemas_include_v11_refresh_replays() {
                      VALUES ('predecessor-hash', 'client', '', 'encrypted',
                              'replacement-hash', 1, 9999999999)",
                     [],
-                )
-                .map_err(sqlite_error)?;
+                )?;
                 conn.execute(
                     "DELETE FROM refresh_tokens WHERE refresh_token_hash = 'replacement-hash'",
                     [],
-                )
-                .map_err(sqlite_error)?;
+                )?;
                 let replay_count: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM refresh_token_replays", [], |row| row.get(0))
-                    .map_err(sqlite_error)?;
+                    .query_row("SELECT COUNT(*) FROM refresh_token_replays", [], |row| row.get(0))?;
                 assert_eq!(replay_count, 0);
                 Ok(())
             })
@@ -2257,14 +2246,12 @@ async fn v15_backfills_google_and_provider_switch_revokes_old_generation() {
                     "SELECT provider FROM authorization_requests WHERE state = 'authelia-request'",
                     [],
                     |row| row.get::<_, String>(0),
-                )
-                .map_err(sqlite_error)?,
+                )?,
                 conn.query_row(
                     "SELECT provider FROM browser_login_states WHERE state = 'authelia-login'",
                     [],
                     |row| row.get::<_, String>(0),
-                )
-                .map_err(sqlite_error)?,
+                )?,
             ))
         })
         .await
@@ -2597,25 +2584,20 @@ async fn pragma_ms(store: &SqliteStore, name: &str) -> u64 {
 async fn auth_schema_snapshot(store: &SqliteStore) -> Vec<String> {
     store
         .with_conn(|conn| {
-            let mut table_statement = conn
-                .prepare(
-                    "SELECT name FROM sqlite_master
+            let mut table_statement = conn.prepare(
+                "SELECT name FROM sqlite_master
                          WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
                          ORDER BY name",
-                )
-                .map_err(sqlite_error)?;
+            )?;
             let tables = table_statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(sqlite_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_error)?;
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut snapshot = Vec::new();
             for table in tables {
                 snapshot.push(format!("table:{table}"));
                 let escaped = table.replace('"', "\"\"");
-                let mut column_statement = conn
-                    .prepare(&format!("PRAGMA table_info(\"{escaped}\")"))
-                    .map_err(sqlite_error)?;
+                let mut column_statement =
+                    conn.prepare(&format!("PRAGMA table_info(\"{escaped}\")"))?;
                 let columns = column_statement
                     .query_map([], |row| {
                         Ok(format!(
@@ -2626,19 +2608,15 @@ async fn auth_schema_snapshot(store: &SqliteStore) -> Vec<String> {
                             row.get::<_, Option<String>>(4)?,
                             row.get::<_, i64>(5)?
                         ))
-                    })
-                    .map_err(sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_error)?;
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
                 snapshot.extend(columns);
             }
-            let mut index_statement = conn
-                .prepare(
-                    "SELECT name, COALESCE(sql, '') FROM sqlite_master
+            let mut index_statement = conn.prepare(
+                "SELECT name, COALESCE(sql, '') FROM sqlite_master
                          WHERE type = 'index' AND name NOT LIKE 'sqlite_%'
                          ORDER BY name",
-                )
-                .map_err(sqlite_error)?;
+            )?;
             let indexes = index_statement
                 .query_map([], |row| {
                     Ok(format!(
@@ -2646,10 +2624,8 @@ async fn auth_schema_snapshot(store: &SqliteStore) -> Vec<String> {
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?
                     ))
-                })
-                .map_err(sqlite_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_error)?;
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             snapshot.extend(indexes);
             Ok(snapshot)
         })
@@ -2660,12 +2636,9 @@ async fn auth_schema_snapshot(store: &SqliteStore) -> Vec<String> {
 async fn table_columns(store: &SqliteStore, table: &'static str) -> Vec<String> {
     store
         .with_conn(move |conn| {
-            let mut statement = conn
-                .prepare(&format!("PRAGMA table_info({table})"))
-                .map_err(sqlite_error)?;
+            let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
             statement
-                .query_map([], |row| row.get::<_, String>(1))
-                .map_err(sqlite_error)?
+                .query_map([], |row| row.get::<_, String>(1))?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sqlite_error)
         })

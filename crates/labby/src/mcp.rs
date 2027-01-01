@@ -117,6 +117,8 @@ pub mod skills;
 pub(crate) mod skills_directory;
 #[cfg(test)]
 mod tasks_test_support;
+#[cfg(test)]
+mod test_server;
 #[cfg(feature = "gateway")]
 pub(crate) mod tool_execution;
 pub(crate) mod tool_tasks;

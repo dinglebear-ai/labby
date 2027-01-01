@@ -118,9 +118,7 @@ pub(super) fn migrate_with_evidence(
     connection: &mut Connection,
     evidence: &MigrationEvidenceSource,
 ) -> AccessStoreResult<()> {
-    let found = connection
-        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let found = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
     if found > SCHEMA_VERSION {
         return Err(AccessStoreError::UnsupportedSchema {
             found,
@@ -152,13 +150,9 @@ pub(super) fn migrate_with_evidence(
         // must fail here rather than relying on a later AccessStore open
         // validation to catch them. Keep all validation reads on one snapshot:
         // another connection may bootstrap the store while this one opens.
-        let validation = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(super::store::map_sqlite_error)?;
+        let validation = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
         super::integrity::validate(&validation)?;
-        validation
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        validation.commit()?;
     }
     if let Some(operation) = &migration_operation {
         complete_migration_operation(operation);
@@ -180,17 +174,14 @@ fn stored_schema_fingerprint(connection: &Connection) -> AccessStoreResult<Optio
 
 pub(super) fn canonical_legacy_v8_schema() -> AccessStoreResult<Connection> {
     let connection = canonical_v8_schema()?;
-    connection
-        .execute_batch(V8_LEGACY_EXECUTION_EVIDENCE_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
+    connection.execute_batch(V8_LEGACY_EXECUTION_EVIDENCE_SCHEMA)?;
     Ok(connection)
 }
 
 fn validate_legacy_v8_before_migration(connection: &Connection) -> AccessStoreResult<()> {
     let metadata = read_legacy_metadata(connection)?;
-    let application_id: i64 = connection
-        .query_row("PRAGMA application_id", [], |row| row.get(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id: i64 =
+        connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if metadata.schema_version != V8_SCHEMA_VERSION
         || metadata.schema_fingerprint != V8_LEGACY_SCHEMA_FINGERPRINT
         || metadata.global_revision < 0
@@ -221,91 +212,64 @@ fn validate_legacy_v8_before_migration(connection: &Connection) -> AccessStoreRe
 /// is refused rather than silently discarded; the caller keeps the untouched
 /// store and an operator decides.
 fn migrate_legacy_v8(connection: &mut Connection) -> AccessStoreResult<()> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Exclusive)
-        .map_err(super::store::map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
     validate_legacy_v8_before_migration(&transaction)?;
     for table in V8_LEGACY_OBSOLETE_TABLES {
-        let present: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
-                params![table],
-                |row| row.get(0),
-            )
-            .map_err(super::store::map_sqlite_error)?;
+        let present: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            params![table],
+            |row| row.get(0),
+        )?;
         if !present {
             continue;
         }
-        let rows: i64 = transaction
-            .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+        let rows: i64 =
+            transaction.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
                 row.get(0)
-            })
-            .map_err(super::store::map_sqlite_error)?;
+            })?;
         if rows > 0 {
             return Err(AccessStoreError::IntegrityViolation {
                 check: "legacy_v8_obsolete_payloads",
             });
         }
-        transaction
-            .execute_batch(&format!("DROP TABLE \"{table}\""))
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.execute_batch(&format!("DROP TABLE \"{table}\""))?;
     }
-    transaction
-        .execute(
-            "UPDATE access_metadata SET schema_fingerprint = ?1, updated_at = unixepoch()
+    transaction.execute(
+        "UPDATE access_metadata SET schema_fingerprint = ?1, updated_at = unixepoch()
              WHERE singleton = 1",
-            params![V8_SCHEMA_FINGERPRINT],
-        )
-        .map_err(super::store::map_sqlite_error)?;
+        params![V8_SCHEMA_FINGERPRINT],
+    )?;
     // Prove the post-transform store is exactly the canonical v8 shape before
     // publishing the transaction; the v8 -> current step revalidates it.
     validate_v8_before_migration(&transaction)?;
-    transaction
-        .commit()
-        .map_err(super::store::map_sqlite_error)?;
+    transaction.commit()?;
     Ok(())
 }
 
 fn migrate_found(connection: &mut Connection, found: i64) -> AccessStoreResult<()> {
     if found == 0 {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch(SCHEMA_V2_METADATA)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch(DOMAIN_SCHEMA)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute(
-                "INSERT INTO access_metadata(
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        transaction.execute_batch(SCHEMA_V2_METADATA)?;
+        transaction.execute_batch(DOMAIN_SCHEMA)?;
+        transaction.execute(
+            "INSERT INTO access_metadata(
                 singleton, schema_version, schema_fingerprint, global_revision, updated_at,
                 bootstrap_generation, bootstrap_identity_fingerprint
              ) VALUES (1, ?1, ?2, 0, unixepoch(), 0, NULL)",
-                params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-            )
-            .map_err(super::store::map_sqlite_error)?;
+            params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
+        )?;
         install_team_schema_and_seed(&transaction)?;
         install_dev_container_schema(&transaction)?;
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "application_id", APPLICATION_ID)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
         return Ok(());
     }
     if found == V1_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         super::integrity::validate_v1_before_migration(&transaction)?;
         rebuild_metadata_from_v1(&transaction)?;
         install_team_schema_and_seed(&transaction)?;
@@ -313,18 +277,12 @@ fn migrate_found(connection: &mut Connection, found: i64) -> AccessStoreResult<(
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
         return Ok(());
     }
     if found == V2_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v2_before_migration(&transaction)?;
         rebuild_metadata_from_v2(&transaction)?;
         install_team_schema_and_seed(&transaction)?;
@@ -332,17 +290,11 @@ fn migrate_found(connection: &mut Connection, found: i64) -> AccessStoreResult<(
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
     }
     if found == V3_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v3_before_migration(&transaction)?;
         transaction
             .execute_batch(
@@ -372,55 +324,37 @@ fn migrate_found(connection: &mut Connection, found: i64) -> AccessStoreResult<(
                 CREATE INDEX access_admission_buckets_updated ON access_admission_buckets(updated_at);
                 CREATE TABLE access_security_events ( event_id TEXT PRIMARY KEY CHECK(length(event_id) BETWEEN 1 AND 96), occurred_at INTEGER NOT NULL, event_kind TEXT NOT NULL CHECK(event_kind IN ('proof','credential_verify','credential_issue','credential_revoke')), decision TEXT NOT NULL CHECK(decision IN ('allow','deny')), reason_code TEXT NOT NULL CHECK(length(reason_code) BETWEEN 1 AND 64), target_fingerprint BLOB NOT NULL CHECK(length(target_fingerprint) = 32), peer_fingerprint BLOB CHECK(peer_fingerprint IS NULL OR length(peer_fingerprint) = 32), metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata_json) AND length(metadata_json) <= 1024) ) STRICT;
                 CREATE INDEX access_security_events_retention ON access_security_events(occurred_at, event_id);",
-            )
-            .map_err(super::store::map_sqlite_error)?;
+            )?;
         transaction
             .execute(
                 "INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v3",
                 params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TABLE access_metadata_v3;")
-            .map_err(super::store::map_sqlite_error)?;
+            )?;
+        transaction.execute_batch("DROP TABLE access_metadata_v3;")?;
         install_team_schema_and_seed(&transaction)?;
         install_dev_container_schema(&transaction)?;
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
     }
     if found == V4_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v4_before_migration(&transaction)?;
-        transaction.execute_batch("CREATE TABLE access_admission_buckets ( admission_class TEXT NOT NULL CHECK(admission_class IN ('proof_global','proof_peer','credential_global','credential_peer')), bucket_fingerprint BLOB NOT NULL CHECK(length(bucket_fingerprint) = 32), window_started_at INTEGER NOT NULL, attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 64), updated_at INTEGER NOT NULL, PRIMARY KEY(admission_class, bucket_fingerprint) ) STRICT; CREATE INDEX access_admission_buckets_updated ON access_admission_buckets(updated_at); CREATE TABLE access_security_events ( event_id TEXT PRIMARY KEY CHECK(length(event_id) BETWEEN 1 AND 96), occurred_at INTEGER NOT NULL, event_kind TEXT NOT NULL CHECK(event_kind IN ('proof','credential_verify','credential_issue','credential_revoke')), decision TEXT NOT NULL CHECK(decision IN ('allow','deny')), reason_code TEXT NOT NULL CHECK(length(reason_code) BETWEEN 1 AND 64), target_fingerprint BLOB NOT NULL CHECK(length(target_fingerprint) = 32), peer_fingerprint BLOB CHECK(peer_fingerprint IS NULL OR length(peer_fingerprint) = 32), metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata_json) AND length(metadata_json) <= 1024) ) STRICT; CREATE INDEX access_security_events_retention ON access_security_events(occurred_at, event_id); ALTER TABLE access_metadata RENAME TO access_metadata_v4; CREATE TABLE access_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), schema_version INTEGER NOT NULL CHECK(schema_version = 9), schema_fingerprint TEXT NOT NULL, global_revision INTEGER NOT NULL CHECK(global_revision >= 0), updated_at INTEGER NOT NULL, bootstrap_generation INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_generation IN (0, 1)), bootstrap_identity_fingerprint TEXT, CHECK ( (bootstrap_generation = 0 AND bootstrap_identity_fingerprint IS NULL) OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL AND length(trim(bootstrap_identity_fingerprint)) > 0) ) ) STRICT;").map_err(super::store::map_sqlite_error)?;
-        transaction.execute("INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v4",params![SCHEMA_VERSION,SCHEMA_FINGERPRINT]).map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TABLE access_metadata_v4;")
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.execute_batch("CREATE TABLE access_admission_buckets ( admission_class TEXT NOT NULL CHECK(admission_class IN ('proof_global','proof_peer','credential_global','credential_peer')), bucket_fingerprint BLOB NOT NULL CHECK(length(bucket_fingerprint) = 32), window_started_at INTEGER NOT NULL, attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 64), updated_at INTEGER NOT NULL, PRIMARY KEY(admission_class, bucket_fingerprint) ) STRICT; CREATE INDEX access_admission_buckets_updated ON access_admission_buckets(updated_at); CREATE TABLE access_security_events ( event_id TEXT PRIMARY KEY CHECK(length(event_id) BETWEEN 1 AND 96), occurred_at INTEGER NOT NULL, event_kind TEXT NOT NULL CHECK(event_kind IN ('proof','credential_verify','credential_issue','credential_revoke')), decision TEXT NOT NULL CHECK(decision IN ('allow','deny')), reason_code TEXT NOT NULL CHECK(length(reason_code) BETWEEN 1 AND 64), target_fingerprint BLOB NOT NULL CHECK(length(target_fingerprint) = 32), peer_fingerprint BLOB CHECK(peer_fingerprint IS NULL OR length(peer_fingerprint) = 32), metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata_json) AND length(metadata_json) <= 1024) ) STRICT; CREATE INDEX access_security_events_retention ON access_security_events(occurred_at, event_id); ALTER TABLE access_metadata RENAME TO access_metadata_v4; CREATE TABLE access_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), schema_version INTEGER NOT NULL CHECK(schema_version = 9), schema_fingerprint TEXT NOT NULL, global_revision INTEGER NOT NULL CHECK(global_revision >= 0), updated_at INTEGER NOT NULL, bootstrap_generation INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_generation IN (0, 1)), bootstrap_identity_fingerprint TEXT, CHECK ( (bootstrap_generation = 0 AND bootstrap_identity_fingerprint IS NULL) OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL AND length(trim(bootstrap_identity_fingerprint)) > 0) ) ) STRICT;")?;
+        transaction.execute("INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v4",params![SCHEMA_VERSION,SCHEMA_FINGERPRINT])?;
+        transaction.execute_batch("DROP TABLE access_metadata_v4;")?;
         install_team_schema_and_seed(&transaction)?;
         install_dev_container_schema(&transaction)?;
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
     }
     if found == V5_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v5_before_migration(&transaction)?;
         transaction
             .execute_batch(
@@ -437,47 +371,33 @@ fn migrate_found(connection: &mut Connection, found: i64) -> AccessStoreResult<(
                       OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL
                         AND length(trim(bootstrap_identity_fingerprint)) > 0))
                  ) STRICT;",
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute(
-                "INSERT INTO access_metadata
+            )?;
+        transaction.execute(
+            "INSERT INTO access_metadata
                  SELECT singleton,?1,?2,global_revision,updated_at,
                         bootstrap_generation,bootstrap_identity_fingerprint
                  FROM access_metadata_v5",
-                params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TABLE access_metadata_v5;")
-            .map_err(super::store::map_sqlite_error)?;
+            params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
+        )?;
+        transaction.execute_batch("DROP TABLE access_metadata_v5;")?;
         install_team_schema_and_seed(&transaction)?;
         install_dev_container_schema(&transaction)?;
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
     }
     if found == V6_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v6_before_migration(&transaction)?;
         let bootstrap_trigger = transaction
             .query_row(
                 "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='seed_bootstrap_team_authority'",
                 [],
                 |row| row.get::<_, String>(0),
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TRIGGER seed_bootstrap_team_authority;")
-            .map_err(super::store::map_sqlite_error)?;
+            )?;
+        transaction.execute_batch("DROP TRIGGER seed_bootstrap_team_authority;")?;
         transaction
             .execute_batch(
                 "ALTER TABLE access_metadata RENAME TO access_metadata_v6;
@@ -493,107 +413,68 @@ fn migrate_found(connection: &mut Connection, found: i64) -> AccessStoreResult<(
                       OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL
                         AND length(trim(bootstrap_identity_fingerprint)) > 0))
                  ) STRICT;",
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction.execute("INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v6", params![SCHEMA_VERSION, SCHEMA_FINGERPRINT]).map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TABLE access_metadata_v6;")
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch(&bootstrap_trigger)
-            .map_err(super::store::map_sqlite_error)?;
+            )?;
+        transaction.execute("INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v6", params![SCHEMA_VERSION, SCHEMA_FINGERPRINT])?;
+        transaction.execute_batch("DROP TABLE access_metadata_v6;")?;
+        transaction.execute_batch(&bootstrap_trigger)?;
         install_dev_container_schema(&transaction)?;
         install_v7_expansion(&transaction)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
     }
     if found == V7_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v7_before_migration(&transaction)?;
         let bootstrap_trigger: String = transaction.query_row(
             "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='seed_bootstrap_team_authority'",
-            [], |row| row.get(0)).map_err(super::store::map_sqlite_error)?;
-        transaction.execute_batch("DROP TRIGGER seed_bootstrap_team_authority; ALTER TABLE access_metadata RENAME TO access_metadata_v7;")
-            .map_err(super::store::map_sqlite_error)?;
+            [], |row| row.get(0))?;
+        transaction.execute_batch("DROP TRIGGER seed_bootstrap_team_authority; ALTER TABLE access_metadata RENAME TO access_metadata_v7;")?;
         // Reuse only the metadata table; credential tables already exist.
         let metadata = SCHEMA_V2_METADATA
             .split("STRICT;")
             .next()
             .ok_or(AccessStoreError::MalformedVocabulary)?;
-        transaction
-            .execute_batch(&format!("{metadata}STRICT;"))
-            .map_err(super::store::map_sqlite_error)?;
-        transaction.execute("INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v7",params![SCHEMA_VERSION,SCHEMA_FINGERPRINT])
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TABLE access_metadata_v7;")
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch(&bootstrap_trigger)
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.execute_batch(&format!("{metadata}STRICT;"))?;
+        transaction.execute("INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v7",params![SCHEMA_VERSION,SCHEMA_FINGERPRINT])?;
+        transaction.execute_batch("DROP TABLE access_metadata_v7;")?;
+        transaction.execute_batch(&bootstrap_trigger)?;
         install_v8_expansion(&transaction)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         super::integrity::validate(&transaction)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.commit()?;
     }
     if found == V8_SCHEMA_VERSION {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(super::store::map_sqlite_error)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_v8_before_migration(&transaction)?;
         let bootstrap_trigger: String = transaction
             .query_row(
                 "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='seed_bootstrap_team_authority'",
                 [],
                 |row| row.get(0),
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch(
-                "DROP TRIGGER seed_bootstrap_team_authority;
+            )?;
+        transaction.execute_batch(
+            "DROP TRIGGER seed_bootstrap_team_authority;
                  ALTER TABLE access_metadata RENAME TO access_metadata_v8;",
-            )
-            .map_err(super::store::map_sqlite_error)?;
+        )?;
         let metadata = SCHEMA_V2_METADATA
             .split("STRICT;")
             .next()
             .ok_or(AccessStoreError::MalformedVocabulary)?;
-        transaction
-            .execute_batch(&format!("{metadata}STRICT;"))
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.execute_batch(&format!("{metadata}STRICT;"))?;
         transaction
             .execute(
                 "INSERT INTO access_metadata SELECT singleton,?1,?2,global_revision,updated_at,bootstrap_generation,bootstrap_identity_fingerprint FROM access_metadata_v8",
                 params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch("DROP TABLE access_metadata_v8;")
-            .map_err(super::store::map_sqlite_error)?;
-        transaction
-            .execute_batch(&bootstrap_trigger)
-            .map_err(super::store::map_sqlite_error)?;
+            )?;
+        transaction.execute_batch("DROP TABLE access_metadata_v8;")?;
+        transaction.execute_batch(&bootstrap_trigger)?;
         install_v9_expansion(&transaction)?;
-        transaction
-            .pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         super::integrity::validate(&transaction)?;
-        transaction
-            .commit()
-            .map_err(super::store::map_sqlite_error)?;
+        transaction.commit()?;
     }
     Ok(())
 }
@@ -822,24 +703,17 @@ pub(super) fn logical_fingerprint(connection: &Connection) -> AccessStoreResult<
     let tables = connection
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )
-        .map_err(super::store::map_sqlite_error)?
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(super::store::map_sqlite_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(super::store::map_sqlite_error)?;
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     for table in tables {
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));
-        let mut info = connection
-            .prepare(&format!("PRAGMA table_info({quoted})"))
-            .map_err(super::store::map_sqlite_error)?;
+        let mut info = connection.prepare(&format!("PRAGMA table_info({quoted})"))?;
         let mut keys = info
             .query_map([], |row| {
                 Ok((row.get::<_, i64>(5)?, row.get::<_, String>(1)?))
-            })
-            .map_err(super::store::map_sqlite_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(super::store::map_sqlite_error)?
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .filter(|(position, _)| *position > 0)
             .collect::<Vec<_>>();
@@ -852,20 +726,17 @@ pub(super) fn logical_fingerprint(connection: &Connection) -> AccessStoreResult<
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM {quoted} ORDER BY {order}"))
-            .map_err(super::store::map_sqlite_error)?;
+        let mut statement =
+            connection.prepare(&format!("SELECT * FROM {quoted} ORDER BY {order}"))?;
         let columns = statement.column_count();
-        let mut rows = statement
-            .query([])
-            .map_err(super::store::map_sqlite_error)?;
+        let mut rows = statement.query([])?;
         digest.update([0xfe]);
         digest.update(table.len().to_be_bytes());
         digest.update(table.as_bytes());
-        while let Some(row) = rows.next().map_err(super::store::map_sqlite_error)? {
+        while let Some(row) = rows.next()? {
             digest.update([0xff]);
             for index in 0..columns {
-                match row.get_ref(index).map_err(super::store::map_sqlite_error)? {
+                match row.get_ref(index)? {
                     ValueRef::Null => digest.update([0]),
                     ValueRef::Integer(value) => {
                         digest.update([1]);
@@ -968,9 +839,8 @@ pub(super) fn validate_migratable(connection: &Connection, version: i64) -> Acce
 
 fn validate_v8_before_migration(connection: &Connection) -> AccessStoreResult<()> {
     let metadata = read_legacy_metadata(connection)?;
-    let application_id: i64 = connection
-        .query_row("PRAGMA application_id", [], |row| row.get(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id: i64 =
+        connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if metadata.schema_version != V8_SCHEMA_VERSION
         || metadata.schema_fingerprint != V8_SCHEMA_FINGERPRINT
         || metadata.global_revision < 0
@@ -992,14 +862,11 @@ fn validate_v8_before_migration(connection: &Connection) -> AccessStoreResult<()
 }
 
 pub(super) fn canonical_v8_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
     connection
-        .execute_batch(&SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 8"))
-        .map_err(super::store::map_sqlite_error)?;
+        .execute_batch(&SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 8"))?;
     for schema in [DOMAIN_SCHEMA, TEAM_AUTHORITY_SCHEMA, DEV_CONTAINER_SCHEMA] {
-        connection
-            .execute_batch(schema)
-            .map_err(super::store::map_sqlite_error)?;
+        connection.execute_batch(schema)?;
     }
     install_v7_expansion(&connection)?;
     install_v8_expansion(&connection)?;
@@ -1008,9 +875,8 @@ pub(super) fn canonical_v8_schema() -> AccessStoreResult<Connection> {
 
 fn validate_v7_before_migration(connection: &Connection) -> AccessStoreResult<()> {
     let metadata = read_legacy_metadata(connection)?;
-    let application_id: i64 = connection
-        .query_row("PRAGMA application_id", [], |row| row.get(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id: i64 =
+        connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if metadata.schema_version != V7_SCHEMA_VERSION
         || metadata.schema_fingerprint != V7_SCHEMA_FINGERPRINT
         || metadata.global_revision < 0
@@ -1032,14 +898,11 @@ fn validate_v7_before_migration(connection: &Connection) -> AccessStoreResult<()
 }
 
 fn canonical_v7_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
     connection
-        .execute_batch(&SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 7"))
-        .map_err(super::store::map_sqlite_error)?;
+        .execute_batch(&SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 7"))?;
     for schema in [DOMAIN_SCHEMA, TEAM_AUTHORITY_SCHEMA, DEV_CONTAINER_SCHEMA] {
-        connection
-            .execute_batch(schema)
-            .map_err(super::store::map_sqlite_error)?;
+        connection.execute_batch(schema)?;
     }
     install_v7_expansion(&connection)?;
     Ok(connection)
@@ -1047,9 +910,8 @@ fn canonical_v7_schema() -> AccessStoreResult<Connection> {
 
 fn validate_v5_before_migration(connection: &Connection) -> AccessStoreResult<()> {
     let metadata = read_legacy_metadata(connection)?;
-    let application_id = connection
-        .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id =
+        connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?;
     if metadata.schema_version != V5_SCHEMA_VERSION
         || metadata.schema_fingerprint != V5_SCHEMA_FINGERPRINT
         || metadata.global_revision < 0
@@ -1073,9 +935,8 @@ fn validate_v5_before_migration(connection: &Connection) -> AccessStoreResult<()
 
 fn validate_v6_before_migration(connection: &Connection) -> AccessStoreResult<()> {
     let metadata = read_legacy_metadata(connection)?;
-    let application_id = connection
-        .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id =
+        connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?;
     if metadata.schema_version != V6_SCHEMA_VERSION
         || metadata.schema_fingerprint != V6_SCHEMA_FINGERPRINT
         || metadata.global_revision < 0
@@ -1098,28 +959,18 @@ fn validate_v6_before_migration(connection: &Connection) -> AccessStoreResult<()
 }
 
 fn canonical_v6_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
     let v6_metadata = SCHEMA_V2_METADATA.replace("schema_version = 9", "schema_version = 6");
-    connection
-        .execute_batch(&v6_metadata)
-        .map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(DOMAIN_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(TEAM_AUTHORITY_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
+    connection.execute_batch(&v6_metadata)?;
+    connection.execute_batch(DOMAIN_SCHEMA)?;
+    connection.execute_batch(TEAM_AUTHORITY_SCHEMA)?;
     Ok(connection)
 }
 
 pub(super) fn canonical_v5_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(SCHEMA_V2_METADATA)
-        .map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(DOMAIN_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(SCHEMA_V2_METADATA)?;
+    connection.execute_batch(DOMAIN_SCHEMA)?;
     connection
         .execute_batch(
             "ALTER TABLE access_metadata RENAME TO access_metadata_v6;
@@ -1136,16 +987,14 @@ pub(super) fn canonical_v5_schema() -> AccessStoreResult<Connection> {
                     AND length(trim(bootstrap_identity_fingerprint)) > 0))
              ) STRICT;
              DROP TABLE access_metadata_v6;",
-        )
-        .map_err(super::store::map_sqlite_error)?;
+        )?;
     Ok(connection)
 }
 
 fn validate_v4_before_migration(connection: &Connection) -> AccessStoreResult<()> {
     let metadata = read_legacy_metadata(connection)?;
-    let application_id = connection
-        .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id =
+        connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?;
     if metadata.schema_version != V4_SCHEMA_VERSION
         || metadata.schema_fingerprint != V4_SCHEMA_FINGERPRINT
         || metadata.global_revision < 0
@@ -1168,21 +1017,16 @@ fn validate_v4_before_migration(connection: &Connection) -> AccessStoreResult<()
 }
 
 pub(super) fn canonical_v4_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(SCHEMA_V2_METADATA)
-        .map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(DOMAIN_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
-    connection.execute_batch("DROP INDEX access_admission_buckets_updated; DROP TABLE access_admission_buckets; DROP INDEX access_security_events_retention; DROP TABLE access_security_events; ALTER TABLE access_metadata RENAME TO access_metadata_v5; CREATE TABLE access_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), schema_version INTEGER NOT NULL CHECK(schema_version = 4), schema_fingerprint TEXT NOT NULL, global_revision INTEGER NOT NULL CHECK(global_revision >= 0), updated_at INTEGER NOT NULL, bootstrap_generation INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_generation IN (0, 1)), bootstrap_identity_fingerprint TEXT, CHECK ((bootstrap_generation = 0 AND bootstrap_identity_fingerprint IS NULL) OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL AND length(trim(bootstrap_identity_fingerprint)) > 0))) STRICT; DROP TABLE access_metadata_v5;").map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(SCHEMA_V2_METADATA)?;
+    connection.execute_batch(DOMAIN_SCHEMA)?;
+    connection.execute_batch("DROP INDEX access_admission_buckets_updated; DROP TABLE access_admission_buckets; DROP INDEX access_security_events_retention; DROP TABLE access_security_events; ALTER TABLE access_metadata RENAME TO access_metadata_v5; CREATE TABLE access_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), schema_version INTEGER NOT NULL CHECK(schema_version = 4), schema_fingerprint TEXT NOT NULL, global_revision INTEGER NOT NULL CHECK(global_revision >= 0), updated_at INTEGER NOT NULL, bootstrap_generation INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_generation IN (0, 1)), bootstrap_identity_fingerprint TEXT, CHECK ((bootstrap_generation = 0 AND bootstrap_identity_fingerprint IS NULL) OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL AND length(trim(bootstrap_identity_fingerprint)) > 0))) STRICT; DROP TABLE access_metadata_v5;")?;
     Ok(connection)
 }
 
 fn validate_v3_before_migration(connection: &Connection) -> AccessStoreResult<()> {
-    let application_id = connection
-        .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id =
+        connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?;
     let metadata = read_legacy_metadata(connection)?;
     if application_id != APPLICATION_ID
         || metadata.schema_version != V3_SCHEMA_VERSION
@@ -1269,16 +1113,13 @@ fn map_metadata_read_error(error: rusqlite::Error) -> AccessStoreError {
 }
 
 fn validate_pre_migration_integrity(connection: &Connection) -> AccessStoreResult<()> {
-    let quick_check = connection
-        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-        .map_err(super::store::map_sqlite_error)?;
-    let foreign_key_failure = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
+    let quick_check =
+        connection.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?;
+    let foreign_key_failure = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     if quick_check != "ok" || foreign_key_failure {
         return Err(AccessStoreError::IntegrityViolation {
             check: "pre_migration",
@@ -1288,57 +1129,42 @@ fn validate_pre_migration_integrity(connection: &Connection) -> AccessStoreResul
 }
 
 pub(super) fn canonical_v3_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(SCHEMA_V2_METADATA)
-        .map_err(super::store::map_sqlite_error)?;
-    connection
-        .execute_batch(DOMAIN_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
-    connection.execute_batch("DROP TABLE project_policy_publications; DROP INDEX access_admission_buckets_updated; DROP TABLE access_admission_buckets; DROP INDEX access_security_events_retention; DROP TABLE access_security_events; ALTER TABLE access_metadata RENAME TO access_metadata_v2; CREATE TABLE access_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), schema_version INTEGER NOT NULL CHECK(schema_version = 3), schema_fingerprint TEXT NOT NULL, global_revision INTEGER NOT NULL CHECK(global_revision >= 0), updated_at INTEGER NOT NULL, bootstrap_generation INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_generation IN (0, 1)), bootstrap_identity_fingerprint TEXT, CHECK ((bootstrap_generation = 0 AND bootstrap_identity_fingerprint IS NULL) OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL AND length(trim(bootstrap_identity_fingerprint)) > 0))) STRICT; DROP TABLE access_metadata_v2;").map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(SCHEMA_V2_METADATA)?;
+    connection.execute_batch(DOMAIN_SCHEMA)?;
+    connection.execute_batch("DROP TABLE project_policy_publications; DROP INDEX access_admission_buckets_updated; DROP TABLE access_admission_buckets; DROP INDEX access_security_events_retention; DROP TABLE access_security_events; ALTER TABLE access_metadata RENAME TO access_metadata_v2; CREATE TABLE access_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), schema_version INTEGER NOT NULL CHECK(schema_version = 3), schema_fingerprint TEXT NOT NULL, global_revision INTEGER NOT NULL CHECK(global_revision >= 0), updated_at INTEGER NOT NULL, bootstrap_generation INTEGER NOT NULL DEFAULT 0 CHECK(bootstrap_generation IN (0, 1)), bootstrap_identity_fingerprint TEXT, CHECK ((bootstrap_generation = 0 AND bootstrap_identity_fingerprint IS NULL) OR (bootstrap_generation = 1 AND bootstrap_identity_fingerprint IS NOT NULL AND length(trim(bootstrap_identity_fingerprint)) > 0))) STRICT; DROP TABLE access_metadata_v2;")?;
     Ok(connection)
 }
 
 fn rebuild_metadata_from_v1(transaction: &rusqlite::Transaction<'_>) -> AccessStoreResult<()> {
-    transaction
-        .execute_batch(SCHEMA_V2_REBUILD_BEGIN)
-        .map_err(super::store::map_sqlite_error)?;
-    transaction
-        .execute_batch(SCHEMA_V2_METADATA)
-        .map_err(super::store::map_sqlite_error)?;
-    transaction.execute("INSERT INTO access_metadata(singleton, schema_version, schema_fingerprint, global_revision, updated_at, bootstrap_generation, bootstrap_identity_fingerprint) SELECT singleton, ?1, ?2, global_revision, updated_at, 0, NULL FROM access_metadata_v1", params![SCHEMA_VERSION, SCHEMA_FINGERPRINT]).map_err(super::store::map_sqlite_error)?;
+    transaction.execute_batch(SCHEMA_V2_REBUILD_BEGIN)?;
+    transaction.execute_batch(SCHEMA_V2_METADATA)?;
+    transaction.execute("INSERT INTO access_metadata(singleton, schema_version, schema_fingerprint, global_revision, updated_at, bootstrap_generation, bootstrap_identity_fingerprint) SELECT singleton, ?1, ?2, global_revision, updated_at, 0, NULL FROM access_metadata_v1", params![SCHEMA_VERSION, SCHEMA_FINGERPRINT])?;
     transaction
         .execute_batch(SCHEMA_V2_REBUILD_END)
         .map_err(super::store::map_sqlite_error)
 }
 
 fn rebuild_metadata_from_v2(transaction: &rusqlite::Transaction<'_>) -> AccessStoreResult<()> {
-    transaction
-        .execute_batch("ALTER TABLE access_metadata RENAME TO access_metadata_v2;")
-        .map_err(super::store::map_sqlite_error)?;
-    transaction
-        .execute_batch(SCHEMA_V2_METADATA)
-        .map_err(super::store::map_sqlite_error)?;
-    transaction
-        .execute(
-            "INSERT INTO access_metadata(
+    transaction.execute_batch("ALTER TABLE access_metadata RENAME TO access_metadata_v2;")?;
+    transaction.execute_batch(SCHEMA_V2_METADATA)?;
+    transaction.execute(
+        "INSERT INTO access_metadata(
             singleton, schema_version, schema_fingerprint, global_revision, updated_at,
             bootstrap_generation, bootstrap_identity_fingerprint
          ) SELECT singleton, ?1, ?2, global_revision, updated_at,
                   bootstrap_generation, bootstrap_identity_fingerprint
            FROM access_metadata_v2",
-            params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-        )
-        .map_err(super::store::map_sqlite_error)?;
+        params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
+    )?;
     transaction
         .execute_batch("DROP TABLE access_metadata_v2;")
         .map_err(super::store::map_sqlite_error)
 }
 
 fn validate_v2_before_migration(connection: &Connection) -> AccessStoreResult<()> {
-    let application_id = connection
-        .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id =
+        connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?;
     let metadata = connection
         .query_row(
             "SELECT schema_version, schema_fingerprint, global_revision,
@@ -1368,28 +1194,21 @@ fn validate_v2_before_migration(connection: &Connection) -> AccessStoreResult<()
             check: "schema_metadata",
         });
     }
-    let quick_check = connection
-        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-        .map_err(super::store::map_sqlite_error)?;
-    let foreign_key_failure = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
+    let quick_check =
+        connection.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?;
+    let foreign_key_failure = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     if quick_check != "ok" || foreign_key_failure {
         return Err(AccessStoreError::IntegrityViolation {
             check: "pre_migration",
         });
     }
-    let canonical = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
-    canonical
-        .execute_batch(V2_METADATA_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
-    canonical
-        .execute_batch(DOMAIN_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
+    let canonical = Connection::open_in_memory()?;
+    canonical.execute_batch(V2_METADATA_SCHEMA)?;
+    canonical.execute_batch(DOMAIN_SCHEMA)?;
     if schema_manifest(connection)? != schema_manifest(&canonical)? {
         return Err(AccessStoreError::IntegrityViolation {
             check: "schema_manifest",
@@ -1402,13 +1221,11 @@ fn validate_v2_before_migration(connection: &Connection) -> AccessStoreResult<()
 fn schema_manifest(
     connection: &Connection,
 ) -> AccessStoreResult<Vec<(String, String, String, String)>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+    let mut statement = connection.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
              WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
              ORDER BY type, name, tbl_name",
-        )
-        .map_err(super::store::map_sqlite_error)?;
+    )?;
     statement
         .query_map([], |row| {
             let sql = row.get::<_, String>(3)?;
@@ -1422,8 +1239,7 @@ fn schema_manifest(
                     .replace("( ", "(")
                     .replace(" )", ")"),
             ))
-        })
-        .map_err(super::store::map_sqlite_error)?
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(super::store::map_sqlite_error)
 }
@@ -1645,29 +1461,23 @@ END;
 ";
 
 fn install_team_schema_and_seed(connection: &Connection) -> AccessStoreResult<()> {
-    connection
-        .execute_batch(TEAM_AUTHORITY_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
-    let generation = connection
-        .query_row(
-            "SELECT bootstrap_generation FROM access_metadata WHERE singleton=1",
+    connection.execute_batch(TEAM_AUTHORITY_SCHEMA)?;
+    let generation = connection.query_row(
+        "SELECT bootstrap_generation FROM access_metadata WHERE singleton=1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+    if generation == 1 {
+        let updated_at = connection.query_row(
+            "SELECT updated_at FROM access_metadata WHERE singleton=1",
             [],
             |row| row.get::<_, i64>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
-    if generation == 1 {
-        let updated_at = connection
-            .query_row(
-                "SELECT updated_at FROM access_metadata WHERE singleton=1",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(super::store::map_sqlite_error)?;
-        connection.execute("INSERT INTO platform_administrators VALUES('bootstrap-owner','active',1,'bootstrap-owner',?1,?1,NULL)", [updated_at]).map_err(super::store::map_sqlite_error)?;
-        connection.execute("INSERT INTO groups VALUES('bootstrap-initial-team','bootstrap-local','team','Initial Team','active',1,1,'bootstrap-owner',?1,?1,NULL)", [updated_at]).map_err(super::store::map_sqlite_error)?;
-        connection.execute("INSERT INTO team_memberships VALUES('bootstrap-initial-team-owner','bootstrap-local','bootstrap-initial-team','bootstrap-owner','owner','active',1,'bootstrap-owner',?1,?1,NULL)", [updated_at]).map_err(super::store::map_sqlite_error)?;
-        connection.execute("INSERT INTO access_audit VALUES('bootstrap-platform-admin-audit',?1,NULL,'bootstrap-owner','bootstrap-local',NULL,'access.platform_admin.bootstrap','principal','bootstrap-owner','allow','canonical_bootstrap_principal',0,'{}')", [updated_at]).map_err(super::store::map_sqlite_error)?;
-        connection.execute("INSERT INTO access_audit VALUES('bootstrap-initial-team-audit',?1,NULL,'bootstrap-owner','bootstrap-local',NULL,'access.team.bootstrap','team','bootstrap-initial-team','allow','canonical_bootstrap_principal',0,'{}')", [updated_at]).map_err(super::store::map_sqlite_error)?;
+        )?;
+        connection.execute("INSERT INTO platform_administrators VALUES('bootstrap-owner','active',1,'bootstrap-owner',?1,?1,NULL)", [updated_at])?;
+        connection.execute("INSERT INTO groups VALUES('bootstrap-initial-team','bootstrap-local','team','Initial Team','active',1,1,'bootstrap-owner',?1,?1,NULL)", [updated_at])?;
+        connection.execute("INSERT INTO team_memberships VALUES('bootstrap-initial-team-owner','bootstrap-local','bootstrap-initial-team','bootstrap-owner','owner','active',1,'bootstrap-owner',?1,?1,NULL)", [updated_at])?;
+        connection.execute("INSERT INTO access_audit VALUES('bootstrap-platform-admin-audit',?1,NULL,'bootstrap-owner','bootstrap-local',NULL,'access.platform_admin.bootstrap','principal','bootstrap-owner','allow','canonical_bootstrap_principal',0,'{}')", [updated_at])?;
+        connection.execute("INSERT INTO access_audit VALUES('bootstrap-initial-team-audit',?1,NULL,'bootstrap-owner','bootstrap-local',NULL,'access.team.bootstrap','team','bootstrap-initial-team','allow','canonical_bootstrap_principal',0,'{}')", [updated_at])?;
     }
     Ok(())
 }
@@ -1875,9 +1685,7 @@ fn install_v7_expansion(connection: &Connection) -> AccessStoreResult<()> {
         GATEWAY_CREDENTIAL_SCHEMA,
         AUTHORITY_EPOCH_SCHEMA,
     ] {
-        connection
-            .execute_batch(schema)
-            .map_err(super::store::map_sqlite_error)?;
+        connection.execute_batch(schema)?;
     }
     // Existing rows predate the epoch triggers; seed them at epoch 1 so the
     // epoch tables are complete before any authority read joins against them.
@@ -2134,9 +1942,7 @@ CREATE INDEX dev_container_instances_launch_manifest_idx
 /// (since retired, tables kept) and dev-container image drafts, builds, and
 /// publications. Session evidence and Task-input tables are not part of v8.
 fn install_v8_expansion(connection: &Connection) -> AccessStoreResult<()> {
-    connection
-        .execute_batch(TASK_SCHEDULE_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
+    connection.execute_batch(TASK_SCHEDULE_SCHEMA)?;
     connection
         .execute_batch(CONTAINER_IMAGE_SCHEMA)
         .map_err(super::store::map_sqlite_error)
@@ -2155,16 +1961,14 @@ fn install_v9_expansion(connection: &Connection) -> AccessStoreResult<()> {
 /// In-memory connection holding the exact current schema. Both integrity
 /// validation and migration tests compare manifests against this.
 pub(super) fn canonical_current_schema() -> AccessStoreResult<Connection> {
-    let connection = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
+    let connection = Connection::open_in_memory()?;
     for schema in [
         SCHEMA_V2_METADATA,
         DOMAIN_SCHEMA,
         TEAM_AUTHORITY_SCHEMA,
         DEV_CONTAINER_SCHEMA,
     ] {
-        connection
-            .execute_batch(schema)
-            .map_err(super::store::map_sqlite_error)?;
+        connection.execute_batch(schema)?;
     }
     install_v7_expansion(&connection)?;
     install_v8_expansion(&connection)?;

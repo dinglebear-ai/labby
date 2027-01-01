@@ -108,11 +108,9 @@ fn review_skill() -> Result<MaterializedSkill, ArtifactError> {
 ```
 
 Creating `MaterializedSkill` neither writes the store nor activates the Skill.
-`persist_materialized_skill` is the low-level immutable-byte/head path; managed
-library creation/save uses the authorized library transaction instead. Owner
+Managed library creation/save uses the authorized library transaction. Owner
 qualification, version comparison, and audit/idempotency binding must survive
-that composition. Logical Agent, Hook, and Prompt materializers also project
-through the Artifact model without running their content.
+that composition.
 
 The [Skills extension contract](../../docs/contracts/skills-extension.md) and
 [conformance tests](tests/skills_contract_conformance.rs) own exact wire rules,

@@ -34,8 +34,7 @@ impl SqliteStore {
                     request.expires_at,
                     request.native_poll_token_hash,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -91,8 +90,7 @@ impl SqliteStore {
                     code.created_at,
                     code.expires_at,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -176,8 +174,7 @@ impl SqliteStore {
                     login.created_at,
                     login.expires_at,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -234,8 +231,7 @@ impl SqliteStore {
                     result.created_at,
                     result.expires_at,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -328,8 +324,7 @@ impl SqliteStore {
                     scope_upgraded,
                     now,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -353,8 +348,7 @@ impl SqliteStore {
                  ON CONFLICT(identity_issuer, subject, provider_generation) DO UPDATE SET
                    email = excluded.email, verified_at = excluded.verified_at",
                 params![issuer, subject, email, verified_at],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -402,8 +396,7 @@ impl SqliteStore {
                 "DELETE FROM upstream_oauth_dynamic_clients
                  WHERE upstream_name = ?1 AND subject = ?2",
                 params![upstream_name, subject],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -473,8 +466,7 @@ impl SqliteStore {
                     token.created_at,
                     token.expires_at,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -496,7 +488,7 @@ impl SqliteStore {
             .map(|raw| maybe_encrypt(self.enc_key.as_deref(), raw))
             .transpose()?;
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
+            let transaction = conn.transaction()?;
             let rotated: Option<(Option<String>, Option<String>)> = transaction
                 .query_row(
                     "DELETE FROM refresh_tokens
@@ -506,8 +498,7 @@ impl SqliteStore {
                     params![old_hash, now],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .optional()
-                .map_err(sqlite_error)?;
+                .optional()?;
 
             let Some((family, dpop_jkt)) = rotated else {
                 return Ok(None);
@@ -532,9 +523,8 @@ impl SqliteStore {
                         family,
                         dpop_jkt,
                     ],
-                )
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+                )?;
+            transaction.commit()?;
             Ok(Some(new_token))
         })
         .await
@@ -569,8 +559,7 @@ impl SqliteStore {
                     generation = google_provider_credentials.generation + 1,
                     updated_at = excluded.updated_at",
                 params![subject, email, encrypted_refresh_token, now],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await

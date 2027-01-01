@@ -327,15 +327,11 @@ mod tests {
             source.credential_id.clone(),
         )
         .unwrap();
-        let auth = AuthContext {
-            sub: bound.principal_id.clone(),
-            actor_key: None,
-            scopes: bound.scopes.clone(),
-            issuer: bound.issuer.clone(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new(
+            bound.principal_id.clone(),
+            bound.scopes.clone(),
+            bound.issuer.clone(),
+        );
         let created = create_local_session(
             State(state.clone()),
             headers("https://lab.example.com"),
@@ -381,13 +377,13 @@ mod tests {
             HeaderValue::from_str(&row.csrf_token).unwrap(),
         );
         let logout_auth = AuthContext {
-            sub: bound.principal_id.clone(),
-            actor_key: None,
-            scopes: bound.scopes.clone(),
-            issuer: bound.issuer.clone(),
             via_session: true,
             csrf_token: Some(row.csrf_token),
-            email: None,
+            ..AuthContext::new(
+                bound.principal_id.clone(),
+                bound.scopes.clone(),
+                bound.issuer.clone(),
+            )
         };
         let browser_identity = VerifiedIdentity::local_credential_with_issuer(
             Authenticator::BrowserSession,
@@ -454,15 +450,11 @@ mod tests {
             source.credential_id.clone(),
         )
         .unwrap();
-        let auth = AuthContext {
-            sub: bound.principal_id.clone(),
-            actor_key: None,
-            scopes: bound.scopes.clone(),
-            issuer: bound.issuer.clone(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new(
+            bound.principal_id.clone(),
+            bound.scopes.clone(),
+            bound.issuer.clone(),
+        );
         let mut fixation = headers("https://lab.example.com");
         fixation.insert(
             header::COOKIE,

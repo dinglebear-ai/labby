@@ -56,26 +56,20 @@ impl FileStashStore {
         text: Option<String>,
     ) -> Result<()> {
         self.with_connection(move |connection| {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(FileStashStoreError::sqlite)?;
-            let current: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?1 AND blob_key=?2)",
-                    params![file_id, blob_key],
-                    |row| row.get(0),
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?1 AND blob_key=?2)",
+                params![file_id, blob_key],
+                |row| row.get(0),
+            )?;
             if !current {
                 return Ok(());
             }
             // The trigger on this table removes the text indexed before.
-            tx.execute("DELETE FROM file_text_state WHERE file_id=?1", [&file_id])
-                .map_err(FileStashStoreError::sqlite)?;
+            tx.execute("DELETE FROM file_text_state WHERE file_id=?1", [&file_id])?;
             let text_rowid = match text {
                 Some(text) => {
-                    tx.execute("INSERT INTO file_text(body) VALUES(?1)", [&text])
-                        .map_err(FileStashStoreError::sqlite)?;
+                    tx.execute("INSERT INTO file_text(body) VALUES(?1)", [&text])?;
                     Some(tx.last_insert_rowid())
                 }
                 None => None,
@@ -83,8 +77,7 @@ impl FileStashStore {
             tx.execute(
                 "INSERT INTO file_text_state(file_id,text_rowid,blob_key) VALUES(?1,?2,?3)",
                 params![file_id, text_rowid, blob_key],
-            )
-            .map_err(FileStashStoreError::sqlite)?;
+            )?;
             tx.commit().map_err(FileStashStoreError::sqlite)
         })
         .await
@@ -132,8 +125,7 @@ impl FileStashStore {
                      AND (?5 IS NULL OR f.folder=?5) \
                      AND {visible_f} \
                      ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4",visible_f=super::visible_to("f.",7)
-                ))
-                .map_err(FileStashStoreError::sqlite)?;
+                ))?;
             let rows = statement
                 .query_map(
                     params![
@@ -146,8 +138,7 @@ impl FileStashStore {
                         reader.filter()
                     ],
                     |row| Ok((owner_refs.file(&principal, row)?, row.get(20)?)),
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+                )?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(FileStashStoreError::sqlite)
         })

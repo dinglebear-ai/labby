@@ -983,34 +983,14 @@ mod tests {
 
     fn upstream_fixture(command: Option<&str>, args: &[&str], url: Option<&str>) -> UpstreamConfig {
         UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "fixture".to_string(),
             url: url.map(str::to_string),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
             command: command.map(str::to_string),
             args: args.iter().map(|a| a.to_string()).collect(),
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         }
     }
 

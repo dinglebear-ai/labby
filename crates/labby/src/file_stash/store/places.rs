@@ -1,7 +1,7 @@
 //! A name for what nobody asked to save.
 
 use super::super::artifacts::{name_key, numbered};
-use super::{FileStashStoreError, LIVE, Result};
+use super::{LIVE, Result};
 use rusqlite::{Connection, params};
 
 /// The name and collision key to save `name` by without asking, beside
@@ -22,8 +22,7 @@ pub(super) fn unasked_name(
              AND NOT EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.state='active') \
              AND NOT EXISTS(SELECT 1 FROM public_links l WHERE l.file_id=f.file_id AND (l.expires_at IS NULL OR l.expires_at>unixepoch())) \
              OR expires_at<=unixepoch()))"
-        ))
-        .map_err(FileStashStoreError::sqlite)?;
+        ))?;
     // No name has a slash in it.
     let folder = collision_key.rsplit_once('/').map(|(folder, _)| folder);
     let mut number = 1_u32;
@@ -33,9 +32,7 @@ pub(super) fn unasked_name(
         if let Some(folder) = folder {
             key = format!("{folder}/{key}");
         }
-        let fits: bool = statement
-            .query_row(params![owner, key], |row| row.get(0))
-            .map_err(FileStashStoreError::sqlite)?;
+        let fits: bool = statement.query_row(params![owner, key], |row| row.get(0))?;
         if fits {
             return Ok((name, key));
         }

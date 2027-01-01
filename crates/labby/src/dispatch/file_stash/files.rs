@@ -11,46 +11,40 @@ const OCTET_STREAM: &str = "application/octet-stream";
 const MIN_LIFETIME_SECONDS: u64 = 60;
 const MAX_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
 
-pub(crate) const EXPIRES_IN_PARAM: ParamSpec = ParamSpec {
-    name: "expires_in_seconds",
-    ty: "integer",
-    required: false,
-    description: "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving",
-};
-pub(crate) const SAVED_BY_PARAM: ParamSpec = ParamSpec {
-    name: "saved_by",
-    ty: "string",
-    required: false,
-    description: "The agent, chat, or task this file is from, so that its owner can tell files apart",
-};
+pub(crate) const EXPIRES_IN_PARAM: ParamSpec = ParamSpec::optional(
+    "expires_in_seconds",
+    "integer",
+    "Delete the file by itself this long after saving, from 60 to 31536000. Omit to keep it, except in a folder named temp or something-temp, where files go after 7 days. Set only when saving",
+);
+pub(crate) const SAVED_BY_PARAM: ParamSpec = ParamSpec::optional(
+    "saved_by",
+    "string",
+    "The agent, chat, or task this file is from, so that its owner can tell files apart",
+);
 /// How long a file stays in a temp folder when its saver did not say.
 pub(crate) const TEMP_FOLDER_SECONDS: u32 = 7 * 24 * 60 * 60;
 const MAX_SAVER_BYTES: usize = 200;
-pub(super) const CONTENT_TYPE_PARAM: ParamSpec = ParamSpec {
-    name: "content_type",
-    ty: "string",
-    required: false,
-    description: "Media type, such as image/png; taken from the filename when omitted",
-};
+pub(super) const CONTENT_TYPE_PARAM: ParamSpec = ParamSpec::optional(
+    "content_type",
+    "string",
+    "Media type, such as image/png; taken from the filename when omitted",
+);
 pub(super) const SAVE_FILE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "filename",
-        ty: "string",
-        required: false,
-        description: "Display filename; required with data, defaults to the artifact's own name",
-    },
-    ParamSpec {
-        name: "artifact",
-        ty: "string",
-        required: false,
-        description: "ID of a Code Mode artifact to save byte for byte; only inside Code Mode",
-    },
-    ParamSpec {
-        name: "data",
-        ty: "string",
-        required: false,
-        description: "A small file made in a script, as base64, at most 8 MiB decoded; give this or artifact. Use stash.upload_link for a file on a disk",
-    },
+    ParamSpec::optional(
+        "filename",
+        "string",
+        "Display filename; required with data, defaults to the artifact's own name",
+    ),
+    ParamSpec::optional(
+        "artifact",
+        "string",
+        "ID of a Code Mode artifact to save byte for byte; only inside Code Mode",
+    ),
+    ParamSpec::optional(
+        "data",
+        "string",
+        "A small file made in a script, as base64, at most 8 MiB decoded; give this or artifact. Use stash.upload_link for a file on a disk",
+    ),
     CONTENT_TYPE_PARAM,
     documents::FOLDER_PARAM,
     EXPIRES_IN_PARAM,

@@ -6,12 +6,11 @@
 use super::*;
 use base64::Engine as _;
 
-pub(super) const KEEP_BASE64_PARAM: ParamSpec = ParamSpec {
-    name: "keep_base64",
-    ty: "boolean",
-    required: false,
-    description: "Save base64 as the text it is. By default a whole picture, PDF, or archive in base64 is saved as that file",
-};
+pub(super) const KEEP_BASE64_PARAM: ParamSpec = ParamSpec::optional(
+    "keep_base64",
+    "boolean",
+    "Save base64 as the text it is. By default a whole picture, PDF, or archive in base64 is saved as that file",
+);
 
 /// What a saver of base64 is told when it was kept as text.
 pub(super) const HINT: &str = "This looks like part of a file in base64. To store a file from a disk, call stash.upload_link and send the file itself to that address, in one piece (curl -T file URL). To store one made in a script, use stash.save_file";

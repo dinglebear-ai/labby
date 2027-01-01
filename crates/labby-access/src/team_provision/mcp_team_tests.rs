@@ -83,7 +83,7 @@ async fn new_member_joins_only_the_selected_team_and_its_projects() {
     );
     assert!(!snapshot.platform_administrator);
     let direct_count: i64 = store.with_connection(|conn| conn.query_row(
-        "SELECT count(*) FROM project_memberships WHERE principal_id LIKE 'mcp-team-onboarded-%'", [], |row| row.get(0)).map_err(map_sqlite_error)).await.unwrap();
+        "SELECT count(*) FROM project_memberships WHERE principal_id LIKE 'mcp-team-onboarded-%'", [], |row| row.get(0)).map_err(crate::store::map_sqlite_error)).await.unwrap();
     assert_eq!(direct_count, 0);
     assert!(grant(&store, identity.clone(), "selected").await.is_err());
     assert_eq!(store.session_authority(identity).await.unwrap(), snapshot);
@@ -134,7 +134,7 @@ async fn missing_suspended_or_elevated_team_refuses_without_writes() {
                 [],
                 |row| row.get(0),
             )
-            .map_err(map_sqlite_error)
+            .map_err(crate::store::map_sqlite_error)
         })
         .await
         .unwrap();
@@ -293,7 +293,7 @@ async fn allowlist_removal_ends_default_project_and_platform_grants() {
         .unwrap();
     store.with_connection(move |conn| {
         conn.execute("INSERT INTO project_memberships(membership_id,organization_id,project_id,principal_id,role,status,created_by,created_at,updated_at)
-            VALUES('independent-project-grant','bootstrap-local','bootstrap-default',?1,'viewer','active','bootstrap-owner',1,1)",[principal]).map_err(map_sqlite_error)?;
+            VALUES('independent-project-grant','bootstrap-local','bootstrap-default',?1,'viewer','active','bootstrap-owner',1,1)",[principal])?;
         Ok(())
     }).await.unwrap();
     let outcome = store

@@ -9,15 +9,7 @@ use super::*;
 use crate::oauth::public_relay::{MachineId, PublicRelayRegistryManager, PublicRelayRegistryStore};
 
 fn auth(scope: &str) -> Extension<AuthContext> {
-    Extension(AuthContext {
-        sub: "somebody".into(),
-        actor_key: None,
-        scopes: vec![scope.into()],
-        issuer: "test".into(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    })
+    Extension(AuthContext::new("somebody", vec![scope.into()], "test"))
 }
 
 async fn state(dir: &tempfile::TempDir) -> AppState {

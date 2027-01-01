@@ -46,21 +46,11 @@ async fn fixture() -> Fixture {
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
     let server = LabMcpServer {
-        noted_caller: Default::default(),
-        registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime: access,
-        installation_id: None,
         file_stash_runtime: Arc::clone(&runtime),
         gateway_manager: Some(Arc::new(manager)),
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
         transport_label: "http",
-        route_scope: crate::mcp::route_scope::McpRouteScope::Root,
-        relay_session_id: 0,
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client) = tokio::io::duplex(64);
     let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
@@ -87,15 +77,11 @@ impl Fixture {
         parts.extensions.insert(self.identity.clone());
         parts
             .extensions
-            .insert(labby_auth::auth_context::AuthContext {
-                sub: "owner".into(),
-                issuer: "https://accounts.google.com".into(),
-                scopes: vec!["lab".into()],
-                actor_key: None,
-                email: None,
-                via_session: false,
-                csrf_token: None,
-            });
+            .insert(labby_auth::auth_context::AuthContext::new(
+                "owner",
+                vec!["lab".into()],
+                "https://accounts.google.com",
+            ));
         context.extensions.insert(parts);
         context
     }

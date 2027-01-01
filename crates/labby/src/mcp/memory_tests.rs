@@ -40,23 +40,13 @@ async fn labby(route_scope: McpRouteScope) -> Labby {
         .unwrap();
     crate::access::test_support::add_eli(&access).await;
     let server = LabMcpServer {
-        registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime: access,
-        installation_id: None,
         file_stash_runtime: Arc::new(
             crate::file_stash::FileStashRuntime::initialize(root.join("stash")).await,
         ),
-        gateway_manager: None,
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
         transport_label: "http",
         route_scope,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client) = tokio::io::duplex(64);
     Labby {
@@ -82,15 +72,11 @@ impl Labby {
             parts.extensions.insert(person(who));
             parts
                 .extensions
-                .insert(labby_auth::auth_context::AuthContext {
-                    sub: who.into(),
-                    issuer: "https://accounts.google.com".into(),
-                    scopes: vec!["lab".into()],
-                    actor_key: None,
-                    email: None,
-                    via_session: false,
-                    csrf_token: None,
-                });
+                .insert(labby_auth::auth_context::AuthContext::new(
+                    who,
+                    vec!["lab".into()],
+                    "https://accounts.google.com",
+                ));
             context.extensions.insert(parts);
         }
         self.running

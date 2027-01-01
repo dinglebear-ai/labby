@@ -91,19 +91,15 @@ mod tests {
     use axum::{Router, body::Body, http::Request};
     use tower::ServiceExt as _;
     fn auth(admin: bool) -> AuthContext {
-        AuthContext {
-            sub: "notification-test".into(),
-            actor_key: None,
-            scopes: if admin {
+        AuthContext::new(
+            "notification-test",
+            if admin {
                 vec!["lab:admin".into()]
             } else {
                 vec!["lab".into()]
             },
-            issuer: "test".into(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        }
+            "test",
+        )
     }
     fn app(state: AppState, admin: bool) -> Router {
         Router::new()

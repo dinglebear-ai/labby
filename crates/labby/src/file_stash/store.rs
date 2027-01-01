@@ -459,6 +459,12 @@ pub(crate) struct PendingRecovery {
     pub(crate) state: String,
     pub(crate) reserved_bytes: u64,
 }
+impl From<rusqlite::Error> for FileStashStoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::sqlite(error)
+    }
+}
+
 impl FileStashStoreError {
     pub(super) fn sqlite(e: rusqlite::Error) -> Self {
         match &e {

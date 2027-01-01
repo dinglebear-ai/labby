@@ -2,7 +2,7 @@ use rusqlite::params;
 
 use crate::error::AuthError;
 
-use super::{SqliteStore, sqlite_error};
+use super::SqliteStore;
 
 impl SqliteStore {
     /// Atomically consume a signed assertion identifier.
@@ -34,24 +34,20 @@ impl SqliteStore {
         let issuer = issuer.to_string();
         let jti = jti.to_string();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM assertion_jtis WHERE (issuer, jti) IN (
+            let transaction = conn.transaction()?;
+            transaction.execute(
+                "DELETE FROM assertion_jtis WHERE (issuer, jti) IN (
                         SELECT issuer, jti FROM assertion_jtis
                         WHERE expires_at <= ?1 LIMIT 256
                      )",
-                    params![now],
-                )
-                .map_err(sqlite_error)?;
-            let inserted = transaction
-                .execute(
-                    "INSERT OR IGNORE INTO assertion_jtis (issuer, jti, expires_at)
+                params![now],
+            )?;
+            let inserted = transaction.execute(
+                "INSERT OR IGNORE INTO assertion_jtis (issuer, jti, expires_at)
                      VALUES (?1, ?2, ?3)",
-                    params![issuer, jti, expires_at],
-                )
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+                params![issuer, jti, expires_at],
+            )?;
+            transaction.commit()?;
             Ok(inserted == 1)
         })
         .await

@@ -1283,6 +1283,12 @@ fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, AuthError> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sqlite_error)
 }
 
+impl From<rusqlite::Error> for AuthError {
+    fn from(error: rusqlite::Error) -> Self {
+        sqlite_error(error)
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn sqlite_error(error: rusqlite::Error) -> AuthError {
     AuthError::Storage(format!("sqlite error: {error}"))

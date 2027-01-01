@@ -8,12 +8,11 @@ const MOST: usize = 20;
 const LEAST_CHARS: usize = 3;
 const MOST_BYTES: usize = 128;
 
-pub(super) const PARAMS: &[ParamSpec] = &[ParamSpec {
-    name: "query",
-    ty: "string",
-    required: true,
-    description: "Part of the person's name, at least 3 characters",
-}];
+pub(super) const PARAMS: &[ParamSpec] = &[ParamSpec::required(
+    "query",
+    "string",
+    "Part of the person's name, at least 3 characters",
+)];
 
 impl FileStashService {
     /// People of the caller's organization whose name has `query` in it.

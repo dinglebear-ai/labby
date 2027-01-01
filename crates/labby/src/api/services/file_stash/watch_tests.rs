@@ -69,15 +69,7 @@ async fn watched() -> Watched {
     )
     .await
     .unwrap();
-    let auth = AuthContext {
-        sub: "owner".into(),
-        issuer: "https://accounts.google.com".into(),
-        scopes: vec!["lab".into()],
-        actor_key: None,
-        email: None,
-        via_session: false,
-        csrf_token: None,
-    };
+    let auth = AuthContext::new("owner", vec!["lab".into()], "https://accounts.google.com");
     let router = mounted(state)
         .layer(axum::Extension(identity))
         .layer(axum::Extension(auth));

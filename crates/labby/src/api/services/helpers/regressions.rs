@@ -28,15 +28,8 @@ async fn params_must_be_an_object_or_absent() {
 
 #[tokio::test]
 async fn an_action_the_caller_may_not_run_is_refused_before_its_params() {
-    const ADMIN_ACTIONS: &[ActionSpec] = &[ActionSpec {
-        name: "admin.run",
-        description: "Admin only",
-        destructive: false,
-        requires_admin: true,
-        returns: "object",
-        output_schema: None,
-        params: &[],
-    }];
+    const ADMIN_ACTIONS: &[ActionSpec] =
+        &[ActionSpec::new("admin.run", "Admin only", "object").admin()];
     for (action, kind) in [
         ("admin.run", "auth_failed"),
         ("no.such.action", "unknown_action"),

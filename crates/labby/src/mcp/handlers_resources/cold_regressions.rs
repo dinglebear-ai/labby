@@ -153,13 +153,12 @@ async fn serve_http<S: ServerHandler + Send + Sync + 'static>(
     if reader {
         // Inject only a read-scoped identity at the HTTP boundary, as auth middleware does.
         router = router.layer(axum::Extension(labby_auth::auth_context::AuthContext {
-            sub: "resource-regression-reader".into(),
-            actor_key: None,
-            scopes: vec!["lab:read".into()],
-            issuer: "https://fixture.invalid".into(),
             via_session: true,
-            csrf_token: None,
-            email: None,
+            ..labby_auth::auth_context::AuthContext::new(
+                "resource-regression-reader",
+                vec!["lab:read".into()],
+                "https://fixture.invalid",
+            )
         }));
     }
     HttpFixture {
