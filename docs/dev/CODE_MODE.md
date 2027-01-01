@@ -336,8 +336,8 @@ signal: `0` ignores it, the default `0.5` puts the best semantic match just unde
 a complete lexical one, and from about `0.56` they count the same.
 
 Resource reads use the same route and caller scoping as Code Mode tool calls.
-Native `ui://` widget resources are also supported when the owning upstream is
-visible to the current run.
+Native `ui://` widget and `a2ui://` layout resources are also supported when the owning
+upstream is visible to the current run.
 
 Discover resource URIs instead of constructing them from tool identifiers:
 
@@ -1353,6 +1353,10 @@ Semantics:
   by inline content, so the execute trace content is left intact.
 - The `CodeModeExecutionResponse` gains an optional `ui` field when a
   widget-bearing upstream result was captured.
+- **A2UI surfaces.** A call that draws an A2UI surface, from a trusted upstream or from
+  the `a2ui` service, is captured the same way, under `a2ui` in the trace. Labby sends the
+  surface's messages on the final result, not a link, and only to a client that draws
+  A2UI. See [A2UI extension](../surfaces/MCP.md#a2ui-extension).
 
 ### Widget isolation in the Code Mode inspector
 

@@ -8,7 +8,7 @@
 //!
 //! A URI stays as the upstream sent it when no caller could read it back (the
 //! upstream's resources are off, hidden by `expose_resources`, or not
-//! declared) or need not (`ui://` keeps its native identity; `https://`,
+//! declared) or need not (`ui://` and `a2ui://` keep their native identity; `https://`,
 //! `http://` and `data:` are opened by the client itself). Structured content,
 //! text and `_meta` are never changed.
 //!
@@ -27,9 +27,9 @@ use serde_json::Value;
 
 use super::UpstreamPool;
 use super::capability::peer_declares_resources;
-use super::catalog_publication::is_ui_resource_uri;
 use super::entries::{resolve_request_resource_exposure_policy, resource_exposed};
 use super::helpers::{gateway_resource_uri, native_resource_uri};
+use super::native_ui::is_native_ui_uri;
 use crate::upstream::types::ToolExposurePolicy;
 
 /// How one upstream's resource URIs are rewritten, if they are.
@@ -83,15 +83,14 @@ impl ResourceLinks {
     fn argument(&self, value: &mut Value) {
         match value {
             Value::String(text) => {
-                // `resources/list` prefixes web URIs too, so only `ui://`, which
-                // it never does, is left out here.
+                // `resources/list` prefixes web URIs too, so only UI URIs, which
+                // it never does, are left out here.
                 let native = self
                     .0
                     .as_ref()
                     .and_then(|readable| {
                         native_resource_uri(&readable.upstream, text).filter(|native| {
-                            !is_ui_resource_uri(native)
-                                && resource_exposed(&readable.policy, native)
+                            !is_native_ui_uri(native) && resource_exposed(&readable.policy, native)
                         })
                     })
                     .map(str::to_owned);
@@ -185,7 +184,7 @@ impl ResourceLinks {
 
 /// Whether a client opens `uri` as it is, without reading it through Labby.
 fn opened_without_labby(uri: &str) -> bool {
-    is_ui_resource_uri(uri)
+    is_native_ui_uri(uri)
         || uri.split_once(':').is_some_and(|(scheme, _)| {
             ["https", "http", "data"]
                 .iter()

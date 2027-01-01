@@ -21,6 +21,9 @@
 //!
 //! Extensions that existed before this registry (Tasks, Apps, Skills, Events,
 //! Files) keep their own wiring.
+//!
+//! A2UI (`org.a2ui/ui`) is not here either: Labby owns the keys of an entry, and
+//! for A2UI it answers together with connected servers.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};

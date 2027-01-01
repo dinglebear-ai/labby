@@ -30,6 +30,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **a2ui:** Labby supports the A2UI 1.0 extension for MCP. Interfaces of trusted
+  upstreams reach clients that draw them, also from Code Mode. The new `a2ui` service
+  has the component catalogs, checks a surface and shows it. An app adds its own catalog
+  as a file. See [A2UI](docs/services/A2UI.md).
 - **codemode:** a long run says what it is doing. Clients that send a `progressToken`
   get the current step, the running call and that server's own progress; a run that
   became a task shows the same line in its `statusMessage`. See

@@ -177,6 +177,8 @@ pub struct ExecCtx {
     /// the run's budget while waiting. `None` when the surface installed no
     /// broker: the host then reports the input request as unsupported.
     pub input: Option<crate::input::RunInput>,
+    /// The client's A2UI settings, for the server that this call reaches.
+    pub a2ui_client: Option<Value>,
     /// Where the host passes on the server's own progress for this call.
     pub progress: Option<crate::progress::CallProgress>,
     /// The run's artifacts, for files-extension file arguments and saved
@@ -198,6 +200,7 @@ impl ExecCtx {
             trace_context: None,
             step_ordinal: None,
             input: None,
+            a2ui_client: None,
             progress: None,
             artifacts: None,
             labels: crate::labels::RunLabels::default(),
@@ -810,6 +813,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(2),
             input: None,
+            a2ui_client: None,
             progress: None,
             artifacts: None,
             labels: crate::labels::RunLabels::default(),

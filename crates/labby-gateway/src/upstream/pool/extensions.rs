@@ -246,6 +246,12 @@ pub fn bounded_passthrough_map(
 ) -> Option<BTreeMap<String, JsonObject>> {
     let map = map?
         .into_iter()
+        .map(|(key, mut settings)| {
+            if key == super::a2ui::A2UI_EXTENSION_ID && !settings_fit(&key, &settings) {
+                super::a2ui::without_inline_catalogs(&mut settings, MAX_PASSTHROUGH_SETTINGS_BYTES);
+            }
+            (key, settings)
+        })
         .filter(|(key, settings)| settings_fit(key, settings))
         .take(MAX_PASSTHROUGH_ENTRIES)
         .collect::<BTreeMap<_, _>>();

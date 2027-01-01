@@ -7,6 +7,8 @@
 /// much as MCP clients take in an answer.
 pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
+#[cfg(feature = "gateway")]
+pub(crate) mod a2ui_extension;
 pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;

@@ -31,6 +31,9 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// Surface-installed broker that forwards upstream input requests
     /// (elicitation) to a person. `None` keeps input requests unsupported.
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
+    /// The client's A2UI settings (`org.a2ui/ui`), which the host names to each
+    /// server it calls. `None` for a client that draws no A2UI.
+    pub(crate) a2ui_client: Option<serde_json::Value>,
     /// What this run is doing, for the surface to report.
     pub(crate) progress: crate::progress::RunProgress,
     /// Told of each artifact that the run saves with `writeArtifact`.
@@ -57,11 +60,19 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
+            a2ui_client: None,
             progress: crate::progress::RunProgress::default(),
             artifact_saved: None,
             labels: crate::labels::RunLabels::default(),
             recorder: None,
         }
+    }
+
+    /// Name the client's A2UI settings to each server that this run calls.
+    #[must_use]
+    pub fn with_a2ui_client(mut self, settings: Option<serde_json::Value>) -> Self {
+        self.a2ui_client = settings;
+        self
     }
 
     /// Labels this execution has touched so far, also after it failed. The

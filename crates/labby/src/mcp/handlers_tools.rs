@@ -68,6 +68,8 @@ pub(crate) fn strip_resource_backed_ui_meta(meta: &mut Option<MetaObject>) {
     let should_clear = if let Some(meta) = meta.as_mut() {
         meta.0.remove("ui");
         meta.0.remove("openai/outputTemplate");
+        #[cfg(feature = "gateway")]
+        labby_gateway::upstream::pool::a2ui::unlink_layouts(meta, |_| false);
         meta.0.is_empty()
     } else {
         false
@@ -601,7 +603,11 @@ impl LabMcpServer {
                 })
                 .await
             };
+            let surface_tools = Box::pin(self.surface_tools(&context)).await;
             for (upstream_name, tool, destructive) in upstream_tools {
+                let Some(tool) = surface_tools.admit(&upstream_name, tool) else {
+                    continue;
+                };
                 if upstream_name
                     .starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
                 {
@@ -660,6 +666,9 @@ impl LabMcpServer {
                     .await
                 {
                     for ut in upstream_tools {
+                        let Some(ut) = surface_tools.admit(&upstream, ut) else {
+                            continue;
+                        };
                         let descriptor = crate::mcp::permanent_tools::proxy_upstream_descriptor(
                             &self.registry,
                             &upstream,

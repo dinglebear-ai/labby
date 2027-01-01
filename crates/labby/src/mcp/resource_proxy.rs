@@ -576,11 +576,20 @@ impl LabMcpServer {
         &self,
         pool: &Arc<UpstreamPool>,
         request: ReadResourceRequestParams,
+        only: Option<&str>,
         subject: &str,
         start: Instant,
         context: &RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.clone();
+        let on_route = |allowed: Option<&std::collections::BTreeSet<String>>| match only {
+            Some(only) => Some(
+                std::iter::once(only.to_owned())
+                    .filter(|only| allowed.is_none_or(|allowed| allowed.contains(only)))
+                    .collect(),
+            ),
+            None => allowed.cloned(),
+        };
         let auth = auth_context_from_extensions(&context.extensions);
         let oauth_subject = self.route_oauth_subject(oauth_upstream_subject_for_request(
             auth,
@@ -593,7 +602,7 @@ impl LabMcpServer {
                     &configs,
                     oauth_subject.as_ref(),
                     &uri,
-                    self.route_scope.allowed_upstreams(),
+                    on_route(self.route_scope.allowed_upstreams()).as_ref(),
                 )
                 .await
             {
@@ -659,15 +668,17 @@ impl LabMcpServer {
         // On a Team-bound route, an upstream whose Team credential cannot be
         // validated must not own the widget, matching the `lab://upstream/` read.
         let credentialed = self.route_upstreams_with_valid_team_credential().await;
-        let allowed = credentialed
-            .as_ref()
-            .or_else(|| self.route_scope.allowed_upstreams());
+        let allowed = on_route(
+            credentialed
+                .as_ref()
+                .or_else(|| self.route_scope.allowed_upstreams()),
+        );
         let result = tokio::select! {
             biased;
             () = context.ct.cancelled() => Some(Err(CapabilityCallError::Cancelled {
                 message: "downstream resource read cancelled".into(),
             })),
-            result = pool.read_upstream_ui_resource_allowed_typed(&uri, allowed) => result,
+            result = pool.read_upstream_ui_resource_allowed_typed(&uri, allowed.as_ref()) => result,
         };
         let elapsed_ms = start.elapsed().as_millis();
         let (outcome, response) = match result {
