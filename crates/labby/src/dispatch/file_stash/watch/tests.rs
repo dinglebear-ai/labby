@@ -34,6 +34,10 @@ async fn fixture() -> Fixture {
     }
 }
 
+fn allowed() -> StillAllowed {
+    Arc::new(|| Box::pin(async { true }))
+}
+
 fn agent(name: &str) -> NoticeRecipient {
     NoticeRecipient {
         actor: Some(name.to_owned()),
@@ -49,7 +53,7 @@ impl Fixture {
     /// The stash as `who` has it over MCP: with that agent's inbox.
     async fn agent_service(&self, who: &NoticeRecipient) -> FileStashService {
         let inbox = self.store.register(who.clone()).await.unwrap();
-        self.service.clone().with_inbox(inbox.id)
+        self.service.clone().with_inbox(inbox.id, allowed())
     }
 
     /// How many notices wait for `who`, and the first of them.
@@ -388,7 +392,7 @@ async fn watching_again_extends_and_expired_watches_tell_nobody() {
     fixture
         .runtime
         .watches()
-        .watch(owner.as_str(), "old", inbox, 0, 1)
+        .watch(owner.as_str(), "old", inbox, allowed(), 0, 1)
         .unwrap();
     save(&mine, &owner, "late.md", "old").await;
     assert_eq!(fixture.waiting(&waiter).await.0, 1);
@@ -462,7 +466,7 @@ async fn a_caller_without_an_inbox_or_a_labby_without_notices_cannot_watch() {
         .service
         .clone()
         .with_notices(&NoticeStore::disabled())
-        .with_inbox(format!("inbox_{}", ulid::Ulid::new()));
+        .with_inbox(format!("inbox_{}", ulid::Ulid::new()), allowed());
     let refused = call(&off, &owner, "stash.watch", watch).await.unwrap_err();
     assert_eq!(refused.kind(), "service_unavailable");
     assert!(refused.to_string().contains("notifications"), "{refused}");
@@ -517,6 +521,7 @@ async fn a_notice_that_cannot_be_sent_never_fails_the_save() {
             owner.as_str(),
             "vml",
             &format!("inbox_{}", ulid::Ulid::new()),
+            allowed(),
             0,
             u64::MAX,
         )
