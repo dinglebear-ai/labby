@@ -311,7 +311,8 @@ pub(super) fn is_bare_repository(cwd: &Path) -> bool {
         if git.is_file() || git.join("HEAD").exists() {
             return false;
         }
-        if folder.join("HEAD").exists() {
+        // Also a link to a branch that has no commit yet.
+        if folder.join("HEAD").symlink_metadata().is_ok() {
             return true;
         }
     }

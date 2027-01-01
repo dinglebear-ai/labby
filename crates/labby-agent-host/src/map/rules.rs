@@ -74,6 +74,11 @@ fn tool(call: &Value) -> Option<&str> {
     }
 }
 
+/// Whether an update is of a call that moves Claude to another folder.
+pub(super) fn is_going_to_worktree(update: &Value) -> bool {
+    tool(update) == Some("EnterWorktree")
+}
+
 impl AcpMapper {
     /// Hold a permission question against what its owner allowed for good.
     pub(super) async fn rule(
@@ -89,6 +94,11 @@ impl AcpMapper {
         }
         let hung = approvals.clone();
         let asker = dispatcher.asker(session)?;
+        // A command's rule goes by the folder it runs in.
+        let moved = self.with(session, |live| live.in_worktree);
+        if moved && tool(field(params, "toolCall")) == Some("Bash") {
+            return None;
+        }
         let facts = self.facts(dispatcher, session, child, params)?;
         let (owner, provider, folder) = (asker.owner, asker.provider, asker.folder);
         let (known, asked) = (facts.clone(), params.clone());

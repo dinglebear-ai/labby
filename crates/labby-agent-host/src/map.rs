@@ -370,6 +370,8 @@ struct Live {
     attached: bool,
     early_options: Option<Value>,
     early_mode: Option<Value>,
+    /// Claude went to work in a worktree, and does not say where that is.
+    in_worktree: bool,
 }
 
 impl Live {
@@ -1676,7 +1678,10 @@ impl AcpMapper {
 
     fn session_update(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
-        let child = self.with(session, |live| live.child_of(params));
+        let child = self.with(session, |live| {
+            live.in_worktree |= rules::is_going_to_worktree(update);
+            live.child_of(params)
+        });
         self.update_used(dispatcher, session, child.as_deref(), update);
         if child.is_none()
             && text(update, "sessionUpdate") == Some("compaction_update")

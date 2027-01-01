@@ -299,7 +299,7 @@ fn a_folder_that_is_a_repository_itself_is_told_from_one_with_a_git_folder() {
     let app = disk.at("home/made-up");
     std::fs::create_dir_all(app.join("sub")).unwrap();
     assert!(!is_bare_repository(&app));
-    std::fs::write(app.join("HEAD"), "").unwrap();
+    symlink("refs/heads/main", app.join("HEAD")).unwrap();
     assert!(is_bare_repository(&app));
     assert!(is_bare_repository(&app.join("sub")));
     // An empty `.git` is none to git.

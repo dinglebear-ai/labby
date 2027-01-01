@@ -243,16 +243,19 @@ fn runs_or_writes(name: &str) -> bool {
         .is_some_and(|first| READS.contains(&first.as_str()))
         // `fetch_and_run` does not only fetch.
         && !has(&["and", "then"]);
-    let writes = has(ALTERS) && !(has(NOTES) && !has(&["delete", "remove", "purge", "destroy"]));
+    // An issue or a comment that is written is no file.
+    let notes = |part: &String| matches!(part.as_str(), "write" | "edit" | "edits") && has(NOTES);
+    let alters = |part: &String| ALTERS.contains(&part.as_str()) && !notes(part);
     // `query-docs` asks something, and `runquery` runs it. `list_runs` lists.
-    let asks = has(&["docs", "documentation"]) && has(&["query"]);
+    let asks = |part: &String| part == "query" && has(&["docs", "documentation"]);
+    let runs = |part: &String| RUNS.contains(&part.as_str()) && !asks(part);
     let run = parts.iter().any(|part| {
         part.starts_with("run") && !matches!(part.as_str(), "runs" | "runner" | "runners")
     });
     parts.is_empty()
         || holds(RUNS_ANYWHERE)
-        || writes
-        || (!reads && !asks && (run || has(RUNS) || holds(RUNS_UNLESS_READ)))
+        || parts.iter().any(alters)
+        || (!reads && (run || parts.iter().any(runs) || holds(RUNS_UNLESS_READ)))
         || (has(RUNS_ALWAYS) && !is_look(&parts))
         || (holds(FILES) && holds(CHANGES))
 }

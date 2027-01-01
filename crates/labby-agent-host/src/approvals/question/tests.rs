@@ -399,6 +399,10 @@ fn an_mcp_tool_that_runs_commands_has_no_rule() {
         "mcp__x__set_config_value",
         "mcp__x__truncate_table",
         "mcp__x__delete_issue",
+        "mcp__x__docs_sql_query",
+        "mcp__x__query_docs_php",
+        "mcp__x__docs_script_query",
+        "mcp__x__search_replace_comments",
     ] {
         assert!(!is_mcp_rule(tool), "{tool}");
     }

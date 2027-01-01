@@ -29,7 +29,9 @@ fn any_other_command_is_named_by_all_its_words() {
         "mytool build",
         "mytool build --release src/a.rs",
         "just lint",
-        "make lint docs",
+        "make lint deploy",
+        "cp dist/app bin",
+        "eslint src api",
         "make deploy.prod",
         "mix deps.get",
         "mix ecto.drop",
@@ -374,5 +376,7 @@ fn a_git_command_that_throws_work_away_has_no_name() {
         "git fetch -f",
         "git fetch origin +a:b",
         "git checkout --ours x",
+        "git checkout :x",
+        "git checkout HEAD :",
     ]);
 }

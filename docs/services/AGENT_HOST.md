@@ -1587,7 +1587,8 @@ has one list, under Settings › Approvals or through the
   their usual options, as long as everything they name is in the chat's folder.
   For any other it covers that very command, word for word. Names are read from
   the chat's folder, where each of Claude's commands starts: a `cd` does not last
-  to the next one.
+  to the next one. Once Claude went to a worktree of its own (`EnterWorktree`), it
+  asks about every command in that chat again.
 - **A trusted folder** lets Claude read and change the files in it. Folders are
   this machine's own.
 

@@ -1153,6 +1153,7 @@ const RUN_ACTIONS: &[&str] = &[
     "debug",
     "deploy",
     "dlx",
+    "do",
     "edit",
     "enter",
     "env",
@@ -1193,6 +1194,8 @@ const RUN_ACTIONS: &[&str] = &[
     "up",
     "update",
     "upgrade",
+    "workspace",
+    "workspaces",
     "x",
 ];
 
@@ -1359,7 +1362,9 @@ fn is_forced(action: &str, words: &[&str]) -> bool {
         "checkout" | "switch" => {
             words.contains(&"--")
                 || long(&["--f", "--di", "--ou", "--th", "--pat"])
-                || words.iter().any(|word| word.contains('.'))
+                || words
+                    .iter()
+                    .any(|word| word.contains('.') || word.starts_with(':'))
                 || short(&['f', 'B', 'C', 'p'])
         }
         "fetch" => long(&["--fo", "--pru", "+"]) || short(&['f', 'p', 'P']),
@@ -1475,12 +1480,19 @@ pub(super) fn action(command: &str) -> Option<String> {
             return None;
         }
     } else {
-        // `xvfb-run sudo x` is as little as `sudo x`, and the action can come
-        // after an option's value: `pnpm --filter web exec x`.
-        let runs =
-            |act: &&str| RUN_ACTIONS.contains(act) || runs_others(act) || DESTROY.contains(act);
-        if words.iter().any(runs) {
-            return None;
+        // `xvfb-run sudo x` is as little as `sudo x`. The action can come after
+        // an option's value, as in `pnpm --filter web exec x`, and what comes
+        // after the action is its own: `cp a bin`.
+        for (at, act) in words.iter().enumerate() {
+            if act.starts_with('-') {
+                continue;
+            }
+            if RUN_ACTIONS.contains(act) || runs_others(act) || DESTROY.contains(act) {
+                return None;
+            }
+            if at == 0 || !words[at - 1].starts_with('-') {
+                break;
+            }
         }
     }
     Some(all.join(" "))

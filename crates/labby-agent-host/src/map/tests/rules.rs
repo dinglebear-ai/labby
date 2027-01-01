@@ -511,6 +511,22 @@ async fn no_rule_answers_when_plan_mode_comes_while_the_rules_are_read() {
 }
 
 #[tokio::test]
+async fn no_rule_answers_a_command_once_claude_went_to_a_worktree() {
+    let (f, _rules) = usual().await;
+    asks(&f, 1, question("a", "git status")).await;
+    assert_eq!(f.adapter.calls("respond"), [once(1)]);
+    f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "w", "title": "Worktree",
+        "_meta": {"claudeCode": {"toolName": "EnterWorktree"}}}),
+    )
+    .await;
+    asks(&f, 2, question("b", "git status")).await;
+    let calls = calls_in(&f.chat_state());
+    assert_eq!(calls.last().unwrap()["status"], "pending-confirmation");
+    assert_eq!(f.adapter.calls("respond"), [once(1)]);
+}
+
+#[tokio::test]
 async fn a_question_that_names_its_subagent_goes_to_the_person() {
     let (f, _rules) = usual().await;
     let mut asked = question("c", "git status");
