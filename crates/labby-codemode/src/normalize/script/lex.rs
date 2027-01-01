@@ -23,8 +23,13 @@ pub(in crate::normalize) fn skip_blank(code: &str, mut at: usize) -> (usize, boo
     }
 }
 
+/// Every operator of the language is ASCII, so another character that is not
+/// blank belongs to a name: a letter, or a mark that combines with one.
 pub(super) fn is_word(ch: char) -> bool {
-    ch.is_alphanumeric() || matches!(ch, '_' | '$' | '#' | '\\' | '\u{200c}' | '\u{200d}')
+    if ch.is_ascii() {
+        return ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '#' | '\\');
+    }
+    !ch.is_whitespace() && ch != '\u{feff}'
 }
 
 /// The length of the string that starts `rest`. One left open ends at its line.

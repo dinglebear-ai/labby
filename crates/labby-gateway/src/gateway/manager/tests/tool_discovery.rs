@@ -9,6 +9,16 @@ use super::*;
 /// Answer every MCP request of `server` with one tool named `tool`, after
 /// `delay` for the listing.
 async fn serve_tool(server: &wiremock::MockServer, tool: &'static str, delay: Duration) {
+    let tool = json!({"name": tool, "inputSchema": {"type": "object"}});
+    serve_described_tool(server, tool, delay).await;
+}
+
+/// The same for the whole `tool` as the server lists it.
+async fn serve_described_tool(
+    server: &wiremock::MockServer,
+    tool: serde_json::Value,
+    delay: Duration,
+) {
     server.reset().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .respond_with(move |request: &wiremock::Request| {
@@ -24,10 +34,7 @@ async fn serve_tool(server: &wiremock::MockServer, tool: &'static str, delay: Du
                     }),
                     Duration::ZERO,
                 ),
-                "tools/list" => (
-                    json!({"tools": [{"name": tool, "inputSchema": {"type": "object"}}]}),
-                    delay,
-                ),
+                "tools/list" => (json!({"tools": [&tool]}), delay),
                 _ => return wiremock::ResponseTemplate::new(202),
             };
             wiremock::ResponseTemplate::new(200)
@@ -217,4 +224,28 @@ async fn a_shared_name_of_signed_in_servers_runs_where_it_is_listed() {
         .expect("a listed name can be called");
     assert_eq!(listed[0].0, "alpha");
     assert_eq!(owner, listed[0].0);
+}
+
+/// Who may see a tool depends on its annotations, so a change of those alone is
+/// one that clients have to hear of.
+#[tokio::test]
+async fn a_slow_change_of_annotations_is_announced() {
+    let (server, alpha) = cold_server("alpha", "ping", Duration::ZERO).await;
+    let (mut manager, pool) = raw_manager(vec![alpha], 30_000).await;
+    let (notify, mut changes) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::gateway::types::CatalogChangeNotifier::new(notify));
+    manager.ensure_tool_upstreams_ready(&pool).await;
+
+    let tool = json!({
+        "name": "ping", "inputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": true}
+    });
+    serve_described_tool(&server, tool, Duration::from_secs(1)).await;
+    manager.ensure_tool_upstreams_ready(&pool).await;
+
+    let change = tokio::time::timeout(Duration::from_secs(10), changes.recv())
+        .await
+        .expect("the change is announced")
+        .expect("notifier");
+    assert!(change.diff.tools_changed);
 }

@@ -265,3 +265,11 @@ fn a_script_that_ends_with_an_answer_does_not_run_an_unused_entry_function() {
         );
     }
 }
+
+#[test]
+fn a_function_name_with_a_combining_mark_is_kept_whole() {
+    assert_runs(
+        "async function cafe\u{301}() { await write('ran'); return 'done'; }",
+        json!("done"),
+    );
+}
