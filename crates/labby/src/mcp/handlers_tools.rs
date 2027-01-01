@@ -591,7 +591,7 @@ impl LabMcpServer {
                 })
                 .await
             };
-            let surface_tools = self.surface_tools(&context).await;
+            let surface_tools = Box::pin(self.surface_tools(&context)).await;
             for (upstream_name, tool, destructive) in upstream_tools {
                 if surface_tools.hide(&upstream_name, &tool) {
                     continue;

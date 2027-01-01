@@ -2,7 +2,7 @@
 //! the gateway.
 //!
 //! The generic extension passthrough forwards the capability, and
-//! [`super::native_ui`] routes `a2ui://` reads. What is particular to A2UI is
+//! `native_ui` routes `a2ui://` reads. What is particular to A2UI is
 //! here: where a tool names its layouts, which tools a model may see, how the
 //! catalog lists of several upstreams become one, and what Labby does with A2UI
 //! from an upstream whose UI the operator has not trusted (`proxy_apps`).

@@ -1176,8 +1176,8 @@ impl LabMcpServer {
         if let Some(drawn) = response.ui.as_ref().and_then(|ui| ui.a2ui.as_ref())
             && (drawn.layouts.is_empty() || self.route_scope.exposes_resources())
         {
-            self.attach_code_mode_surface(&mut result, drawn, &subject, context)
-                .await;
+            // Boxed: it reads layouts, and this future is large already.
+            Box::pin(self.attach_code_mode_surface(&mut result, drawn, &subject, context)).await;
         }
         if let Some(token) = &native_token {
             let pictures = crate::mcp::codemode_native::take_pictures(token);

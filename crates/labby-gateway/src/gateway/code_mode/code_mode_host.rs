@@ -627,7 +627,7 @@ impl CodeModeHost for GatewayManager {
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
         let tool_ui = upstream_tool.tool.meta.as_ref().and_then(widget_link);
-        let drawing_tool = upstream_tool.tool.clone();
+        let drawing_tool = Box::new(upstream_tool.tool.clone());
         let checked_contract_hash =
             CapabilityContract::execution_hash_from_upstream_tool(&upstream_tool)?;
         let correlation = match (ctx.execution_id.as_deref(), ctx.call_ordinal) {
@@ -682,32 +682,8 @@ impl CodeModeHost for GatewayManager {
             .await
             .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
             .outcome;
-        // The result alone decides whether there is UI; the tool's own metadata
-        // names the default widget or layout.
-        let mut ui = outcome.ui.take().unwrap_or_default();
-        let from_result = ui != UiLink::default();
-        if self.trusts_upstream_ui(upstream).await {
-            ui.a2ui = outcome.full_result.as_ref().and_then(|result| {
-                a2ui::captured_surface(Some(upstream), result, Some(&drawing_tool))
-            });
-        }
-        // Kept beside a surface too, for a client that draws only widgets.
-        if ui.ui_meta.is_none() {
-            ui.ui_meta = tool_ui;
-        }
-        outcome.ui = (ui != UiLink::default()).then_some(ui);
-        if !from_result && let Some(ui) = &outcome.ui {
-            let resource_uri = ui.resource_uri().unwrap_or("<inline>");
-            tracing::info!(
-                surface = "dispatch",
-                service = "code_mode",
-                action = "mcp_app.capture",
-                upstream,
-                tool,
-                resource_uri,
-                "captured upstream MCP App widget link from tool metadata"
-            );
-        }
+        let trusted = self.trusts_upstream_ui(upstream).await;
+        link_ui(&mut outcome, upstream, &drawing_tool, tool_ui, trusted);
         Ok(outcome)
     }
 
@@ -1516,7 +1492,7 @@ impl GatewayManager {
                     let full_result = serde_json::json!(&result);
                     let ui = UiLink {
                         ui_meta: result.meta.as_ref().and_then(widget_link),
-                        a2ui: a2ui::captured_surface(None, &full_result, None),
+                        a2ui: a2ui::captured_surface(None, &full_result, None).map(Box::new),
                     };
                     let ui = (ui != UiLink::default()).then_some(ui);
                     return Ok(ToolCallOutcome {
@@ -2494,6 +2470,45 @@ pub(crate) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
     caller
         .subject()
         .filter(|subject| !subject.trim().is_empty())
+}
+
+/// Put the UI that a call drew on its `outcome`, for the final result.
+///
+/// The result alone decides whether there is UI; the tool's own metadata names
+/// the default widget (`tool_ui`) or layout.
+fn link_ui(
+    outcome: &mut ToolCallOutcome,
+    upstream: &str,
+    tool: &rmcp::model::Tool,
+    tool_ui: Option<Value>,
+    trusted: bool,
+) {
+    let mut ui = outcome.ui.take().unwrap_or_default();
+    let from_result = ui != UiLink::default();
+    if trusted {
+        ui.a2ui = outcome
+            .full_result
+            .as_ref()
+            .and_then(|result| a2ui::captured_surface(Some(upstream), result, Some(tool)))
+            .map(Box::new);
+    }
+    // Kept beside a surface too, for a client that draws only widgets.
+    if ui.ui_meta.is_none() {
+        ui.ui_meta = tool_ui;
+    }
+    outcome.ui = (ui != UiLink::default()).then_some(ui);
+    if !from_result && let Some(ui) = &outcome.ui {
+        let resource_uri = ui.resource_uri().unwrap_or("<inline>");
+        tracing::info!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "mcp_app.capture",
+            upstream,
+            tool = %tool.name,
+            resource_uri,
+            "captured upstream MCP App widget link from tool metadata"
+        );
+    }
 }
 
 /// The `_meta.ui` object of a tool or a result that names a widget. Earlier A2UI

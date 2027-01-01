@@ -24,7 +24,7 @@ pub struct UiLink {
     /// The A2UI surface that the call drew.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Value>")]
-    pub a2ui: Option<A2uiSurface>,
+    pub a2ui: Option<Box<A2uiSurface>>,
 }
 
 impl UiLink {
