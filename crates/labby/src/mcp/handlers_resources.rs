@@ -4488,8 +4488,13 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
 
         let info = running.service().get_info();
         let icons = info.server_info.icons.expect("offline server branding");
-        assert_eq!(icons.len(), 1);
-        assert!(icons[0].src.starts_with("data:image/png;base64,"));
+        assert_eq!(icons.len(), 2);
+        for kind in ["data:image/png;base64,", "data:image/svg+xml;base64,"] {
+            assert!(
+                icons.iter().any(|icon| icon.src.starts_with(kind)),
+                "{kind}"
+            );
+        }
         let tools = running
             .service()
             .list_tools_impl(None, scoped_context(running.peer().clone(), &["lab:read"]))
