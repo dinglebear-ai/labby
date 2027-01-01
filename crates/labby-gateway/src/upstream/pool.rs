@@ -546,6 +546,8 @@ pub struct UpstreamPool {
     subject_connect_errors: Arc<RwLock<HashMap<(String, String), SubjectConnectErrorEntry>>>,
     /// What each person's own connection declared. See `extension_subjects.rs`.
     subject_extensions: Arc<extension_subjects::SubjectExtensions>,
+    /// Relay connections that listening clients hold.
+    listener_relays: Arc<extension_subjects::ListenerRelays>,
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
@@ -904,6 +906,7 @@ impl UpstreamPool {
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
             subject_extensions: Arc::default(),
+            listener_relays: Arc::default(),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),

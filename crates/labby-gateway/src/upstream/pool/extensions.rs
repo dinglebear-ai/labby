@@ -127,6 +127,23 @@ pub fn is_core_method(method: &str) -> bool {
     CORE_NAMESPACES.contains(&head)
 }
 
+/// Whether METHOD is never passed on: the core protocol's, or one of an
+/// extension Labby implements itself, whichever key a server declares it with.
+/// `com.example/skills` does not capture `skills/list`.
+pub fn is_reserved_method(method: &str) -> bool {
+    use labby_runtime::mcp_extensions::{McpExtension, enabled};
+    is_core_method(method)
+        || LABBY_OWNED_EXTENSIONS
+            .iter()
+            .chain(
+                McpExtension::ALL
+                    .into_iter()
+                    .filter(|extension| enabled(*extension))
+                    .flat_map(|extension| extension.spec().server_keys),
+            )
+            .any(|key| method_belongs_to(method, key))
+}
+
 /// Extension and experimental keys a client declared, Labby-owned ones aside.
 /// This decides on notifications and methods, which are Labby's for every key it
 /// owns, also for one that [`withholds_client_extension`] lets through.
@@ -414,7 +431,7 @@ pub fn resolve_extension_route(
     visible: impl Fn(&str) -> bool,
     hint: Option<&str>,
 ) -> ExtensionRoute {
-    if is_core_method(method) {
+    if is_reserved_method(method) {
         return ExtensionRoute::NotExtension;
     }
     let mut candidates = declarations

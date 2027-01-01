@@ -41,7 +41,6 @@ async fn retrieval_after_internal_ceiling_rejects_every_promise_with_a_budget_er
         "list_resources",
         "read_resource",
         "get_prompt",
-        "extension_request",
         "list_skills",
         "get_skill",
     ];

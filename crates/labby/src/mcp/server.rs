@@ -1169,19 +1169,20 @@ impl ServerHandler for LabMcpServer {
                 ),
             ));
         }
-        let mut registered = crate::mcp::peers::RegisteredPeer::from_subscription(
+        let registered = crate::mcp::peers::RegisteredPeer::from_subscription(
             context.sink().clone(),
             context.request_context().ct.clone(),
             owner,
             contract,
             last_contract,
         );
-        registered.listener_capabilities = Arc::new(
-            context
-                .request_context()
-                .client_capabilities()
-                .unwrap_or_default(),
-        );
+        #[cfg(feature = "gateway")]
+        let registered = crate::mcp::peers::RegisteredPeer {
+            listener_capabilities: Arc::new(super::extension_notices::listener_capabilities(
+                &context,
+            )),
+            ..registered
+        };
         let registration_id = registered.registration_id;
         peers.push(registered.clone());
         tracing::info!(
@@ -1222,7 +1223,7 @@ impl ServerHandler for LabMcpServer {
         }
         let stopping = &self.peers.stopping;
         #[cfg(feature = "gateway")]
-        let notices = Box::pin(caller_view.relay_extension_notices(&context));
+        let notices = Box::pin(self.relay_extension_notices(&context));
         #[cfg(not(feature = "gateway"))]
         let notices = std::future::pending::<()>();
         tokio::select! {
@@ -1231,8 +1232,6 @@ impl ServerHandler for LabMcpServer {
             () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => {}
             () = notices => {}
         }
-        #[cfg(feature = "gateway")]
-        self.finish_stateless_relay_session().await;
 
         let mut peers = self.peers.write().await;
         peers.retain(|registered| registered.registration_id != registration_id);

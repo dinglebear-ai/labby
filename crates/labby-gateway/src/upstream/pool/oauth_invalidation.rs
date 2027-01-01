@@ -236,6 +236,9 @@ impl UpstreamPool {
                 cache.evict_upstream(upstream);
             }
         }
+        for upstream in &upstreams {
+            self.subject_extensions.forget_upstream(upstream);
+        }
         let subject_connections = {
             let mut cache = self.subject_connections.write().await;
             let keys = cache

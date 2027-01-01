@@ -438,3 +438,24 @@ async fn padded_internal_ids_keep_default_false_dispatch_and_internal_trace_clas
         assert_eq!(response.calls, Vec::<CodeModeExecutedCall>::new());
     }
 }
+
+#[tokio::test]
+async fn extension_requests_are_traced_like_tool_calls() {
+    for id in [
+        "__lab_internal::extension_request",
+        " __lab_internal ::extension_request ",
+    ] {
+        let (outcome, _) = run(
+            &host(),
+            &test_config(Duration::from_secs(10)),
+            vec![json!({"type":"tool_call","seq":0,"id":id,"params":{"upstream":"a","method":"foo/do"}})],
+            false,
+        )
+        .await;
+        let DriveOutcome::Completed(response) = outcome else {
+            panic!("the run completes")
+        };
+        assert_eq!(response.calls.len(), 1, "{id:?}");
+        assert!(response.calls[0].id.contains("extension_request"));
+    }
+}

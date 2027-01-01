@@ -276,16 +276,19 @@ fn internal_call_over_ceiling_response(
     }
 }
 
-/// A reserved call that only looks something up. It has its own ceiling and no
-/// trace row. One that changes a resource is counted and traced like a tool.
+/// Keep admission and completion aligned with the namespace used by dispatch.
+///
+/// A reserved call that only looks something up has its own ceiling and no trace
+/// row. One that changes a resource, or that a connected server gets and can act
+/// on, is admitted, traced and counted like a tool call.
 pub(super) fn is_internal_tool_id(id: &str) -> bool {
     is_reserved_tool_id(id)
-        && !id
-            .strip_prefix("__lab_internal::")
-            .is_some_and(crate::host::changes_resource)
+        && crate::types::split_namespaced_id(id).is_none_or(|(_, tool)| {
+            tool != "extension_request" && !crate::host::changes_resource(tool)
+        })
 }
 
-/// Keep admission and completion aligned with the namespace used by dispatch.
+/// Whether ID is in the namespace that scripts can't give a tool of their own.
 fn is_reserved_tool_id(id: &str) -> bool {
     // Use dispatch's canonical, allocation-free namespace splitter. Parsing is
     // bounded by the byte guard; oversized IDs keep their bounded rejection path.
@@ -330,7 +333,6 @@ mod tests {
             "__lab_internal::read_resource",
             "__lab_internal::read_artifact",
             "__lab_internal::get_prompt",
-            "__lab_internal::extension_request",
             "__lab_internal::get_skill",
             "__lab_internal::unknown",
         ] {

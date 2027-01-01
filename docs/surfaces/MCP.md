@@ -658,7 +658,12 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   another person's and never the shared one. Labby learns what such an upstream
   declares when it connects it for that person. A request that names an upstream
   not connected yet, or whose method no known upstream declares, connects the
-  caller's own upstreams to find out first.
+  caller's own upstreams to find out first. Labby does that only with a sign-in
+  that is stored already and never opens a browser for it. It leaves an upstream
+  that fails alone for 30 seconds, and longer after each further failure, up to
+  10 minutes, unless a request names it. Because of this, a method that worked without a named upstream can
+  start to answer "declared by several upstreams" once the caller's own upstream
+  is known; naming one in `_meta` or the URI always works.
 - **Code Mode.** A script calls `codemode.request(upstream, method, params)`; see
   [Code Mode](../dev/CODE_MODE.md#extension-methods). It can't receive an
   extension's notifications, because a run has nothing that listens.
@@ -687,9 +692,12 @@ gets a `subscriptions/listen` stream of its own with those fields, and for an
 upstream with OAuth that stream uses the listening person's sign-in. Each notice
 in a namespace of one of the client's extensions comes back on the client's
 stream, tagged with its upstream. Lost streams are opened again, and every 30
-seconds Labby looks for upstreams connected or changed since.
+seconds Labby looks for upstreams connected or changed since. An upstream that
+refuses the stream is asked again after 5 minutes. A stream ends when the person
+signs out of the upstream or may no longer use it. Listening for these fields
+needs an execute scope, like the extension's requests.
 
-Four limits follow:
+Five limits follow:
 
 - Labby has to confirm the filter before it knows who is asking. A confirmed
   field means that it was passed on, not that an upstream will send anything. A
@@ -699,6 +707,9 @@ Four limits follow:
   connection, which doesn't say which extensions this client has. An upstream
   that sends notices only to clients that declared the extension stays silent
   there.
+- Listening clients may hold 64 upstream connections of their own in total, and
+  16 per person. Past that, a stream uses the shared connection, or the person's, with the same
+  effect.
 - An upstream on an older protocol version has no such stream. Its shared
   connection's notices reach a listener whose field is named after the
   notification (`fooListChanged` for `notifications/foo/list_changed`) or like

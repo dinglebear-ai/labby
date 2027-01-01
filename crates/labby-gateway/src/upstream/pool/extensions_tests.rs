@@ -445,3 +445,18 @@ fn a_switch_applies_to_a_declaration_kept_from_before() {
     assert!(forwarded.extensions.unwrap().contains_key(key));
     assert!(passed_through(kept).is_some());
 }
+
+#[test]
+fn a_method_of_an_extension_that_labby_implements_is_never_passed_on() {
+    for method in [
+        "tools/call",
+        "skills/list",
+        "io.modelcontextprotocol/skills/list",
+        "ui/open",
+    ] {
+        assert!(is_reserved_method(method), "{method}");
+    }
+    assert!(!is_reserved_method("foo/do"));
+    // The full name is unmistakable, so it stays the server's own.
+    assert!(!is_reserved_method("com.example/skills/list"));
+}

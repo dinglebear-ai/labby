@@ -19,7 +19,7 @@
 use futures::StreamExt as _;
 use labby_gateway::upstream::pool::extensions::{
     ExtensionRoute, UPSTREAM_META_KEY, UpstreamExtensionDeclaration, aggregate_extensions,
-    is_core_method, merge_missing, resolve_extension_route,
+    is_reserved_method, merge_missing, resolve_extension_route,
 };
 use labby_gateway::upstream::pool::{CapabilityCallError, UpstreamPool};
 use rmcp::model::{
@@ -110,7 +110,7 @@ pub(super) fn extension_call_error(
 }
 
 /// Most of a person's servers connected at once to learn their extensions.
-const LEARN_CONCURRENCY: usize = 8;
+pub(crate) const LEARN_CONCURRENCY: usize = 8;
 
 impl LabMcpServer {
     async fn extension_pool(&self) -> Option<Arc<UpstreamPool>> {
@@ -182,7 +182,7 @@ impl LabMcpServer {
     /// Every declaration this caller may use: those of the shared servers on
     /// the route, and what their own sign-ins are known to offer. The second
     /// list holds the servers they may sign in to whose extensions aren't known.
-    async fn caller_extension_declarations(
+    pub(crate) async fn caller_extension_declarations(
         &self,
         pool: &UpstreamPool,
         context: &RequestContext<RoleServer>,
@@ -218,21 +218,6 @@ impl LabMcpServer {
         (declarations, unknown)
     }
 
-    /// The declarations for a client that starts to listen, connecting the
-    /// servers of this person that aren't known yet.
-    pub(crate) async fn extension_declarations_for_listen(
-        &self,
-        pool: &UpstreamPool,
-        context: &RequestContext<RoleServer>,
-    ) -> Vec<UpstreamExtensionDeclaration> {
-        let (mut declarations, unknown) = self.caller_extension_declarations(pool, context).await;
-        if !unknown.is_empty() {
-            self.learn_extensions(pool, context, &unknown, &mut declarations)
-                .await;
-        }
-        declarations
-    }
-
     /// Whose sign-in an extension request or notice of this caller uses.
     pub(crate) fn extension_subject(&self, context: &RequestContext<RoleServer>) -> Option<String> {
         self.route_oauth_subject(oauth_upstream_subject_for_request(
@@ -257,13 +242,16 @@ impl LabMcpServer {
         // over lifetimes for the `Send` check of the callers' futures.
         let connects = configs
             .iter()
-            .map(|config| pool.declared_extensions_of(config, Some(&subject)))
+            .map(|config| pool.learn_subject_extensions(config, &subject))
             .collect::<Vec<_>>();
-        futures::stream::iter(connects)
+        let learned = futures::stream::iter(connects)
             .buffer_unordered(LEARN_CONCURRENCY)
-            .for_each(|_| async {})
-            .await;
-        declarations.extend(pool.subject_extension_declarations(configs, &subject).0);
+            .filter_map(std::future::ready)
+            .collect::<Vec<_>>();
+        tokio::select! {
+            () = crate::mcp::call_tool_upstream::request_cancellation_token(context).cancelled_owned() => {}
+            learned = learned => declarations.extend(learned),
+        }
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
     }
 
@@ -275,7 +263,7 @@ impl LabMcpServer {
         mut request: CustomRequest,
         context: &RequestContext<RoleServer>,
     ) -> Option<Result<CustomResult, ErrorData>> {
-        if is_core_method(&request.method) {
+        if is_reserved_method(&request.method) {
             return None;
         }
         let pool = self.extension_pool().await?;
@@ -291,10 +279,20 @@ impl LabMcpServer {
         // it is connected. Ask those that the request could be for.
         if may_execute {
             let ask = match hint.as_deref() {
-                Some(hint) => unknown
-                    .into_iter()
-                    .filter(|config| config.name == hint)
-                    .collect(),
+                // Named, so it is asked also while it is left alone after a
+                // failure.
+                Some(hint)
+                    if !declarations
+                        .iter()
+                        .any(|declaration| declaration.upstream == hint) =>
+                {
+                    self.route_scoped_oauth_upstream_configs()
+                        .await
+                        .into_iter()
+                        .filter(|config| config.enabled && config.name == hint)
+                        .collect()
+                }
+                Some(_) => Vec::new(),
                 None if declarations
                     .iter()
                     .any(|declaration| declaration.owns_method(&request.method)) =>
@@ -386,22 +384,24 @@ impl LabMcpServer {
         capabilities: ClientCapabilities,
         context: &RequestContext<RoleServer>,
     ) -> Option<Result<CustomResult, CapabilityCallError>> {
-        let config = match &self.gateway_manager {
-            Some(manager) => manager.upstream_config(upstream).await,
-            None => None,
-        };
-        let subject = match &config {
-            Some(config) if config.oauth.is_some() => {
-                let subject = self.extension_subject(context);
-                if subject.is_none() || !self.route_team_credential_valid(upstream).await {
-                    // Never another person's sign-in, and never the shared one.
-                    return Some(Err(CapabilityCallError::NotExposed {
-                        message: format!("upstream {upstream} needs a sign-in for this caller"),
-                    }));
-                }
-                subject
+        // Gone since it was chosen. Without its settings nothing says whether
+        // the shared connection may be used.
+        let config = self
+            .gateway_manager
+            .as_ref()?
+            .upstream_config(upstream)
+            .await?;
+        let subject = if config.oauth.is_some() {
+            let subject = self.extension_subject(context);
+            if subject.is_none() || !self.route_team_credential_valid(upstream).await {
+                // Never another person's sign-in, and never the shared one.
+                return Some(Err(CapabilityCallError::NotExposed {
+                    message: format!("upstream {upstream} needs a sign-in for this caller"),
+                }));
             }
-            _ => None,
+            subject
+        } else {
+            None
         };
         tracing::debug!(
             surface = "mcp",
@@ -413,9 +413,9 @@ impl LabMcpServer {
             "routing extension request to its declaring upstream"
         );
         let cancel = crate::mcp::call_tool_upstream::request_cancellation_token(context);
-        match (config, subject) {
-            (Some(config), subject) if upstream_uses_capability_relay(&config) => {
-                pool.custom_request_relayed(
+        if upstream_uses_capability_relay(&config) {
+            return pool
+                .custom_request_relayed(
                     &config,
                     subject.as_deref(),
                     request,
@@ -425,9 +425,10 @@ impl LabMcpServer {
                     self.relay_session_id,
                     capabilities,
                 )
-                .await
-            }
-            (Some(config), Some(subject)) => Some(
+                .await;
+        }
+        match subject {
+            Some(subject) => Some(
                 pool.subject_scoped_custom_request(
                     &config,
                     &subject,
@@ -437,7 +438,7 @@ impl LabMcpServer {
                 )
                 .await,
             ),
-            _ => {
+            None => {
                 pool.custom_request_pooled(upstream, request, capabilities, &cancel)
                     .await
             }

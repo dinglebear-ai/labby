@@ -166,6 +166,8 @@ impl ServerHandler for Disk {
                 ],
             }),
             "resources/delete" => json!({"changes": [{"uri": uri, "effect": "deleted"}]}),
+            // Labby no longer waits for a request.
+            "ai.dinglebear.labby/relay-cancel" => json!({}),
             other => panic!("{other}"),
         }))
     }
@@ -175,41 +177,31 @@ struct Gateway {
     manager: Arc<crate::dispatch::gateway::manager::GatewayManager>,
     task: tokio::task::JoinHandle<()>,
     seen: Seen,
+    _dir: tempfile::TempDir,
 }
 
-/// The sign-ins of Alice and Bob to UPSTREAM, each with a token of their name.
+/// Alice and Bob, signed in to UPSTREAM with a token of their name.
 async fn sign_ins(
     upstream: &crate::config::UpstreamConfig,
+    dir: &std::path::Path,
 ) -> labby_auth::upstream::cache::OauthClientCache {
-    use rmcp::transport::auth::{
-        AuthClient, AuthorizationManager, CredentialStore as _, InMemoryCredentialStore,
-        OAuthTokenResponse, StoredCredentials, VendorExtraTokenFields,
-    };
     drop(rustls::crypto::ring::default_provider().install_default());
-    let cache =
-        labby_auth::upstream::cache::OauthClientCache::new(Arc::new(dashmap::DashMap::new()));
-    for person in ["alice", "bob"] {
-        let token = OAuthTokenResponse::new(
-            oauth2::AccessToken::new(person.to_owned()),
-            oauth2::basic::BasicTokenType::Bearer,
-            VendorExtraTokenFields::default(),
-        );
-        let store = InMemoryCredentialStore::new();
-        store
-            .save(StoredCredentials::new(
-                "fixture".to_owned(),
-                Some(token),
-                Vec::new(),
-                None,
-            ))
-            .await
+    let store = labby_auth::sqlite::SqliteStore::open(dir.join("auth.db"))
+        .await
+        .unwrap();
+    let key =
+        labby_auth::upstream::encryption::load_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
             .unwrap();
-        let mut authorization = AuthorizationManager::new("http://localhost").await.unwrap();
-        authorization.set_credential_store(store);
-        let client = Arc::new(AuthClient::new(reqwest::Client::new(), authorization));
-        cache.publish_prebuilt(upstream, person, client).unwrap();
-    }
-    cache
+    let oauth = labby_auth::upstream::manager::UpstreamOauthManager::new(
+        store,
+        key,
+        upstream.clone(),
+        "http://127.0.0.1/callback".to_owned(),
+    );
+    crate::mcp::extension_notices::tests::sign_in(&oauth, &["alice", "bob"]).await;
+    let managers = dashmap::DashMap::new();
+    managers.insert(NAME.to_owned(), oauth);
+    labby_auth::upstream::cache::OauthClientCache::new(Arc::new(managers))
 }
 
 impl Drop for Gateway {
@@ -235,9 +227,11 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
         StreamableHttpServerConfig::default().with_allowed_hosts(vec![address.to_string()]),
     );
     let task = tokio::spawn(async move {
-        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
-            .await
-            .unwrap();
+        let app = crate::mcp::extension_notices::tests::sign_in_pages(
+            axum::Router::new().nest_service("/mcp", service),
+            &format!("http://{address}"),
+        );
+        axum::serve(listener, app).await.unwrap();
     });
     let mut upstream = json!({
         "name": NAME, "url": format!("http://{address}/mcp"),
@@ -248,9 +242,10 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     let upstream: crate::config::UpstreamConfig = serde_json::from_value(upstream).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut pool = crate::dispatch::upstream::pool::UpstreamPool::new();
     if upstream.oauth.is_some() {
-        pool = pool.with_oauth_client_cache(sign_ins(&upstream).await);
+        pool = pool.with_oauth_client_cache(sign_ins(&upstream, dir.path()).await);
     }
     let pool = Arc::new(pool);
     pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
@@ -275,6 +270,7 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
         manager,
         task,
         seen,
+        _dir: dir,
     }
 }
 
@@ -700,8 +696,10 @@ async fn a_search_ends_in_time_and_gets_past_a_file_that_hangs() {
     assert_eq!(first["resources"][0]["name"], "plan.md", "{first}");
     assert_eq!(first["resources"].as_array().unwrap().len(), 1);
     params["cursor"] = first["nextCursor"].clone();
-    let second = gateway.root(Method::Search, params).await.unwrap();
-    assert_eq!(second["resources"][0]["name"], "again.md", "{second}");
+    let second = gateway.root(Method::Search, params.clone()).await.unwrap();
     assert_eq!(second["_meta"]["ai.dinglebear.labby/unreadable"], 1);
-    assert!(second["nextCursor"].is_null());
+    params["cursor"] = second["nextCursor"].clone();
+    let third = gateway.root(Method::Search, params).await.unwrap();
+    assert_eq!(third["resources"][0]["name"], "again.md", "{third}");
+    assert!(third["nextCursor"].is_null());
 }
