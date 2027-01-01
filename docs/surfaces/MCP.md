@@ -545,7 +545,9 @@ is still running.
 Labby passes MCP extensions (SEP-2133 `capabilities.extensions`) and
 `experimental` keys through to and from upstreams without code for each
 extension. Labby's own extensions (Tasks, MCP Apps, Skills, Events) are not
-passed through: Labby answers them and its advertisement for them wins.
+passed through: Labby answers them and its advertisement for them wins. Two
+that pass through have rules of their own: [files](#files-extension-sep-3635)
+and [A2UI](#a2ui-extension).
 
 - **Advertisement.** `server/discover` and legacy `initialize` add the union of
   the extension and `experimental` keys declared by the connected upstreams the
@@ -794,6 +796,55 @@ Current limits:
 - Claude only performs file transfers for connectors it trusts for them (for
   example managed MCP servers in Claude Desktop with uploads and downloads
   enabled), so a Labby URL added as a custom connector may see no transfers.
+
+## A2UI extension
+
+Labby supports version 1.0 of the
+[A2UI extension for MCP](https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/extensions/mcp/docs/a2ui_extension_specification.md)
+(`org.a2ui/ui`), in which a tool result carries an interface that the client draws
+itself.
+
+**What Labby advertises.** `server/discover` and `initialize` list in
+`agentCapabilities["1.0"].supportedCatalogIds` the catalogs of the
+[`a2ui` service](../services/A2UI.md), where the caller can reach it, and those of every
+upstream the caller sees and the operator trusts. `acceptsInlineCatalogs` is true only if
+Labby's own service is not on the route and every one of these upstreams says so.
+
+**What a client declares.** Labby looks for `rendererCapabilities` in the places and the
+order of the extension: the request's `clientCapabilities`, its `_meta.a2ui`, and the
+capabilities of an older session. Labby's own surfaces go only to a client that names every
+catalog they use. Other clients get the text.
+
+**Upstreams.** A2UI passes through under the same trust as an MCP App: `proxy_apps` and
+`proxy_resources`.
+
+- `a2ui://` layouts are listed under their own URI and read from the one upstream whose
+  tool names them. `a2ui://lab` and `a2ui://labby` are reserved.
+- The client's declaration goes on to the upstream, also for a call that a Code Mode run
+  makes. If it is too large, its inline catalogs
+  are left out, and the ids stay.
+- Without that trust, a result's A2UI arrives as plain JSON, without the metadata and the
+  media type that make a client draw it. The same goes for the result of a task.
+
+**Tools for surfaces.** `a2ui_action`, `a2ui_error`, `a2ui_call_function`,
+`a2ui_function_response`, and any tool with `visibility: ["app"]`, are never in the Code Mode
+catalog, and Code Mode cannot call the first four. Only a client that draws surfaces sees
+them in `tools/list`.
+
+**Events.** All of Labby is one server to the client, which sends each event without saying
+whose surface it was. It can also send what a person entered on its surfaces
+(`org.a2ui/rendererDataModel`) along with every call. So Labby passes both on only where
+the caller's route has exactly one upstream with `proxy_apps` and `proxy_resources` on, and
+only to that one. An upstream counts even if it never mentions A2UI, because its results
+can still draw. A [protected route](../services/GATEWAY.md) with that one server is a way to
+have events beside other trusted servers. Otherwise the first four tools are not listed, a call to one is `forbidden`, and
+the entered data is taken out of a call before it leaves.
+
+**Code Mode.** A run's result carries the surface of its last call that drew one. Labby
+reads the layout itself and sends it along as messages. A client that does not draw the
+surface's catalog gets the call's MCP App widget instead, when there is one. If the client read the layout, it
+would fill it with the run's own structured result. A run's trace says how many messages a
+call had, not what they were.
 
 ## Server Cards (SEP-2127)
 

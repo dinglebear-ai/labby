@@ -83,6 +83,8 @@ const SHARED_NON_SERVICES: &[&str] = &[
 /// added service is forced through review (an unlisted service dir triggers a
 /// failure in `services_list_is_current`).
 const KNOWN_SERVICES: &[&str] = &[
+    // Component catalogs of A2UI interfaces, and the check of a surface.
+    "a2ui",
     // Agent host account actions; its `mcp_tokens` submodule mints agent tokens.
     "agent_host",
     "browser",

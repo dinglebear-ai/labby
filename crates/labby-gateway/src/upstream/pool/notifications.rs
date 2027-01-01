@@ -221,7 +221,7 @@ impl UpstreamPool {
     }
 
     pub(super) fn gateway_resource_uri(upstream: &str, native_uri: &str) -> String {
-        if native_uri.starts_with("ui://") {
+        if super::native_ui::is_native_ui_uri(native_uri) {
             native_uri.to_string()
         } else {
             format!(

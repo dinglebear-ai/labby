@@ -312,6 +312,9 @@ pub(crate) fn proxy_upstream_descriptor(
         {
             meta.0.remove("openai/outputTemplate");
         }
+        labby_gateway::upstream::pool::a2ui::unlink_layouts(meta, |uri| {
+            !super::handlers_resources::is_lab_owned_ui_resource_uri(uri)
+        });
     }
     if registry.is_proxy_aggregate() {
         tool.name = format!("{upstream}::{}", tool.name).into();
@@ -355,6 +358,8 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         "stash" => (false, derived_destructive, false, false),
         "access" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
+        // A2UI reads catalogs and checks what it is given; it saves nothing.
+        "a2ui" => (true, derived_destructive, true, false),
         "doctor" => (false, derived_destructive, true, true),
         "browser" | "gateway" | "oauth_relay" | "setup" | "snippets" | "artifacts"
         | "skill_sources" => (false, derived_destructive, false, true),
@@ -1131,6 +1136,7 @@ mod tests {
     /// `every_registry_service_has_a_reviewed_hint_row` turns into a CI failure
     /// rather than a silent conservative default.
     const EXPECTED_SERVICE_ANNOTATIONS: &[(&str, bool, bool, bool, bool)] = &[
+        ("a2ui", true, false, true, false),
         ("access", false, false, false, false),
         ("doctor", false, false, true, true),
         ("artifacts", false, true, false, true),
@@ -1401,9 +1407,12 @@ mod tests {
 
         // Reachable by a caller with `can_execute() == false` at hop 2.
         // Arbitrary browser callbacks require execute permission at downstream hops.
+        // `a2ui` reads catalogs and checks or draws what it is given: it changes
+        // nothing and needs only the read scope.
         // Narrowing this set follows the shared metadata; only widening it
         // needs a fresh review.
         let expected_callable = [
+            "a2ui",
             "access",
             "doctor",
             "lab_admin",

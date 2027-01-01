@@ -10,7 +10,7 @@ Feature invariant status: clean.
 | labby | `api-docs` | HelperInternal | false | true | - | `dep:utoipa` |
 | labby | `codemode-microsandbox` | IntentionalException | false | false | - | `gateway`<br>`labby-codemode/microsandbox-sdk` |
 | labby | `default` | AggregateDefault | false | false | - | `gateway-host` |
-| labby | `gateway` | ProductSlice | true | true | - | `dep:labby-codemode`<br>`dep:notify`<br>`dep:labby-gateway`<br>`dep:labby-openapi`<br>`labby-openapi?/mcp-schema`<br>`web-ui`<br>`skills` |
+| labby | `gateway` | ProductSlice | true | true | - | `dep:labby-codemode`<br>`dep:notify`<br>`dep:labby-gateway`<br>`dep:jsonschema`<br>`dep:labby-openapi`<br>`labby-openapi?/mcp-schema`<br>`web-ui`<br>`skills` |
 | labby | `gateway-host` | IntentionalException | true | true | - | `gateway` |
 | labby | `integrated-gateway` | IntentionalException | false | false | - | `gateway` |
 | labby | `lab-admin` | ProductSlice | false | true | - |  |

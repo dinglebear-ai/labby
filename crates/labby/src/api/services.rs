@@ -61,6 +61,8 @@ pub(crate) async fn uninitialized_access_state() -> crate::api::state::AppState 
 pub mod auth_admin;
 pub mod browser;
 
+#[cfg(feature = "gateway")]
+pub mod a2ui;
 pub mod access;
 /// Browser-session-only owner bootstrap (`/v1/access/bootstrap-owner`).
 pub mod access_bootstrap;

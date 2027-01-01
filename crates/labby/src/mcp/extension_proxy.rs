@@ -16,6 +16,7 @@
 //! The naming convention, the disagreement rule and the bounds live in
 //! `labby_gateway::upstream::pool::extensions`.
 
+use labby_gateway::upstream::pool::a2ui::{A2UI_EXTENSION_ID, advertised_settings};
 use labby_gateway::upstream::pool::extensions::{
     ExtensionRoute, UPSTREAM_META_KEY, UpstreamExtensionDeclaration, aggregate_extensions,
     client_declares_notification, merge_missing, resolve_extension_route,
@@ -129,17 +130,17 @@ impl LabMcpServer {
     }
 
     /// Add the extension and experimental keys the caller's visible upstreams
-    /// declare. Labby's own entries are never replaced. Returns whether
-    /// anything upstream-derived was added, so `discover` can mark the result
-    /// uncacheable across routes.
+    /// declare, and Labby's A2UI entry. Labby's own entries are never replaced.
+    /// Returns whether anything that depends on the caller was added, so
+    /// `discover` can mark the result uncacheable across routes.
     pub(crate) async fn merge_upstream_extensions(
         &self,
         capabilities: &mut ServerCapabilities,
     ) -> bool {
-        let Some(pool) = self.extension_pool().await else {
-            return false;
+        let declarations = match self.extension_pool().await {
+            Some(pool) => pool.upstream_extension_declarations().await,
+            None => Vec::new(),
         };
-        let declarations = pool.upstream_extension_declarations().await;
         let visible_upstreams = self.extension_visible_upstreams(&declarations).await;
         let visible = |name: &str| visible_upstreams.contains(name);
         let mut aggregated = aggregate_extensions(&declarations, visible);
@@ -153,18 +154,70 @@ impl LabMcpServer {
                 .filter(|declaration| visible(&declaration.upstream))
                 .filter_map(|declaration| declaration.extensions.get(FILES_EXTENSION_ID)),
         );
+        // A2UI is Labby's own extension too, and its catalog lists add up.
+        aggregated.extensions.remove(A2UI_EXTENSION_ID);
+        let a2ui = self.a2ui_settings(&declarations, &visible_upstreams).await;
         let added = !aggregated.extensions.is_empty()
             || !aggregated.experimental.is_empty()
-            || files.is_some();
+            || files.is_some()
+            || a2ui.is_some();
         merge_missing(&mut capabilities.extensions, aggregated.extensions);
         merge_missing(&mut capabilities.experimental, aggregated.experimental);
-        if let Some(files) = files {
-            capabilities
-                .extensions
-                .get_or_insert_with(Default::default)
-                .insert(FILES_EXTENSION_ID.to_owned(), files);
+        for (key, settings) in [(FILES_EXTENSION_ID, files), (A2UI_EXTENSION_ID, a2ui)] {
+            if let Some(settings) = settings {
+                capabilities
+                    .extensions
+                    .get_or_insert_with(Default::default)
+                    .insert(key.to_owned(), settings);
+            }
         }
         added
+    }
+
+    /// The one upstream that gets what happens on a surface, if it is clear which.
+    ///
+    /// A client draws every surface as Labby's, so its events name no upstream.
+    /// They can only be a single visible upstream's whose UI is trusted: Labby's
+    /// own surfaces send none. One that says nothing about A2UI counts too,
+    /// because its results can still draw.
+    pub(crate) async fn surface_upstream(&self) -> Option<String> {
+        if !self.route_scope.exposes_tools() {
+            return None;
+        }
+        let only = self
+            .gateway_manager
+            .as_ref()?
+            .sole_trusted_app_upstream(self.route_scope.allowed_upstreams())
+            .await?;
+        self.route_team_credential_valid(&only)
+            .await
+            .then_some(only)
+    }
+
+    /// What Labby says about A2UI to this caller: its own catalogs where it can
+    /// reach the `a2ui` service, and those of the visible upstreams whose UI the
+    /// operator trusts.
+    async fn a2ui_settings(
+        &self,
+        declarations: &[UpstreamExtensionDeclaration],
+        visible: &HashSet<String>,
+    ) -> Option<rmcp::model::JsonObject> {
+        let own = if self.service_visible_on_mcp(crate::dispatch::a2ui::META.name) {
+            Some(crate::a2ui::catalogs::Catalogs::load().await.ids())
+        } else {
+            None
+        };
+        let mut trusted = Vec::new();
+        for declaration in declarations {
+            if let Some(settings) = declaration.extensions.get(A2UI_EXTENSION_ID)
+                && visible.contains(&declaration.upstream)
+                && let Some(manager) = &self.gateway_manager
+                && manager.trusts_upstream_ui(&declaration.upstream).await
+            {
+                trusted.push(settings);
+            }
+        }
+        advertised_settings(own.as_deref(), trusted)
     }
 
     /// Route a request whose method Labby does not own to the exposed upstream

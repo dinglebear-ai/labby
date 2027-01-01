@@ -189,6 +189,9 @@ impl RelayTaskRouteState {
 
 #[derive(Default)]
 pub(super) struct RelayRouteState {
+    /// Whether a client may draw this upstream's A2UI (`proxy_apps`). Without
+    /// it, the result of a task arrives as that of a direct call does.
+    pub(super) trusts_ui: bool,
     pub(super) cancellation_writes: tokio_util::task::TaskTracker,
     /// Relayed calls on this connection that can carry a legacy upstream's
     /// server-to-client request back to an MRTR client (`relay_input.rs`).
@@ -752,7 +755,10 @@ impl RelayClientHandler {
         })
     }
 
-    pub(super) async fn forward_task_status(&self, params: TaskStatusNotificationParams) {
+    pub(super) async fn forward_task_status(&self, mut params: TaskStatusNotificationParams) {
+        if !self.routes.trusts_ui {
+            super::a2ui::withhold_task_surfaces(&mut params.task);
+        }
         let task_id = params.task.task.task_id.clone();
         let status = params.task.status();
         let downstream = self.downstream().await;
@@ -2410,7 +2416,7 @@ impl UpstreamPool {
                 }));
             }
             uri.to_string()
-        } else if gateway_uri.starts_with("ui://") {
+        } else if super::native_ui::is_native_ui_uri(&gateway_uri) {
             gateway_uri.clone()
         } else {
             return Some(Err(super::CapabilityCallError::Other {
@@ -2420,11 +2426,9 @@ impl UpstreamPool {
         params.uri = original_uri;
         // Same widget-trust gate as every other read path: a relay must not
         // become the way around `proxy_apps` or the reserved Labby hosts.
-        if let Some(refusal) = super::resources_read::ui_widget_read_refusal(
-            &config.name,
-            &params.uri,
-            config.proxy_apps,
-        ) {
+        if let Some(refusal) =
+            super::native_ui::read_refusal(&config.name, &params.uri, config.proxy_apps)
+        {
             return Some(Err(refusal));
         }
         // Same gate as `read_upstream_resource` / `subject_scoped_read_resource`
@@ -3002,7 +3006,10 @@ impl UpstreamPool {
         };
 
         let upstream_name: Arc<str> = Arc::from(config.name.as_str());
-        let routes = Arc::new(RelayRouteState::default());
+        let routes = Arc::new(RelayRouteState {
+            trusts_ui: config.proxy_resources && config.proxy_apps,
+            ..Default::default()
+        });
         let handler = RelayClientHandler::new_with_routes(
             downstream,
             Arc::clone(&upstream_name),

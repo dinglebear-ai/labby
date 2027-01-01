@@ -19,6 +19,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **a2ui:** Labby supports the A2UI 1.0 extension for MCP. Interfaces of trusted
+  upstreams reach clients that draw them, also from Code Mode. The new `a2ui` service
+  has the component catalogs, checks a surface and shows it. An app adds its own catalog
+  as a file. See [A2UI](docs/services/A2UI.md).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

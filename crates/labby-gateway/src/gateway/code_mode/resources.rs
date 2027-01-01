@@ -37,7 +37,7 @@ pub(super) fn validate_read_uri(uri: &str) -> Result<(), ToolError> {
     ) || uri.strip_prefix("lab://gateway/").is_some_and(|s| {
         s.strip_suffix("/schema")
             .is_some_and(|name| !name.is_empty() && !name.contains('/'))
-    }) || uri.starts_with("ui://")
+    }) || crate::upstream::pool::is_native_ui_uri(uri)
         || uri.starts_with("stash://me/files/")
         || uri.strip_prefix("lab://upstream/").is_some_and(|rest| {
             rest.split_once('/')
@@ -50,7 +50,7 @@ pub(super) fn validate_read_uri(uri: &str) -> Result<(), ToolError> {
         sdk_kind: "invalid_param".to_string(),
         message: "readResource requires a resource URI, not an upstream::tool identifier. \
             Use codemode.listResources(upstream) and pass a returned resources[].uri unchanged. \
-            Proxied resource URIs use lab://upstream/<upstream>/<resource-uri>; native ui:// URIs and stash://me/files/ URIs are also supported."
+            Proxied resource URIs use lab://upstream/<upstream>/<resource-uri>; native ui:// and a2ui:// URIs and stash://me/files/ URIs are also supported."
             .to_string(),
     })
 }

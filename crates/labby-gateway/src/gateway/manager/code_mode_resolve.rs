@@ -293,6 +293,15 @@ impl GatewayManager {
         }
     }
 
+    /// Whether the operator lets this upstream's UI reach hosts (`proxy_apps`).
+    /// Labby's own in-process services always may.
+    pub async fn trusts_upstream_ui(&self, upstream: &str) -> bool {
+        upstream.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
+            || self.config.read().await.upstream.iter().any(|config| {
+                config.name == upstream && config.proxy_resources && config.proxy_apps
+            })
+    }
+
     /// `(name, code_mode_hint)` for every enabled upstream, read under the
     /// config lock without cloning the whole configuration.
     pub async fn code_mode_enabled_upstream_hints(&self) -> Vec<(String, Option<String>)> {

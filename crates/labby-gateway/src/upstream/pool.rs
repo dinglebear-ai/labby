@@ -28,6 +28,7 @@ use crate::registry::InProcessService;
 
 use super::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
 
+pub mod a2ui;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
 #[allow(clippy::panic)]
@@ -86,8 +87,10 @@ mod list_changed_refresh_tests;
 #[cfg(test)]
 mod listing_timeout_tests;
 mod logging;
+mod native_ui;
 #[cfg(any(test, feature = "testkit"))]
 pub mod notification_testkit;
+pub use native_ui::{is_native_ui_uri, is_reserved_labby_ui_uri};
 mod notifications;
 #[cfg(test)]
 mod notifications_tests;
@@ -239,7 +242,7 @@ pub use task_route_store::TaskRouteStore;
 #[cfg(test)]
 pub(crate) use tools::MAX_UPSTREAM_RESOURCES;
 pub use tools::{
-    MAX_UPSTREAM_TOOLS, is_reserved_labby_ui_uri, tool_is_mcp_app_host_visible_for_config,
+    MAX_UPSTREAM_TOOLS, tool_is_mcp_app_host_visible_for_config,
     upstream_has_mcp_app_ui_owner_for_config,
 };
 pub(crate) use tools_call_exact::ExactToolCallError;

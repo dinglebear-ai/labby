@@ -79,6 +79,9 @@
     "project_viewer": ["scope.read"]
   },
   "resourceFamilies": {
+    "a2ui_catalog": {
+      "ownerScopes": ["installation"]
+    },
     "artifact_library": {
       "ownerScopes": ["team", "project", "personal"]
     },
@@ -129,6 +132,13 @@
     }
   },
   "serviceClassifications": [
+    {
+      "service": "a2ui",
+      "resourceFamily": "a2ui_catalog",
+      "readCapability": "platform.read",
+      "operateCapability": "platform.read",
+      "manageCapability": "platform.manage"
+    },
     {
       "service": "access",
       "resourceFamily": "access_control",

@@ -43,6 +43,8 @@ const REQUEST_STATE: &str = "opaque-upstream-state";
 #[derive(Clone, Default)]
 struct LegacyClient {
     declares_elicitation: bool,
+    /// Say in the older place that it draws A2UI.
+    draws_a2ui: bool,
     /// Never answer `elicitation/create` (for timeout and cancellation).
     stall_elicitation: bool,
     elicitations: Arc<Mutex<Vec<ElicitRequestParams>>>,
@@ -94,6 +96,11 @@ impl ClientHandler for LegacyClient {
         if self.declares_elicitation {
             // The 2025-06-18 spelling: `elicitation: {}` means form mode.
             capabilities.elicitation = Some(ElicitationCapability::default());
+        }
+        if self.draws_a2ui {
+            capabilities
+                .extra
+                .insert("a2ui".to_owned(), json!({ "rendererCapabilities": {} }));
         }
         let mut info = ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25);
         info.capabilities = capabilities;
@@ -956,5 +963,50 @@ mod lab_server {
             "the catalog was refreshed before the session was told"
         );
         drop(consumer);
+    }
+}
+
+/// Keeps what Labby would pass on of its client's capabilities.
+#[cfg(feature = "gateway")]
+#[derive(Clone, Default)]
+struct Forwarding(Arc<Mutex<Option<ClientCapabilities>>>);
+
+#[cfg(feature = "gateway")]
+impl ServerHandler for Forwarding {
+    async fn call_tool(
+        &self,
+        _: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        *self.0.lock().unwrap() = crate::mcp::legacy_input::declared_input_capabilities(&context);
+        Ok(CallToolResult::success(Vec::new()).into())
+    }
+}
+
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn an_older_clients_a2ui_goes_on_as_the_extension() {
+    for draws_a2ui in [true, false] {
+        let server = Forwarding::default();
+        let (client, _server) = connect_legacy(
+            server.clone(),
+            LegacyClient {
+                draws_a2ui,
+                ..LegacyClient::eliciting()
+            },
+        )
+        .await;
+        client
+            .call_tool(CallToolRequestParams::new("any"))
+            .await
+            .unwrap();
+        let passed = server.0.lock().unwrap().take().unwrap();
+        let extension = passed
+            .extensions
+            .and_then(|mut extensions| extensions.remove("org.a2ui/ui"));
+        assert_eq!(
+            extension.map(|settings| json!(settings)),
+            draws_a2ui.then(|| json!({ "rendererCapabilities": {} }))
+        );
     }
 }

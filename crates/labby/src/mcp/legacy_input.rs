@@ -88,11 +88,15 @@ pub(crate) fn declared_input_capabilities(
         use labby_gateway::upstream::pool::extensions::{
             bounded_passthrough_map, is_labby_owned_extension,
         };
-        capabilities.extensions =
-            bounded_passthrough_map(declared.extensions.map(|mut extensions| {
-                extensions.retain(|key, _| !is_labby_owned_extension(key));
-                extensions
-            }));
+        let mut extensions = declared.extensions.unwrap_or_default();
+        extensions.retain(|key, _| !is_labby_owned_extension(key));
+        // Where A2UI has an older client declare itself.
+        if let Some(Value::Object(a2ui)) = declared.extra.get("a2ui") {
+            extensions
+                .entry(labby_gateway::upstream::pool::a2ui::A2UI_EXTENSION_ID.to_owned())
+                .or_insert_with(|| a2ui.clone());
+        }
+        capabilities.extensions = bounded_passthrough_map(Some(extensions));
         capabilities.experimental = bounded_passthrough_map(declared.experimental);
     }
     (capabilities.elicitation.is_some()

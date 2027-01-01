@@ -250,6 +250,7 @@ pub(super) async fn call_tool_with_input(
         input.and_then(|(input, _)| request_meta(input)),
         files.map(|files| files.files),
     );
+    let meta = super::a2ui::with_client_settings(meta, params.meta.as_ref());
     let timeout_ms = pool.request_timeout.as_millis();
     let mut state_only_rounds = 0_usize;
     // Set once Labby sent the files: from then on the tool may have run.

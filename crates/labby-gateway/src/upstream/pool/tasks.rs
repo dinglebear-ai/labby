@@ -342,6 +342,9 @@ impl UpstreamPool {
                 live.record = durable_route;
             }
             result.task.task.task_id = gateway_task_id;
+            if !relay_routes.trusts_ui {
+                super::a2ui::withhold_task_surfaces(&mut result.task);
+            }
             Ok(result)
         })
         .await
@@ -649,6 +652,8 @@ pub(in crate::upstream::pool) mod tests {
     #[derive(Clone, Default)]
     pub(in crate::upstream::pool) struct TaskServer {
         pub(in crate::upstream::pool) get_calls: Arc<std::sync::atomic::AtomicUsize>,
+        /// What the task ends with. Without it, the task goes on.
+        pub(in crate::upstream::pool) result: Arc<Mutex<Option<rmcp::model::JsonObject>>>,
         pub(in crate::upstream::pool) updates: Arc<Mutex<Vec<String>>>,
         pub(in crate::upstream::pool) cancellations: Arc<Mutex<Vec<String>>>,
         fail_get_task: Arc<std::sync::atomic::AtomicBool>,
@@ -697,10 +702,11 @@ pub(in crate::upstream::pool) mod tests {
                 "2026-07-31T00:00:01Z",
             )
             .with_status_message(format!("native:{}", request.task_id));
-            Ok(GetTaskResult::new(DetailedTask::new(
-                task,
-                TaskPayload::Working,
-            )))
+            let payload = match self.result.lock().await.clone() {
+                Some(result) => TaskPayload::Completed { result },
+                None => TaskPayload::Working,
+            };
+            Ok(GetTaskResult::new(DetailedTask::new(task, payload)))
         }
 
         async fn update_task(

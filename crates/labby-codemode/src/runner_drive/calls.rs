@@ -76,6 +76,7 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
         .input
         .clone()
         .map(|broker| crate::input::RunInput::new(broker, Arc::clone(&clock)));
+    let a2ui_client = broker.a2ui_client.clone();
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
@@ -86,6 +87,7 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             trace_context,
             step_ordinal: None,
             input,
+            a2ui_client,
             artifacts: Some(crate::file_handles::RunArtifacts::new(
                 artifact_root.clone(),
                 caller.clone(),
@@ -197,6 +199,7 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                 trace_context,
                 step_ordinal: None,
                 input: None,
+                a2ui_client: None,
                 artifacts: None,
             };
             // Reserved decision hook runs BEFORE dispatch. The default

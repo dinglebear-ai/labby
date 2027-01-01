@@ -11,16 +11,69 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::ser::SerializeStruct;
 
-/// A captured MCP Apps (mcp-ui) widget link.
+/// The captured UI of one tool call: an MCP Apps (mcp-ui) widget link, an A2UI
+/// surface, or both.
 ///
-/// Recorded by the host at the tool-call boundary when a tool result carries
-/// `_meta.ui.resourceUri`, before the result envelope is discarded. `ui_meta`
-/// holds the `_meta.ui` object verbatim (including `resourceUri`) so the final
-/// `execute` response can mirror the widget identically.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+/// Recorded by the host at the tool-call boundary, before the result envelope
+/// is discarded, so the final `execute` response can mirror it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, JsonSchema)]
 pub struct UiLink {
-    /// Raw `_meta.ui` object advertised by the tool result.
-    pub ui_meta: Value,
+    /// Raw `_meta.ui` object (including `resourceUri`) advertised by the tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<Value>,
+    /// The A2UI surface that the call drew.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Value>")]
+    pub a2ui: Option<A2uiSurface>,
+}
+
+impl UiLink {
+    /// The link of an MCP Apps widget.
+    #[must_use]
+    pub fn widget(ui_meta: Value) -> Self {
+        Self {
+            ui_meta: Some(ui_meta),
+            a2ui: None,
+        }
+    }
+
+    /// The first resource the UI is drawn from, for logs.
+    #[must_use]
+    pub fn resource_uri(&self) -> Option<&str> {
+        self.ui_meta
+            .as_ref()
+            .and_then(|ui| ui.get("resourceUri")?.as_str())
+            .or_else(|| self.a2ui.as_ref()?.layouts.first().map(String::as_str))
+    }
+}
+
+/// What an A2UI client needs to draw one tool call.
+///
+/// Serializes as a summary, without the messages: those are for the client
+/// that draws them, and would only fill the model's context.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct A2uiSurface {
+    /// The server that was called, the only one whose layouts these can be.
+    /// `None` for Labby's own surfaces, which have none.
+    pub upstream: Option<String>,
+    /// `a2ui://` layouts to draw first, in order.
+    pub layouts: Vec<String>,
+    /// Messages of this call, applied after the layouts.
+    pub messages: Vec<Value>,
+    /// The call's structured result, which fills the surface when no message
+    /// sets its data.
+    pub data: Option<Value>,
+    /// The surface that `data` fills, when the tool names one.
+    pub data_surface: Option<String>,
+}
+
+impl Serialize for A2uiSurface {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("A2uiSurface", 2)?;
+        state.serialize_field("layouts", &self.layouts)?;
+        state.serialize_field("messages", &self.messages.len())?;
+        state.end()
+    }
 }
 
 #[allow(dead_code)]
@@ -35,6 +88,7 @@ pub(super) struct CodeModeExecutedCallSchema {
     params: Option<Value>,
     error_kind: Option<String>,
     ui: Option<Value>,
+    a2ui: Option<Value>,
     upstream_content: Option<Value>,
 }
 
@@ -74,7 +128,7 @@ pub struct CodeModeExecutedCall {
 impl Serialize for CodeModeExecutedCall {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let (namespace, tool) = split_code_mode_call_id(&self.id);
-        let mut state = serializer.serialize_struct("CodeModeExecutedCall", 10)?;
+        let mut state = serializer.serialize_struct("CodeModeExecutedCall", 11)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("namespace", namespace)?;
         state.serialize_field("tool", tool)?;
@@ -89,8 +143,11 @@ impl Serialize for CodeModeExecutedCall {
         if let Some(error_kind) = &self.error_kind {
             state.serialize_field("error_kind", error_kind)?;
         }
-        if let Some(ui) = &self.ui {
-            state.serialize_field("ui", &ui.ui_meta)?;
+        if let Some(widget) = self.ui.as_ref().and_then(|ui| ui.ui_meta.as_ref()) {
+            state.serialize_field("ui", widget)?;
+        }
+        if let Some(surface) = self.ui.as_ref().and_then(|ui| ui.a2ui.as_ref()) {
+            state.serialize_field("a2ui", surface)?;
         }
         if let Some(content) = &self.upstream_content {
             state.serialize_field("upstream_content", content)?;
@@ -164,8 +221,11 @@ pub fn code_mode_execute_trace(response: &CodeModeExecutionResponse) -> Value {
             if let Some(content) = &call.upstream_content {
                 entry.insert("upstream_content".into(), content.clone());
             }
-            if let Some(ui) = &call.ui {
-                entry.insert("ui".to_string(), ui.ui_meta.clone());
+            if let Some(widget) = call.ui.as_ref().and_then(|ui| ui.ui_meta.as_ref()) {
+                entry.insert("ui".to_string(), widget.clone());
+            }
+            if let Some(surface) = call.ui.as_ref().and_then(|ui| ui.a2ui.as_ref()) {
+                entry.insert("a2ui".to_string(), json!(surface));
             }
             Value::Object(entry)
         })
@@ -347,12 +407,10 @@ mod tests {
                 params: None,
                 params_digest: None,
                 error_kind: None,
-                ui: Some(UiLink {
-                    ui_meta: json!({
-                        "resourceUri": "ui://quick-shell/app.html",
-                        "preferredSize": { "height": 420 },
-                    }),
-                }),
+                ui: Some(UiLink::widget(json!({
+                    "resourceUri": "ui://quick-shell/app.html",
+                    "preferredSize": { "height": 420 },
+                }))),
             }],
             logs: Vec::new(),
             artifacts: Vec::new(),

@@ -3,10 +3,10 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub(crate) const EXPECTED_ACTIONS: usize = 245;
+pub(crate) const EXPECTED_ACTIONS: usize = 251;
 pub(crate) const EXPECTED_CLI_ACTIONS: usize = 75;
-pub(crate) const EXPECTED_MCP_ACTIONS: usize = 239;
-pub(crate) const EXPECTED_API_ACTIONS: usize = 242;
+pub(crate) const EXPECTED_MCP_ACTIONS: usize = 245;
+pub(crate) const EXPECTED_API_ACTIONS: usize = 248;
 pub(crate) const EXPECTED_WEB_ACTIONS: usize = 86;
 pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 75;
 
@@ -397,7 +397,8 @@ fn approved_fixture(name: &str) -> bool {
     };
     matches!(
         service,
-        "artifacts"
+        "a2ui"
+            | "artifacts"
             | "access"
             | "browser"
             | "discover"

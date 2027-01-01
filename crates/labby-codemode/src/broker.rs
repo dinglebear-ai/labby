@@ -31,6 +31,9 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// Surface-installed broker that forwards upstream input requests
     /// (elicitation) to a person. `None` keeps input requests unsupported.
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
+    /// The client's A2UI settings (`org.a2ui/ui`), which the host names to each
+    /// server it calls. `None` for a client that draws no A2UI.
+    pub(crate) a2ui_client: Option<serde_json::Value>,
     /// Told of each artifact that the run saves with `writeArtifact`.
     pub(crate) artifact_saved: Option<ArtifactSaved>,
 }
@@ -47,8 +50,16 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
+            a2ui_client: None,
             artifact_saved: None,
         }
+    }
+
+    /// Name the client's A2UI settings to each server that this run calls.
+    #[must_use]
+    pub fn with_a2ui_client(mut self, settings: Option<serde_json::Value>) -> Self {
+        self.a2ui_client = settings;
+        self
     }
 
     /// Call `saved` for each artifact that this execution saves.

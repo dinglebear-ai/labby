@@ -5244,6 +5244,91 @@
   },
   "components": {
     "schemas": {
+      "A2uiA2uiCatalogParams": {
+        "type": "object",
+        "required": [
+          "catalog"
+        ],
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "whole": {
+            "type": "boolean"
+          }
+        }
+      },
+      "A2uiA2uiCheckParams": {
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "string"
+          }
+        }
+      },
+      "A2uiA2uiShowParams": {
+        "type": "object",
+        "required": [
+          "messages",
+          "text"
+        ],
+        "properties": {
+          "messages": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "A2uiActionRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "help",
+              "schema",
+              "a2ui.catalogs",
+              "a2ui.catalog",
+              "a2ui.check",
+              "a2ui.show"
+            ]
+          },
+          "params": {
+            "type": "object"
+          }
+        }
+      },
+      "A2uiSchemaParams": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          }
+        }
+      },
       "AccessAccessGateway_credentialBindParams": {
         "type": "object",
         "required": [

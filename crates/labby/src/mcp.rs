@@ -2,6 +2,8 @@
 //! the Model Context Protocol. See `crates/labby/src/mcp/CLAUDE.md` for
 //! the full rulebook on dispatch, envelopes, and the shared catalog.
 
+#[cfg(feature = "gateway")]
+pub(crate) mod a2ui_extension;
 pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;

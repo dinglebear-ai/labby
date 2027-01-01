@@ -22,6 +22,7 @@ use super::entries::{
     resolve_request_exposure_policy, resolve_request_resource_exposure_policy, resource_exposed,
 };
 use super::helpers::{SUBJECT_CONN_IDLE_TTL, UpstreamCachedSummary, max_response_bytes};
+use super::{a2ui, native_ui};
 
 /// Hard cap on the tools one upstream puts into a listing.
 ///
@@ -763,9 +764,7 @@ impl UpstreamPool {
             }) {
                 let has_exposed_owner = entry.tools.values().any(|candidate| {
                     entry.exposure_policy.matches(candidate.tool.name.as_ref())
-                        && mcp_tool_resource_bindings(&candidate.tool)
-                            .into_iter()
-                            .any(|uri| uri.is_some())
+                        && mcp_tool_resource_bindings(&candidate.tool).next().is_some()
                         && mcp_tool_resource_bindings_are_exposed(
                             &candidate.tool,
                             &entry.resource_exposure_policy,
@@ -811,9 +810,7 @@ impl UpstreamPool {
                 );
                 let has_exposed_owner = entry.tools.iter().any(|candidate| {
                     tool_policy.matches(candidate.name.as_ref())
-                        && mcp_tool_resource_bindings(candidate)
-                            .into_iter()
-                            .any(|uri| uri.is_some())
+                        && mcp_tool_resource_bindings(candidate).next().is_some()
                         && mcp_tool_resource_bindings_are_exposed(candidate, &resource_policy)
                 });
                 for tool in entry.tools.iter() {
@@ -859,7 +856,7 @@ impl UpstreamPool {
         uri: &str,
         allowed: Option<&BTreeSet<String>>,
     ) -> Result<Option<UpstreamConfig>, String> {
-        let authority = mcp_ui_uri_authority(uri);
+        let authority = native_ui::authority(uri);
         let global_metadata_owner = {
             let catalog = self.catalog.read().await;
             catalog
@@ -1603,95 +1600,52 @@ impl UpstreamPool {
     }
 }
 
-fn mcp_ui_uri_authority(uri: &str) -> Option<&str> {
-    let rest = uri.strip_prefix("ui://")?;
-    let authority = rest.split('/').next()?;
-    (!authority.is_empty()).then_some(authority)
-}
-
-/// Authorities reserved for Labby's own MCP Apps. Upstreams may not list,
-/// bind, or serve `ui://` URIs whose host is one of these.
-const RESERVED_LABBY_UI_HOSTS: &[&str] = &["lab", "labby"];
-
-/// True when `uri` is a `ui://` URI whose host is reserved for Labby.
-///
-/// The host is compared after dropping any userinfo and port and stopping at
-/// the first path, query, or fragment delimiter, case-insensitively, so
-/// spellings such as `UI://Lab:1/x`, `ui://x@lab/x`, or `ui://lab?x` cannot
-/// pass as an upstream URI while presenting as Labby's.
-#[must_use]
-pub fn is_reserved_labby_ui_uri(uri: &str) -> bool {
-    let Some(rest) = uri
-        .get(..5)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("ui://"))
-        .and_then(|_| uri.get(5..))
-    else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default();
-    RESERVED_LABBY_UI_HOSTS
-        .iter()
-        .any(|reserved| host.eq_ignore_ascii_case(reserved))
-}
-
-pub(super) fn mcp_tool_resource_bindings(tool: &rmcp::model::Tool) -> [Option<&str>; 2] {
-    let standard = tool
-        .meta
-        .as_ref()
+/// The native UI resources that a tool names: its MCP Apps widget, its OpenAI
+/// widget and its A2UI layouts. URIs reserved for Labby are left out.
+pub(super) fn mcp_tool_resource_bindings(tool: &rmcp::model::Tool) -> impl Iterator<Item = &str> {
+    let meta = tool.meta.as_ref();
+    let standard = meta
         .and_then(|meta| meta.0.get("ui"))
         .and_then(|ui| ui.get("resourceUri"))
         .and_then(Value::as_str)
-        .filter(|uri| mcp_ui_uri_authority(uri).is_some() && !is_reserved_labby_ui_uri(uri));
-    let openai = tool
-        .meta
-        .as_ref()
+        // An earlier A2UI server names its layout here, which is counted below.
+        .filter(|uri| !a2ui::is_layout_uri(uri));
+    let openai = meta
         .and_then(|meta| meta.0.get("openai/outputTemplate"))
-        .and_then(Value::as_str)
-        .filter(|uri| mcp_ui_uri_authority(uri).is_some() && !is_reserved_labby_ui_uri(uri));
-    [standard, openai]
+        .and_then(Value::as_str);
+    standard
+        .into_iter()
+        .chain(openai)
+        .chain(meta.into_iter().flat_map(a2ui::layout_uris))
+        .filter(|uri| {
+            native_ui::authority(uri).is_some() && !native_ui::is_reserved_labby_ui_uri(uri)
+        })
 }
 
 pub(super) fn tool_mcp_app_ui_resource_uri(tool: &UpstreamTool) -> Option<&str> {
-    mcp_tool_resource_bindings(&tool.tool)
-        .into_iter()
-        .flatten()
-        .next()
+    mcp_tool_resource_bindings(&tool.tool).next()
 }
 
 pub(super) fn mcp_tool_owns_mcp_app_resource(tool: &rmcp::model::Tool, uri: &str) -> bool {
-    mcp_tool_resource_bindings(tool)
-        .into_iter()
-        .flatten()
-        .any(|candidate| candidate == uri)
+    mcp_tool_resource_bindings(tool).any(|candidate| candidate == uri)
 }
 
 fn mcp_tool_resource_bindings_are_exposed(
     tool: &rmcp::model::Tool,
     policy: &ToolExposurePolicy,
 ) -> bool {
-    mcp_tool_resource_bindings(tool)
-        .into_iter()
-        .flatten()
-        .all(|uri| resource_exposed(policy, uri))
+    mcp_tool_resource_bindings(tool).all(|uri| resource_exposed(policy, uri))
 }
 
 pub(super) fn tool_has_mcp_app_ui_resource(tool: &UpstreamTool) -> bool {
-    mcp_tool_resource_bindings(&tool.tool)
-        .into_iter()
-        .any(|uri| uri.is_some())
+    mcp_tool_resource_bindings(&tool.tool).next().is_some()
 }
 
 fn mcp_tool_is_mcp_app_callback(tool: &rmcp::model::Tool) -> bool {
     let Some(meta) = tool.meta.as_ref() else {
         return false;
     };
-    let app_visible = meta
-        .0
-        .get("ui")
-        .and_then(|ui| ui.get("visibility"))
-        .and_then(Value::as_array)
+    let app_visible = a2ui::visibility(meta)
         .is_some_and(|visibility| visibility.iter().any(|value| value.as_str() == Some("app")));
     let openai_widget_callback = meta
         .0
@@ -1706,13 +1660,10 @@ fn mcp_tool_is_mcp_app_host_visible_with_owner(
     has_exposed_owner: bool,
     resource_policy: &ToolExposurePolicy,
 ) -> bool {
-    if mcp_tool_resource_bindings(tool)
-        .into_iter()
-        .any(|uri| uri.is_some())
-    {
+    if mcp_tool_resource_bindings(tool).next().is_some() {
         return mcp_tool_resource_bindings_are_exposed(tool, resource_policy);
     }
-    has_exposed_owner && mcp_tool_is_mcp_app_callback(tool)
+    a2ui::needs_renderer(tool) || (has_exposed_owner && mcp_tool_is_mcp_app_callback(tool))
 }
 
 fn upstream_has_exposed_mcp_app_owner(
@@ -1720,9 +1671,7 @@ fn upstream_has_exposed_mcp_app_owner(
     resource_policy: &ToolExposurePolicy,
 ) -> bool {
     tools.iter().any(|candidate| {
-        mcp_tool_resource_bindings(&candidate.tool)
-            .into_iter()
-            .any(|uri| uri.is_some())
+        mcp_tool_resource_bindings(&candidate.tool).next().is_some()
             && mcp_tool_resource_bindings_are_exposed(&candidate.tool, resource_policy)
     })
 }
@@ -1749,14 +1698,12 @@ pub fn tool_is_mcp_app_host_visible_for_config(
     }
     let resource_policy =
         resolve_request_resource_exposure_policy(&config.name, config.expose_resources.clone());
-    if mcp_tool_resource_bindings(&tool.tool)
-        .into_iter()
-        .any(|uri| uri.is_some())
-    {
+    if mcp_tool_resource_bindings(&tool.tool).next().is_some() {
         return mcp_tool_resource_bindings_are_exposed(&tool.tool, &resource_policy);
     }
-    mcp_tool_is_mcp_app_callback(&tool.tool)
-        && upstream_has_exposed_mcp_app_owner(upstream_tools, &resource_policy)
+    a2ui::needs_renderer(&tool.tool)
+        || mcp_tool_is_mcp_app_callback(&tool.tool)
+            && upstream_has_exposed_mcp_app_owner(upstream_tools, &resource_policy)
 }
 
 #[cfg(test)]
@@ -1796,16 +1743,13 @@ mod tests {
             ("ui://vendor/x", false),
             ("lab://catalog", false),
         ] {
-            assert_eq!(is_reserved_labby_ui_uri(uri), reserved, "{uri}");
+            assert_eq!(native_ui::is_reserved_labby_ui_uri(uri), reserved, "{uri}");
             let mut tool = test_upstream_tool(&Arc::from("fixture"), "t").tool;
             tool.meta = Some(MetaObject(serde_json::Map::from_iter([
                 ("ui".to_string(), serde_json::json!({ "resourceUri": uri })),
                 ("openai/outputTemplate".to_string(), serde_json::json!(uri)),
             ])));
-            let bound = mcp_tool_resource_bindings(&tool)
-                .into_iter()
-                .flatten()
-                .count();
+            let bound = mcp_tool_resource_bindings(&tool).count();
             assert_eq!(
                 bound > 0,
                 !reserved && uri.starts_with("ui://"),

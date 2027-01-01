@@ -6,6 +6,12 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 
 | Service | Action | Built-in | Destructive | Admin | Required scopes | Authorization | Capability | Resource family | Params | Returns | Surfaces |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `a2ui` | `a2ui.catalog` | false | false | false |  | `transport` | `-` | `-` | `catalog*: string`<br>`components: string[]`<br>`functions: string[]`<br>`whole: boolean` | `A2uiCatalog` | mcp, api |
+| `a2ui` | `a2ui.catalogs` | false | false | false |  | `transport` | `-` | `-` |  | `A2uiCatalogs` | mcp, api |
+| `a2ui` | `a2ui.check` | false | false | false |  | `transport` | `-` | `-` | `messages*: json` | `A2uiReport` | mcp, api |
+| `a2ui` | `a2ui.show` | false | false | false |  | `transport` | `-` | `-` | `messages*: json`<br>`text*: string` | `A2uiShown` | mcp, api |
+| `a2ui` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `a2ui` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `access` | `access.gateway_credential.bind` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`upstream_name*: string`<br>`binding_id*: string` | `object` | mcp, api |
 | `access` | `access.gateway_credential.list` | false | false | false |  | `resource_capability` | `scope.read` | `platform` | `team_id*: string` | `object` | mcp, api |
 | `access` | `access.gateway_credential.revoke` | false | false | false |  | `resource_capability` | `scope.manage` | `platform` | `team_id*: string`<br>`upstream_name*: string` | `object` | mcp, api |

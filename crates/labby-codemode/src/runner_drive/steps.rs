@@ -112,6 +112,7 @@ pub(super) async fn handle_step_begin_event<H: CodeModeHost>(
         trace_context: None,
         step_ordinal: Some(step_ordinal),
         input: None,
+        a2ui_client: None,
         artifacts: None,
     };
     let decision = match broker.host {
@@ -164,6 +165,7 @@ pub(super) async fn handle_step_result_event<H: CodeModeHost>(
                 trace_context: None,
                 step_ordinal: Some(step_ordinal),
                 input: None,
+                a2ui_client: None,
                 artifacts: None,
             };
             match broker.host {

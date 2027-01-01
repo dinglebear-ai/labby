@@ -320,7 +320,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                     surface = "dispatch",
                     service = "code_mode",
                     action = "mcp_app.opt_in",
-                    resource_uri = ui_resource_uri(&ui.ui_meta).unwrap_or("<unknown>"),
+                    resource_uri = ui.resource_uri().unwrap_or("<inline>"),
                     "attached captured MCP App widget to execute response"
                 ),
                 None if had_ui_opt_in => {

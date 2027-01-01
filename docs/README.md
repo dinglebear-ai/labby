@@ -37,6 +37,7 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 
 | Service | Product doc | Notes |
 | --- | --- | --- |
+| `a2ui` | [services/A2UI.md](./services/A2UI.md) | Component catalogs for A2UI interfaces, checking a surface, and showing it in a client that draws it |
 | `access` | [services/ACCESS.md](./services/ACCESS.md) and [access-control/](./access-control/) | Principals, Teams, invitations, platform administration, onboarding, and owner recovery; design packet and data model |
 | agent host (`/v1/agent-host`) | [services/AGENT_HOST.md](./services/AGENT_HOST.md) | AHP host driving Claude and Codex over ACP; accounts and linked-Labby relay (in development) |
 | `browser` | [services/BROWSER.md](./services/BROWSER.md) | Rust-native WebMCP browser bridge, pairing, discovery, consent, and bounded invocation |

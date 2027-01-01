@@ -2514,6 +2514,16 @@ impl LabMcpServer {
                 } else {
                     Vec::new()
                 };
+            #[cfg(feature = "gateway")]
+            let surface = if service == crate::dispatch::a2ui::META.name
+                && action == crate::dispatch::a2ui::SHOW
+            {
+                result.as_mut().ok().and_then(|shown| {
+                    crate::mcp::a2ui_extension::take_drawn_surface(shown, &context)
+                })
+            } else {
+                None
+            };
             let elapsed_ms = start.elapsed().as_millis();
             let input_tokens = estimate_tokens_args(&args);
             let (mut result, outcome) = format_dispatch_result(
@@ -2527,6 +2537,10 @@ impl LabMcpServer {
             );
             for (mime_type, data) in pictures {
                 result.content.push(ContentBlock::image(data, mime_type));
+            }
+            #[cfg(feature = "gateway")]
+            if let Some(surface) = surface {
+                crate::mcp::a2ui_extension::attach(&mut result, surface);
             }
             self.trace_dispatch_outcome(&context, &service, &action, elapsed_ms, outcome);
             return Ok(result.into());
@@ -3093,7 +3107,11 @@ fn app_only_destructive_callback_exempt(
 ///
 /// Tools that also list `model` keep the destructive classification: those
 /// are reachable by the model.
+#[cfg(feature = "gateway")]
 pub(super) fn upstream_tool_is_app_only(tool: &rmcp::model::Tool) -> bool {
+    if labby_gateway::upstream::pool::a2ui::is_surface_only_tool(tool) {
+        return true;
+    }
     let Some(meta) = tool.meta.as_ref() else {
         return false;
     };

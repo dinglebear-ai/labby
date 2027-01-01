@@ -940,7 +940,7 @@ fn execution_response(
         id,
         result: outcome.value,
         receipt,
-        ui: outcome.ui.map(|ui| ui.ui_meta),
+        ui: outcome.ui.and_then(|ui| ui.ui_meta),
     }
 }
 

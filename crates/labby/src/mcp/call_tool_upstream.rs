@@ -852,6 +852,12 @@ impl LabMcpServer {
                 upstream_request.clone(),
                 resolved_tool.tool.name.as_ref(),
             );
+            if let Err(denied) = self
+                .keep_surface_input_home(&upstream_name, &mut upstream_params)
+                .await
+            {
+                return Ok(self.surface_input_denial(service, &denied, start, context));
+            }
             let outbound_trace =
                 inject_outbound_tool_trace(&mut upstream_params, request_trace.as_ref(), None)
                     .map_err(|error| {
@@ -969,6 +975,8 @@ impl LabMcpServer {
                     if !self.route_scope.exposes_resources() {
                         strip_resource_backed_ui_meta(&mut result.meta);
                     }
+                    self.withhold_untrusted_surfaces(&upstream_name, &mut result)
+                        .await;
                     // A completed `isError: true` result is a tool-execution
                     // failure for the model, never a health failure.
                     let outcome = if kind == "ok" {
@@ -1158,6 +1166,12 @@ impl LabMcpServer {
                     .map_or(0, estimate_tokens_args);
                 let mut upstream_params =
                     prepare_upstream_tool_request(upstream_request.clone(), &upstream_tool);
+                if let Err(denied) = self
+                    .keep_surface_input_home(&upstream_name, &mut upstream_params)
+                    .await
+                {
+                    return Ok(self.surface_input_denial(service, &denied, start, context));
+                }
                 let outbound_trace =
                     inject_outbound_tool_trace(&mut upstream_params, request_trace.as_ref(), None)
                         .map_err(|error| {
@@ -1255,6 +1269,8 @@ impl LabMcpServer {
                         if !self.route_scope.exposes_resources() {
                             strip_resource_backed_ui_meta(&mut result.meta);
                         }
+                        self.withhold_untrusted_surfaces(&upstream_name, &mut result)
+                            .await;
                         let output_tokens = serde_json::to_string(&result)
                             .map(|output| estimate_tokens(&output))
                             .unwrap_or(0);

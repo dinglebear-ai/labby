@@ -44,6 +44,8 @@ labby-primitives = { path = "../labby-primitives" }
 labby-runtime = { path = "../labby-runtime" }
 labby-codemode = { path = "../labby-codemode", optional = true }
 labby-gateway = { path = "../labby-gateway", optional = true }
+# Checks A2UI surfaces. labby-codemode builds the same one.
+jsonschema = { version = "0.37.4", default-features = false, optional = true }
 labby-openapi = { path = "../labby-openapi", optional = true }
 labby-web = { path = "../labby-web", optional = true }
 
@@ -202,6 +204,7 @@ gateway = [
   "dep:labby-codemode",
   "dep:notify",
   "dep:labby-gateway",
+  "dep:jsonschema",
   "dep:labby-openapi",
   "labby-openapi?/mcp-schema",
   "web-ui",
