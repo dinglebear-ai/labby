@@ -4932,6 +4932,7 @@ while True:
 async fn gateway_mcp_restart_cleans_the_old_runtime_and_returns_enabled() {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    #[cfg(target_os = "linux")]
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
