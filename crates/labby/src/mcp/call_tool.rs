@@ -2826,6 +2826,7 @@ impl LabMcpServer {
 
     /// The upstream tool that a call may reach although Code Mode hides raw
     /// tools, or the answer to give instead, with the sign-in that would help.
+    #[allow(clippy::result_large_err)]
     pub(crate) async fn resolve_behind_code_mode(
         &self,
         service: &str,
