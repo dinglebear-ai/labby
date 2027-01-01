@@ -20,7 +20,7 @@ name: release-please
 # "value at path package.version is not tagged" for inherited-version member
 # crates) regardless of release-type/extra-files config — verified directly
 # against the release-please library source, not a hypothesis. See
-# docs/sessions for the investigation if this needs revisiting upstream.
+# docs/sessions at 8f0f8e8a4 in Git history for the investigation.
 #
 # So release-please here only manages CHANGELOG.md + the manifest + the git
 # tag/draft GitHub Release. The stable tag triggers candidate qualification;
