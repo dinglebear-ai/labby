@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "ai.dinglebear/labby",
   "title": "Labby",
-  "description": "One gateway to your MCP servers: find and call tools, load skills, run scripts, and save files.",
+  "description": "One gateway for your MCP servers, skills and files, plus Claude and Codex chats in its web UI.",
   "version": "2.11.0",
   "websiteUrl": "https://github.com/dinglebear-ai/labby",
   "repository": {

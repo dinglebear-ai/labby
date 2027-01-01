@@ -3,33 +3,55 @@
 //! Clients cut these off: Claude Code at 4,096 characters (2,048 before
 //! 2.1.296), and OpenAI asks for a first 512 characters that stand alone. So
 //! the order is deliberate: how to find a tool, when to use Stash and the
-//! safety rules come first, then skills, then detail. Say only what the tool descriptions do
-//! not, and only what this route serves. Long-form guidance belongs in the
-//! `using-codemode`, `using-snippets` and `using-labby` skills.
+//! safety rules come first, then skills, then detail. Say only what the tool
+//! descriptions do not, and only what this caller can use on this route.
+//! Long-form guidance belongs in the `using-codemode`, `using-snippets` and
+//! `using-labby` skills.
 
-/// What the instructions may describe on this route.
+use super::peer_contract::PeerContract;
+
+/// What the instructions may describe to one caller on one route.
 #[derive(Debug, Clone, Default)]
 pub(super) struct InstructionsContext {
     /// Skills are served on this route.
     pub(super) skills: bool,
     /// Labby's own skills are served too, not only a Loadout's chosen ones.
     pub(super) own_skills: bool,
-    pub(super) stash: bool,
+    pub(super) stash: Option<StashAccess>,
     pub(super) code_mode: Option<CodeModeInstructions>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(super) struct CodeModeInstructions {
-    /// Labby's own services are the `labby` upstream, so Stash is
-    /// `labby::stash` rather than a listed tool.
-    pub(super) native_services: bool,
-    /// `codemode_read` is advertised next to `codemode`.
-    pub(super) read_tool: bool,
-    /// `None` while the configuration is being updated.
-    pub(super) limits: Option<CodeModeLimits>,
+/// How this caller reaches Stash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StashAccess {
+    /// As `labby::stash` inside `codemode`, with `{ stash: id }` file handles.
+    CodeMode,
+    /// As the listed `stash` tool.
+    Tool,
+    /// As the listed `stash` tool, for a caller who may only read.
+    ReadOnlyTool,
+    /// As the listed `stash` tool, bound to the route's Team.
+    TeamTool,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Code Mode as this caller sees it. At least one of `execute` and `read` holds.
+#[derive(Debug, Clone, Default)]
+pub(super) struct CodeModeInstructions {
+    /// `codemode` is listed.
+    pub(super) execute: bool,
+    /// `codemode_read` is listed.
+    pub(super) read: bool,
+    /// An administrator on the root route: saved snippets and Labby's own
+    /// resources are open to scripts.
+    pub(super) admin: bool,
+    /// Resources are served on this route.
+    pub(super) resources: bool,
+    /// Runs can keep artifacts for later. A Team route cannot.
+    pub(super) artifacts: bool,
+    pub(super) limits: CodeModeLimits,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct CodeModeLimits {
     pub(super) timeout_ms: u64,
     pub(super) max_calls: u64,
@@ -45,41 +67,44 @@ const SKILLS_FALLBACK: &str = " If your client can't call those, use `codemode.l
 
 const OWN_SKILL: &str = " For Labby itself, start with `skill://labby/using-labby/SKILL.md`.";
 
-const OWN_SKILLS: &str = " Start with `skill://labby/using-codemode/SKILL.md` for calls and files. Also: `using-snippets` (saved scripts), `making-pages` (visual pages), `using-labby` (running Labby).";
+const OWN_SKILLS: &str = " Start with `skill://labby/using-codemode/SKILL.md` for calls and files. Also: `making-pages` (visual pages), `using-labby` (running Labby)";
 
-const STASH_NATIVE: &str = "Stash keeps any file, in folders, and can share it: `callTool(\"labby::stash\", { action: \"help\" })` lists what it can do. To hand a file to another agent, pass its `stash://` URI, which `codemode.readResource(uri)` opens.";
+const OWN_SKILLS_ADMIN: &str = ", `using-snippets` (saved scripts)";
 
-const STASH_TOOL: &str = "Stash keeps any file, in folders, and can share it. Start with `{ action: \"help\" }`. Pass a file's `stash://` URI to hand it to another agent.";
+const STASH_CODE_MODE: &str = "Stash keeps any file, in folders, and can share it: `callTool(\"labby::stash\", { action: \"help\" })` lists what it can do. To hand a file to another agent, pass its `stash://` URI, which `codemode.readResource(uri)` opens.";
 
-const CODE_MODE: &str = "Search also finds skills, prompts, commands, subagents and saved snippets. JavaScript variables do not carry over between runs. `codemode.listResources(server)` lists a server's resources; administrators can pass `\"labby\"` for Labby's status and limits.";
+const STASH_TOOL: &str = "Stash keeps any file, in folders, and can share it: call `stash` with `{ action: \"help\" }` to see what it can do. To hand a file to another agent, pass its `stash://` URI.";
 
-const FILES: &str = "For large output, `writeArtifact(path, text, { contentType })` returns an `artifact_id` (if you are signed in) for `codemode.readArtifact(id)` in later runs. Old artifacts are removed. To give an upstream tool a file, pass `{ artifact: id }` or `{ stash: id }`, adding `as: \"base64\"` or `as: \"text\"` if it takes contents as a string. Files a tool returns are saved as artifacts.";
+const STASH_FILES: &str = "Stash files have `stash://` URIs. Call `stash` with `{ action: \"help\" }` to see what it can do.";
 
-/// Render the instructions for one route.
+const ARTIFACTS: &str = "For large output, `writeArtifact(path, text, { contentType })` returns an `artifact_id` (when signed in) that only you can open later, with `codemode.readArtifact(id)`. Old artifacts are removed. To give an upstream tool a file, pass ";
+
+const ARTIFACTS_END: &str = ", adding `as: \"base64\"` or `as: \"text\"` if it takes contents as a string. Files a tool returns are saved as artifacts.";
+
+/// Render the instructions for one caller.
 pub(super) fn server_instructions(context: &InstructionsContext) -> String {
     let mut out = String::from("Labby connects you to the user's MCP servers, skills and files.");
-    let native = context
-        .code_mode
-        .as_ref()
-        .is_some_and(|code_mode| code_mode.native_services);
     if let Some(code_mode) = &context.code_mode {
-        out.push_str(" The servers' tools are not in your tool list: before you say something can't be done, search with `codemode.search()` in ");
-        out.push_str(if code_mode.read_tool {
-            "`codemode` or read-only `codemode_read`."
-        } else {
-            "`codemode`."
+        out.push_str(" Most of their tools are not in your list: before you say something can't be done, search with `codemode.search()` in ");
+        out.push_str(match (code_mode.execute, code_mode.read) {
+            (true, true) => "`codemode` or read-only `codemode_read`.",
+            (true, false) => "`codemode`.",
+            (false, _) => "`codemode_read`, which can only read.",
         });
     }
-    if context.stash {
-        out.push_str(
-            " Save what the user should keep or another agent needs in their Stash, with ",
-        );
-        out.push_str(if native {
-            "`labby::stash`."
-        } else {
-            "the `stash` tool."
-        });
-    }
+    out.push_str(match context.stash {
+        Some(StashAccess::CodeMode) => {
+            " To keep a file for the user or pass one to another agent, use their Stash, `labby::stash`."
+        }
+        Some(StashAccess::Tool) => {
+            " To keep a file for the user or pass one to another agent, use their Stash, the `stash` tool."
+        }
+        Some(StashAccess::ReadOnlyTool) => " The `stash` tool opens the user's stored files.",
+        Some(StashAccess::TeamTool) => {
+            " The `stash` tool holds the Team's shared files, which every member can read."
+        }
+        None => "",
+    });
     push_paragraph(&mut out, SAFETY);
     if context.skills {
         push_paragraph(&mut out, SKILLS);
@@ -87,41 +112,170 @@ pub(super) fn server_instructions(context: &InstructionsContext) -> String {
             out.push_str(SKILLS_FALLBACK);
         }
         if context.own_skills {
-            out.push_str(if context.code_mode.is_some() {
-                OWN_SKILLS
+            match &context.code_mode {
+                None => out.push_str(OWN_SKILL),
+                Some(code_mode) => {
+                    out.push_str(OWN_SKILLS);
+                    if code_mode.admin {
+                        out.push_str(OWN_SKILLS_ADMIN);
+                    }
+                    out.push('.');
+                }
+            }
+        }
+    }
+    match context.stash {
+        Some(StashAccess::CodeMode) => push_paragraph(&mut out, STASH_CODE_MODE),
+        Some(StashAccess::Tool) => push_paragraph(&mut out, STASH_TOOL),
+        Some(StashAccess::ReadOnlyTool | StashAccess::TeamTool) => {
+            push_paragraph(&mut out, STASH_FILES);
+        }
+        None => {}
+    }
+    if let Some(code_mode) = &context.code_mode {
+        push_code_mode(&mut out, code_mode, context.stash);
+    }
+    out
+}
+
+fn push_code_mode(out: &mut String, code_mode: &CodeModeInstructions, stash: Option<StashAccess>) {
+    push_paragraph(
+        out,
+        if code_mode.admin {
+            "Search also finds skills, prompts, commands, subagents and saved snippets."
+        } else {
+            "Search also finds skills, prompts, commands and subagents."
+        },
+    );
+    out.push_str(" JavaScript variables do not carry over between runs.");
+    if code_mode.resources {
+        out.push_str(" `codemode.listResources(server)` lists a server's resources");
+        out.push_str(if code_mode.admin {
+            "; pass `\"labby\"` for Labby's own status and limits."
+        } else {
+            "."
+        });
+    }
+    if code_mode.execute && code_mode.artifacts {
+        push_paragraph(out, ARTIFACTS);
+        out.push_str(if stash == Some(StashAccess::CodeMode) {
+            "`{ artifact: id }` or `{ stash: id }`"
+        } else {
+            "`{ artifact: id }`"
+        });
+        out.push_str(ARTIFACTS_END);
+        if code_mode.read {
+            out.push_str(if stash == Some(StashAccess::CodeMode) {
+                " `codemode_read` can open artifacts, but not write them or use Stash."
             } else {
-                OWN_SKILL
+                " `codemode_read` can open artifacts, but not write them."
             });
         }
     }
-    if context.stash {
-        push_paragraph(&mut out, if native { STASH_NATIVE } else { STASH_TOOL });
-    }
-    if let Some(code_mode) = &context.code_mode {
-        push_paragraph(&mut out, CODE_MODE);
-        push_paragraph(&mut out, FILES);
-        if code_mode.read_tool {
-            out.push_str(" `codemode_read` can't write them.");
-        }
-        if let Some(limits) = code_mode.limits {
-            push_paragraph(
-                &mut out,
-                &format!(
-                    "Current limits for one run: {} ms, {} tool calls, and a response of {} bytes or about {} tokens. These override the tool description.",
-                    limits.timeout_ms,
-                    limits.max_calls,
-                    limits.max_response_bytes,
-                    limits.max_response_tokens
-                ),
-            );
-        }
-    }
-    out
+    let limits = code_mode.limits;
+    push_paragraph(
+        out,
+        &format!(
+            "Current limits for one run: {} ms, {} tool calls, and a response of {} bytes or about {} tokens. These override the tool description.",
+            limits.timeout_ms,
+            limits.max_calls,
+            limits.max_response_bytes,
+            limits.max_response_tokens
+        ),
+    );
 }
 
 fn push_paragraph(out: &mut String, paragraph: &str) {
     out.push_str("\n\n");
     out.push_str(paragraph);
+}
+
+impl PeerContract {
+    /// What this caller's instructions may describe. Each part follows the same
+    /// gates as `visible_tool_descriptors`.
+    pub(super) async fn instructions_context(&self) -> InstructionsContext {
+        let skills = cfg!(feature = "skills") && self.route_scope.exposes_skills();
+        let base = InstructionsContext {
+            skills,
+            own_skills: skills && self.route_scope.only_skills().is_none(),
+            ..InstructionsContext::default()
+        };
+        #[cfg(feature = "gateway")]
+        let bound = {
+            use super::peer_contract::ProjectPeerListing;
+            match &self.audience.project_listing {
+                ProjectPeerListing::Legacy => false,
+                ProjectPeerListing::Unavailable => return InstructionsContext::default(),
+                ProjectPeerListing::Bound { .. } => true,
+            }
+        };
+        #[cfg(not(feature = "gateway"))]
+        let bound = false;
+        // A Project decides per action which of Labby's services it admits, so
+        // its instructions name none of them.
+        let stash = (!bound
+            && self.audience.native_stash_caller
+            && self.route_scope.exposes_tools()
+            && self.route_scope.only_files().is_none()
+            && self.service_visible_on_mcp("stash"))
+        .then_some(());
+        let stash = match stash {
+            None => None,
+            Some(()) if self.route_scope.bound_team_id().is_some() => Some(StashAccess::TeamTool),
+            Some(()) if !self.stash_writes_allowed() => Some(StashAccess::ReadOnlyTool),
+            Some(()) if self.stash_is_in_code_mode().await => Some(StashAccess::CodeMode),
+            Some(()) => Some(StashAccess::Tool),
+        };
+        InstructionsContext {
+            stash,
+            code_mode: self.code_mode_instructions().await,
+            ..base
+        }
+    }
+
+    /// Saving and sharing need more than `lab:read`, as `codemode` does.
+    fn stash_writes_allowed(&self) -> bool {
+        self.audience.code_mode_execute_allowed
+    }
+
+    async fn stash_is_in_code_mode(&self) -> bool {
+        self.code_mode_visibility().await.exposes_synthetic_tools()
+            && self.code_mode_native_reachable().await
+    }
+
+    #[cfg(not(feature = "gateway"))]
+    #[allow(clippy::unused_async)] // same call shape in both builds
+    async fn code_mode_instructions(&self) -> Option<CodeModeInstructions> {
+        None
+    }
+
+    #[cfg(feature = "gateway")]
+    async fn code_mode_instructions(&self) -> Option<CodeModeInstructions> {
+        let manager = self.gateway_manager.as_ref()?;
+        if !self.code_mode_visibility().await.exposes_synthetic_tools()
+            || !self.project_admits_code_mode()
+        {
+            return None;
+        }
+        let config = manager.code_mode_config().await;
+        let execute = self.audience.code_mode_execute_allowed;
+        let read = self.audience.code_mode_read_allowed && config.read_tool_enabled;
+        (execute || read).then(|| CodeModeInstructions {
+            execute,
+            read,
+            admin: self.audience.admin_apps_visible && self.route_scope.is_root(),
+            resources: self.route_scope.exposes_resources(),
+            artifacts: self.route_scope.bound_team_id().is_none(),
+            limits: CodeModeLimits {
+                timeout_ms: config.timeout_ms,
+                max_calls: labby_codemode::effective_storage_limits()["max_calls_per_run"]
+                    .as_u64()
+                    .unwrap_or_default(),
+                max_response_bytes: config.max_response_bytes,
+                max_response_tokens: config.max_response_tokens,
+            },
+        })
+    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use rmcp::model::{Icon, Prompt, Resource, ResourceTemplate, Tool};
 /// Labby's display title, shared by `serverInfo` and its Server Card.
 pub(crate) const LABBY_TITLE: &str = "Labby";
 /// Labby's description, shared by `serverInfo` and its Server Card.
-pub(crate) const LABBY_DESCRIPTION: &str = "One gateway to your MCP servers: find and call tools, load skills, run scripts, and save files.";
+pub(crate) const LABBY_DESCRIPTION: &str = "One gateway for your MCP servers, skills and files, plus Claude and Codex chats in its web UI.";
 /// Labby's source repository, shared by `serverInfo` and its Server Card.
 pub(crate) const LABBY_REPOSITORY_URL: &str = "https://github.com/dinglebear-ai/labby";
 

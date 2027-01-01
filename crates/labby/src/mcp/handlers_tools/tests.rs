@@ -5083,15 +5083,6 @@ async fn read_scope_lists_and_routes_only_codemode_read() {
     assert!(!names.contains(&CODE_MODE_TOOL_NAME));
     assert!(!names.contains(&CODE_MODE_UI_TOOL_NAME));
     assert!(names.contains(&MCP_APP_TOOL_NAME));
-    let instructions = running
-        .service()
-        .get_info()
-        .instructions
-        .expect("instructions");
-    assert!(
-        instructions.contains("read-only `codemode_read`"),
-        "codemode_read is on by default and the instructions say so"
-    );
 
     let result = running
         .service()
@@ -8557,6 +8548,7 @@ mod codemode_notices;
 mod codemode_shared_runs;
 mod linked_labby;
 mod member_access;
+mod server_instructions;
 mod snippet_authority;
 mod unknown_actions;
 
@@ -9274,13 +9266,6 @@ async fn disabled_read_tool_is_hidden_from_listing_and_contract_and_rejected_on_
             .all(|tool| tool.name != CODE_MODE_READ_TOOL_NAME && tool.name != CODE_MODE_TOOL_NAME),
         "a lab:read caller has no Code Mode entry point while codemode_read is disabled"
     );
-
-    let instructions = running
-        .service()
-        .get_info()
-        .instructions
-        .expect("instructions");
-    assert!(!instructions.contains("codemode_read"), "{instructions}");
 
     let call = running
         .service()

@@ -550,7 +550,7 @@ impl LabMcpServer {
         }
     }
 
-    fn channel_enabled(&self) -> bool {
+    pub(super) fn channel_enabled(&self) -> bool {
         self.transport_label == "stdio"
             && self.gateway_manager.is_some()
             && self.route_runtime.claude_channel.is_some()
@@ -678,6 +678,7 @@ impl ServerHandler for LabMcpServer {
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
         let mut info = self.get_info();
+        info.instructions = caller_view.caller_instructions(&context).await;
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
         #[cfg(feature = "gateway")]
@@ -689,7 +690,7 @@ impl ServerHandler for LabMcpServer {
         // SDK-known historical version is explicitly declared above.
         info.protocol_version = request.protocol_version;
         // This is the only legacy entry point — modern clients negotiate via
-        // `discover`, which returns `get_info()` untouched — so it is also the
+        // `discover`, which keeps every capability of `get_info()` — so it is also the
         // only place a capability can be withheld from legacy sessions alone.
         withhold_legacy_unusable_capabilities(
             &mut info,
@@ -782,16 +783,8 @@ impl ServerHandler for LabMcpServer {
             .with_description(super::native_metadata::LABBY_DESCRIPTION)
             .with_website_url(super::native_metadata::LABBY_REPOSITORY_URL)
             .with_icons(vec![super::native_metadata::server_icon()]);
-        info.instructions = Some(super::instructions::server_instructions(
-            &self.instructions_context(),
-        ));
-        #[cfg(feature = "gateway")]
-        if channel {
-            super::claude_channel::ChannelSession::add_instructions(
-                &mut info.instructions,
-                self.route_runtime.local_messages.is_some(),
-            );
-        }
+        // `instructions` depend on the caller, so `initialize` and `discover`
+        // add them with `caller_instructions`.
         info
     }
 
@@ -986,10 +979,16 @@ impl ServerHandler for LabMcpServer {
 
         #[allow(unused_mut)]
         let mut info = self.get_info();
+        info.instructions = caller_view.caller_instructions(&context).await;
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
         let mut result =
             DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), info);
+        // The instructions follow what this caller may use, and route and
+        // configuration can change: do not share or retain the result across
+        // authorization contexts.
+        result.ttl_ms = 0;
+        result.cache_scope = CacheScope::Private;
         #[cfg(feature = "skills")]
         {
             result
@@ -999,21 +998,11 @@ impl ServerHandler for LabMcpServer {
                 .extend(mcp_extensions(
                     caller_view.supports_skill_directories().await,
                 ));
-            // Route and configuration can change; do not share or retain the
-            // optional namespace guarantee across authorization contexts.
-            result.ttl_ms = 0;
-            result.cache_scope = CacheScope::Private;
         }
-        // Upstream extension keys depend on the caller's route and on which
-        // upstreams are connected now; never let a client reuse them.
         #[cfg(feature = "gateway")]
-        if caller_view
+        caller_view
             .merge_upstream_extensions(&mut result.capabilities)
-            .await
-        {
-            result.ttl_ms = 0;
-            result.cache_scope = CacheScope::Private;
-        }
+            .await;
         Ok(result)
     }
 
@@ -2560,66 +2549,6 @@ mod tests {
             Some(true),
             "get_info must return capabilities untouched by legacy withholding"
         );
-    }
-
-    #[cfg(feature = "skills")]
-    #[test]
-    fn server_instructions_without_a_gateway_advertise_skills_only() {
-        let server = stateless_test_server(Default::default());
-        let instructions = server.get_info().instructions.unwrap();
-        assert!(instructions.contains("skills/list"));
-        assert!(instructions.contains("resources/read"));
-        assert!(instructions.contains("skill://labby/using-labby/SKILL.md"));
-        assert!(
-            !instructions.contains("codemode.search()"),
-            "{instructions}"
-        );
-    }
-
-    #[cfg(feature = "gateway")]
-    #[tokio::test]
-    async fn server_instructions_include_runtime_limits_and_artifact_helpers() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
-            temp.path().join("config.toml"),
-            Default::default(),
-        );
-        let mut config = crate::config::LabConfig::default();
-        config.code_mode.timeout_ms = 180_000;
-        config.code_mode.max_response_bytes = 65536;
-        manager
-            .seed_config_unchecked_for_tests(config.to_gateway_config())
-            .await;
-        let mut server = stateless_test_server(Default::default());
-        server.gateway_manager = Some(std::sync::Arc::new(manager));
-        let instructions = server.get_info().instructions.expect("instructions");
-        assert!(instructions.contains("180000 ms"));
-        assert!(instructions.contains("65536 bytes"));
-        assert!(instructions.contains("codemode.readArtifact(id)"));
-        assert!(instructions.contains("codemode.listResources(server)"));
-        assert!(instructions.contains("codemode.listSkills()"));
-
-        // A route without Code Mode or Skills must not be told to use them.
-        server.route_scope = crate::mcp::route_scope::McpRouteScope::protected_subset(
-            "ops",
-            ["unifi"],
-            ["gateway"],
-            false,
-        );
-        let instructions = server.get_info().instructions.expect("instructions");
-        assert!(!instructions.contains("codemode"), "{instructions}");
-
-        // Nor must a gateway that has Code Mode switched off.
-        server.route_scope = crate::mcp::route_scope::McpRouteScope::Root;
-        config.code_mode.enabled = false;
-        server
-            .gateway_manager
-            .as_ref()
-            .expect("manager")
-            .seed_config_unchecked_for_tests(config.to_gateway_config())
-            .await;
-        let instructions = server.get_info().instructions.expect("instructions");
-        assert!(!instructions.contains("codemode"), "{instructions}");
     }
 
     #[test]
