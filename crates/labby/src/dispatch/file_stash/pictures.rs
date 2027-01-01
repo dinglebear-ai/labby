@@ -44,6 +44,18 @@ pub(super) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+pub(super) fn check_picture_size(size: u64, action: &str) -> Result<(), ToolError> {
+    if size <= MAX_PICTURE_BYTES {
+        return Ok(());
+    }
+    Err(service_error(
+        "quota_exceeded",
+        &format!(
+            "{action} shows pictures of at most 3.75 MB; save a smaller copy, or read the file by its URI"
+        ),
+    ))
+}
+
 impl FileStashService {
     pub(super) async fn view(
         &self,
@@ -70,16 +82,10 @@ impl FileStashService {
         action: &str,
         param: &str,
     ) -> Result<(FileView, &'static str, Vec<u8>), ToolError> {
-        let size = self.metadata(principal, file_id).await?.size_bytes;
-        if size > MAX_PICTURE_BYTES {
-            return Err(service_error(
-                "quota_exceeded",
-                &format!(
-                    "{action} shows pictures of at most 3.75 MB; save a smaller copy, or read the file by its URI"
-                ),
-            ));
-        }
+        check_picture_size(self.metadata(principal, file_id).await?.size_bytes, action)?;
         let (file, blob) = self.open_download(principal, file_id, true).await?;
+        // A larger version may have been saved since: half of it is no picture.
+        check_picture_size(blob.size, action)?;
         let mut bytes = Vec::with_capacity(usize::try_from(blob.size).unwrap_or_default());
         blob.take(MAX_PICTURE_BYTES)
             .read_to_end(&mut bytes)
