@@ -86,11 +86,11 @@ pub(crate) fn declared_input_capabilities(
     #[cfg(feature = "gateway")]
     {
         use labby_gateway::upstream::pool::extensions::{
-            bounded_passthrough_map, is_labby_owned_extension,
+            bounded_passthrough_map, withholds_client_extension,
         };
         capabilities.extensions =
             bounded_passthrough_map(declared.extensions.map(|mut extensions| {
-                extensions.retain(|key, _| !is_labby_owned_extension(key));
+                extensions.retain(|key, _| !withholds_client_extension(key));
                 extensions
             }));
         capabilities.experimental = bounded_passthrough_map(declared.experimental);

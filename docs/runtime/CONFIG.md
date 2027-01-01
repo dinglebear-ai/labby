@@ -226,9 +226,9 @@ saved `.env` still reloads. Deleting the file while Labby runs applies nothing, 
 
 | Applies on reload | Needs a restart |
 | --- | --- |
-| `[[upstream]]`, pending and tombstoned imports | `[mcp]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
+| `[[upstream]]`, pending and tombstoned imports | `[mcp]` other than `[mcp.extensions]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
 | `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]` |
-| `[code_mode]`, `[mcp_apps]`, `[mcp.extensions]` | `[log]` other than `filter`, `[local_logs]` |
+| `[code_mode]`, `[mcp_apps]`; `[mcp.extensions]` when the file watcher reloads | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
@@ -261,7 +261,9 @@ environment is an external override and stays authoritative until restart.
   host/port, Unix-socket path/mode/ownership and optional Linux peer-credential
   allowlists, allowed hosts, and the
   [files extension](../surfaces/MCP.md#files-extension-sep-3635) relay
-  (`[mcp.files]`). **Settings → Surfaces → Allowed hosts** in the web UI edits
+  (`[mcp.files]`). `[mcp.extensions.<name>] enabled` turns an
+  [optional extension](../surfaces/MCP.md#optional-extensions) on or off.
+  **Settings → Surfaces → Allowed hosts** in the web UI edits
   `allowed_hosts`, one host per line or separated by commas.
 - `[mcp.extensions.dpop]`: `enabled = true` turns on the experimental
   [tokens tied to the client](./OAUTH.md#tokens-tied-to-the-client-dpop) for

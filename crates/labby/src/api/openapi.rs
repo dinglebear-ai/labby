@@ -247,6 +247,19 @@ pub struct StashGrantPageDoc {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct StashApprovalDoc {
+    pub question: String,
+    /// `waiting`, `approved` or `declined`.
+    pub state: String,
+    pub expires_in_seconds: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct StashApprovalAnswerDoc {
+    pub approve: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct StashRecipientQueryDoc {
     pub query: String,
 }
@@ -1218,6 +1231,30 @@ pub fn build_stash_paths() -> Vec<(String, PathItem)> {
                 None,
             ),
         ),
+        (
+            "/v1/stash/approvals/{id}".to_owned(),
+            operation(
+                HttpMethod::Get,
+                "Read what an agent asks the signed-in person to approve",
+                "200",
+                "The question and its state",
+                Some("#/components/schemas/StashApprovalDoc"),
+                vec![path_parameter("id")],
+                None,
+            ),
+        ),
+        (
+            "/v1/stash/approvals/{id}".to_owned(),
+            operation(
+                HttpMethod::Post,
+                "Approve or decline it, from a signed-in browser only",
+                "200",
+                "The question and its state",
+                Some("#/components/schemas/StashApprovalDoc"),
+                vec![path_parameter("id")],
+                Some(json_body("#/components/schemas/StashApprovalAnswerDoc")),
+            ),
+        ),
     ]
 }
 
@@ -1907,6 +1944,8 @@ fn server_logs_query_parameters() -> Vec<utoipa::openapi::path::Parameter> {
         StashGrantRequestDoc,
         StashGrantDoc,
         StashGrantPageDoc,
+        StashApprovalDoc,
+        StashApprovalAnswerDoc,
         StashRecipientQueryDoc,
         StashRecipientDoc,
         StashRecipientsDoc,
