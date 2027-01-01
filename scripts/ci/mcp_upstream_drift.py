@@ -63,6 +63,8 @@ class Item:
     notes: str = ""
     # What is new, as opposed to where the repository's head happens to be.
     fingerprint: str = ""
+    # The pin values that say this change was dealt with.
+    update: dict[str, str] = field(default_factory=dict)
     # Why this could not be compared. Never the same as "nothing changed".
     error: str = ""
 
@@ -155,6 +157,7 @@ def inspect_document(pin: dict[str, Any], head: str, token: str | None) -> Item:
         item.link = f"https://github.com/{repository}/commits/{head}/{urllib.parse.quote(differing[0])}"
     if item.files:
         item.changes.append("the specification text changed")
+        item.update["commit"] = head
         item.fingerprint = digest(after)
     return item
 
@@ -190,7 +193,14 @@ def inspect_proposal(pin: dict[str, Any], token: str | None) -> Item:
     if status != pin["status"]:
         item.changes.insert(0, f"status went from `{pin['status']}` to `{status}`")
         item.fingerprint = digest([item.fingerprint, status])
+        item.update["status"] = status
     return item
+
+
+def release_order(tag: str) -> tuple[str, bool, list[int]]:
+    """Order specification releases: by date, candidates first, RC.9 before RC.10."""
+    date, suffix = SPEC_RELEASE.fullmatch(tag).groups()
+    return date, not suffix.lower().startswith("-rc"), [int(part) for part in re.findall(r"\d+", suffix)]
 
 
 def inspect_core(spec: dict[str, Any], token: str | None) -> Item:
@@ -204,20 +214,24 @@ def inspect_core(spec: dict[str, Any], token: str | None) -> Item:
     for release in api_json(f"{API}/{spec['repository']}/releases?per_page=30", token):
         version = SPEC_RELEASE.fullmatch(release["tag_name"])
         if version and not release["draft"] and version[1] > spec["protocol_version"]:
-            candidate = version[2].lower().startswith("-rc")
-            # By number, so that RC.10 comes after RC.9.
-            number = [int(part) for part in re.findall(r"\d+", version[2])]
-            later.append((version[1], not candidate, number, release["tag_name"]))
-    if later:
-        _, final, _, tag = max(later)
+            later.append((release_order(release["tag_name"]), release["tag_name"]))
+    reviewed = spec.get("reviewed_release")
+    if later and (not reviewed or max(later)[0] > release_order(reviewed)):
+        (_, final, _), tag = max(later)
         item.changes.insert(0, f"new {'release' if final else 'release candidate'} `{tag}`")
         item.link = f"https://github.com/{spec['repository']}/releases/tag/{tag}"
         item.fingerprint = digest([item.fingerprint, tag])
+        item.update["reviewed_release"] = tag
     return item
 
 
-def inspect_rmcp(version: str, token: str | None) -> Item:
+def version_order(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def inspect_rmcp(pin: dict[str, str], token: str | None) -> Item:
     """Compare the rmcp version in Cargo.toml, a fork of that release, with upstream."""
+    version = pin["version"]
     releases = api_json(f"{API}/{RMCP_REPOSITORY}/releases?per_page=100", token)
     stable = [
         tuple(int(part) for part in match.groups())
@@ -237,9 +251,10 @@ def inspect_rmcp(version: str, token: str | None) -> Item:
         link=f"https://github.com/{RMCP_REPOSITORY}/releases/tag/rmcp-v{latest}",
         code=("Cargo.toml",),
     )
-    if max(stable) > tuple(int(part) for part in version.split(".")):
+    if max(stable) > max(version_order(version), version_order(pin.get("reviewed_release", "0"))):
         item.changes.append(f"new release `{latest}`")
         item.fingerprint = latest
+        item.update["reviewed_release"] = latest
     return item
 
 
@@ -256,10 +271,39 @@ def inspect_suite(pin: dict[str, Any], _token: str | None) -> Item:
         link=f"https://www.npmjs.com/package/{package}",
         code=("scripts/ci/mcp-conformance.sh", "tools/verification/conformance/"),
     )
-    if latest != pin["version"]:
+    if latest not in (pin["version"], pin.get("reviewed_release")):
         item.changes.append(f"new release `{printable(latest)}`")
         item.fingerprint = latest
+        item.update["reviewed_release"] = printable(latest)
     return item
+
+
+def advance(updates: dict[str, dict[str, str]], baseline: str, registry: str) -> tuple[str, str]:
+    """Write `Item.update` values into the two files that hold pins."""
+    pins = json.loads(baseline)
+    homes = {
+        "core": pins["mcp_spec"],
+        "rmcp": pins["rmcp_production"],
+        "conformance": pins["conformance"],
+        "skills": pins["skills_extension"],
+        **{f"extension:{pin['name']}": pin for pin in pins["extensions"]},
+        **{f"proposal:{pin['pull_request']}": pin for pin in pins["proposals"]},
+    }
+    for identity, update in updates.items():
+        if identity in homes:
+            homes[identity].update(update)
+            continue
+        setting = identity.removeprefix("extension:")
+        registry, replaced = re.subn(
+            rf'(\bsetting:\s*"{re.escape(setting)}".*?\brevision:\s*)"[^"]*",[^\n]*',
+            lambda match: f'{match[1]}"{update["commit"]}",',
+            registry,
+            count=1,
+            flags=re.DOTALL,
+        )
+        if not replaced:
+            raise ValueError(f"no pin to move for {identity}")
+    return json.dumps(pins, indent=2) + "\n", registry
 
 
 def inspect_all(
@@ -273,7 +317,8 @@ def inspect_all(
         "name": f"MCP specification {core['protocol_version']}",
         "code": ["crates/labby/src/mcp/", "docs/surfaces/MCP_CONFORMANCE.md"],
     }
-    rmcp = tomllib.loads(manifest)["workspace"]["dependencies"]["rmcp"]["version"].lstrip("=")
+    version = tomllib.loads(manifest)["workspace"]["dependencies"]["rmcp"]["version"].lstrip("=")
+    rmcp = {**baseline["rmcp_production"], "id": "rmcp", "version": version}
     suite = {**baseline["conformance"], "id": "conformance", "name": "Conformance test suite"}
     work = [
         (inspect_core, core),
@@ -292,16 +337,15 @@ def inspect_all(
     ]
     items = []
     for inspect, pin, name, pinned in [
-        (inspect_rmcp, rmcp, "Rust SDK (rmcp)", rmcp),
+        (inspect_rmcp, rmcp, "Rust SDK (rmcp)", version),
         (inspect_suite, suite, suite["name"], suite["version"]),
         *((inspect, pin, pin["name"], pin["commit"][:12]) for inspect, pin in work),
     ]:
         try:
             items.append(inspect(pin, token))
         except (OSError, ValueError, KeyError) as error:
-            identity = "rmcp" if inspect is inspect_rmcp else pin["id"]
             items.append(
-                Item(id=identity, name=name, pinned=pinned, current="?", error=printable(f"{type(error).__name__}: {error}"))
+                Item(id=pin["id"], name=name, pinned=pinned, current="?", error=printable(f"{type(error).__name__}: {error}"))
             )
     return items
 
@@ -330,8 +374,6 @@ def generate_report(items: list[Item]) -> str:
     failed = [item for item in items if item.error]
     return "\n".join(
         [
-            "# Changes in the MCP specifications Labby follows",
-            "",
             f"**{len(changed)} of {len(items)} changed since Labby was last checked against them.**",
             "",
             *(line for item in changed for line in describe(item)),
@@ -346,13 +388,6 @@ def generate_report(items: list[Item]) -> str:
                 f"| {item.name} | `{item.pinned}` | `{item.current}` | {'unknown' if item.error else 'yes' if item.changes else 'no'} |"
                 for item in items
             ),
-            "",
-            "## When a change has been dealt with",
-            "",
-            "Run `scripts/ci/mcp-conformance.sh` after changing Labby to follow it. Then move the pin in the",
-            "same PR. Move it too when the change was reviewed and Labby needs nothing. The pin is",
-            f"in `{REGISTRY}` for an extension with a setting, otherwise in",
-            "`tools/verification/conformance/upstream-baseline.json`.",
             "",
         ]
     )
@@ -377,11 +412,12 @@ def main() -> int:
     report = generate_report(items)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(report)
-    # Read by the workflow, which comments only on a fingerprint it has not seen.
+    # Read by mcp_upstream_pr.py, which comments only on a fingerprint it has not told.
     changes = {
         item.id: {
             "fingerprint": item.fingerprint,
             "summary": f"**{item.name}**: {'; '.join(item.changes)}. [See what changed]({item.link}).",
+            "update": item.update,
         }
         for item in items
         if item.changes

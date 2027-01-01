@@ -6,13 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Only build the report, without touching the alert issue
+        description: Only build the report and show the new pins, without opening a pull request
         type: boolean
         default: false
 
 permissions:
   contents: read
-  issues: write
+  pull-requests: write # comments on its own pull request
 
 concurrency:
   group: mcp-upstream-drift
@@ -26,8 +26,8 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - name: Test ownership mapping
-        run: python3 -m unittest scripts/ci/test_mcp_upstream_drift.py
+      - name: Test the drift scripts
+        run: python3 -m unittest scripts/ci/test_mcp_upstream_drift.py scripts/ci/test_mcp_upstream_pr.py
       - name: Compare followed specifications with Labby's pins
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -39,61 +39,27 @@ jobs:
           path: |
             target/mcp-upstream-drift.md
             target/mcp-upstream-drift.json
-      - name: Update the alert issue
+      - name: Show how the pins would move
+        if: ${{ inputs.dry_run }}
+        run: python3 scripts/ci/mcp_upstream_pr.py --dry-run
+      - name: Open or update the pull request
         if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
-        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
-        with:
-          script: |
-            const fs = require("fs");
-            const title = "MCP upstream drift requires Labby updates";
-            const { changes, errors } = JSON.parse(fs.readFileSync("target/mcp-upstream-drift.json", "utf8"));
-            const ids = Object.keys(changes);
-            const repo = { owner: context.repo.owner, repo: context.repo.repo };
-            const issues = await github.paginate(github.rest.issues.listForRepo, {
-              ...repo,
-              state: "open",
-              per_page: 100,
-            });
-            // Only an issue opened with GITHUB_TOKEN is the alert.
-            const existing = issues.find(
-              issue => !issue.pull_request && issue.user?.login === "github-actions[bot]"
-                && issue.title === title
-            );
-            if (ids.length === 0) {
-              if (errors.length > 0) return; // not known to be up to date
-              if (existing) {
-                const issue_number = existing.number;
-                await github.rest.issues.createComment({
-                  ...repo, issue_number, body: "Labby is up to date with every specification it follows.",
-                });
-                await github.rest.issues.update({ ...repo, issue_number, state: "closed" });
-              }
-              return;
-            }
-            // GitHub tells nobody that an issue's text was edited, so anything
-            // new is also a comment. The marker holds what was already told.
-            const marker = /<!-- told: (\{.*\}) -->\s*$/;
-            const told = JSON.parse(existing?.body?.match(marker)?.[1] ?? "{}");
-            const fresh = ids.filter(id => told[id] !== changes[id].fingerprint);
-            const now = Object.fromEntries([
-              ...errors.filter(id => id in told).map(id => [id, told[id]]),
-              ...ids.map(id => [id, changes[id].fingerprint]),
-            ]);
-            const body = `${fs.readFileSync("target/mcp-upstream-drift.md", "utf8")}\n`
-              + `<!-- told: ${JSON.stringify(now)} -->\n`;
-            if (!existing) {
-              await github.rest.issues.create({ ...repo, title, body, assignees: ["jmagar"] });
-              return;
-            }
-            const issue_number = existing.number;
-            if (fresh.length > 0) {
-              // Comment first: if it fails, the next run still counts this as new.
-              await github.rest.issues.addAssignees({ ...repo, issue_number, assignees: ["jmagar"] });
-              await github.rest.issues.createComment({
-                ...repo, issue_number,
-                body: ["New since the last check:", "", ...fresh.map(id => `- ${changes[id].summary}`)].join("\n"),
-              });
-            }
-            await github.rest.issues.update({ ...repo, issue_number, body });
+        env:
+          # CI does not run on what GITHUB_TOKEN opens or pushes.
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          BOT_TOKEN: ${{ github.token }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.helper
+          GIT_CONFIG_VALUE_0: ''
+          GIT_CONFIG_KEY_1: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_1: '!gh auth git-credential'
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo '::error::RELEASE_PLEASE_TOKEN is required to open the pull request'; exit 1; }
+          python3 scripts/ci/mcp_upstream_pr.py
       - name: Fail when a specification could not be compared
         run: jq -e '.errors == []' target/mcp-upstream-drift.json

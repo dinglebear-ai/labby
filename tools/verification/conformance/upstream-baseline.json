@@ -144,5 +144,9 @@
         "seps/3635-*"
       ]
     }
-  ]
+  ],
+  "rmcp_production": {
+    "repository": "modelcontextprotocol/rust-sdk",
+    "reviewed_release": "3.16.0"
+  }
 }

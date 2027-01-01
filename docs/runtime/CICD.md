@@ -317,7 +317,7 @@ default branch with `actions: read` and `issues: write`, and never checks out
 code.
 
 Every workflow that keeps such an alert issue (this one, the release publish
-reminder, its release incident, and `MCP upstream drift`) reuses, comments on,
+reminder, and its release incident) reuses, comments on,
 or closes only an open issue that `github-actions[bot]` opened. An issue anyone
 else opened with the same title or marker is left alone, and the workflow opens
 its own.
@@ -491,15 +491,24 @@ not. `scripts/ci/mcp_upstream_drift.py` reads the pins from three places:
 - rmcp: its version in `Cargo.toml`;
 - everything else: `tools/verification/conformance/upstream-baseline.json`.
 
-The workflow keeps one issue with the full report. It comments on that issue only
-when something changed that it has not reported before, and closes it when every
-pin is current. A pin it cannot compare is listed as unknown, does not hide
-changes in the others, and fails the run, which `merge-path-failures.yml`
-reports. Run it by hand with `dry_run` to get the
-report as an artifact without touching the issue.
+When something changed, the workflow opens one pull request that moves the pins
+and lists what changed. It contains no code changes: push those to the same
+branch. Merging it says that the changes were dealt with. While it is open,
+later changes are added to it as commits and announced in a comment, and nothing
+is force-pushed. Closing it unmerged brings the same changes back with the next
+check. The pull request is opened with `RELEASE_PLEASE_TOKEN` so that CI runs on
+it, and announced by `github-actions[bot]` so that the token's owner is notified.
+
+For rmcp and the conformance package, `reviewed_release` in the baseline records
+the newest release that was looked at. The version in use stays in `Cargo.toml`
+and `mcp-conformance.sh`.
+
+A pin that cannot be compared is listed as unknown, does not hide changes in the
+others, and fails the run, which `merge-path-failures.yml` reports. Run the
+workflow by hand with `dry_run` to see the report and the new pins only.
 
 Move a pin in the PR that adopts the change, or that records why Labby needs
-nothing. Never move one merely to silence the issue.
+nothing. Never move one merely to silence the check.
 
 ## CI Platform
 

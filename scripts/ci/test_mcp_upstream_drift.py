@@ -191,7 +191,7 @@ class ReleaseTest(unittest.TestCase):
                     release("rmcp-v3.2.0"), release(f"rmcp-v{newest}"),
                 ],
             }):
-                self.assertEqual(MODULE.inspect_rmcp("3.9.0", None).changes, expected)
+                self.assertEqual(MODULE.inspect_rmcp({"version": "3.9.0"}, None).changes, expected)
 
 
     def test_a_new_conformance_release_counts_and_npm_gets_no_token(self):
@@ -202,6 +202,21 @@ class ReleaseTest(unittest.TestCase):
             ) as request:
                 self.assertEqual(MODULE.inspect_suite(pin, "secret").changes, expected)
                 request.assert_called_once_with("https://registry.npmjs.org/@o/c/latest", None)
+
+
+    def test_a_reviewed_release_is_not_reported_again(self):
+        core = {**self.CORE, "reviewed_release": "2027-03-01-RC.9"}
+        with patch.object(self, "CORE", core):
+            self.assertEqual(self.core("2027-03-01-RC.9", "2027-03-01-RC.1").changes, [])
+            self.assertEqual(self.core("2027-03-01-RC.10").update, {"reviewed_release": "2027-03-01-RC.10"})
+        with Github({
+            f"{MODULE.RMCP_REPOSITORY}/releases?per_page=100": [
+                {"tag_name": "rmcp-v3.10.0", "draft": False, "prerelease": False}
+            ],
+        }):
+            for reviewed, expected in [("3.10.0", []), ("3.9.9", ["new release `3.10.0`"])]:
+                pin = {"version": "3.9.0", "reviewed_release": reviewed}
+                self.assertEqual(MODULE.inspect_rmcp(pin, None).changes, expected)
 
 
 class RegistryTest(unittest.TestCase):
@@ -230,6 +245,36 @@ class RegistryTest(unittest.TestCase):
         ]:
             with self.subTest(broken=broken[:20]), self.assertRaises(ValueError):
                 MODULE.registry_extensions(broken)
+
+
+class AdvanceTest(unittest.TestCase):
+    BASELINE = (ROOT / "tools/verification/conformance/upstream-baseline.json").read_text(encoding="utf-8")
+
+    def advance(self, updates):
+        return MODULE.advance(updates, self.BASELINE, RegistryTest.SHIPPED)
+
+    def test_every_pin_can_be_moved(self):
+        names = [
+            "core", "rmcp", "conformance", "skills", "extension:MCP Apps", "proposal:2624",
+            *(entry["id"] for entry in MODULE.registry_extensions(RegistryTest.SHIPPED)),
+        ]
+        for name in names:
+            with self.subTest(name=name):
+                baseline, registry = self.advance({name: {"commit": "f" * 40}})
+                self.assertEqual((baseline + registry).count("f" * 40), 1)
+
+    def test_only_the_named_extension_moves_in_the_registry(self):
+        _, registry = self.advance({"extension:labels": {"commit": "f" * 40}})
+        before, after = (
+            {entry["id"]: entry["commit"] for entry in MODULE.registry_extensions(text)}
+            for text in (RegistryTest.SHIPPED, registry)
+        )
+        self.assertEqual(after, {**before, "extension:labels": "f" * 40})
+
+    def test_nothing_to_move_leaves_both_files_as_they_are(self):
+        self.assertEqual(self.advance({}), (self.BASELINE, RegistryTest.SHIPPED))
+        with self.assertRaises(ValueError):
+            self.advance({"extension:unknown": {"commit": "f"}})
 
 
 class ReportTest(unittest.TestCase):
