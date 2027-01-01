@@ -144,6 +144,7 @@ class PullRequestTest(unittest.TestCase):
         self.assertEqual(again, [("PATCH", "pulls/7")])
 
     def test_a_failed_comparison_is_neither_an_all_clear_nor_news_later(self):
+        self.assertEqual(self.run_script(errors=["core"]), [])
         self.run_script(core=change("1", commit="new"), skills=change("1", commit="s"))
         self.assertEqual(self.run_script(errors=["core", "skills"]), [("PATCH", "pulls/7")])
         self.assertEqual(self.run_script(errors=["skills"], core=change("1", commit="new")), [("PATCH", "pulls/7")])

@@ -313,8 +313,11 @@ def advance(
             continue
         setting = identity.removeprefix("extension:")
         registry, replaced = re.subn(
-            rf'(\bsetting:\s*"{re.escape(setting)}".*?\brevision:\s*)"[^"]*",[^\n]*',
-            lambda match: f'{match[1]}"{update["commit"]}",',
+            rf'(\bsetting:\s*"{re.escape(setting)}".*?\brevision:\s*)"([^"]*)",[^\n]*',
+            # A comment after the revision names its version, so it goes when the pin moves.
+            lambda match: match[0]
+            if match[2] == update["commit"]
+            else f'{match[1]}"{update["commit"]}",',
             registry,
             count=1,
             flags=re.DOTALL,

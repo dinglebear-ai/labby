@@ -129,6 +129,8 @@ def main() -> int:
             api("PATCH", f"pulls/{number}", state="closed")
         return 0
 
+    if not pull and not fresh:
+        return 0  # something could not be compared, and nothing else is new
     if pull:
         branch = pull["head"]["ref"]
         run("git", "fetch", "--depth=1", "origin", branch)
@@ -174,8 +176,7 @@ def main() -> int:
 
     now = {name: told[name] for name in errors if name in told}
     now |= {name: change["fingerprint"] for name, change in changes.items() if name not in missing}
-    if number:
-        api("PATCH", f"pulls/{number}", body=describe(body, now, report))
+    api("PATCH", f"pulls/{number}", body=describe(body, now, report))
     return 0
 
 

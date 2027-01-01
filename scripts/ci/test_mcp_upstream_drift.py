@@ -277,6 +277,8 @@ class AdvanceTest(unittest.TestCase):
         self.assertEqual(after, {**before, "extension:labels": "f" * 40})
 
     def test_nothing_to_move_leaves_both_files_as_they_are(self):
+        same = {entry["id"]: {"commit": entry["commit"]} for entry in MODULE.registry_extensions(RegistryTest.SHIPPED)}
+        self.assertEqual(self.advance(same), (self.BASELINE, RegistryTest.SHIPPED, []))
         self.assertEqual(self.advance({}), (self.BASELINE, RegistryTest.SHIPPED, []))
         self.assertEqual(self.advance({"extension:unknown": {"commit": "f"}})[2], ["extension:unknown"])
 
