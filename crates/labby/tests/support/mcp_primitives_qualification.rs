@@ -87,6 +87,7 @@ struct FixtureCounters {
     resources: AtomicUsize,
     templates: AtomicUsize,
     prompts: AtomicUsize,
+    deepest_prompt_page: AtomicUsize,
     prompt_gets: AtomicUsize,
     completions: AtomicUsize,
     task_updates: AtomicUsize,
@@ -520,20 +521,28 @@ impl ServerHandler for FixtureServer {
         request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let call = self.counters.prompts.fetch_add(1, Ordering::SeqCst) + 1;
+        self.counters.prompts.fetch_add(1, Ordering::SeqCst);
         match self.mode {
             FixtureMode::Normal => Ok(ListPromptsResult::with_all_items(self.normal_prompts())),
             FixtureMode::PageBomb => {
-                if call > 1 {
-                    let expected = format!("page-{}", call - 1);
-                    if request.as_ref().and_then(|params| params.cursor.as_deref())
-                        != Some(&expected)
-                    {
-                        return Err(ErrorData::invalid_params("page-bomb cursor mismatch", None));
-                    }
-                }
+                // The cursor alone says which page is asked for, as on a real
+                // server: two listings can overlap, and a shared call count
+                // would hand one of them the other's cursor and end it early.
+                let page = match request.as_ref().and_then(|params| params.cursor.as_deref()) {
+                    None => 1,
+                    Some(cursor) => cursor
+                        .strip_prefix("page-")
+                        .and_then(|page| page.parse::<usize>().ok())
+                        .map(|page| page + 1)
+                        .ok_or_else(|| {
+                            ErrorData::invalid_params("page-bomb cursor mismatch", None)
+                        })?,
+                };
+                self.counters
+                    .deepest_prompt_page
+                    .fetch_max(page, Ordering::SeqCst);
                 let mut result = ListPromptsResult::with_all_items(Vec::new());
-                result.next_cursor = Some(format!("page-{call}"));
+                result.next_cursor = Some(format!("page-{page}"));
                 Ok(result)
             }
             FixtureMode::CursorBomb | FixtureMode::ItemBomb | FixtureMode::ByteBomb => {
@@ -694,6 +703,11 @@ impl PrimitiveFixture {
 
     pub(crate) fn prompt_lists(&self) -> usize {
         self.counters.prompts.load(Ordering::SeqCst)
+    }
+
+    /// The highest page any one `prompts/list` pass of a page bomb asked for.
+    pub(crate) fn deepest_prompt_page(&self) -> usize {
+        self.counters.deepest_prompt_page.load(Ordering::SeqCst)
     }
 
     pub(crate) fn prompt_gets(&self) -> usize {
