@@ -200,10 +200,19 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
             "list_resource_templates" | "complete" | "list_events" | "poll_events" => {
                 // Boxed: one of these futures in every tool call's would take
                 // much of a worker's stack.
-                Box::pin(crate::mcp_helpers::dispatch(
+                let answer = Box::pin(crate::mcp_helpers::dispatch(
                     host, tool, &params, caller, surface, scope,
                 ))
-                .await
+                .await?;
+                if tool == "poll_events" && labels_on() {
+                    let name = params.get("name").and_then(Value::as_str);
+                    self.labels.note_result(
+                        name.unwrap_or_default(),
+                        &answer,
+                        &LabelSource::Unknown,
+                    );
+                }
+                Ok(answer)
             }
             "list_resources" => {
                 let upstream = params
@@ -266,8 +275,15 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         ),
                     });
                 }
-                host.resource_operation(tool, params, caller, surface, scope, ctx)
-                    .await
+                let uri = uri.to_owned();
+                let answer = host
+                    .resource_operation(tool, params, caller, surface, scope, ctx)
+                    .await?;
+                if labels_on() {
+                    self.labels
+                        .note_result(&uri, &answer, &resource_source(&uri));
+                }
+                Ok(answer)
             }
             "get_prompt" => {
                 let prompt = params
@@ -363,6 +379,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                     caller,
                     surface,
                     scope,
+                    ctx,
                 ))
                 .await
             }

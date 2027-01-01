@@ -70,6 +70,18 @@ identifiers were removed. Commit links remain the authoritative historical recor
   is refused when the file changed since it was read. It also passes through to
   connected servers that offer it. See
   [Filesystems extension](docs/surfaces/MCP.md#filesystems-extension-experimental).
+- **mcp:** Labby has prompts of its own: use a skill, run a snippet or work with a
+  Stash file, with suggestions as you type. `[gateway].prompt_menu` gives chosen
+  skills and snippets an entry of their own. They replace the `service-discover`
+  prompt, so a client that asks for that name gets an error. See
+  [Prompt menu](docs/runtime/CONFIG.md#prompt-menu).
+- **gateway:** extensions that Labby does not know also reach servers that each
+  person signs in to, under that person's own sign-in. Scripts send their requests
+  with `codemode.request`, and apps on MCP 2026-07-28 hear their notices through the
+  extension's own `subscriptions/listen` fields. See
+  [Extension fields](docs/surfaces/MCP.md#extension-fields-in-subscriptionslisten).
+- **gateway:** a connected server's question that the app did not say it can show
+  now ends the request with error `-32021`, which names what is missing.
 - **code mode:** a task from before a restart still answers. A finished run
   returns its result; a run that was cut off says which calls finished, which
   are uncertain and which question nobody answered. Labby never repeats a call.

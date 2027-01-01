@@ -213,6 +213,21 @@ async fn an_expired_run_is_gone() {
     run.finish(RunOutcome::Result(json!({}))).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(store.find("short", "", "ann").await.unwrap(), None);
+    // Also from the disk, though nobody starts another run.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let file = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|end| end == "db" || end == "sqlite3")
+        })
+        .unwrap();
+    let left: i64 = rusqlite::Connection::open(file)
+        .unwrap()
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[cfg(unix)]

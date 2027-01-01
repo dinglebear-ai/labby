@@ -1204,9 +1204,12 @@ impl CodeModeHost for GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
     ) -> Result<Value, ToolError> {
-        super::extension_request::send(self, &upstream, &method, params, caller, surface, scope)
-            .await
+        super::extension_request::send(
+            self, &upstream, &method, params, caller, surface, scope, &ctx,
+        )
+        .await
     }
 
     async fn list_skills(
@@ -2947,19 +2950,10 @@ async fn intercept_host_outcome(
     let Some(call) = call.filter(InterceptedCall::wants_response) else {
         return Ok(outcome);
     };
-    let refused = |refusal: InterceptorRefusal| interceptor_call_error(&refusal, id);
-    let sent = CallToolResult::structured(outcome.value);
-    let result = call.respond(sent.clone()).await.map_err(refused)?;
-    // The script gets the structured form. A redaction of the text alone would
-    // be lost on it.
-    if result.content != sent.content && result.structured_content == sent.structured_content {
-        return Err(refused(call.withheld(
-            "the change left the structured content as it was".to_owned(),
-        )));
-    }
-    outcome.value = result.structured_content.ok_or_else(|| {
-        refused(call.withheld("the changed result has no structured content".to_owned()))
-    })?;
+    outcome.value = call
+        .respond_value(outcome.value)
+        .await
+        .map_err(|refusal| interceptor_call_error(&refusal, id))?;
     outcome.full_result = None;
     Ok(outcome)
 }
@@ -2979,7 +2973,7 @@ fn skill_file_as_resource(file: &Value) -> Value {
     serde_json::json!({ "contents": [content] })
 }
 
-fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
+pub(super) fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
     interceptor_call_error(refusal, id).into_contract_tool_error()
 }
 

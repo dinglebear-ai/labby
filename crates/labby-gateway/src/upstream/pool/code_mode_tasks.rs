@@ -368,8 +368,8 @@ async fn ask_person(
 /// What a server says about a task whose run is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeftTask {
-    /// It still works on it.
-    Working,
+    /// It still works on it, and wants to be asked again after this long.
+    Working(Duration),
     /// It asks something that nobody can answer any more.
     Asks,
     /// It is done.
@@ -392,12 +392,12 @@ impl UpstreamPool {
             peer: &peer,
             meta: with_tasks_declaration(None),
         };
-        let (payload, _) = server
+        let (payload, poll) = server
             .get(task_id)
             .await
             .map_err(TaskRequestError::into_message)?;
         Ok(match payload {
-            TaskPayload::Working => LeftTask::Working,
+            TaskPayload::Working => LeftTask::Working(poll),
             TaskPayload::InputRequired { .. } => LeftTask::Asks,
             TaskPayload::Completed { result } => {
                 // Only what the tool says: `_meta` may hold links to fetch files.

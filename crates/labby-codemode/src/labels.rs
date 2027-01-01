@@ -219,7 +219,7 @@ impl RunLabels {
     pub fn note_result(&self, on: &str, answer: &Value, source: &LabelSource) {
         let mut found = Found::default();
         found.item(&[answer]);
-        for list in ["content", "contents", "messages"] {
+        for list in ["content", "contents", "messages", "resources", "events"] {
             let blocks = answer.get(list).and_then(Value::as_array);
             let blocks = blocks.map_or(&[][..], Vec::as_slice);
             found.missed += blocks.len().saturating_sub(MAX_BLOCKS) as u64;

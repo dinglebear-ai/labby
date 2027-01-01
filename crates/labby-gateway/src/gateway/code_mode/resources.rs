@@ -12,9 +12,10 @@ use crate::gateway::manager::linked::resource_prefix;
 use crate::gateway::operator_resources::{
     CAPABILITIES_URI, LIMITS_URI, Observed, SERVERS_URI, STATUS_URI, is_live_document, listed,
 };
+use crate::interceptors::InterceptorRefusal;
 use crate::upstream::pool::linked_wire::pass_on;
 
-use super::code_mode_host::{oauth_subject, runtime_owner};
+use super::code_mode_host::{interceptor_tool_error, oauth_subject, runtime_owner};
 use super::native::CodeModeNativeProvider;
 
 impl GatewayManager {
@@ -122,7 +123,7 @@ fn operator_enrichment(caller: &CodeModeCaller) -> crate::gateway::GatewayEnrich
 pub(super) async fn resource_operation(
     manager: &GatewayManager,
     operation: &str,
-    params: Value,
+    mut params: Value,
     caller: &CodeModeCaller,
     surface: CodeModeSurface,
     scope: &ToolScope,
@@ -131,7 +132,8 @@ pub(super) async fn resource_operation(
     let uri = params
         .get("uri")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_owned();
     let forbidden = |message: &str| ToolError::Sdk {
         sdk_kind: "forbidden".into(),
         message: message.into(),
@@ -157,10 +159,7 @@ pub(super) async fn resource_operation(
             return Ok(result);
         }
         (token, provider)
-    } else if let Some((upstream, _)) = uri
-        .strip_prefix("lab://upstream/")
-        .and_then(|rest| rest.split_once('/'))
-    {
+    } else if let Some((upstream, _)) = upstream_address(&uri) {
         let in_scope = scope.allows_resources()
             && manager
                 .scope_upstreams(scope)
@@ -193,7 +192,45 @@ pub(super) async fn resource_operation(
             message: "give a stash://me/ URI or a lab://upstream/<name>/<uri> URI".into(),
         });
     };
-    provider.resource_operation(token, operation, params).await
+    let method = match operation {
+        "write_resource" => "resources/write",
+        "delete_resource" => "resources/delete",
+        _ => {
+            return provider.resource_operation(token, operation, params).await;
+        }
+    };
+    // As for a tool call: interceptors first, since a person is asked about
+    // what is sent.
+    let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, method);
+    let mut intercepted = Box::pin(manager.intercept_resource_change(method, &mut params, None))
+        .await
+        .map_err(refused)?;
+    let arguments = params.as_object().cloned().unwrap_or_default();
+    if let Some((upstream, own)) = upstream_address(&uri) {
+        // On a linked Labby, the server behind it that has the resource.
+        let inner = upstream_address(own).map(|(inner, _)| inner);
+        Box::pin(super::labels::before_method(
+            ctx, upstream, inner, method, &arguments,
+        ))
+        .await?;
+    } else {
+        Box::pin(super::labels::before_stash_write(ctx, &arguments)).await?;
+    }
+    if let Some(call) = intercepted.as_mut() {
+        call.commit();
+    }
+    let result = provider
+        .resource_operation(token, operation, params)
+        .await?;
+    match intercepted {
+        Some(call) => call.respond_value(result).await.map_err(refused),
+        None => Ok(result),
+    }
+}
+
+/// The server and its own URI in a `lab://upstream/<server>/<uri>` address.
+fn upstream_address(uri: &str) -> Option<(&str, &str)> {
+    uri.strip_prefix("lab://upstream/")?.split_once('/')
 }
 
 pub(super) fn reads_operator_resources(caller: &CodeModeCaller, scope: &ToolScope) -> bool {

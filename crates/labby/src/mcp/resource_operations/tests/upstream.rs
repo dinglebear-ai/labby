@@ -118,13 +118,7 @@ impl ServerHandler for Disk {
             "mem://open/failing/down" => return Err(ErrorData::internal_error("down", None)),
             other => panic!("{other} is not text"),
         };
-        Ok(
-            rmcp::model::ReadResourceResult::new(vec![rmcp::model::ResourceContents::text(
-                text,
-                request.uri,
-            )])
-            .into(),
-        )
+        Ok(ReadResourceResult::new(vec![ResourceContents::text(text, request.uri)]).into())
     }
 
     async fn on_custom_request(
@@ -684,6 +678,117 @@ async fn code_mode_runs_keep_to_what_they_were_narrowed_to() {
     let error = ask("stat_resource", open()).await.unwrap_err();
     assert_eq!(error.kind(), "not_found");
     assert!(error.user_message().contains("mcp.extensions.filesystems"));
+}
+
+/// A missing interceptor stops what it covers, so what still passes here is not
+/// covered.
+#[tokio::test]
+async fn interceptors_cover_changes_and_the_reads_of_a_search() {
+    use labby_runtime::mcp_extensions::interceptors::InterceptorsConfig;
+    switch(true);
+    let gateway = gateway(true, json!({})).await;
+    let search = || {
+        gateway.root(
+            Method::Search,
+            json!({"uri": uri("mem://open/tree"), "query": "walrus"}),
+        )
+    };
+    assert_eq!(
+        search().await.unwrap()["resources"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let mut config = gateway.manager.current_config().await;
+    config.interceptors = serde_json::from_value::<InterceptorsConfig>(json!({
+        "enabled": true,
+        "use": [{"server": "guard", "name": "gone", "only_servers": [NAME]}],
+    }))
+    .unwrap();
+    gateway
+        .manager
+        .seed_config_unchecked_for_tests(config)
+        .await;
+    let found = search().await.unwrap();
+    assert_eq!(found["resources"], json!([]));
+    assert_eq!(found["_meta"]["ai.dinglebear.labby/unreadable"], 3);
+
+    let change = json!({"uri": uri("mem://open/a"), "contents": {"text": "x"}, "ifMatch": "1"});
+    let running = run(gateway.server(McpRouteScope::Root));
+    let context = RequestContext::new(NumberOrString::Number(1), running.peer().clone());
+    for method in [Method::Write, Method::Delete] {
+        let error = running
+            .service()
+            .answer_resource_operation(method, change.clone(), &context)
+            .await
+            .unwrap_err();
+        assert_eq!(error.data.unwrap()["kind"], "interceptor_failed");
+    }
+}
+
+/// A rule for a server's tools also holds for what a script changes there
+/// without one.
+#[tokio::test]
+async fn a_script_asks_before_a_change_that_cannot_be_undone() {
+    use labby_codemode::{CodeModeCaller, CodeModeHost as _, CodeModeSurface, ToolScope};
+    use labby_runtime::mcp_extensions::LabelsPreferences;
+    let gateway = gateway(true, json!({})).await;
+    let manager = Arc::new(
+        (*gateway.manager)
+            .clone()
+            .with_code_mode_native_provider(Arc::new(
+                crate::mcp::codemode_native::CanonicalNativeProvider,
+            )),
+    );
+    let mut server = gateway.server(McpRouteScope::Root);
+    server.gateway_manager = Some(Arc::clone(&manager));
+    let running = run(server);
+    let context = RequestContext::new(NumberOrString::Number(1), running.peer().clone());
+    let guard = crate::mcp::codemode_native::register_native_request(running.service(), &context);
+    let ask = async |operation: &str| {
+        manager
+            .resource_operation(
+                operation,
+                json!({"uri": uri("mem://open/a"), "contents": {"text": "x"}, "ifMatch": "1"}),
+                &CodeModeCaller::TrustedLocal,
+                CodeModeSurface::Mcp,
+                &ToolScope::default().with_request_native_context(Some(guard.token())),
+                labby_codemode::ExecCtx::none(),
+            )
+            .await
+            .map(drop)
+            .map_err(|error| error.kind().to_owned())
+    };
+    for (rule, asks) in [
+        ("disk::*", true),
+        ("disk::resources/*", true),
+        ("other::*", false),
+    ] {
+        drop(install(&McpExtensionsPreferences {
+            filesystems: ExtensionSwitch {
+                enabled: Some(true),
+            },
+            labels: LabelsPreferences {
+                enabled: Some(true),
+                irreversible: vec![rule.to_owned()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        for operation in ["write_resource", "delete_resource"] {
+            let expected = if asks {
+                // This caller is nobody whom Labby could ask.
+                Err("input_required_unsupported".to_owned())
+            } else {
+                Ok(())
+            };
+            assert_eq!(ask(operation).await, expected, "{rule} {operation}");
+        }
+        ask("stat_resource").await.unwrap();
+    }
+    switch(false);
 }
 
 /// A file that never answers costs one call its time and is then passed over.

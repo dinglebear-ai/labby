@@ -4,6 +4,8 @@
 use labby_runtime::skills::parse_skill_uri;
 use labby_runtime::skills::wire::SkillEntry;
 use rmcp::model::{CompletionInfo, GetPromptResult, Prompt, PromptArgument};
+#[cfg(feature = "gateway")]
+use rmcp::model::{ReadResourceResult, ResourceContents};
 
 use super::{
     Arguments, Reach, SUGGESTION_WAIT, USE_SKILL, argument, catalog, invalid, no_suggestions,
@@ -11,8 +13,8 @@ use super::{
 };
 use crate::dispatch::error::ToolError;
 use crate::skills::facade::{
-    SkillRegistryContext, VisibleSkillContent, first_party_skill_listing, read_visible_skill_file,
-    skill_listing_within,
+    SkillRegistryContext, VisibleSkillContent, VisibleSkillFile, first_party_skill_listing,
+    read_visible_skill_file, skill_listing_within,
 };
 
 /// A longer `SKILL.md` is read by the agent instead of pasted into the chat.
@@ -242,13 +244,53 @@ fn how_to_read(reach: &Reach<'_>, what: &str) -> String {
     }
 }
 
+/// Read the file as `resources/read` of its address would, so that what an
+/// interceptor refuses or takes out there is not shown here either.
+async fn read_file(
+    reach: &Reach<'_>,
+    registry: &SkillRegistryContext,
+    uri: &str,
+) -> Result<VisibleSkillFile, ToolError> {
+    #[cfg(feature = "gateway")]
+    {
+        let refused = |error: rmcp::ErrorData| {
+            crate::mcp::interceptors::native_refusal(&error)
+                .unwrap_or_else(|| ToolError::internal_message(error.message.to_string()))
+        };
+        let request = rmcp::model::ReadResourceRequestParams::new(uri);
+        let call = reach
+            .server
+            .intercept_resource(&request, reach.context)
+            .await
+            .map_err(refused)?;
+        let mut file = read_visible_skill_file(registry, uri).await?;
+        if let VisibleSkillContent::Text(text) = &mut file.content {
+            let sent = ReadResourceResult::new(vec![ResourceContents::text(text.as_str(), uri)]);
+            let shown =
+                crate::mcp::interceptors::respond_result(call.as_ref(), sent, reach.context)
+                    .await
+                    .map_err(refused)?;
+            *text = match shown.contents.into_iter().next() {
+                Some(ResourceContents::TextResourceContents { text, .. }) => text,
+                _ => String::new(),
+            };
+        }
+        Ok(file)
+    }
+    #[cfg(not(feature = "gateway"))]
+    {
+        let _ = reach;
+        read_visible_skill_file(registry, uri).await
+    }
+}
+
 async fn render(
     reach: &Reach<'_>,
     uri: &str,
     task: Option<&str>,
 ) -> Result<GetPromptResult, ToolError> {
     let registry = registry(reach).await?;
-    let file = read_visible_skill_file(&registry, uri).await?;
+    let file = read_file(reach, &registry, uri).await?;
     if file.uri != file.skill_uri {
         return Err(invalid(
             "skill",

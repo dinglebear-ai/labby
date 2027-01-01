@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use labby_codemode::CodeModeCaller;
+use labby_codemode::recorder::CallEnd;
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::GatewayManager;
@@ -39,10 +40,19 @@ impl GatewayManager {
         owner: &UpstreamRuntimeOwner,
         caller: &CodeModeCaller,
     ) -> Option<LeftTask> {
-        self.at_left_task(upstream, owner, caller, async |pool, config, subject| {
-            pool.left_task(config, subject, task_id).await
-        })
-        .await
+        let mut left = self
+            .at_left_task(upstream, owner, caller, async |pool, config, subject| {
+                pool.left_task(config, subject, task_id).await
+            })
+            .await?;
+        // The call's own interceptors ended with its run, so nothing checks the
+        // answer any more. That the call worked is all that is passed on then.
+        if let LeftTask::Ended(CallEnd::Ok { result, .. }) = &mut left
+            && self.interceptors_active().await
+        {
+            *result = None;
+        }
+        Some(left)
     }
 
     /// Tell `upstream`, as `caller`, to stop such a task, and say whether the

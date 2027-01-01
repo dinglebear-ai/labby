@@ -17,6 +17,8 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CustomRequest, CustomResult, ErrorCode, JsonObject,
     Resource, ResourceTemplate, ServerCapabilities,
 };
+#[cfg(feature = "gateway")]
+use rmcp::model::{ReadResourceRequestParams, ReadResourceResult, ResourceContents};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use serde::Deserialize;
@@ -47,6 +49,9 @@ const EXPIRES_META: &str = "ai.dinglebear.labby/expires-at";
 #[cfg(feature = "gateway")]
 const MAX_REVISION_IN_MESSAGE: usize = 256;
 const SNIPPET_META: &str = "ai.dinglebear.labby/snippet";
+/// How many excerpts of one search go through the interceptors together.
+#[cfg(feature = "gateway")]
+const EXCERPTS_AT_ONCE: usize = 8;
 const DIRECTORY_TYPE: &str = "inode/directory";
 /// Provisional codes of the specification.
 const PRECONDITION_FAILED: ErrorCode = ErrorCode(-32010);
@@ -545,11 +550,36 @@ impl LabMcpServer {
         params: Value,
         context: &RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
+        #[cfg(feature = "gateway")]
+        let result = self
+            .intercepted_resource_operation(method, params, context)
+            .await;
+        #[cfg(not(feature = "gateway"))]
         let result = self.resource_operation(method, params, context).await;
         // A stateless HTTP request's relay connection serves no other request.
         #[cfg(feature = "gateway")]
         self.finish_stateless_relay_session().await;
         result.map(CustomResult::new)
+    }
+
+    /// A write or delete goes through the interceptors first, as a tool call
+    /// does. Code Mode runs them itself, before it asks the person.
+    #[cfg(feature = "gateway")]
+    async fn intercepted_resource_operation(
+        &self,
+        method: Method,
+        mut params: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Value, ErrorData> {
+        let call = match &self.gateway_manager {
+            Some(manager) if method.changes() => {
+                self.intercept_resource_change(manager, method.name(), &mut params, context)
+                    .await?
+            }
+            _ => None,
+        };
+        let result = self.resource_operation(method, params, context).await?;
+        super::interceptors::respond_value(call.as_ref(), result, context).await
     }
 
     /// One operation as the request's caller, whichever surface it came from.
@@ -560,11 +590,75 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
         let uri = params["uri"].as_str().unwrap_or_default().to_owned();
-        let result = self.select_resource(method, params, context).await?;
-        if method == Method::Delete && uri.starts_with("stash://") {
+        #[cfg_attr(not(feature = "gateway"), allow(unused_mut))]
+        let mut result = self.select_resource(method, params, context).await?;
+        if !uri.starts_with("stash://") {
+            return Ok(result);
+        }
+        if method == Method::Delete {
             return Box::pin(self.delete_stash_resource(&uri, result, context)).await;
         }
+        #[cfg(feature = "gateway")]
+        if method == Method::Search {
+            self.intercept_excerpts(&mut result, context).await;
+        }
+        #[cfg(feature = "gateway")]
+        {
+            let mut labels = None;
+            super::labels::label_own_answer("stash", method.action(), &mut labels);
+            if let Some(labels) = labels {
+                result["_meta"] = json!(labels);
+            }
+        }
         Ok(result)
+    }
+
+    /// An excerpt is a part of the file, so it goes through the interceptors
+    /// like a read of it. A file that they keep back is not in the result.
+    #[cfg(feature = "gateway")]
+    async fn intercept_excerpts(&self, result: &mut Value, context: &RequestContext<RoleServer>) {
+        use futures::StreamExt as _;
+        let active = match &self.gateway_manager {
+            Some(manager) => manager.interceptors_active().await,
+            None => false,
+        };
+        let Some(Value::Array(found)) = result.get_mut("resources").filter(|_| active) else {
+            return;
+        };
+        let checks: Vec<_> = std::mem::take(found)
+            .into_iter()
+            .map(|entry| self.intercept_excerpt(entry, context))
+            .collect();
+        *found = futures::stream::iter(checks)
+            .buffered(EXCERPTS_AT_ONCE)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+    }
+
+    #[cfg(feature = "gateway")]
+    async fn intercept_excerpt(
+        &self,
+        mut entry: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<Value> {
+        let Some(excerpt) = entry["_meta"][SNIPPET_META].as_str().map(str::to_owned) else {
+            return Some(entry);
+        };
+        let uri = entry["uri"].as_str()?.to_owned();
+        let request = ReadResourceRequestParams::new(uri.as_str());
+        let call = self.intercept_resource(&request, context).await.ok()?;
+        let sent = ReadResourceResult::new(vec![ResourceContents::text(excerpt, uri)]);
+        let shown = super::interceptors::respond_result(call.as_ref(), sent, context)
+            .await
+            .ok()?;
+        let ResourceContents::TextResourceContents { text, .. } =
+            shown.contents.into_iter().next()?
+        else {
+            return None;
+        };
+        entry["_meta"][SNIPPET_META] = text.into();
+        Some(entry)
     }
 
     /// [`Self::resource_operation`], except that a delete of a Stash file only

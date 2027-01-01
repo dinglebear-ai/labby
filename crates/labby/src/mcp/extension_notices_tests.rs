@@ -380,8 +380,8 @@ impl Fixture {
     }
 
     /// A Labby on HTTP that takes each request's token for the person's name.
-    async fn labby(&self, route_scope: McpRouteScope) -> String {
-        let server = LabMcpServer {
+    fn server(&self, route_scope: McpRouteScope) -> LabMcpServer {
+        LabMcpServer {
             noted_caller: Default::default(),
             installation_id: None,
             registry: Arc::new(crate::registry::build_default_registry()),
@@ -397,7 +397,11 @@ impl Fixture {
             route_scope,
             relay_session_id: 0,
             code_mode_widget_callbacks_enabled_for_test: false,
-        };
+        }
+    }
+
+    async fn labby(&self, route_scope: McpRouteScope) -> String {
+        let server = self.server(route_scope);
         serve(
             move || LabMcpServer {
                 noted_caller: Default::default(),
@@ -683,6 +687,21 @@ async fn fields_are_confirmed_only_where_a_server_could_know_them() {
     let app = app(&empty, "alice", with_foo()).await;
     let hears = listen(&app, FIELD).await;
     assert!(hears.acknowledged().extensions.is_empty());
+
+    // What a server that is not connected declares is not known, such as right
+    // after a start.
+    let server = fixture.server(McpRouteScope::protected_subset(
+        "shared",
+        [SHARED],
+        Vec::<String>::new(),
+        false,
+    ));
+    let mut asks = SubscriptionFilter::default();
+    asks.extensions.insert(FIELD.to_owned(), json!(true));
+    let pool = fixture.manager.current_pool_sync().unwrap();
+    pool.drain_for_swap("test").await;
+    assert!(!pool.is_connected_now(SHARED));
+    assert_eq!(server.accepted_extension_fields(&asks).len(), 1);
 }
 
 /// Rights are read again while an app listens: a server that is no longer shared
@@ -793,6 +812,7 @@ async fn a_script_asks_with_the_persons_own_rights() {
                 &caller,
                 CodeModeSurface::Mcp,
                 &ToolScope::default(),
+                labby_codemode::ExecCtx::none(),
             )
             .await
             .map_err(|error| error.kind().to_owned())

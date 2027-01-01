@@ -13,8 +13,8 @@ use labby_runtime::mcp_extensions::interceptors::{
     DEFAULT_INTERCEPTOR_TIMEOUT_MS, InterceptorPhase, InterceptorUse, LABBY_TARGET,
 };
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, CustomRequest, GetMeta as _, JsonObject,
-    RequestMetaObject,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, CustomRequest, GetMeta as _,
+    JsonObject, RequestMetaObject,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -201,6 +201,29 @@ impl InterceptedCall {
         Ok(result)
     }
 
+    /// [`Self::respond`] for a bare VALUE, which interceptors see as the
+    /// structured content of a tool result.
+    ///
+    /// # Errors
+    /// The answer must not reach the caller.
+    pub async fn respond_value(&self, value: Value) -> Result<Value, InterceptorRefusal> {
+        if !self.wants_response() {
+            return Ok(value);
+        }
+        let sent = CallToolResult::structured(value);
+        let result = self.respond(sent.clone()).await?;
+        // The caller gets the structured form. A redaction of the text alone
+        // would be lost on it.
+        if result.content != sent.content && result.structured_content == sent.structured_content {
+            return Err(
+                self.withheld("the change left the structured content as it was".to_owned())
+            );
+        }
+        result
+            .structured_content
+            .ok_or_else(|| self.withheld("the changed result has no structured content".to_owned()))
+    }
+
     /// The refusal for a call that INTERCEPTOR changed into one Labby cannot make.
     #[must_use]
     pub fn refused(&self, interceptor: &str, reason: &str) -> InterceptorRefusal {
@@ -335,6 +358,53 @@ impl GatewayManager {
             )
             .await?
             .map(|(call, _)| call))
+    }
+
+    /// Run a write or delete of the resource in PARAMS through its
+    /// interceptors, changing PARAMS in place. MCP's interceptors have no event
+    /// for either, so they see a `tools/call` that is named like METHOD.
+    ///
+    /// # Errors
+    /// The resource must not be changed.
+    pub async fn intercept_resource_change(
+        &self,
+        method: &str,
+        params: &mut Value,
+        meta: Option<&RequestMetaObject>,
+    ) -> Result<Option<InterceptedCall>, InterceptorRefusal> {
+        if !self.interceptors_active().await {
+            return Ok(None);
+        }
+        let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_owned) else {
+            return Ok(None);
+        };
+        let split = uri
+            .strip_prefix("lab://upstream/")
+            .and_then(|rest| rest.split_once('/'));
+        let (target, own) = self.locate(split, &uri, InterceptTarget::Labby).await;
+        let mut arguments = params.as_object().cloned().unwrap_or_default();
+        let request_meta = arguments.remove("_meta");
+        arguments.insert("uri".to_owned(), own.into());
+        let Some((call, changed)) = self
+            .intercept(target, EVENT_TOOLS_CALL, trace_id(meta), || {
+                request_payload(method, Some(&arguments))
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(changed) = changed {
+            let mut changed = changed_arguments(changed).unwrap_or_default();
+            if changed.get("uri").and_then(Value::as_str) != Some(own) {
+                return Err(call.refused("that changed the call", "it may not change `uri`"));
+            }
+            changed.insert("uri".to_owned(), uri.clone().into());
+            if let Some(meta) = request_meta {
+                changed.insert("_meta".to_owned(), meta);
+            }
+            *params = Value::Object(changed);
+        }
+        Ok(Some(call))
     }
 
     /// The target of `<server>/<own name>`, and that own name. A prefix that is

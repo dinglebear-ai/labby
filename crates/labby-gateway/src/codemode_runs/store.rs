@@ -456,9 +456,34 @@ impl RunStore {
     }
 }
 
+/// How long the store may be idle before it looks for expired runs.
+const PRUNE_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_mins(10)
+};
+
 /// Commit jobs in batches until the store is dropped.
 fn work(conn: &Connection, waiting: &mpsc::Receiver<Job>) {
-    while let Ok(first) = waiting.recv() {
+    loop {
+        let first = match waiting.recv_timeout(PRUNE_EVERY) {
+            Ok(first) => first,
+            // Kept answers go at their time, also when nothing else happens.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Err(error) = prune(conn) {
+                    tracing::warn!(
+                        surface = "dispatch",
+                        service = "code_mode",
+                        action = "codemode.record.prune",
+                        kind = "internal_error",
+                        error = %error,
+                        "could not delete expired Code Mode runs"
+                    );
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         let mut batch = vec![first];
         while batch.len() < MAX_BATCH
             && let Ok(job) = waiting.try_recv()

@@ -454,10 +454,13 @@ async fn waiting_runs_do_not_crowd_out_a_sign_in() {
     let answers = CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
     let others = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        for binding in ["one", "two"] {
-            start(binding).await.unwrap();
+        for number in 0..MAX_PARKED_PER_OWNER {
+            start(&format!("other-{number}")).await.unwrap();
         }
-        assert!(start("three").await.is_err(), "the fixture fills the room");
+        assert!(
+            start("one-more").await.is_err(),
+            "the fixture fills the room"
+        );
     };
     let progress = RunProgress::default();
     let (rest, ()) = tokio::join!(

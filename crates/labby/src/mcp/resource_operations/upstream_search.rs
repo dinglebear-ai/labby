@@ -10,12 +10,17 @@
 
 use std::time::{Duration, Instant};
 
+use labby_codemode::labels::{DATA_LABELS_KEY, LabelSource, RunLabels};
+use labby_runtime::mcp_extensions::{McpExtension, enabled};
 use percent_encoding::percent_decode_str;
-use rmcp::model::{ErrorCode, ReadResourceRequestParams, ReadResourceResponse, ResourceContents};
+use rmcp::model::{
+    ErrorCode, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    ResourceContents,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{DIRECTORY_TYPE, Method, Params, SNIPPET_META, is_text_type, operation_error};
 use crate::dispatch::file_stash::{
@@ -160,7 +165,39 @@ fn says_no(error: &ErrorData) -> bool {
             .is_some_and(|data| data["reason"].is_string())
 }
 
+/// The data labels on a file that was read and on its entry, combined, for the
+/// entry that now shows a part of it.
+fn labels_of(read: &ReadResourceResult, entry: &Value) -> Option<Map<String, Value>> {
+    if !enabled(McpExtension::Labels) {
+        return None;
+    }
+    let labels = RunLabels::default();
+    for answer in [&json!(read), entry] {
+        labels.note_result("", answer, &LabelSource::Unknown);
+    }
+    labels.report().map(|report| report.schemes)
+}
+
 impl LabMcpServer {
+    /// Read one file as `resources/read` would, interceptors included. `None`
+    /// when they keep it from the caller or it is no finished answer.
+    async fn read_for_search(
+        &self,
+        address: String,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Option<ReadResourceResult>, ErrorData> {
+        let request = ReadResourceRequestParams::new(address);
+        let Ok(call) = self.intercept_resource(&request, context).await else {
+            return Ok(None);
+        };
+        let read = self.read_resource_impl(request, context.clone()).await?;
+        let ReadResourceResponse::Complete(read) = read else {
+            return Ok(None);
+        };
+        let shown = crate::mcp::interceptors::respond_result(call.as_ref(), read, context).await;
+        Ok(shown.ok())
+    }
+
     /// Search the directory at `uri` and below it.
     pub(super) async fn search_upstream(
         &self,
@@ -317,14 +354,9 @@ impl LabMcpServer {
                     continue;
                 }
                 requests += 1;
-                let read = tokio::time::timeout(
-                    left,
-                    Box::pin(self.read_resource_impl(
-                        ReadResourceRequestParams::new(address),
-                        context.clone(),
-                    )),
-                )
-                .await;
+                let read =
+                    tokio::time::timeout(left, Box::pin(self.read_for_search(address, context)))
+                        .await;
                 let Ok(read) = read else {
                     // The next call lists this directory again and then comes to
                     // this file. If that is what just happened, pass it over.
@@ -337,8 +369,8 @@ impl LabMcpServer {
                     }
                     break;
                 };
-                let contents = match read {
-                    Ok(ReadResourceResponse::Complete(read)) => read.contents,
+                let read = match read {
+                    Ok(Some(read)) => read,
                     Err(error) if !says_no(&error) => {
                         // The server is failing, so the files that are left
                         // are not passed over: go on from this one later.
@@ -355,7 +387,8 @@ impl LabMcpServer {
                         continue;
                     }
                 };
-                let shown = contents.iter().find_map(|contents| match contents {
+                let labels = labels_of(&read, &entry);
+                let shown = read.contents.iter().find_map(|contents| match contents {
                     ResourceContents::TextResourceContents { text, .. }
                         if text.len() <= MAX_TEXT_BYTES =>
                     {
@@ -368,6 +401,9 @@ impl LabMcpServer {
                     entry["_meta"] = json!({});
                 }
                 entry["_meta"][SNIPPET_META] = shown.into();
+                if let Some(schemes) = labels {
+                    entry["_meta"][DATA_LABELS_KEY] = json!({ "schemes": schemes });
+                }
             }
             found.push(entry);
         }

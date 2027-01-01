@@ -29,6 +29,7 @@ fn interrupted(calls: Vec<StoredCall>) -> Recovered {
             calls,
         },
         left: HashMap::new(),
+        withhold_results: false,
     }
 }
 
@@ -120,7 +121,9 @@ fn a_task_shows_the_stored_end_and_waits_for_servers_still_at_work() {
     };
     assert_eq!(status(stopped()), TaskStatus::Completed);
     let mut working = stopped();
-    working.left.insert(1, LeftTask::Working);
+    working
+        .left
+        .insert(1, LeftTask::Working(std::time::Duration::from_secs(60)));
     assert_eq!(status(working), TaskStatus::Working);
     for (state, expected) in [
         (StoredRunState::Cancelled, TaskStatus::Cancelled),
@@ -138,4 +141,23 @@ fn a_task_shows_the_stored_end_and_waits_for_servers_still_at_work() {
         run.run.state = state;
         assert_eq!(status(run), expected);
     }
+}
+
+/// Nobody put the kept answers before the interceptors that are on now, and the
+/// caller asks the server that still works no sooner than it wants.
+#[test]
+fn a_report_keeps_to_interceptors_labels_and_the_servers_pace() {
+    let mut stopped = interrupted(vec![call(1, "a::read", StoredCallState::Ok)]);
+    stopped.run.calls[0].result = Some(r#"{"word":"walrus"}"#.into());
+    assert!(json!(stopped.report(ROOM)).to_string().contains("walrus"));
+    stopped.withhold_results = true;
+    let report = json!(stopped.report(ROOM)).to_string();
+    assert!(!report.contains("walrus") && report.contains("a::read"));
+
+    let mut stopped = interrupted(vec![call(1, "b::task", StoredCallState::Started)]);
+    stopped
+        .left
+        .insert(1, LeftTask::Working(std::time::Duration::from_secs(60)));
+    let task = json!(stopped.into_task("t", ROOM));
+    assert_eq!(task["pollIntervalMs"], 60_000);
 }
