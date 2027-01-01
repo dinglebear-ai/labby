@@ -588,4 +588,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests;
+mod dpop_tests;
