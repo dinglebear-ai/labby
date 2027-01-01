@@ -623,3 +623,29 @@ fn snippet_defaults_keep_every_object_key() {
         "{value}"
     );
 }
+
+#[test]
+fn sandbox_search_finds_names_and_words_in_any_script() {
+    let entries = [
+        discovery_entry("mail", "发送邮件", "发送一封电子邮件"),
+        discovery_entry("mail", "send_mail", "Отправить письмо получателю"),
+        discovery_entry("mail", "list_calendar", "列出日历事件"),
+    ];
+    for (query, expected) in [
+        ("发送邮件", "发送邮件"),
+        ("ОТПРАВИТЬ письмо", "send_mail"),
+        ("日历", "list_calendar"),
+        ("send mail", "send_mail"),
+    ] {
+        let value = run_discovery(
+            &entries,
+            "[]",
+            &format!(
+                "const found = await codemode.search({});\n\
+                 globalThis.result = JSON.stringify(found.results.map(hit => hit.name));",
+                serde_json::to_string(query).unwrap()
+            ),
+        );
+        assert_eq!(value, serde_json::json!([expected]), "{query}");
+    }
+}

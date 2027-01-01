@@ -1434,7 +1434,7 @@ fn summary(
         canonical_uri: active.then(|| first_party_skill_uri(&record.name, SKILL_MD_FILE)),
         current_generation,
         published_library_version,
-        allowed_actions: item_allowed_actions(can_mutate, active),
+        allowed_actions: item_allowed_actions(can_mutate, active, record.archived),
         latest_revision_files: record
             .latest_revision_files
             .iter()
@@ -1459,10 +1459,13 @@ fn provenance_source(provider: Option<&str>) -> &'static str {
     }
 }
 
-fn item_allowed_actions(personal: bool, active: bool) -> Vec<&'static str> {
+fn item_allowed_actions(personal: bool, active: bool, archived: bool) -> Vec<&'static str> {
     let mut actions = vec!["artifacts.get", "artifacts.read", "artifacts.history"];
     if personal {
-        actions.extend(["artifacts.save", "artifacts.archive", "artifacts.activate"]);
+        actions.extend(["artifacts.save", "artifacts.activate"]);
+        if !archived {
+            actions.push("artifacts.archive");
+        }
         if active {
             actions.push("artifacts.deactivate");
         }
@@ -2389,7 +2392,7 @@ mod tests {
 
     #[test]
     fn active_owned_artifacts_still_advertise_revision_activation() {
-        let actions = item_allowed_actions(true, true);
+        let actions = item_allowed_actions(true, true, false);
         assert!(actions.contains(&"artifacts.activate"));
         assert!(actions.contains(&"artifacts.deactivate"));
     }
@@ -2974,6 +2977,12 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("{action}: {error:?}"));
             assert_eq!(response["library_version"], 3, "{action}");
+            if action == "artifacts.get" {
+                // Activating it brings it back; it cannot be archived twice.
+                let allowed = response["allowed_actions"].as_array().unwrap();
+                assert!(allowed.contains(&json!("artifacts.activate")));
+                assert!(!allowed.contains(&json!("artifacts.archive")));
+            }
         }
         let durable = after_replay
             .receipts
@@ -3089,6 +3098,26 @@ mod tests {
             )
             .await
             .unwrap();
+        let version = store.library_snapshot().unwrap().version;
+        let activated = service
+            .dispatch(
+                &runtime,
+                caller(),
+                "bootstrap-default",
+                "artifacts.activate",
+                json!({
+                    "artifact_id": artifact_id,
+                    "expected_revision_id": revision_id,
+                    "expected_library_version": version,
+                    "idempotency_key": "bring-back"
+                }),
+                &SkillLibraryCorrelationId::parse("bring-back").unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(activated["outcome"], "committed");
+        let record = &store.library_snapshot().unwrap().records[&artifact_id];
+        assert!(!record.archived && record.active_revision_id.is_some());
     }
 
     #[tokio::test]

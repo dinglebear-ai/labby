@@ -177,6 +177,8 @@ struct AuthLayerInner {
     project_session_revalidator: Option<Arc<dyn ProjectSessionRevalidator>>,
     product_credential_verifier: Option<Arc<dyn ProductCredentialVerifier>>,
     product_access_grant_resolver: Option<Arc<dyn ProductAccessGrantResolver>>,
+    /// Accept a product credential only for the resource it is bound to.
+    product_credential_resource_required: bool,
     project_session_state: Option<Arc<ProjectSessionState>>,
     static_browser_session_state: Option<Arc<crate::static_session::StaticBrowserSessionState>>,
     agent_tokens: Option<Arc<dyn AgentTokenVerifier>>,
@@ -205,6 +207,7 @@ impl AuthLayer {
                 project_session_revalidator: None,
                 product_credential_verifier: None,
                 product_access_grant_resolver: None,
+                product_credential_resource_required: false,
                 project_session_state: None,
                 static_browser_session_state: None,
                 agent_tokens: None,
@@ -238,6 +241,7 @@ impl AuthLayer {
                 project_session_revalidator: None,
                 product_credential_verifier: None,
                 product_access_grant_resolver: None,
+                product_credential_resource_required: false,
                 project_session_state: None,
                 static_browser_session_state: None,
                 agent_tokens: None,
@@ -355,6 +359,14 @@ impl AuthLayer {
         resolver: Arc<dyn ProductAccessGrantResolver>,
     ) -> Self {
         self.with(|inner| inner.product_access_grant_resolver = Some(resolver))
+    }
+
+    /// Accept a product credential only when it is bound to this layer's
+    /// resource URL, as an OAuth token has to be. A layer without a resource
+    /// URL then accepts none.
+    #[must_use]
+    pub fn with_product_credential_resource_required(self, required: bool) -> Self {
+        self.with(|inner| inner.product_credential_resource_required = required)
     }
 
     #[must_use]
@@ -553,6 +565,17 @@ async fn authenticate(
                 if !source_grant_matches_bound(&source_grant, &bound_grant) {
                     return Err(product_credential_denied_response(layer));
                 }
+                if layer.product_credential_resource_required
+                    && layer.resource_url.as_deref().is_none_or(|resource| {
+                        canonical_resource(resource) != canonical_resource(&bound_grant.resource)
+                    })
+                {
+                    tracing::warn!(
+                        route = %bound_grant.route_id,
+                        "product credential refused: it is bound to another resource"
+                    );
+                    return Err(product_credential_denied_response(layer));
+                }
                 let identity = VerifiedIdentity::local_credential_with_issuer(
                     Authenticator::ProductCredential,
                     bound_grant.issuer.clone(),
@@ -663,9 +686,7 @@ async fn authenticate(
                 .resource_url
                 .as_deref()
                 .map_or_else(|| canonical_resource_url(auth_state), str::to_string);
-            let expected_aud = url::Url::parse(&configured_aud).map_or(configured_aud, |url| {
-                url.as_str().trim_end_matches('/').to_string()
-            });
+            let expected_aud = canonical_resource(&configured_aud);
             match auth_state.signing_keys.validate_access_token_with_issuer(
                 &token,
                 &expected_aud,
@@ -1094,6 +1115,14 @@ fn project_session_unavailable_response(layer: &AuthLayerInner) -> Response {
     } else {
         error.into_response()
     }
+}
+
+/// The form in which resource URLs are compared.
+fn canonical_resource(resource: &str) -> String {
+    url::Url::parse(resource).map_or_else(
+        |_| resource.to_owned(),
+        |url| url.as_str().trim_end_matches('/').to_owned(),
+    )
 }
 
 /// Constant-time byte comparison for static-bearer matching (prevents

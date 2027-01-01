@@ -1183,9 +1183,12 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
         let token = configure_server_env(env_path, plan)?;
         chown_tree(Path::new("/home/labby/.labby"), "labby")?;
         let executable = std::env::current_exe().context("resolve current Labby executable")?;
-        let outcome = crate::dispatch::setup::host_service::install_self_transaction(&executable)
-            .await
-            .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
+        let outcome = crate::dispatch::setup::host_service::install_self_transaction(
+            &executable,
+            crate::dispatch::setup::host_service::Wait::Not,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
         if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
             // Access stores enforce same-user ownership, including during health
             // inspection. Bootstrap with the installed executable as the service
@@ -1204,11 +1207,11 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
                 ],
                 "bootstrap native static bearer owner",
             )?;
-            crate::dispatch::setup::host_service::restart()
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("refresh native owner admission: {}", e.user_message())
-                })?;
+            crate::dispatch::setup::host_service::restart(
+                crate::dispatch::setup::host_service::Wait::Not,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("refresh native owner admission: {}", e.user_message()))?;
         }
         configure_local_client(plan, token.as_deref())?;
         return Ok(json!({
@@ -1569,8 +1572,8 @@ fn accepts_static_token(plan: &SetupPlan) -> bool {
     )
 }
 
-/// Configuration-only setup leaves `LABBY_SERVER_URL` alone, so it must not
-/// give this server's token to a file that connects to another server.
+/// Configuration-only setup leaves a `LABBY_SERVER_URL` of another server alone,
+/// so it must not give this server's token to a file that connects there.
 fn ensure_no_other_connection(path: &Path, plan: &SetupPlan) -> Result<()> {
     let saved = SavedToken::read(path)?;
     if let Some(url) = saved.other_server(&server_address(plan), accepts_static_token(plan)) {
@@ -1663,7 +1666,7 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
         EnvEntry::new("LABBY_MCP_HTTP_HOST", plan.host.clone()).force(),
         EnvEntry::new("LABBY_MCP_HTTP_PORT", plan.port.to_string()).force(),
     ];
-    if takes_over {
+    if takes_over || saved.connects_to_former_address(&server_address(plan)) {
         entries.push(EnvEntry::new("LABBY_SERVER_URL", advertised_url(plan)).force());
     }
     if let Some(public_url) = plan.public_url.as_deref() {

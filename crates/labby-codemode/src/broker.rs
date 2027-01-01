@@ -58,6 +58,23 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
         self
     }
 
+    /// Whether this execution's catalog marks `id` as a tool that only reads.
+    pub(crate) fn is_read_only_tool(&self, id: &str) -> bool {
+        let render = self
+            .discovery_render
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        render.as_ref().is_some_and(|render| {
+            render.entries.iter().any(|entry| {
+                entry.id == id
+                    && entry
+                        .safety
+                        .as_ref()
+                        .is_some_and(|safety| safety.read_only == Some(true))
+            })
+        })
+    }
+
     /// Forward upstream input requests raised during this run through
     /// `broker`. While a request waits on a person the run's execution budget
     /// is paused.

@@ -89,7 +89,7 @@ pub(crate) struct LoadoutUpdateParams {
 pub(crate) struct GatewayLoadoutPatch {
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     pub description: Option<Option<String>>,
     #[serde(default)]
     pub upstreams: Option<Vec<String>>,

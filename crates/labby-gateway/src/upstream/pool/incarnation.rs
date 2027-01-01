@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::BTreeSet;
 use thiserror::Error;
 
-use super::super::types::UpstreamEntry;
+use super::super::types::{ToolExposurePolicy, UpstreamEntry};
 use super::{UpstreamConnection, UpstreamPool};
 
 static NEXT_CONNECTION_INCARNATION: AtomicU64 = AtomicU64::new(1);
@@ -142,11 +142,15 @@ impl UpstreamPool {
             }
         })
     }
-    /// Whether UPSTREAM's prompts are for anyone: nothing asks for them otherwise.
-    pub(super) fn proxies_prompts(&self, upstream: &str) -> bool {
-        self.configured_upstreams
-            .get(upstream)
-            .is_none_or(|config| config.proxy_prompts)
+
+    /// Whether the prompts of UPSTREAM are for anyone: nothing asks for them
+    /// otherwise. A changed setting may reach either of the two first.
+    pub(super) fn proxies_prompts(&self, upstream: &str, entry: &UpstreamEntry) -> bool {
+        entry.prompt_exposure_policy != ToolExposurePolicy::Off
+            && self
+                .configured_upstreams
+                .get(upstream)
+                .is_none_or(|config| config.proxy_prompts)
     }
 
     pub(super) async fn observe_routable_prompt_connections(
@@ -160,7 +164,7 @@ impl UpstreamPool {
             .iter()
             .filter(|(name, entry)| {
                 allowed.is_none_or(|allowed| allowed.contains(*name))
-                    && self.proxies_prompts(name)
+                    && self.proxies_prompts(name, entry)
                     && entry
                         .health_for(super::super::types::UpstreamCapability::Prompts)
                         .is_routable()

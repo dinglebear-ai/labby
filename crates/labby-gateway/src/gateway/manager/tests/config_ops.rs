@@ -1236,6 +1236,35 @@ async fn staged_loadout_patch_merges_after_writer_lease() {
     patch_observes_latest_loadout_after_waiting_for_writer(true).await;
 }
 
+#[tokio::test]
+async fn loadout_patch_clears_the_description_with_null_and_keeps_an_omitted_one() {
+    use labby_runtime::gateway_config::GatewayLoadoutConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let cfg = GatewayConfig {
+        loadouts: vec![GatewayLoadoutConfig {
+            name: "ops".into(),
+            description: Some("old".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    crate::gateway::config::write_gateway_config(&path, &cfg).unwrap();
+    let manager = GatewayManager::new(path, GatewayRuntimeHandle::default());
+    manager.seed_config(cfg).await;
+    for (patch, expected) in [
+        (serde_json::json!({"expose_tools": false}), Some("old")),
+        (serde_json::json!({"description": null}), None),
+    ] {
+        manager
+            .loadout_patch("ops", serde_json::from_value(patch.clone()).unwrap())
+            .await
+            .unwrap();
+        let saved = manager.loadout_get("ops").await.unwrap();
+        assert_eq!(saved.description.as_deref(), expected, "{patch}");
+    }
+}
+
 struct FailBearerReconcileStore {
     inner: crate::gateway::config_store::FsGatewayConfigStore,
     path: PathBuf,
@@ -1698,4 +1727,76 @@ async fn reload_publishes_kernel_budgets_only_for_an_accepted_config() {
         labby_codemode::effective_storage_limits()["max_calls_per_run"],
         7
     );
+}
+
+/// What clients see follows the allowlists at once, so they must be told, also
+/// where Code Mode hides the tools from the main route.
+#[tokio::test]
+async fn an_exposure_edit_announces_the_lists_it_changes() {
+    use crate::gateway::params::GatewayUpdatePatch;
+
+    let hide = || Some(Some(vec!["nothing".to_string()]));
+    let patch = GatewayUpdatePatch::default;
+    let edits = [
+        (
+            "tools",
+            GatewayUpdatePatch {
+                expose_tools: hide(),
+                ..patch()
+            },
+            (true, false, false),
+        ),
+        (
+            "resources",
+            GatewayUpdatePatch {
+                expose_resources: hide(),
+                ..patch()
+            },
+            (false, true, false),
+        ),
+        (
+            "prompts",
+            GatewayUpdatePatch {
+                expose_prompts: hide(),
+                ..patch()
+            },
+            (false, false, true),
+        ),
+        (
+            "prompts switch",
+            GatewayUpdatePatch {
+                proxy_prompts: Some(true),
+                ..patch()
+            },
+            (false, false, true),
+        ),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut manager = GatewayManager::new(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    );
+    manager
+        .add(fixture_http_upstream("alpha"), None, None, None)
+        .await
+        .expect("add");
+    let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::gateway::types::CatalogChangeNotifier::new(notify_tx));
+    assert!(manager.code_mode_enabled().await);
+
+    for (edit, patch, expected) in edits {
+        manager
+            .update("alpha", patch, None, None, None)
+            .await
+            .expect("update");
+        let diff = notify_rx.try_recv().map(|event| event.diff);
+        let told = diff.map(|diff| {
+            (
+                diff.tools_changed,
+                diff.resources_changed,
+                diff.prompts_changed,
+            )
+        });
+        assert_eq!(told, Ok(expected), "{edit}");
+    }
 }

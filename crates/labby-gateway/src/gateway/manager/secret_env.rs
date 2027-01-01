@@ -5,10 +5,10 @@
 //! The values go to the credential file through the config transaction; the
 //! upstream keeps only the names, in `secret_env` and `headers_env`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use labby_runtime::error::ToolError;
-use labby_runtime::gateway_config::UpstreamConfig;
+use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig, UpstreamOauthRegistration};
 
 use crate::gateway::config::{
     default_secret_env_credential_name, default_secret_header_credential_name,
@@ -51,26 +51,69 @@ impl CredentialWrites {
     }
 }
 
+/// The credential variables that upstreams other than `name` read.
+pub(super) fn credentials_of_others(cfg: &GatewayConfig, name: &str) -> BTreeSet<String> {
+    cfg.upstream
+        .iter()
+        .filter(|upstream| upstream.name != name)
+        .flat_map(|upstream| {
+            let names = upstream.bearer_token_env.iter();
+            names
+                .chain(upstream.secret_env.values())
+                .chain(upstream.headers_env.values())
+                .chain(
+                    upstream
+                        .oauth
+                        .iter()
+                        .filter_map(|oauth| match &oauth.registration {
+                            UpstreamOauthRegistration::Preregistered {
+                                client_secret_env, ..
+                            } => client_secret_env.as_ref(),
+                            _ => None,
+                        }),
+                )
+        })
+        .cloned()
+        .collect()
+}
+
+/// The first name that is not `taken`: `name_with("")`, then `name_with("_2")`
+/// and so on.
+pub(super) fn free_credential_name(
+    taken: &BTreeSet<String>,
+    name_with: impl Fn(&str) -> String,
+) -> String {
+    let mut name = name_with("");
+    let mut number = 1;
+    while taken.contains(&name) {
+        number += 1;
+        name = name_with(&format!("_{number}"));
+    }
+    name
+}
+
 /// Validate `values` and record them on `spec`; see the two functions below.
 pub(super) fn stage_secret_values(
     spec: &mut UpstreamConfig,
     values: SecretValues,
+    taken: &BTreeSet<String>,
 ) -> Result<Vec<CredentialWrite>, ToolError> {
-    let mut writes = stage_secret_env_values(spec, values.env)?;
-    writes.extend(stage_secret_header_values(spec, values.headers)?);
+    let mut writes = stage_secret_env_values(spec, values.env, taken)?;
+    writes.extend(stage_secret_header_values(spec, values.headers, taken)?);
     Ok(writes)
 }
 
 /// Validate header `values` and record them on `spec`.
 ///
 /// A header keeps the credential it already has when that is one this module
-/// named, so an upstream that is renamed rotates the same key. One that an
-/// operator pointed at a variable of their own gets a new name instead, because
-/// that variable may be used elsewhere. A plain `headers` entry of the same name
+/// named and no other upstream reads it (`taken`), so an upstream that is renamed
+/// rotates the same key. One that an operator pointed at a variable of their own
+/// gets a new name instead, because that variable may be used elsewhere. A plain `headers` entry of the same name
 /// is replaced. Errors never include a value.
 fn stage_secret_header_values(
     spec: &mut UpstreamConfig,
     values: BTreeMap<String, String>,
+    taken: &BTreeSet<String>,
 ) -> Result<Vec<CredentialWrite>, ToolError> {
     if values.is_empty() {
         return Ok(Vec::new());
@@ -106,13 +149,22 @@ fn stage_secret_header_values(
         }
         let same = |known: &String| known.trim().eq_ignore_ascii_case(header.as_str());
         spec.headers.retain(|known, _| !same(known));
+        let others = spec.headers_env.iter().filter(|(known, _)| !same(known));
+        let mut used: BTreeSet<String> = others.map(|(_, credential)| credential.clone()).collect();
+        used.extend(taken.iter().cloned());
         let known = spec
             .headers_env
             .iter()
-            .find(|(known, credential)| same(known) && credential.starts_with("LABBY_GW_"))
+            .find(|(known, credential)| {
+                same(known) && credential.starts_with("LABBY_GW_") && !used.contains(*credential)
+            })
             .map(|(_, credential)| credential.clone());
-        let credential = known
-            .unwrap_or_else(|| default_secret_header_credential_name(&spec.name, header.as_str()));
+        let credential = known.unwrap_or_else(|| {
+            free_credential_name(&used, |end| {
+                let name = default_secret_header_credential_name(&spec.name, header.as_str());
+                format!("{name}{end}")
+            })
+        });
         spec.headers_env.retain(|known, _| !same(known));
         spec.headers_env
             .insert(name.trim().to_string(), credential.clone());
@@ -124,12 +176,15 @@ fn stage_secret_header_values(
 /// Validate env `values` and record them on `spec`.
 ///
 /// Each child variable keeps its existing credential name, so a renamed
-/// upstream rotates the same key, or gets a derived name on first write. A
+/// upstream rotates the same key, or gets a derived name on first write that no
+/// other upstream uses (`taken`). It also gets one if an older Labby derived the
+/// same name for another upstream. A
 /// plain `env` entry with the same name is replaced. Errors never include a
 /// value.
 fn stage_secret_env_values(
     spec: &mut UpstreamConfig,
     values: BTreeMap<String, String>,
+    taken: &BTreeSet<String>,
 ) -> Result<Vec<CredentialWrite>, ToolError> {
     if values.is_empty() {
         return Ok(Vec::new());
@@ -155,11 +210,18 @@ fn stage_secret_env_values(
     Ok(values
         .into_iter()
         .map(|(child, value)| {
-            let credential = spec
-                .secret_env
-                .get(&child)
-                .cloned()
-                .unwrap_or_else(|| default_secret_env_credential_name(&spec.name, &child));
+            let derived_twice = |credential: &String| {
+                taken.contains(credential)
+                    && *credential == default_secret_env_credential_name(&spec.name, &child)
+            };
+            let existing = spec.secret_env.get(&child).cloned();
+            let existing = existing.filter(|credential| !derived_twice(credential));
+            let credential = existing.unwrap_or_else(|| {
+                free_credential_name(taken, |suffix| {
+                    let name = format!("{}{suffix}", spec.name);
+                    default_secret_env_credential_name(&name, &child)
+                })
+            });
             spec.env.remove(&child);
             spec.secret_env.insert(child, credential.clone());
             (credential, value)

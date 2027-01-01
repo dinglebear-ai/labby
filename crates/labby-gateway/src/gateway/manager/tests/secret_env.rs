@@ -396,3 +396,179 @@ async fn header_values_go_to_the_credential_file_and_rotate_in_place() {
         assert_not_exposed(&fixture, None, Some(&error));
     }
 }
+
+impl Fixture {
+    async fn add_server(
+        &self,
+        name: &str,
+        bearer_token_env: Option<&str>,
+        bearer: Option<&str>,
+        values: &[(&str, &str)],
+    ) {
+        let mut spec = fixture_stdio_upstream(name);
+        spec.enabled = false;
+        spec.bearer_token_env = bearer_token_env.map(str::to_string);
+        self.manager
+            .add_scoped_with_route(
+                spec,
+                bearer.map(str::to_string),
+                secret_values(values),
+                None,
+                None,
+                Default::default(),
+                None,
+            )
+            .await
+            .expect("add");
+    }
+
+    /// The bearer token the server `name` reads, by the variable it names.
+    fn bearer(&self, name: &str) -> String {
+        let variable = self.upstream(name).bearer_token_env.expect("bearer env");
+        self.dotenv()[&variable].clone()
+    }
+}
+
+/// `git-hub` and `git_hub` make the same variable name.
+#[tokio::test]
+async fn servers_with_similar_names_keep_their_own_secret_values() {
+    let fixture = Fixture::new();
+    fixture
+        .add_server("git-hub", None, None, &[("API_KEY", FAKE_A)])
+        .await;
+    fixture
+        .add_server("git_hub", None, None, &[("API_KEY", FAKE_B)])
+        .await;
+
+    let value =
+        |name: &str| fixture.dotenv()[&fixture.upstream(name).secret_env["API_KEY"]].clone();
+    assert_eq!(
+        (value("git-hub").as_str(), value("git_hub").as_str()),
+        (FAKE_A, FAKE_B)
+    );
+}
+
+/// A renamed server keeps its variable, so the next server with the old name
+/// needs another one, also when the caller proposes the usual name.
+#[tokio::test]
+async fn a_server_that_takes_an_old_name_gets_its_own_bearer_token() {
+    for proposed in [None, Some("LABBY_GW_ACME_AUTH_HEADER")] {
+        let fixture = Fixture::new();
+        fixture.add_server("acme", None, Some(FAKE_A), &[]).await;
+        fixture
+            .manager
+            .update(
+                "acme",
+                GatewayUpdatePatch {
+                    name: Some("acme-old".to_string()),
+                    ..Default::default()
+                },
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("rename");
+
+        fixture
+            .add_server("acme", proposed, Some(FAKE_B), &[])
+            .await;
+
+        assert_eq!(fixture.bearer("acme-old"), format!("Bearer {FAKE_A}"));
+        assert_eq!(fixture.bearer("acme"), format!("Bearer {FAKE_B}"));
+    }
+}
+
+#[tokio::test]
+async fn a_token_set_on_one_server_leaves_the_token_of_another_alone() {
+    let fixture = Fixture::new();
+    fixture.add_server("acme", None, Some(FAKE_A), &[]).await;
+    fixture.add_server("other", None, None, &[]).await;
+
+    fixture
+        .manager
+        .update(
+            "other",
+            GatewayUpdatePatch {
+                bearer_token_env: Some(Some("LABBY_GW_ACME_AUTH_HEADER".to_string())),
+                ..Default::default()
+            },
+            Some(FAKE_B.to_string()),
+            None,
+            None,
+        )
+        .await
+        .expect("set");
+
+    assert_eq!(fixture.bearer("acme"), format!("Bearer {FAKE_A}"));
+    assert_eq!(fixture.bearer("other"), format!("Bearer {FAKE_B}"));
+}
+
+/// Before the names were kept apart, `git-hub` and `git_hub` got one variable.
+#[tokio::test]
+async fn servers_that_share_a_variable_part_when_one_gets_a_new_value() {
+    let fixture = Fixture::new();
+    for name in ["git-hub", "git_hub"] {
+        fixture
+            .add_server(name, None, Some(FAKE_A), &[("API_KEY", FAKE_A)])
+            .await;
+    }
+    let (first, second) = (fixture.upstream("git-hub"), fixture.upstream("git_hub"));
+    let config = fixture
+        .config_toml()
+        .replace(
+            second.bearer_token_env.as_deref().expect("bearer env"),
+            first.bearer_token_env.as_deref().expect("bearer env"),
+        )
+        .replace(&second.secret_env["API_KEY"], &first.secret_env["API_KEY"]);
+    std::fs::write(fixture.dir.path().join("config.toml"), config).expect("config");
+
+    fixture
+        .set("git-hub", &[("API_KEY", FAKE_B)])
+        .await
+        .expect("set");
+    fixture
+        .manager
+        .update(
+            "git-hub",
+            GatewayUpdatePatch::default(),
+            Some(FAKE_B.to_string()),
+            None,
+            None,
+        )
+        .await
+        .expect("set");
+
+    let value =
+        |name: &str| fixture.dotenv()[&fixture.upstream(name).secret_env["API_KEY"]].clone();
+    assert_eq!(fixture.bearer("git_hub"), format!("Bearer {FAKE_A}"));
+    assert_eq!(fixture.bearer("git-hub"), format!("Bearer {FAKE_B}"));
+    assert_eq!(value("git_hub"), FAKE_A);
+    assert_eq!(value("git-hub"), FAKE_B);
+}
+
+/// `git-hub` and `git_hub` make the same variable name, as do the two headers.
+#[tokio::test]
+async fn header_values_never_share_a_variable() {
+    let fixture = Fixture::new();
+    for (name, one, two) in [("git-hub", FAKE_A, FAKE_B), ("git_hub", FAKE_C, FAKE_A)] {
+        let mut spec = fixture_http_upstream(name);
+        spec.enabled = false;
+        let secrets = SecretValues {
+            headers: pairs(&[("X-Key", one), ("X_Key", two)]),
+            ..SecretValues::default()
+        };
+        fixture
+            .manager
+            .add_scoped_with_route(spec, None, secrets, None, None, Default::default(), None)
+            .await
+            .expect("add");
+    }
+    let value = |name: &str, header: &str| {
+        fixture.dotenv()[&fixture.upstream(name).headers_env[header]].clone()
+    };
+    assert_eq!(value("git-hub", "X-Key"), FAKE_A);
+    assert_eq!(value("git-hub", "X_Key"), FAKE_B);
+    assert_eq!(value("git_hub", "X-Key"), FAKE_C);
+    assert_eq!(value("git_hub", "X_Key"), FAKE_A);
+}

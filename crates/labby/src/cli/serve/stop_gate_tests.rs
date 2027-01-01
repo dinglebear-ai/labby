@@ -29,12 +29,15 @@ async fn serve(limit: Duration) -> Server {
     let (gate, listener) = gate(listener);
     let accepted = std::sync::Arc::clone(&gate.0);
     let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-    let server = axum::serve(listener, bounded_service(router))
-        .with_graceful_shutdown(async move {
-            let _ = stopped.await;
-            gate.close(limit).await;
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        bounded_service(router, crate::in_place::door::Door::open()),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = stopped.await;
+        gate.close(limit).await;
+    })
+    .into_future();
     Server {
         address,
         accepted,

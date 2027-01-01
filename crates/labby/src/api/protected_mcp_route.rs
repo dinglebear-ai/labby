@@ -14,7 +14,7 @@ use crate::access::identity_move::{MoveOutcome, MoveRefusal};
 use crate::api::{error::ApiError, state::AppState};
 use crate::config::ProtectedMcpRouteEffectiveTarget;
 use crate::dispatch::error::ToolError;
-use auth::{authenticate_protected_route_request, route_resource_metadata_url};
+use auth::{add_gateway_scopes, authenticate_protected_route_request, route_resource_metadata_url};
 use axum::{
     body::Body,
     extract::State,
@@ -280,6 +280,7 @@ pub(crate) async fn protected_mcp_route_entry(
                 binding,
             );
         }
+        add_gateway_scopes(&mut request);
         let Some(router) = state
             .protected_mcp_routers
             .as_ref()

@@ -4956,6 +4956,132 @@
           "returns": "StashLink"
         },
         {
+          "name": "stash.public_links.create",
+          "description": "Make a link that opens one file for whoever has it, with optional end, password, email domains, number of uses, and address",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Your own file to open to the public"
+            },
+            {
+              "name": "slug",
+              "ty": "string",
+              "required": false,
+              "description": "Last part of the address, 3 to 64 lowercase letters, digits, and hyphens; a random one unless given"
+            },
+            {
+              "name": "expires_in_seconds",
+              "ty": "integer",
+              "required": false,
+              "description": "Turn the link off after this long, from 60 seconds to 365 days; it stays on unless given"
+            },
+            {
+              "name": "password",
+              "ty": "string",
+              "required": false,
+              "description": "Password a visitor must give, 6 to 256 bytes"
+            },
+            {
+              "name": "email_domains",
+              "ty": "string[]",
+              "required": false,
+              "description": "Only for visitors who sign in with an address at one of these domains, such as example.com"
+            },
+            {
+              "name": "max_uses",
+              "ty": "integer",
+              "required": false,
+              "description": "How many times the link can be opened, from 1 to 1000000"
+            },
+            {
+              "name": "show_name",
+              "ty": "boolean",
+              "required": false,
+              "description": "Name the file on the page that asks for the password or sign-in; without it that page says only what kind of file it is, its size, and when the link ends"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "PublicLink"
+        },
+        {
+          "name": "stash.public_links.list",
+          "description": "List your public links that still work, newest first",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": false,
+              "description": "Only the links of this file"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "PublicLinkList"
+        },
+        {
+          "name": "stash.public_links.revoke",
+          "description": "Turn a public link off for good; its address then opens nothing",
+          "destructive": false,
+          "requires_admin": false,
+          "required_scopes": [],
+          "params": [
+            {
+              "name": "file_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque immutable file ID"
+            },
+            {
+              "name": "link_id",
+              "ty": "string",
+              "required": true,
+              "description": "Opaque link ID"
+            },
+            {
+              "name": "owner_kind",
+              "ty": "personal|team",
+              "required": false,
+              "description": "Explicit owner scope; defaults to personal"
+            },
+            {
+              "name": "owner_id",
+              "ty": "string",
+              "required": false,
+              "description": "Required with Team ownership"
+            }
+          ],
+          "returns": "Revoked"
+        },
+        {
           "name": "stash.read_text",
           "description": "Read a saved context document by URI with bounded text continuation",
           "destructive": false,

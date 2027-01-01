@@ -26,7 +26,10 @@ use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::{CodeModeConfig, GatewayConfig, McpAppsConfig, UpstreamConfig};
 
 use super::GatewayManager;
-use super::secret_env::{CredentialWrites, SecretValues, stage_secret_values};
+use super::secret_env::{
+    CredentialWrites, SecretValues, credentials_of_others, free_credential_name,
+    stage_secret_values,
+};
 
 const MAX_BATCH_ENRICHMENT_SUGGESTIONS: usize = 10;
 
@@ -209,12 +212,20 @@ impl GatewayManager {
                 spec.bearer_token_env = Some(trimmed);
             }
 
-            let raw_credentials = stage_secret_values(&mut spec, secrets)?;
+            // A value written here must not replace one that another server reads.
+            let taken = credentials_of_others(&cfg, &spec.name);
+            spec.secret_env.retain(|child, credential| {
+                !secrets.env.contains_key(child) || !taken.contains(credential)
+            });
+            let raw_credentials = stage_secret_values(&mut spec, secrets, &taken)?;
             let credential = if let Some(token_value) = bearer_token_value.as_deref().map(str::trim)
                 && !token_value.is_empty()
             {
-                let env_name =
-                    resolve_gateway_bearer_env_name(&spec.name, spec.bearer_token_env.as_deref())?;
+                let env_name = resolve_gateway_bearer_env_name(
+                    &spec.name,
+                    spec.bearer_token_env.as_deref(),
+                    &taken,
+                )?;
                 spec.bearer_token_env = Some(env_name.clone());
                 insert_upstream(&mut cfg, spec.clone())?;
                 Some((env_name, token_value.to_string()))
@@ -475,20 +486,34 @@ impl GatewayManager {
         {
             // Resolve env var name: prefer patch > existing config > error.
             // Auto-generation is intentionally not used here — callers must be
-            // explicit so the stored env name is predictable and auditable.
-            let env_name = if let Some(env) = patch
-                .bearer_token_env
-                .as_ref()
-                .and_then(|value| value.as_deref())
-            {
-                env.to_string()
-            } else if let Some(existing_env) = cfg
+            // explicit so the stored env name is predictable and auditable. The
+            // upstream keeps the name it has; a new one that another upstream
+            // reads gets a number, so that its value stays.
+            let existing_env = cfg
                 .upstream
                 .iter()
                 .find(|u| u.name == name)
-                .and_then(|u| u.bearer_token_env.as_deref())
+                .and_then(|u| u.bearer_token_env.as_deref());
+            let requested_env = patch
+                .bearer_token_env
+                .as_ref()
+                .and_then(|value| value.as_deref());
+            let env_name = if let Some(env) = requested_env
+                && Some(env) != existing_env
             {
-                existing_env.to_string()
+                resolve_gateway_bearer_env_name(
+                    name,
+                    Some(env),
+                    &credentials_of_others(&cfg, name),
+                )?
+            } else if let Some(existing_env) = existing_env {
+                // Only an older Labby gave two upstreams the same usual name.
+                let others = credentials_of_others(&cfg, name);
+                if existing_env == default_gateway_bearer_env_name(name) {
+                    resolve_gateway_bearer_env_name(name, None, &others)?
+                } else {
+                    existing_env.to_string()
+                }
             } else {
                 return Err(ToolError::InvalidParam {
                     message: "bearer_token_env is required when providing bearer_token_value: \
@@ -514,7 +539,8 @@ impl GatewayManager {
                 .position(|upstream| upstream.name == updated_name)
                 .ok_or_else(|| ToolError::internal_message("updated gateway is missing"))?;
             let mut upstream = cfg.upstream[index].clone();
-            let writes = stage_secret_values(&mut upstream, secrets)?;
+            let taken = credentials_of_others(&cfg, &updated_name);
+            let writes = stage_secret_values(&mut upstream, secrets, &taken)?;
             validate_upstream(&upstream, &cfg.gateway)?;
             cfg.upstream[index] = upstream;
             writes
@@ -793,15 +819,22 @@ impl GatewayManager {
     }
 }
 
+/// The variable for a new bearer token: the caller's or the usual one, with a
+/// number if another upstream reads it (`taken`).
 fn resolve_gateway_bearer_env_name(
     gateway_name: &str,
     explicit_env_name: Option<&str>,
+    taken: &BTreeSet<String>,
 ) -> Result<String, ToolError> {
     match explicit_env_name.map(str::trim) {
         Some(name) if !name.is_empty() => {
             validate_bearer_token_env_name(name)?;
-            Ok(name.to_string())
+            Ok(free_credential_name(taken, |suffix| {
+                format!("{name}{suffix}")
+            }))
         }
-        _ => Ok(default_gateway_bearer_env_name(gateway_name)),
+        _ => Ok(free_credential_name(taken, |suffix| {
+            default_gateway_bearer_env_name(&format!("{gateway_name}{suffix}"))
+        })),
     }
 }

@@ -117,8 +117,9 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
     use base64::Engine as _;
     use sha2::{Digest as _, Sha256};
 
-    let mut identity = live_identity::LiveIdentity::bootstrap_with_scopes(
+    let mut identity = live_identity::LiveIdentity::bootstrap_with_policy_and_scopes(
         "stash-live-owner",
+        &live_identity::stash_policy(&["lab:read", "lab:admin"]),
         &["lab:read", "lab:admin"],
     )
     .await
@@ -245,7 +246,7 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
             .header("accept", "application/json, text/event-stream")
             .header("content-type", "application/json")
     };
-    let initialized = mcp_headers(client.post(format!("{}/mcp", identity.base())))
+    let initialized = mcp_headers(identity.protected_mcp_post(&client))
         .json(&serde_json::json!({
             "jsonrpc":"2.0", "id":1, "method":"initialize",
             "params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"stash-live","version":"1"}}
@@ -254,7 +255,7 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
         .await
         .expect("MCP initialize");
     assert_eq!(initialized.status(), StatusCode::OK);
-    let mcp_read: Value = mcp_headers(client.post(format!("{}/mcp", identity.base())))
+    let mcp_read: Value = mcp_headers(identity.protected_mcp_post(&client))
         .json(&serde_json::json!({
             "jsonrpc":"2.0", "id":2, "method":"resources/read",
             "params":{"uri":format!("stash://me/files/{file_id}")}
@@ -421,6 +422,16 @@ async fn file_stash_round_trips_across_two_principals_and_restart() {
     assert!(!root.exists(), "owned installation survived cleanup");
 }
 
+/// The static token owns these documents: Code Mode at the main address reads
+/// them, and that address takes no Project credential.
+#[cfg(target_os = "linux")]
+async fn provision_context_owner(identity: &live_identity::LiveIdentity) {
+    identity
+        .provision_stash_recipient("stash-context", "Context owner")
+        .await
+        .expect("provision the owner of the documents");
+}
+
 // These requests run against the real child daemon. Bind dependent actions to
 // the save receipt instead of treating the matrix's placeholder IDs as success.
 #[cfg(target_os = "linux")]
@@ -432,7 +443,7 @@ async fn context_api(
 ) -> Value {
     client
         .post(format!("{}/v1/stash", identity.base()))
-        .bearer_auth(identity.credential_for_request())
+        .bearer_auth(identity.static_token_for_request())
         .json(&serde_json::json!({"action": action, "params": params}))
         .send()
         .await
@@ -453,7 +464,7 @@ async fn context_rpc(
 ) -> Value {
     let response: Value = client
         .post(format!("{}/mcp", identity.base()))
-        .bearer_auth(identity.credential_for_request())
+        .bearer_auth(identity.static_token_for_request())
         .header("accept", "application/json, text/event-stream")
         .json(&serde_json::json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}))
         .send()
@@ -529,6 +540,7 @@ async fn context_documents_keep_text_and_uri_across_surfaces_move_and_restart() 
     )
     .await
     .expect("context owner bootstrap");
+    provision_context_owner(&identity).await;
     let root = identity.root().to_path_buf();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -657,7 +669,7 @@ const LINK_ORIGIN: &str = "https://labby.example.test";
 async fn one_time_stash_links_move_a_real_file_with_curl_alone() {
     let identity = live_identity::LiveIdentity::bootstrap_with_policy_scopes_and_env(
         "stash-link-owner",
-        &live_identity::policy(&["lab:read", "lab:admin"]),
+        &live_identity::stash_policy(&["lab:read", "lab:admin"]),
         &["lab:read", "lab:admin"],
         &[("LABBY_PUBLIC_URL", LINK_ORIGIN)],
     )
@@ -665,8 +677,7 @@ async fn one_time_stash_links_move_a_real_file_with_curl_alone() {
     .expect("bootstrap owner");
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let stash = async |action: &str, params: Value| -> Value {
-        client
-            .post(format!("{}/mcp", identity.base()))
+        identity.protected_mcp_post(&client)
             .bearer_auth(identity.credential_for_request())
             .header("accept", "application/json, text/event-stream")
             .header("mcp-protocol-version", "2026-07-28")
@@ -768,6 +779,7 @@ async fn a_code_mode_run_opens_stash_files_and_shows_a_picture() {
     )
     .await
     .expect("run owner bootstrap");
+    provision_context_owner(&identity).await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(action_scenarios::CHILD_DEADLINE)

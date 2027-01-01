@@ -1778,7 +1778,7 @@ impl UpstreamPool {
                             self,
                             event,
                             caller_subject,
-                            "ok",
+                            super::usage_record::answered_outcome(&result),
                             started.elapsed().as_millis(),
                         );
                         Some(Ok(result))
@@ -1920,7 +1920,7 @@ impl UpstreamPool {
         // downstream advertises an MRTR input capability), so it needs the same
         // `expose_prompts` gate as `get_prompt` and `subject_scoped_get_prompt`.
         if !prompt_exposed(
-            &resolve_request_prompt_exposure_policy(&config.name, config.expose_prompts.clone()),
+            &resolve_request_prompt_exposure_policy(config),
             &config.name,
             &prompt_name,
         ) {
@@ -2081,6 +2081,13 @@ impl UpstreamPool {
                         None,
                         None,
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_error",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::Other { message: error }));
                 }
                 RelayPermitOutcome::Cancelled => {
@@ -2088,6 +2095,13 @@ impl UpstreamPool {
                         event,
                         started.elapsed().as_millis(),
                         "cancelled",
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "cancelled",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::Cancelled {
                         message: downstream_cancelled("downstream request cancelled while queued"),
@@ -2101,6 +2115,13 @@ impl UpstreamPool {
                         None,
                         None,
                         None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_saturated",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::QueueSaturated {
                         message: format!(
@@ -2194,6 +2215,13 @@ impl UpstreamPool {
                             None,
                             None,
                         );
+                        super::usage_record::record_usage_call(
+                            self,
+                            event,
+                            subject,
+                            "protocol_error",
+                            started.elapsed().as_millis(),
+                        );
                         return Some(Err(super::CapabilityCallError::Protocol { message }));
                     }
                 };
@@ -2217,6 +2245,13 @@ impl UpstreamPool {
                         Some(response_size),
                         Some(max_bytes),
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "response_too_large",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::ResponseTooLarge {
                         message,
                     }));
@@ -2228,10 +2263,24 @@ impl UpstreamPool {
                     started.elapsed().as_millis(),
                     Some(response_size),
                 );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "ok",
+                    started.elapsed().as_millis(),
+                );
                 Some(Ok(result))
             }
             Err(error @ ServiceError::Cancelled { .. }) => {
                 log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "cancelled",
+                    started.elapsed().as_millis(),
+                );
                 Some(Err(super::CapabilityCallError::Cancelled {
                     message: error.to_string(),
                 }))
@@ -2271,6 +2320,13 @@ impl UpstreamPool {
                     Some(&error),
                     None,
                     None,
+                );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    kind,
+                    started.elapsed().as_millis(),
                 );
                 Some(Err(
                     super::capability_call::capability_error_with_passthrough(
@@ -2535,6 +2591,13 @@ impl UpstreamPool {
                         None,
                         None,
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_error",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::Other { message: error }));
                 }
                 RelayPermitOutcome::Cancelled => {
@@ -2542,6 +2605,13 @@ impl UpstreamPool {
                         event,
                         started.elapsed().as_millis(),
                         "cancelled",
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "cancelled",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::Cancelled {
                         message: downstream_cancelled("downstream request cancelled while queued"),
@@ -2555,6 +2625,13 @@ impl UpstreamPool {
                         None,
                         None,
                         None,
+                    );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "queue_saturated",
+                        started.elapsed().as_millis(),
                     );
                     return Some(Err(super::CapabilityCallError::QueueSaturated {
                         message: format!(
@@ -2650,6 +2727,13 @@ impl UpstreamPool {
                             None,
                             None,
                         );
+                        super::usage_record::record_usage_call(
+                            self,
+                            event,
+                            subject,
+                            "protocol_error",
+                            started.elapsed().as_millis(),
+                        );
                         return Some(Err(super::CapabilityCallError::Protocol { message }));
                     }
                 };
@@ -2681,6 +2765,13 @@ impl UpstreamPool {
                         Some(response_size),
                         Some(max_bytes),
                     );
+                    super::usage_record::record_usage_call(
+                        self,
+                        event,
+                        subject,
+                        "response_too_large",
+                        started.elapsed().as_millis(),
+                    );
                     return Some(Err(super::CapabilityCallError::ResponseTooLarge {
                         message,
                     }));
@@ -2699,10 +2790,24 @@ impl UpstreamPool {
                     started.elapsed().as_millis(),
                     Some(response_size),
                 );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "ok",
+                    started.elapsed().as_millis(),
+                );
                 Some(Ok(result))
             }
             Err(error @ ServiceError::Cancelled { .. }) => {
                 log_upstream_request_cancelled(event, started.elapsed().as_millis(), "cancelled");
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    "cancelled",
+                    started.elapsed().as_millis(),
+                );
                 Some(Err(super::CapabilityCallError::Cancelled {
                     message: error.to_string(),
                 }))
@@ -2742,6 +2847,13 @@ impl UpstreamPool {
                     Some(&error),
                     None,
                     None,
+                );
+                super::usage_record::record_usage_call(
+                    self,
+                    event,
+                    subject,
+                    kind,
+                    started.elapsed().as_millis(),
                 );
                 Some(Err(
                     super::capability_call::capability_error_with_passthrough(
@@ -3165,6 +3277,10 @@ mod task_pending_tests;
 mod advisory_retention_tests;
 
 #[cfg(test)]
+#[path = "relay_usage_tests.rs"]
+mod usage_tests;
+
+#[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
 mod tests {
     use std::mem::size_of;
@@ -3191,7 +3307,7 @@ mod tests {
     use super::super::helpers::IN_PROCESS_PEER_BUFFER_BYTES;
     use super::*;
 
-    fn relay_test_capabilities() -> ClientCapabilities {
+    pub(super) fn relay_test_capabilities() -> ClientCapabilities {
         ClientCapabilities::builder().enable_elicitation().build()
     }
 
@@ -3577,7 +3693,7 @@ mod tests {
     /// A trivial downstream-facing server: just enough to hand back a
     /// `Peer<RoleServer>` once the agent connects.
     #[derive(Clone)]
-    struct TrivialServer;
+    pub(super) struct TrivialServer;
 
     impl ServerHandler for TrivialServer {
         // rmcp 3.11+ default handlers reject unadvertised methods; fixtures
@@ -3632,7 +3748,7 @@ mod tests {
         }
     }
 
-    async fn cached_relay_pool<S, C>(
+    pub(super) async fn cached_relay_pool<S, C>(
         upstream: S,
         agent: C,
         capabilities: ClientCapabilities,
@@ -3646,7 +3762,10 @@ mod tests {
         C: ClientHandler,
     {
         let pool = UpstreamPool::new();
-        let config = super::super::testsupport::resource_proxying_test_upstream_config();
+        let config = UpstreamConfig {
+            proxy_prompts: true,
+            ..super::super::testsupport::resource_proxying_test_upstream_config()
+        };
         pool.register_upstream_config_for_tests(&config);
 
         let (gateway_transport, agent_transport) = tokio::io::duplex(IN_PROCESS_PEER_BUFFER_BYTES);
@@ -4626,7 +4745,8 @@ mod tests {
     #[tokio::test]
     async fn upstream_prompt_and_resource_input_required_are_preserved_for_downstream() {
         let pool = UpstreamPool::new();
-        let config = super::super::testsupport::resource_proxying_test_upstream_config();
+        let mut config = super::super::testsupport::resource_proxying_test_upstream_config();
+        config.proxy_prompts = true;
         pool.register_upstream_config_for_tests(&config);
         let capabilities = relay_test_capabilities();
         let session_id = 41;
@@ -5723,7 +5843,8 @@ mod tests {
                 .await
                 .expect("usage store opens"),
         );
-        let config = super::super::testsupport::resource_proxying_test_upstream_config();
+        let mut config = super::super::testsupport::resource_proxying_test_upstream_config();
+        config.proxy_prompts = true;
         let downstream = relay_test_downstream().await;
 
         let capabilities = [

@@ -50,6 +50,10 @@ async fn initialize_runtime_parts(
 /// Build the upstream OAuth runtime for the upstreams that declare an `oauth`
 /// block.
 ///
+/// Without any such upstream the runtime is still built when its settings
+/// allow it, so the first one added later can be signed in to without a
+/// restart. Settings that nothing needs yet never stop the start.
+///
 /// Takes the upstream slice directly rather than a whole `LabConfig` so this
 /// runtime stays decoupled from the product binary's config type: `labby-auth`
 /// reads only the upstream list, never the rest of `LabConfig`.
@@ -58,44 +62,21 @@ pub async fn build_upstream_oauth_runtime(
     auth_config: &AuthConfig,
     encryption_key_raw: Option<&str>,
 ) -> Result<Option<UpstreamOauthRuntime>> {
-    if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) {
-        return Ok(None);
-    }
-    build(upstreams, auth_config, encryption_key_raw)
-        .await
-        .map(Some)
-}
-
-/// [`build_upstream_oauth_runtime`] for a server that runs on: also without an
-/// upstream that declares `oauth`, so that the first one can be added and signed
-/// in to without a restart.
-///
-/// Nothing needs the runtime then, so what is missing or wrong turns it off
-/// instead of stopping the start.
-pub async fn build_upstream_oauth_runtime_ahead(
-    upstreams: &[UpstreamConfig],
-    auth_config: &AuthConfig,
-    encryption_key_raw: Option<&str>,
-) -> Result<Option<UpstreamOauthRuntime>> {
-    let encryption_key_raw = encryption_key_raw.filter(|value| !value.trim().is_empty());
-    let declared = upstreams.iter().any(|upstream| upstream.oauth.is_some());
-    if declared || encryption_key_raw.is_none() || auth_config.public_url.is_none() {
-        return build_upstream_oauth_runtime(upstreams, auth_config, encryption_key_raw).await;
-    }
-    match build(upstreams, auth_config, encryption_key_raw).await {
-        Ok(runtime) => Ok(Some(runtime)),
-        Err(error) => {
-            tracing::warn!(
-                service = "upstream_oauth",
-                %error,
-                "upstream sign-in is off until its settings are corrected"
+    match build_public_runtime(upstreams, auth_config, encryption_key_raw).await {
+        Err(error) if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) => {
+            tracing::debug!(
+                subsystem = "gateway_client",
+                phase = "oauth.runtime.unavailable",
+                reason = %format!("{error:#}"),
+                "upstream oauth is not set up; adding a server that needs a sign-in takes a restart"
             );
             Ok(None)
         }
+        built => built.map(Some),
     }
 }
 
-async fn build(
+async fn build_public_runtime(
     upstreams: &[UpstreamConfig],
     auth_config: &AuthConfig,
     encryption_key_raw: Option<&str>,
@@ -208,6 +189,10 @@ pub fn build_upstream_oauth_callback_uri(public_url: &url::Url) -> Result<String
 }
 
 #[cfg(test)]
+#[path = "runtime_first_server_tests.rs"]
+mod first_server_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use labby_runtime::gateway_config::{
@@ -301,29 +286,5 @@ mod tests {
         .err()
         .expect("shared Google runtime must require provider token encryption");
         assert!(error.to_string().contains("TOKEN_ENCRYPTION_KEY"));
-    }
-
-    #[tokio::test]
-    async fn sign_in_is_ready_before_the_first_upstream_that_needs_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let auth = AuthConfig {
-            public_url: Some(url::Url::parse("https://lab.example.com").unwrap()),
-            sqlite_path: dir.path().join("auth.db"),
-            ..AuthConfig::default()
-        };
-        let key = "0000000000000000000000000000000000000000000000000000000000000000";
-        let ready = async |auth: &AuthConfig, key: Option<&str>| {
-            let runtime = build_upstream_oauth_runtime_ahead(&[], auth, key).await;
-            runtime
-                .expect("nothing needs it, so nothing may fail")
-                .is_some()
-        };
-        assert!(ready(&auth, Some(key)).await);
-        assert!(!ready(&auth, None).await);
-        assert!(!ready(&auth, Some("wrong")).await);
-        assert!(!ready(&AuthConfig::default(), Some(key)).await);
-        let needed = test_oauth_upstream(UpstreamOauthCredentialSource::Dedicated);
-        let broken = build_upstream_oauth_runtime_ahead(&[needed], &auth, Some("wrong")).await;
-        assert!(broken.is_err());
     }
 }

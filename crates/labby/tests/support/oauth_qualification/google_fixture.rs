@@ -50,6 +50,16 @@ impl Respond for TokenResponder {
 
 impl GoogleFixture {
     pub(crate) async fn start(client_id: &str, subject: &str, email: &str) -> Self {
+        Self::start_hosted(client_id, subject, email, None).await
+    }
+
+    /// An account that `hosted_domain` runs, as Google says in `hd`.
+    pub(crate) async fn start_hosted(
+        client_id: &str,
+        subject: &str,
+        email: &str,
+        hosted_domain: Option<&str>,
+    ) -> Self {
         let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
         let server = MockServer::start().await;
         let key = PrivateKey::new(&mut UnwrapErr(FixtureRng), 2048).expect("fixture RSA key");
@@ -58,7 +68,7 @@ impl GoogleFixture {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let claims = json!({
+        let mut claims = json!({
             "iss": "https://accounts.google.com",
             "aud": client_id,
             "sub": subject,
@@ -67,6 +77,9 @@ impl GoogleFixture {
             "iat": now - 10,
             "exp": now + 3600,
         });
+        if let Some(domain) = hosted_domain {
+            claims["hd"] = json!(domain);
+        }
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some("q2-google-key".into());
         let pem = key.to_pkcs8_pem(Default::default()).unwrap();

@@ -176,6 +176,51 @@ async fn poll_signal_once<F: Future>(mut signal: Pin<&mut F>) -> Option<F::Outpu
     .await
 }
 
+/// Wait for what ends the proxy in the ordinary way: Ctrl+C, SIGTERM (`kill`, a
+/// service manager, a container) or SIGHUP (the terminal closed). The first
+/// poll installs the handlers.
+#[cfg(feature = "gateway")]
+async fn stop_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hangup = if hangup_is_ignored() {
+            None
+        } else {
+            Some(signal(SignalKind::hangup())?)
+        };
+        let hung_up = async {
+            match hangup.as_mut() {
+                Some(hangup) => hangup.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+            _ = hung_up => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+/// Whether Labby was started to outlive its terminal, as `nohup` does by having
+/// it ignore SIGHUP. Programs inherit that, and a shell cannot trap a signal
+/// that it was started to ignore, so ask one.
+#[cfg(all(unix, feature = "gateway"))]
+fn hangup_is_ignored() -> bool {
+    std::process::Command::new("sh")
+        .args(["-c", "trap 'exit 1' HUP; kill -HUP $$; exit 0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[cfg(feature = "gateway")]
 fn should_publish_ready<T>(early_signal: &Option<T>) -> bool {
     early_signal.is_none()
@@ -492,6 +537,13 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
         .map(OsString::from)
         .collect::<Vec<_>>();
     inherit_env.extend(args.inherit_env.iter().map(OsString::from));
+    // Install the handlers before the first temporary file exists. From here on
+    // a signal ends the start, and dropping what has started cleans up after it.
+    let mut stop = Box::pin(stop_signal());
+    if let Some(signal) = poll_signal_once(stop.as_mut()).await {
+        signal?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mcp_json = mcp_json_path
         .as_ref()
         .map(|path| {
@@ -521,9 +573,15 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
 
     let local_preferences = local_runtime_preferences(&prefs)?;
     let bearer_token = if matches!(prefs.auth, crate::proxy::config::ProxyAuthMode::Bearer) {
+        let token = tokio::select! {
+            signal = &mut stop => {
+                signal?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            token = args.read_bearer_token() => token?,
+        };
         Some(
-            args.read_bearer_token()
-                .await?
+            token
                 .or_else(|| std::env::var(&prefs.bearer_token_env).ok())
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -566,15 +624,14 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
         explicit_env,
         inherit_env,
     };
-    let (mut proxy, mut oauth_lease, oauth_tailscale) =
-        Box::pin(start_proxy(local_options, &prefs, config, &bearer_token)).await?;
-
-    // Install Tokio's process-wide Ctrl+C handler before publishing readiness.
-    // `ctrl_c()` installs the handler on its first poll, so constructing it only
-    // inside the wait below leaves a small window where callers can observe the
-    // ready output and send a signal before the handler exists.
-    let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
-    let early_signal = poll_signal_once(ctrl_c.as_mut()).await;
+    let (mut proxy, mut oauth_lease, oauth_tailscale) = tokio::select! {
+        signal = &mut stop => {
+            signal?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        started = Box::pin(start_proxy(local_options, &prefs, config, &bearer_token)) => started?,
+    };
+    let early_signal = poll_signal_once(stop.as_mut()).await;
     let info = proxy.info().clone();
     let mut tailscale = oauth_tailscale;
     let public_url = tailscale
@@ -665,26 +722,26 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
         Some(signal.map_err(anyhow::Error::from))
     } else if let (Some(serve), Some(lease)) = (tailscale.as_mut(), oauth_lease.as_mut()) {
         tokio::select! {
-            signal = &mut ctrl_c => Some(signal.map_err(anyhow::Error::from)),
+            signal = &mut stop => Some(signal.map_err(anyhow::Error::from)),
             result = proxy.wait_for_failure() => Some(result),
             result = serve.wait_for_failure() => Some(result),
             result = lease.wait_for_failure() => Some(result),
         }
     } else if let Some(lease) = oauth_lease.as_mut() {
         tokio::select! {
-            signal = &mut ctrl_c => Some(signal.map_err(anyhow::Error::from)),
+            signal = &mut stop => Some(signal.map_err(anyhow::Error::from)),
             result = proxy.wait_for_failure() => Some(result),
             result = lease.wait_for_failure() => Some(result),
         }
     } else if let Some(serve) = tailscale.as_mut() {
         tokio::select! {
-            signal = &mut ctrl_c => Some(signal.map_err(anyhow::Error::from)),
+            signal = &mut stop => Some(signal.map_err(anyhow::Error::from)),
             result = proxy.wait_for_failure() => Some(result),
             result = serve.wait_for_failure() => Some(result),
         }
     } else {
         tokio::select! {
-            signal = &mut ctrl_c => Some(signal.map_err(anyhow::Error::from)),
+            signal = &mut stop => Some(signal.map_err(anyhow::Error::from)),
             result = proxy.wait_for_failure() => Some(result),
         }
     };

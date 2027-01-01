@@ -249,10 +249,7 @@ impl UpstreamPool {
                 // No catalog entry backs a subject-scoped prompt list, so the
                 // policy comes from the live config — the same fail-closed
                 // resolver the catalog path compiles into the entry.
-                let policy = resolve_request_prompt_exposure_policy(
-                    &config.name,
-                    config.expose_prompts.clone(),
-                );
+                let policy = resolve_request_prompt_exposure_policy(&config);
                 let _fanout_permit = match tokio::time::timeout_at(
                     deadline_at,
                     pool.acquire_catalog_fanout_permit(),
@@ -439,10 +436,7 @@ impl UpstreamPool {
             let pool = self.clone();
             let target_prompt = prompt_name.to_string();
             futures.push(async move {
-                let policy = resolve_request_prompt_exposure_policy(
-                    &config.name,
-                    config.expose_prompts.clone(),
-                );
+                let policy = resolve_request_prompt_exposure_policy(&config);
                 let _fanout_permit = match tokio::time::timeout_at(
                     deadline_at,
                     pool.acquire_catalog_fanout_permit(),
@@ -627,7 +621,7 @@ impl UpstreamPool {
         params.name = bare_upstream_prompt_name(&config.name, &params.name).to_string();
         let prompt_name = params.name.to_string();
         if !prompt_exposed(
-            &resolve_request_prompt_exposure_policy(&config.name, config.expose_prompts.clone()),
+            &resolve_request_prompt_exposure_policy(config),
             &config.name,
             &prompt_name,
         ) {

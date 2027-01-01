@@ -385,3 +385,45 @@ fn runner_reports_must_include_argument_contract_metadata() {
     complete["contract_calls"] = json!([]);
     assert!(serde_json::from_value::<RawReport>(complete).is_ok());
 }
+
+#[test]
+fn expected_numbers_match_however_they_are_written() {
+    let f = fixture(json!({
+        "expect": {"/total": 1.0, "/rows/0": {"share": 2.0}},
+        "snapshot": {"total": 1.0, "rows": [{"share": 2.0}]}
+    }));
+    let report = evaluate(
+        "test",
+        raw(json!({"total": 1, "rows": [{"share": 2}]})),
+        &f,
+        1,
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.failures, Vec::<String>::new());
+    let report = evaluate(
+        "test",
+        raw(json!({"total": 2, "rows": [{"share": 2}]})),
+        &f,
+        1,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        report.failures,
+        ["assertion failed at /total", "normalized snapshot mismatch"]
+    );
+}
+
+#[test]
+fn a_saved_schema_may_hold_a_percent_encoded_ref() {
+    fixture(json!({
+        "calls": [{"tool": "synthetic::lookup", "result": {"id": "a"}}],
+        "schemas": {"synthetic::lookup": {"output_schema": {
+            "properties": {"id": {"$ref": "#/$defs/Id%3Cstr%3E"}},
+            "$defs": {"Id<str>": {"type": "string"}}
+        }}}
+    }))
+    .validate()
+    .unwrap();
+}

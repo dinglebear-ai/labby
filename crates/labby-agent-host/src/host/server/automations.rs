@@ -343,6 +343,8 @@ where
     let Some(automations) = inner.automations.get() else {
         return;
     };
+    // First, since work that an update waits for may need the lock.
+    let _work = work::admit(work::Kind::Agent).await;
     let _changing = automations.changes.lock().await;
     let due = inner.dispatcher.lock().due_automations(now);
     for (record, busy) in due {

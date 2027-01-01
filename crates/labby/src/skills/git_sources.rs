@@ -169,6 +169,20 @@ fn used_folder(checkout: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf
     confined(checkout, source.root.as_deref().unwrap_or_default())
 }
 
+/// Why a fetched commit of `source` has no folder to scan.
+fn missing_path(source: &GitSkillSourceConfig, commit: &str) -> String {
+    let parts = [source.root.as_deref(), source.path.as_deref()];
+    let folder = parts
+        .into_iter()
+        .flatten()
+        .map(|part| part.trim_matches('/'));
+    let folder: Vec<_> = folder.filter(|part| !part.is_empty()).collect();
+    format!(
+        "commit {commit} has no folder `{}`, the configured path",
+        folder.join("/")
+    )
+}
+
 /// The live checkout of a source, whether or not it holds skills.
 fn live_checkout(home: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
     let layout = Layout::new(home, &source.name);
@@ -1305,6 +1319,9 @@ impl Runtime {
         record: &Current,
     ) -> Result<(), String> {
         let _held = self.publish.lock().await;
+        if checkout_folders(&self.home, source, record).is_none() {
+            return Err(missing_path(source, &record.commit));
+        }
         let (home, prefs) = (self.home.clone(), self.prefs());
         let (updated, commit) = (source.clone(), record.clone());
         let manager = self.manager;
@@ -1377,6 +1394,13 @@ impl Runtime {
                 "commit {} was fetched but not published ({reason}); {kept}",
                 record.commit
             ));
+        }
+        // The path can have changed without a new commit.
+        if matches!(result, Ok(SyncOutcome::Unchanged))
+            && let Some(current) = read_current(&Layout::new(&self.home, name))
+            && checkout_folders(&self.home, &source, &current).is_none()
+        {
+            result = Err(missing_path(&source, &current.commit));
         }
         match &result {
             Ok(SyncOutcome::Updated(record)) => {

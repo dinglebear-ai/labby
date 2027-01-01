@@ -707,14 +707,14 @@ async fn raw_tool_lookup_does_not_probe_ambiguous_cold_upstreams() {
 
     let allowed = std::collections::BTreeSet::from(["alpha".to_owned()]);
     let (owner, _) = manager
-        .resolve_raw_upstream_tool_scoped("ping", Some(&allowed), None, None)
+        .resolve_raw_upstream_tool_scoped("ping", Some(&allowed), None, None, |_| true)
         .await
         .expect("one eligible cold owner can serve the first call");
     assert_eq!(owner, "alpha");
     let requests = alpha_server.received_requests().await.unwrap().len();
     assert!(requests > 0);
     let error = manager
-        .resolve_raw_upstream_tool_scoped("unknown", Some(&allowed), None, None)
+        .resolve_raw_upstream_tool_scoped("unknown", Some(&allowed), None, None, |_| true)
         .await
         .expect_err("a warm catalog miss needs no network probe");
     assert_eq!(error.kind(), "unknown_tool");
@@ -756,7 +756,7 @@ async fn resolve_raw_upstream_tool_scoped_hides_priority_zero_upstreams() {
     let allowed = std::collections::BTreeSet::from(["suppressed".to_string()]);
 
     let err = manager
-        .resolve_raw_upstream_tool_scoped("suppressed::ping", Some(&allowed), None, None)
+        .resolve_raw_upstream_tool_scoped("suppressed::ping", Some(&allowed), None, None, |_| true)
         .await
         .expect_err("priority=0 upstream tools must not be invokable through scoped raw proxy");
 

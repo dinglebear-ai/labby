@@ -30,6 +30,7 @@ use cap_std::fs::{
     Dir, DirBuilder, DirBuilderExt as _, File, Metadata, MetadataExt as _, OpenOptions,
     Permissions, PermissionsExt as _,
 };
+use labby_runtime::work;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -117,6 +118,7 @@ pub(super) fn serve(files: Files, conn: ConnId) -> mpsc::Sender<Call> {
                     Some(_) => tokio::time::sleep(Duration::from_millis(20)).await,
                 }
             }
+            let _work = work::admit(work::Kind::Request).await;
             let Call { id, method, raw } = call;
             let started = Instant::now();
             let name = method.clone();

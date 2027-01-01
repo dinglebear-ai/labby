@@ -254,7 +254,7 @@ mod catalog_isolation_tests {
     async fn fleet_resource_limit_never_poison_other_servers_health_or_counts() {
         let pool = two_catalogs().await;
         let resources = pool.list_upstream_resources_allowed(None).await;
-        assert_eq!(resources.len(), 1_000, "merged envelope stays bounded");
+        assert_eq!(resources.len(), 1_200, "each server lists all it has");
         let catalog = pool.catalog.read().await;
         for name in ["alpha", "beta"] {
             let entry = catalog.get(name).unwrap();
@@ -272,7 +272,7 @@ mod catalog_isolation_tests {
     async fn fleet_prompt_limit_never_poison_other_servers_health_or_counts() {
         let pool = two_catalogs().await;
         let prompts = pool.list_upstream_prompts(&[]).await;
-        assert_eq!(prompts.len(), 1_000, "merged envelope stays bounded");
+        assert_eq!(prompts.len(), 1_200, "each server lists all it has");
         let catalog = pool.catalog.read().await;
         for name in ["alpha", "beta"] {
             let entry = catalog.get(name).unwrap();

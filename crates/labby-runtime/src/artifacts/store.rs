@@ -494,7 +494,13 @@ impl ArtifactStore {
             reject_symlink(&manifest).map_err(|_| ArtifactError::UnsafePath("stored_symlink"))?;
             let existing: ArtifactRevision = read_json(&manifest, MAX_REVISION_MANIFEST_BYTES)?;
             existing.verify_content_digest()?;
-            if existing != *revision {
+            // The same content can come back after another revision. It is
+            // stored once, and keeps the parent it had the first time.
+            let again = ArtifactRevision {
+                parent_revision_id: existing.parent_revision_id.clone(),
+                ..revision.clone()
+            };
+            if existing != again {
                 return Err(ArtifactError::Conflict("immutable_revision_reuse"));
             }
             return Ok(());

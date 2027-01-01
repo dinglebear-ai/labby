@@ -41,10 +41,7 @@ pub(super) fn lazy_upstream_entry(config: &UpstreamConfig, name: Arc<str>) -> Up
             &config.name,
             config.expose_resources.clone(),
         ),
-        prompt_exposure_policy: resolve_prompt_exposure_policy(
-            &config.name,
-            config.expose_prompts.clone(),
-        ),
+        prompt_exposure_policy: resolve_config_prompt_exposure_policy(config),
         skill_exposure_policy: resolve_skill_exposure_policy(
             &config.name,
             config.expose_skills.clone(),
@@ -233,7 +230,7 @@ pub(super) fn resolve_upstream_exposure_policies(
     UpstreamExposurePolicies {
         tools: resolve_exposure_policy(&config.name, config.expose_tools.clone()),
         resources: resolve_resource_exposure_policy(&config.name, config.expose_resources.clone()),
-        prompts: resolve_prompt_exposure_policy(&config.name, config.expose_prompts.clone()),
+        prompts: resolve_config_prompt_exposure_policy(config),
         skills: resolve_skill_exposure_policy(&config.name, config.expose_skills.clone()),
     }
 }
@@ -276,17 +273,27 @@ pub(super) fn resolve_prompt_exposure_policy(
     resolve_named_exposure_policy(upstream_name, "expose_prompts", "prompts", expose_prompts)
 }
 
-/// Request-path counterpart to `resolve_prompt_exposure_policy`.
-pub fn resolve_request_prompt_exposure_policy(
-    upstream_name: &str,
-    expose_prompts: Option<Vec<String>>,
-) -> ToolExposurePolicy {
-    resolve_request_named_exposure_policy(
-        upstream_name,
-        "expose_prompts",
-        "prompts",
-        expose_prompts,
-    )
+fn resolve_config_prompt_exposure_policy(config: &UpstreamConfig) -> ToolExposurePolicy {
+    if config.proxy_prompts {
+        resolve_prompt_exposure_policy(&config.name, config.expose_prompts.clone())
+    } else {
+        ToolExposurePolicy::Off
+    }
+}
+
+/// What `proxy_prompts` and `expose_prompts` allow, for paths that run once per
+/// request.
+pub fn resolve_request_prompt_exposure_policy(config: &UpstreamConfig) -> ToolExposurePolicy {
+    if config.proxy_prompts {
+        resolve_request_named_exposure_policy(
+            &config.name,
+            "expose_prompts",
+            "prompts",
+            config.expose_prompts.clone(),
+        )
+    } else {
+        ToolExposurePolicy::Off
+    }
 }
 
 /// Compile `expose_skills` into the shared exposure policy (catalog-build).
@@ -393,8 +400,35 @@ pub fn prompt_exposed(policy: &ToolExposurePolicy, upstream_name: &str, prompt_n
 /// `lab://upstream/{name}/` gateway prefix first, so a `ui://` MCP App URI and
 /// a plain `file:///…` URI are both matched in the form the operator sees in
 /// `gateway.discovered_resources`.
+///
+/// Patterns compare text, so an allowlist never matches a URI with a `.` or
+/// `..` path segment: a server may read it as another resource.
 pub fn resource_exposed(policy: &ToolExposurePolicy, resource_uri: &str) -> bool {
-    policy.matches(resource_uri)
+    matches!(policy, ToolExposurePolicy::All)
+        || (policy.matches(resource_uri) && !has_dot_segment(resource_uri))
+}
+
+/// Whether a path segment of `uri` is `.` or `..`, as written or after percent
+/// decoding. Control characters are skipped, as URL parsers skip them. A URI
+/// that is still encoded after three rounds counts as one that has.
+fn has_dot_segment(uri: &str) -> bool {
+    let mut text = uri.as_bytes().to_vec();
+    for _ in 0..=3 {
+        text.retain(|byte| !byte.is_ascii_control());
+        let segments = text.split(|byte| matches!(byte, b'/' | b'\\' | b'?' | b'#'));
+        if segments
+            .into_iter()
+            .any(|part| matches!(part, b"." | b".."))
+        {
+            return true;
+        }
+        let decoded = percent_encoding::percent_decode(&text).collect::<Vec<_>>();
+        if decoded == text {
+            return false;
+        }
+        text = decoded;
+    }
+    true
 }
 
 /// Emit the one-line exposure-filter observation shared by every filtered path.
