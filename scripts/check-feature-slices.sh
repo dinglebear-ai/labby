@@ -20,6 +20,7 @@ run cargo check -p labby-web --all-targets
 run cargo check -p labby-winjob --all-targets
 run cargo check -p labby-js-heap --all-targets
 
+run cargo check -p labby-access --all-targets
 run cargo check -p labby-runtime --no-default-features --all-targets
 
 labby_product_features=(

@@ -73,6 +73,7 @@ references are retired rather than treated as a supported surface.
 The current Rust workspace is composed of:
 
 - `labby` — product binary and surface composition
+- `labby-access` — accounts, Teams, roles, Product credentials, and their store
 - `labby-agent-host` — AHP host driving ACP coding agents under the owner's accounts
 - `labby-auth` — inbound and upstream OAuth/authentication primitives
 - `labby-browser` — surface-neutral browser bridge runtime and persistence
@@ -87,7 +88,7 @@ The current Rust workspace is composed of:
 - `labby-js-heap` — memory limit of the Code Mode engine
 - `xtask` — repository automation
 
-The root workspace has 14 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
+The root workspace has 15 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
 
 ## Feature Gating
 

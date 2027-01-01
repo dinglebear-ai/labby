@@ -1,0 +1,488 @@
+use std::collections::BTreeSet;
+
+use labby_auth::{PrincipalLink, VerifiedIdentity};
+use labby_primitives::access::{Capability, CapabilitySchemaVersion, RoleTemplate};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+
+use super::domain::{ProjectRole, TeamRole, validate_loadout_name};
+use super::error::{AccessStoreError, AccessStoreResult};
+use super::store::map_sqlite_error;
+
+/// Redacted access facts suitable for project selection UI and policy assembly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccessibleProjectSnapshot {
+    pub principal_id: String,
+    pub organization_id: String,
+    pub project_id: String,
+    pub role: ProjectRole,
+    pub loadout_name: Option<String>,
+    pub global_revision: u64,
+}
+
+/// A selected project is usable only when its exact persisted loadout exists.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectAccessSnapshot {
+    pub principal_id: String,
+    pub organization_id: String,
+    pub project_id: String,
+    pub role: ProjectRole,
+    pub loadout_name: String,
+    pub global_revision: u64,
+    pub membership_epoch: u64,
+    pub organization_policy_epoch: u64,
+    pub project_policy_epoch: u64,
+    pub assignment_generation: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionAuthoritySnapshot {
+    pub principal_id: String,
+    pub organization_id: String,
+    pub platform_administrator: bool,
+    pub teams: Vec<(String, TeamRole, u64, u64)>,
+    pub projects: Vec<(String, ProjectRole)>,
+    pub capabilities: Vec<Capability>,
+    pub authority_generation: u64,
+}
+
+pub(super) fn session_authority(
+    connection: &mut Connection,
+    identity: &VerifiedIdentity,
+) -> AccessStoreResult<SessionAuthoritySnapshot> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(map_sqlite_error)?;
+    let principal = resolve_principal(&transaction, identity)?;
+    let authority_generation = global_revision(&transaction)?;
+    let platform_administrator = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM platform_administrators WHERE principal_id=?1 AND status='active')",
+            [&principal.id],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(map_sqlite_error)?;
+
+    let mut teams = Vec::new();
+    {
+        let mut statement = transaction
+            .prepare(
+                "SELECT tm.team_id,tm.role,g.membership_epoch,g.policy_epoch
+             FROM team_memberships tm JOIN groups g
+               ON g.organization_id=tm.organization_id AND g.group_id=tm.team_id
+             WHERE tm.organization_id=?1 AND tm.principal_id=?2
+               AND tm.status='active' AND g.status='active'
+             ORDER BY tm.team_id COLLATE BINARY",
+            )
+            .map_err(map_sqlite_error)?;
+        let rows = statement
+            .query_map(params![principal.organization_id, principal.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(map_sqlite_error)?;
+        for row in rows {
+            let (id, role, membership_epoch, policy_epoch) = row.map_err(map_sqlite_error)?;
+            teams.push((
+                id,
+                TeamRole::from_persisted(&role).ok_or(AccessStoreError::MalformedVocabulary)?,
+                epoch_u64(membership_epoch)?,
+                epoch_u64(policy_epoch)?,
+            ));
+        }
+    }
+
+    let mut projects = Vec::new();
+    {
+        let mut statement = transaction.prepare(
+            "WITH candidates(project_id,role) AS (
+               SELECT pm.project_id,pm.role FROM project_memberships pm JOIN projects p
+                 ON p.organization_id=pm.organization_id AND p.project_id=pm.project_id
+               WHERE pm.organization_id=?1 AND pm.principal_id=?2 AND pm.status='active' AND p.status='active'
+               UNION ALL
+               SELECT a.project_id,a.role FROM team_memberships tm JOIN groups g
+                 ON g.organization_id=tm.organization_id AND g.group_id=tm.team_id
+               JOIN team_project_assignments a ON a.organization_id=tm.organization_id AND a.team_id=tm.team_id
+               JOIN projects p ON p.organization_id=a.organization_id AND p.project_id=a.project_id
+               WHERE tm.organization_id=?1 AND tm.principal_id=?2 AND tm.status='active'
+                 AND g.status='active' AND a.status='active' AND p.status='active'
+             ) SELECT project_id,MAX(CASE role WHEN 'owner' THEN 4 WHEN 'admin' THEN 3 WHEN 'member' THEN 2 WHEN 'viewer' THEN 1 ELSE 0 END)
+               FROM candidates GROUP BY project_id ORDER BY project_id COLLATE BINARY",
+        ).map_err(map_sqlite_error)?;
+        let rows = statement
+            .query_map(params![principal.organization_id, principal.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(map_sqlite_error)?;
+        for row in rows {
+            let (id, rank) = row.map_err(map_sqlite_error)?;
+            let role = match rank {
+                4 => ProjectRole::Owner,
+                3 => ProjectRole::Admin,
+                2 => ProjectRole::Member,
+                1 => ProjectRole::Viewer,
+                _ => return Err(AccessStoreError::MalformedVocabulary),
+            };
+            projects.push((id, role));
+        }
+    }
+
+    let mut capabilities = BTreeSet::new();
+    let mut add = |role: RoleTemplate| {
+        capabilities.extend(
+            role.capabilities(CapabilitySchemaVersion::V1)
+                .unwrap_or_default(),
+        );
+    };
+    add(if platform_administrator {
+        RoleTemplate::PlatformAdmin
+    } else {
+        RoleTemplate::PersonalUser
+    });
+    for (_, role, _, _) in &teams {
+        add(match role {
+            TeamRole::Owner => RoleTemplate::TeamOwner,
+            TeamRole::Admin => RoleTemplate::TeamAdmin,
+            TeamRole::Member => RoleTemplate::TeamMember,
+        });
+    }
+    for (_, role) in &projects {
+        add(match role {
+            ProjectRole::Owner => RoleTemplate::ProjectOwner,
+            ProjectRole::Admin => RoleTemplate::ProjectAdmin,
+            ProjectRole::Member => RoleTemplate::ProjectMember,
+            ProjectRole::Viewer => RoleTemplate::ProjectViewer,
+        });
+    }
+    transaction.commit().map_err(map_sqlite_error)?;
+    Ok(SessionAuthoritySnapshot {
+        principal_id: principal.id,
+        organization_id: principal.organization_id,
+        platform_administrator,
+        teams,
+        projects,
+        capabilities: capabilities.into_iter().copied().collect(),
+        authority_generation,
+    })
+}
+
+fn epoch_u64(value: i64) -> AccessStoreResult<u64> {
+    u64::try_from(value).map_err(|_| AccessStoreError::MalformedVocabulary)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ProjectMembershipSnapshot {
+    pub principal_id: String,
+    pub organization_id: String,
+    pub project_id: String,
+    pub role: ProjectRole,
+    pub global_revision: u64,
+}
+
+pub(super) struct ResolvedPrincipal {
+    pub(super) id: String,
+    pub(super) organization_id: String,
+    /// Persisted `principal_links.link_generation` of the link that resolved
+    /// this identity; advanced when the credential is revoked.
+    pub(super) link_generation: u64,
+    /// Persisted `principal_links.verification_generation` of that link.
+    pub(super) verification_generation: u64,
+}
+
+pub(super) fn resolve_principal_id(
+    connection: &mut Connection,
+    identity: &VerifiedIdentity,
+) -> AccessStoreResult<super::AccessPrincipalId> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(map_sqlite_error)?;
+    let principal = resolve_principal(&transaction, identity)?;
+    transaction.commit().map_err(map_sqlite_error)?;
+    Ok(super::AccessPrincipalId(principal.id))
+}
+
+pub(super) fn list_accessible_projects(
+    connection: &mut Connection,
+    identity: &VerifiedIdentity,
+) -> AccessStoreResult<Vec<AccessibleProjectSnapshot>> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(map_sqlite_error)?;
+    let revision = global_revision(&transaction)?;
+    let principal = resolve_principal(&transaction, identity)?;
+    let mut statement = transaction
+        .prepare(
+            "SELECT p.project_id, m.role, l.loadout_name, m.status, p.status, o.status
+             FROM project_memberships m
+             JOIN projects p
+               ON p.organization_id=m.organization_id AND p.project_id=m.project_id
+             JOIN organizations o ON o.organization_id=m.organization_id
+             LEFT JOIN project_loadouts l
+               ON l.organization_id=p.organization_id AND l.project_id=p.project_id
+             WHERE m.organization_id=?1 AND m.principal_id=?2
+             ORDER BY p.project_id COLLATE BINARY",
+        )
+        .map_err(map_sqlite_error)?;
+    let rows = statement
+        .query_map(params![principal.organization_id, principal.id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(map_sqlite_error)?;
+    let mut projects = Vec::new();
+    for row in rows {
+        let (project_id, role, loadout_name, membership_status, project_status, org_status) =
+            row.map_err(map_sqlite_error)?;
+        if !known_status(&membership_status)
+            || !known_status(&project_status)
+            || !known_status(&org_status)
+        {
+            return Err(AccessStoreError::MalformedVocabulary);
+        }
+        if membership_status != "active" || project_status != "active" || org_status != "active" {
+            continue;
+        }
+        if loadout_name
+            .as_deref()
+            .is_some_and(|name| validate_loadout_name(name).is_err())
+        {
+            return Err(AccessStoreError::MalformedVocabulary);
+        }
+        projects.push(AccessibleProjectSnapshot {
+            principal_id: principal.id.clone(),
+            organization_id: principal.organization_id.clone(),
+            project_id,
+            role: ProjectRole::from_persisted(&role)
+                .ok_or(AccessStoreError::MalformedVocabulary)?,
+            loadout_name,
+            global_revision: revision,
+        });
+    }
+    drop(statement);
+    transaction.commit().map_err(map_sqlite_error)?;
+    Ok(projects)
+}
+
+pub(super) fn select_project(
+    connection: &mut Connection,
+    identity: &VerifiedIdentity,
+    project_id: &str,
+) -> AccessStoreResult<ProjectAccessSnapshot> {
+    if project_id.is_empty() {
+        return Err(AccessStoreError::ProjectAccessUnavailable);
+    }
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(map_sqlite_error)?;
+    let snapshot = select_project_in_transaction(&transaction, identity, project_id)?;
+    transaction.commit().map_err(map_sqlite_error)?;
+    Ok(snapshot)
+}
+
+pub(super) fn select_project_in_transaction(
+    transaction: &Transaction<'_>,
+    identity: &VerifiedIdentity,
+    project_id: &str,
+) -> AccessStoreResult<ProjectAccessSnapshot> {
+    let revision = global_revision(&transaction)?;
+    let principal = resolve_principal(&transaction, identity)?;
+    let row = transaction
+        .query_row(
+            "SELECT m.role, l.loadout_name, m.status, p.status, o.status,
+                    m.updated_at, o.policy_epoch, p.project_policy_epoch, l.updated_at
+             FROM project_memberships m
+             JOIN projects p
+               ON p.organization_id=m.organization_id AND p.project_id=m.project_id
+             JOIN organizations o ON o.organization_id=m.organization_id
+             LEFT JOIN project_loadouts l
+               ON l.organization_id=p.organization_id AND l.project_id=p.project_id
+             WHERE m.organization_id=?1 AND m.principal_id=?2 AND m.project_id=?3
+             ",
+            params![principal.organization_id, principal.id, project_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_sqlite_error)?
+        .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
+    if !known_status(&row.2) || !known_status(&row.3) || !known_status(&row.4) {
+        return Err(AccessStoreError::MalformedVocabulary);
+    }
+    if row.2 != "active" || row.3 != "active" || row.4 != "active" {
+        return Err(AccessStoreError::ProjectAccessUnavailable);
+    }
+    let loadout_name = row.1.ok_or(AccessStoreError::ProjectAccessUnavailable)?;
+    validate_loadout_name(&loadout_name).map_err(|_| AccessStoreError::MalformedVocabulary)?;
+    let snapshot = ProjectAccessSnapshot {
+        principal_id: principal.id,
+        organization_id: principal.organization_id,
+        project_id: project_id.to_owned(),
+        role: ProjectRole::from_persisted(&row.0).ok_or(AccessStoreError::MalformedVocabulary)?,
+        loadout_name,
+        global_revision: revision,
+        membership_epoch: u64::try_from(row.5)
+            .map_err(|_| AccessStoreError::MalformedVocabulary)?,
+        organization_policy_epoch: u64::try_from(row.6)
+            .map_err(|_| AccessStoreError::MalformedVocabulary)?,
+        project_policy_epoch: u64::try_from(row.7)
+            .map_err(|_| AccessStoreError::MalformedVocabulary)?,
+        assignment_generation: u64::try_from(
+            row.8.ok_or(AccessStoreError::ProjectAccessUnavailable)?,
+        )
+        .map_err(|_| AccessStoreError::MalformedVocabulary)?,
+    };
+    Ok(snapshot)
+}
+
+pub(super) fn select_project_membership_in_transaction(
+    transaction: &Transaction<'_>,
+    identity: &VerifiedIdentity,
+    project_id: &str,
+) -> AccessStoreResult<ProjectMembershipSnapshot> {
+    if project_id.is_empty() {
+        return Err(AccessStoreError::ProjectAccessUnavailable);
+    }
+    let revision = global_revision(transaction)?;
+    let principal = resolve_principal(transaction, identity)?;
+    let row = transaction
+        .query_row(
+            "SELECT m.role, m.status, p.status, o.status
+             FROM project_memberships m
+             JOIN projects p
+               ON p.organization_id=m.organization_id AND p.project_id=m.project_id
+             JOIN organizations o ON o.organization_id=m.organization_id
+             WHERE m.organization_id=?1 AND m.principal_id=?2 AND m.project_id=?3",
+            params![principal.organization_id, principal.id, project_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_sqlite_error)?
+        .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
+    if !known_status(&row.1) || !known_status(&row.2) || !known_status(&row.3) {
+        return Err(AccessStoreError::MalformedVocabulary);
+    }
+    if row.1 != "active" || row.2 != "active" || row.3 != "active" {
+        return Err(AccessStoreError::ProjectAccessUnavailable);
+    }
+    Ok(ProjectMembershipSnapshot {
+        principal_id: principal.id,
+        organization_id: principal.organization_id,
+        project_id: project_id.to_owned(),
+        role: ProjectRole::from_persisted(&row.0).ok_or(AccessStoreError::MalformedVocabulary)?,
+        global_revision: revision,
+    })
+}
+
+fn global_revision(transaction: &Transaction<'_>) -> AccessStoreResult<u64> {
+    let revision = transaction
+        .query_row(
+            "SELECT global_revision FROM access_metadata WHERE singleton=1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(map_sqlite_error)?;
+    u64::try_from(revision).map_err(|_| AccessStoreError::MalformedVocabulary)
+}
+
+pub(super) fn resolve_principal(
+    transaction: &Transaction<'_>,
+    identity: &VerifiedIdentity,
+) -> AccessStoreResult<ResolvedPrincipal> {
+    let (predicate, first, second) = match identity.principal_link() {
+        PrincipalLink::External { issuer, subject } => (
+            "l.link_kind='external' AND l.issuer=?1 AND l.subject=?2 AND l.credential_id IS NULL",
+            issuer.as_str(),
+            subject.as_str(),
+        ),
+        PrincipalLink::LocalCredential { credential_id } => (
+            "l.link_kind='local_credential' AND l.credential_id=?1 AND ?2=?2 AND l.issuer IS NULL AND l.subject IS NULL",
+            credential_id.as_str(),
+            "local",
+        ),
+    };
+    let sql = format!(
+        "SELECT p.principal_id, p.organization_id, l.status, p.kind, p.status, o.status,
+                l.verification_generation, l.link_generation
+         FROM principal_links l
+         JOIN principals p ON p.principal_id=l.principal_id
+         JOIN organizations o ON o.organization_id=p.organization_id
+         WHERE {predicate}"
+    );
+    let mut statement = transaction.prepare(&sql).map_err(map_sqlite_error)?;
+    let mut rows = statement
+        .query(params![first, second])
+        .map_err(map_sqlite_error)?;
+    let Some(row) = rows.next().map_err(map_sqlite_error)? else {
+        return Err(AccessStoreError::IdentityUnavailable);
+    };
+    let link_status: String = row.get(2).map_err(map_sqlite_error)?;
+    let principal_kind: String = row.get(3).map_err(map_sqlite_error)?;
+    let principal_status: String = row.get(4).map_err(map_sqlite_error)?;
+    let organization_status: String = row.get(5).map_err(map_sqlite_error)?;
+    let verification_generation: i64 = row.get(6).map_err(map_sqlite_error)?;
+    let link_generation: i64 = row.get(7).map_err(map_sqlite_error)?;
+    let resolved = ResolvedPrincipal {
+        id: row.get(0).map_err(map_sqlite_error)?,
+        organization_id: row.get(1).map_err(map_sqlite_error)?,
+        link_generation: u64::try_from(link_generation)
+            .map_err(|_| AccessStoreError::MalformedVocabulary)?,
+        verification_generation: u64::try_from(verification_generation)
+            .map_err(|_| AccessStoreError::MalformedVocabulary)?,
+    };
+    if rows.next().map_err(map_sqlite_error)?.is_some() {
+        return Err(AccessStoreError::MalformedVocabulary);
+    }
+    if !matches!(link_status.as_str(), "active" | "revoked")
+        || !matches!(principal_kind.as_str(), "user" | "service_account")
+        || !known_status(&principal_status)
+        || !known_status(&organization_status)
+        || verification_generation
+            != i64::try_from(VerifiedIdentity::VERIFICATION_SCHEMA_VERSION)
+                .map_err(|_| AccessStoreError::MalformedVocabulary)?
+        // `link_generation` is a monotonic credential generation that advances
+        // on revocation; it starts at the link schema version and only grows.
+        || link_generation
+            < i64::try_from(VerifiedIdentity::LINK_SCHEMA_VERSION)
+                .map_err(|_| AccessStoreError::MalformedVocabulary)?
+    {
+        return Err(AccessStoreError::MalformedVocabulary);
+    }
+    if link_status != "active" || principal_status != "active" || organization_status != "active" {
+        return Err(AccessStoreError::IdentityUnavailable);
+    }
+    Ok(resolved)
+}
+
+fn known_status(value: &str) -> bool {
+    matches!(value, "active" | "suspended" | "disabled")
+}
+
+#[cfg(test)]
+mod tests;

@@ -97,7 +97,7 @@ Verified email, last-seen time, and explicit revocation time are optional future
 
 ### Schema v9 (current)
 
-`crates/labby/src/access/migrations.rs` defines `SCHEMA_VERSION = 9` and
+`crates/labby-access/src/migrations.rs` defines `SCHEMA_VERSION = 9` and
 fingerprint `labby-access-v9-20260918`. A fresh store is created directly at v9
 in one transaction. Existing v1 through v8
 stores are migrated only by `labby state access migrate` with approval
@@ -572,7 +572,7 @@ The implemented store-only bootstrap transaction:
 
 The transaction does not create Loadout mappings, Artifact assignments, organization-visible/public grants, or a compatibility projection. Those remain later integration work, and existing private Artifacts must remain private.
 
-Owner bootstrap has two entry points that commit the same reserved rows: the OAuth browser adapter (`POST /v1/access/bootstrap-owner`, `crates/labby/src/access/bootstrap.rs`) and the offline-proof flow (`labby auth bootstrap`, `POST /auth/bootstrap/consume`, `crates/labby/src/access/credential_store.rs` `consume_bootstrap_proof`). Neither is invoked by startup, AppState, setup checks, or doctor. It is one-time, compare-and-set, idempotent across restarts, and stores bootstrap generation one plus a safe identity fingerprint. It accepts only a pristine generation-zero business state. Ambiguous or absent canonical identity requires the explicit browser workflow; changed identity or bootstrap naming is never auto-promoted. Concurrent attempts produce exactly one owner or fail closed.
+Owner bootstrap has two entry points that commit the same reserved rows: the OAuth browser adapter (`POST /v1/access/bootstrap-owner`, `crates/labby-access/src/bootstrap.rs`) and the offline-proof flow (`labby auth bootstrap`, `POST /auth/bootstrap/consume`, `crates/labby-access/src/credential_store.rs` `consume_bootstrap_proof`). Neither is invoked by startup, AppState, setup checks, or doctor. It is one-time, compare-and-set, idempotent across restarts, and stores bootstrap generation one plus a safe identity fingerprint. It accepts only a pristine generation-zero business state. Ambiguous or absent canonical identity requires the explicit browser workflow; changed identity or bootstrap naming is never auto-promoted. Concurrent attempts produce exactly one owner or fail closed.
 
 Integrity validation protects the reserved bootstrap Organization, Principal, canonical identity link, default Project, owner membership, and audit record. It intentionally does not require global table counts to remain one: later legitimate principals, projects, memberships, Loadout mappings, and audit events may coexist without invalidating bootstrap state. At generation zero, unrelated valid migrated data may be opened, but partial use of reserved bootstrap identifiers fails integrity validation and explicit bootstrap refuses any non-pristine business state.
 

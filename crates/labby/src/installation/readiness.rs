@@ -16,11 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::dispatch::{error::ToolError, helpers::to_json};
+use labby_access::EVIDENCE_DIR;
 
-/// Holds one evidence file per account. Nothing creates it before the
-/// installation has accounts.
-const EVIDENCE_DIR: &str = "first-use";
+use crate::dispatch::{error::ToolError, helpers::to_json};
 
 const MAX_AGE_SECONDS: u64 = 24 * 60 * 60;
 
@@ -214,18 +212,6 @@ fn bounded_configuration_read(path: &Path) -> std::io::Result<Vec<u8>> {
         ));
     }
     Ok(bytes)
-}
-
-/// Keep the evidence directory from the moment accounts exist, so that it also
-/// answers [`had_accounts`] where nobody opened the setup page.
-pub(crate) fn note_accounts(root: &Path) -> std::io::Result<()> {
-    super::secure_file::create_private_dir(&root.join(EVIDENCE_DIR))
-}
-
-/// Whether accounts were ever set up in the installation at `root`. This does
-/// not need the access store.
-pub(crate) fn had_accounts(root: &Path) -> bool {
-    std::fs::symlink_metadata(root.join(EVIDENCE_DIR)).is_ok_and(|found| found.is_dir())
 }
 
 fn journal_lock(
