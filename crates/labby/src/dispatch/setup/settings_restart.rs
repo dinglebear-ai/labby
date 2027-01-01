@@ -1,10 +1,10 @@
 //! Restarting Labby for settings that only hold after a restart, and putting
 //! the old values back when Labby cannot be reached with the new ones.
 //!
-//! A change through Settings remembers the value from before it in a [`Record`].
+//! A change through Settings remembers the value from before it in a `Record`.
 //! The restart is an exit that systemd answers by starting Labby again, which
 //! needs no root. The process that starts next is on trial: unless somebody who
-//! reached it says so ([`confirm`]) in time, it puts the old values back and
+//! reached it says so (`confirm`) in time, it puts the old values back and
 //! restarts once more. If it does not even get that far, the start after it puts
 //! them back first ([`before_start`]), before anything reads them.
 //!
