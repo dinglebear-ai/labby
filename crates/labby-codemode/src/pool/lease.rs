@@ -58,6 +58,8 @@ pub(crate) struct RunnerLease {
     pub(super) runner: Option<PooledRunner>,
     /// The execution's turn, held until the runner is available again.
     pub(super) admission: Option<super::admission::Admission>,
+    /// An update of Labby waits until the script is over.
+    _work: labby_runtime::work::Work,
 }
 
 enum LeaseKind {
@@ -102,6 +104,7 @@ impl RunnerLease {
             },
             runner,
             admission: None,
+            _work: labby_runtime::work::begin(labby_runtime::work::Kind::Script),
         }
     }
 
@@ -120,6 +123,7 @@ impl RunnerLease {
             },
             runner,
             admission: None,
+            _work: labby_runtime::work::begin(labby_runtime::work::Kind::Script),
         }
     }
 

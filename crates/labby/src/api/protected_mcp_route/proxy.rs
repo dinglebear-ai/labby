@@ -87,6 +87,10 @@ pub(super) async fn proxy_protected_mcp_route(
     let original_path =
         crate::api::route_observability::loggable_request_path(request.uri().path()).into_owned();
     let headers = request.headers().clone();
+    let work = request
+        .extensions()
+        .get::<crate::http_connections::RequestWork>()
+        .cloned();
     let body = match axum::body::to_bytes(request.into_body(), 50 * 1024 * 1024).await {
         Ok(body) => body,
         Err(error) => {
@@ -174,6 +178,11 @@ pub(super) async fn proxy_protected_mcp_route(
         }
     }
     if let Some(method) = body_method {
+        if method == "subscriptions/listen"
+            && let Some(work) = work
+        {
+            work.only_listens();
+        }
         builder = builder.header(HeaderName::from_static("mcp-method"), method);
     }
     // The server's own settings win over what the caller sent.

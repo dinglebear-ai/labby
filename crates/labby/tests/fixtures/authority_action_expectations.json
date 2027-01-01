@@ -965,6 +965,33 @@
       "personal_no_membership": "deny",
       "platform_admin": "allow"
     },
+    "stash:stash.public_links.create": {
+      "required_capability": "scope.manage",
+      "team_member": "deny",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
+    "stash:stash.public_links.list": {
+      "required_capability": "scope.manage",
+      "team_member": "deny",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
+    "stash:stash.public_links.revoke": {
+      "required_capability": "scope.manage",
+      "team_member": "deny",
+      "team_admin": "allow",
+      "team_owner": "allow",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
     "stash:stash.read_text": {
       "required_capability": "scope.read",
       "team_member": "allow",

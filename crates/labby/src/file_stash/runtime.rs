@@ -56,6 +56,7 @@ pub(crate) struct FileStashRuntime {
     principal_quota_bytes: u64,
     /// Labby's public address without a trailing slash, for one-time links.
     public_url: Option<String>,
+    visits: super::LinkVisits,
     /// Who waits for a file to land. In memory only: a restart forgets them.
     #[cfg(feature = "gateway")]
     watches: super::watches::StashWatches,
@@ -77,6 +78,7 @@ impl FileStashRuntime {
             max_file_bytes: FileStashPreferences::default().max_file_bytes,
             principal_quota_bytes: FileStashPreferences::default().principal_quota_bytes,
             public_url: None,
+            visits: super::LinkVisits::default(),
             #[cfg(feature = "gateway")]
             watches: super::watches::StashWatches::default(),
         }
@@ -122,6 +124,7 @@ impl FileStashRuntime {
                 max_file_bytes,
                 principal_quota_bytes,
                 public_url: None,
+                visits: super::LinkVisits::default(),
                 #[cfg(feature = "gateway")]
                 watches: super::watches::StashWatches::default(),
             }
@@ -169,6 +172,7 @@ impl FileStashRuntime {
                 max_file_bytes,
                 principal_quota_bytes,
                 public_url: None,
+                visits: super::LinkVisits::default(),
                 #[cfg(feature = "gateway")]
                 watches: super::watches::StashWatches::default(),
             }
@@ -183,6 +187,10 @@ impl FileStashRuntime {
     }
     pub(crate) fn public_url(&self) -> Option<&str> {
         self.public_url.as_deref()
+    }
+    /// People who are opening public links right now.
+    pub(crate) const fn visits(&self) -> &super::LinkVisits {
+        &self.visits
     }
     #[cfg(feature = "gateway")]
     pub(crate) const fn watches(&self) -> &super::watches::StashWatches {

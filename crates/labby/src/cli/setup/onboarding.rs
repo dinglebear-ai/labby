@@ -1183,9 +1183,12 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
         let token = configure_server_env(env_path, plan)?;
         chown_tree(Path::new("/home/labby/.labby"), "labby")?;
         let executable = std::env::current_exe().context("resolve current Labby executable")?;
-        let outcome = crate::dispatch::setup::host_service::install_self_transaction(&executable)
-            .await
-            .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
+        let outcome = crate::dispatch::setup::host_service::install_self_transaction(
+            &executable,
+            crate::dispatch::setup::host_service::Wait::Not,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("install Labby system service: {}", e.user_message()))?;
         if matches!(resolved_server_auth(plan), SetupAuthArg::Bearer) {
             // Access stores enforce same-user ownership, including during health
             // inspection. Bootstrap with the installed executable as the service
@@ -1204,11 +1207,11 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
                 ],
                 "bootstrap native static bearer owner",
             )?;
-            crate::dispatch::setup::host_service::restart()
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("refresh native owner admission: {}", e.user_message())
-                })?;
+            crate::dispatch::setup::host_service::restart(
+                crate::dispatch::setup::host_service::Wait::Not,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("refresh native owner admission: {}", e.user_message()))?;
         }
         configure_local_client(plan, token.as_deref())?;
         return Ok(json!({
