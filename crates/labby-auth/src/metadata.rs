@@ -41,10 +41,7 @@ pub async fn authorization_server_metadata(
             "{base}{}",
             route_path(&state, crate::routes::AuthRouteId::Authorize)
         ),
-        token_endpoint: format!(
-            "{base}{}",
-            route_path(&state, crate::routes::AuthRouteId::Token)
-        ),
+        token_endpoint: token_endpoint(&state),
         revocation_endpoint: format!(
             "{base}{}",
             route_path(&state, crate::routes::AuthRouteId::Revoke)
@@ -80,6 +77,7 @@ pub async fn authorization_server_metadata(
             "RS256".to_string(),
             "ES256".to_string(),
         ],
+        dpop_signing_alg_values_supported: crate::dpop::advertised_algorithms(),
         // Codex 0.144.3 drops `iss` from its local callback before handing the
         // response to rmcp (openai/codex#34684). Operators may explicitly
         // disable RFC 9207 response-issuer binding until that client defect is
@@ -110,6 +108,7 @@ pub async fn protected_resource_metadata(
         authorization_servers: vec![authorization_server_issuer(&state)],
         scopes_supported,
         bearer_methods_supported: vec!["header".to_string()],
+        dpop_signing_alg_values_supported: crate::dpop::advertised_algorithms(),
     })
 }
 
@@ -127,6 +126,15 @@ pub async fn jwks(State(state): State<AuthState>) -> Json<crate::jwt::JwksDocume
 #[must_use]
 pub fn authorization_server_issuer(state: &AuthState) -> String {
     public_base_url(state)
+}
+
+/// The address clients send token requests to, and name in their proofs.
+pub(crate) fn token_endpoint(state: &AuthState) -> String {
+    format!(
+        "{}{}",
+        public_base_url(state),
+        route_path(state, crate::routes::AuthRouteId::Token)
+    )
 }
 
 pub(crate) fn public_base_url(state: &AuthState) -> String {

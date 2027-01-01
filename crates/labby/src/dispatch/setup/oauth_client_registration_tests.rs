@@ -159,6 +159,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
         identity_issuer: Some("https://accounts.google.com".into()),
         identity_credential_id: None,
         grant_family: None,
+        cnf: None,
     };
     let owner_claims = claims("owner");
     let identity =

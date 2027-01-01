@@ -11,6 +11,7 @@
 //! client/auth transport stack and `oauth2`.
 
 pub mod cache;
+pub mod dpop;
 pub mod encryption;
 pub mod google_store;
 pub mod http_client;

@@ -269,7 +269,7 @@ impl SqliteStore {
         let replay_resource = new_token.resource.clone();
         self.with_conn(move |conn| {
             let transaction = conn.transaction().map_err(sqlite_error)?;
-            let family: Option<Option<String>> = transaction
+            let rotated: Option<(Option<String>, Option<String>)> = transaction
                 .query_row(
                     "DELETE FROM refresh_tokens
                      WHERE refresh_token_hash = ?1
@@ -278,13 +278,13 @@ impl SqliteStore {
                        AND expires_at > ?3
                        AND identity_issuer = ?4 AND provider_generation = ?5
                        AND provider_generation = (SELECT generation FROM inbound_identity_provider WHERE singleton = 1)
-                     RETURNING grant_family",
+                     RETURNING grant_family, dpop_jkt",
                     params![old_hash, claim_id, now, binding.identity_issuer, binding.provider_generation],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(sqlite_error)?;
-            let Some(family) = family else {
+            let Some((family, dpop_jkt)) = rotated else {
                 return Ok(None);
             };
             transaction
@@ -292,8 +292,8 @@ impl SqliteStore {
                     "INSERT INTO refresh_tokens (
                         refresh_token_hash, client_id, subject, resource, scope,
                         provider_refresh_token, created_at, expires_at,
-                        identity_issuer, provider_generation, grant_family
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce(?11, lower(hex(randomblob(16)))))",
+                        identity_issuer, provider_generation, grant_family, dpop_jkt
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce(?11, lower(hex(randomblob(16)))), ?12)",
                     params![
                         new_hash,
                         new_token.client_id,
@@ -306,6 +306,7 @@ impl SqliteStore {
                         binding.identity_issuer,
                         binding.provider_generation,
                         family,
+                        dpop_jkt,
                     ],
                 )
                 .map_err(sqlite_error)?;

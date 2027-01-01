@@ -17,6 +17,156 @@ pub(super) struct ProtectedResourceMetadata {
     pub(super) authorization_server: Option<String>,
     #[serde(default)]
     pub(super) authorization_servers: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) dpop_signing_alg_values_supported: Option<serde_json::Value>,
+}
+
+/// Whether an advertised algorithm list names one that Labby signs proofs with.
+pub(super) fn takes_labby_proofs(algorithms: Option<&serde_json::Value>) -> bool {
+    algorithms
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|algorithms| {
+            algorithms
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|name| crate::dpop::SIGNING_ALGORITHMS.contains(&name))
+        })
+}
+
+/// Whether the server at `upstream_url` says that it takes bound tokens, in its
+/// metadata or with a `DPoP` challenge. `None` when a lookup failed and no other
+/// answered.
+pub(super) async fn resource_takes_dpop(upstream_url: &str) -> Option<bool> {
+    let upstream = url::Url::parse(upstream_url).ok()?;
+    let client = TrustedOriginOAuthHttpClient::new(upstream_url).ok()?;
+    let look = async {
+        let mut failure = None;
+        for candidate in protected_resource_metadata_candidates(&upstream) {
+            match advertises_dpop(&client, candidate, &upstream, &mut failure).await {
+                Some(Some(answer)) => return Some(answer),
+                // The server's own document does not say. Less specific ones
+                // may belong to another server on this host.
+                Some(None) => break,
+                None => {}
+            }
+        }
+        // Without an answer there, ask for its challenge. That may point to
+        // the metadata as well.
+        let response = client
+            .unauthenticated_discover(upstream.clone())
+            .await
+            .ok()?;
+        if response.status().is_server_error() || matches!(response.status().as_u16(), 408 | 429) {
+            return None;
+        }
+        let challenges: Vec<&str> = if response.status() == oauth2::http::StatusCode::UNAUTHORIZED {
+            response
+                .headers()
+                .get_all(oauth2::http::header::WWW_AUTHENTICATE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .filter_map(scope_upgrade::authentication_challenges)
+                .flatten()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if challenges
+            .iter()
+            .any(|challenge| challenge_takes_labby_proofs(challenge))
+        {
+            return Some(true);
+        }
+        let named = challenges.iter().find_map(|challenge| {
+            let (_, rest) = challenge.split_once("resource_metadata=\"")?;
+            url::Url::parse(rest.split_once('"')?.0).ok()
+        });
+        if let Some(named) = named
+            && let Some(Some(answer)) =
+                advertises_dpop(&client, named, &upstream, &mut failure).await
+        {
+            return Some(answer);
+        }
+        failure.is_none().then_some(false)
+    };
+    tokio::time::timeout(OAUTH_METADATA_DISCOVERY_TIMEOUT, look)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Whether one challenge is a `DPoP` one that names no algorithms or Labby's.
+pub(super) fn challenge_takes_labby_proofs(challenge: &str) -> bool {
+    let (scheme, parameters) = challenge
+        .split_once(char::is_whitespace)
+        .unwrap_or((challenge, ""));
+    scheme.eq_ignore_ascii_case("DPoP")
+        && parameters
+            .split_once("algs=\"")
+            .is_none_or(|(_, algorithms)| {
+                algorithms
+                    .split('"')
+                    .next()
+                    .unwrap_or_default()
+                    .split_ascii_whitespace()
+                    .any(|name| crate::dpop::SIGNING_ALGORITHMS.contains(&name))
+            })
+}
+
+/// Whether metadata for `resource` holds for `upstream`: the same address or a
+/// parent of it, as rmcp decides too.
+pub(super) fn covers(resource: &str, upstream: &url::Url) -> bool {
+    let Ok(resource) = url::Url::parse(resource) else {
+        return false;
+    };
+    resource.origin() == upstream.origin()
+        && upstream
+            .path()
+            .trim_end_matches('/')
+            .strip_prefix(resource.path().trim_end_matches('/'))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// What the metadata document at `address` says about DPoP, if it has one for
+/// `upstream`: `None` when it has not, `Some(None)` when that does not mention
+/// DPoP. A failed lookup is left in `failure`.
+async fn advertises_dpop(
+    client: &TrustedOriginOAuthHttpClient,
+    address: url::Url,
+    upstream: &url::Url,
+    failure: &mut Option<OauthError>,
+) -> Option<Option<bool>> {
+    let found =
+        fetch_metadata::<ProtectedResourceMetadata>(client, address, "protected-resource", failure)
+            .await
+            .unwrap_or_else(|error| {
+                remember_metadata_error(failure, error);
+                None
+            })?;
+    if found
+        .resource
+        .as_deref()
+        .is_some_and(|resource| !covers(resource, upstream))
+    {
+        return None;
+    }
+    Some(
+        found
+            .dpop_signing_alg_values_supported
+            .map(|algorithms| takes_labby_proofs(Some(&algorithms))),
+    )
+}
+
+/// Bind the authorization code to the key as well (RFC 9449 section 10).
+pub(super) fn bound_authorization_url(
+    authorization_url: &str,
+    key: &ProofKey,
+) -> Result<String, OauthError> {
+    let mut url = url::Url::parse(authorization_url)
+        .map_err(|error| OauthError::Internal(format!("parse authorization url: {error}")))?;
+    url.query_pairs_mut()
+        .append_pair("dpop_jkt", &key.thumbprint());
+    Ok(url.into())
 }
 
 /// Fetch published OAuth metadata without applying rmcp's discovery-URL
@@ -436,3 +586,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod dpop_tests;

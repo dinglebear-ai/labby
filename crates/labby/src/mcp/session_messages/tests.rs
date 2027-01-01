@@ -401,6 +401,7 @@ async fn verified_oauth_owner_requires_current_consent_and_binds_client() {
                 token_endpoint_auth_methods: vec![],
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();

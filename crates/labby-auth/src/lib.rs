@@ -22,6 +22,7 @@ mod browser_authority_tests;
 pub mod cimd;
 pub mod config;
 mod config_providers;
+pub mod dpop;
 pub mod error;
 pub mod google;
 #[cfg(any(test, feature = "http-axum", feature = "upstream-oauth-rmcp"))]

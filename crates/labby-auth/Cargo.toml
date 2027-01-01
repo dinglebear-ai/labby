@@ -18,10 +18,10 @@ default = []
 # Outbound upstream OAuth runtime (client cache, manager, refresh, store, runtime).
 # Gated because it pulls in the rmcp client/auth transport stack and oauth2, which
 # pure-auth consumers (browser/API OAuth) do not need.
-upstream-oauth-rmcp = ["dep:rmcp-client", "dep:oauth2", "dep:anyhow", "dep:labby-runtime"]
+upstream-oauth-rmcp = ["dep:rmcp-client", "dep:oauth2", "dep:anyhow", "dep:futures", "dep:labby-runtime", "dep:sse-stream"]
 # Axum HTTP middleware and OAuth route handlers. Runtime crates that only need
 # auth storage or outbound upstream OAuth should leave this off.
-http-axum = ["dep:axum", "dep:tower"]
+http-axum = ["dep:axum", "dep:tower", "dep:labby-runtime"]
 # Explicit real-daemon fixture injection. Activated only by Labby's test-only
 # proxy-testkit feature; never part of a production feature slice.
 testkit = ["test-helpers"]
@@ -31,6 +31,8 @@ test-helpers = []
 [dependencies]
 axum = { workspace = true, optional = true }
 base64.workspace = true
+# Signs and checks DPoP proofs; the same library jsonwebtoken uses below.
+aws-lc-rs = "1"
 dashmap = "6"
 getrandom = "0.4"
 hmac.workspace = true
@@ -58,6 +60,8 @@ tracing.workspace = true
 url.workspace = true
 anyhow = { workspace = true, optional = true }
 oauth2 = { version = "5.0", default-features = false, optional = true }
+futures = { workspace = true, optional = true }
+sse-stream = { version = "0.2", optional = true }
 
 [dependencies.rmcp-client]
 package = "rmcp"

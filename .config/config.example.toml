@@ -171,6 +171,12 @@
 
 # ── Labby-owned MCP Apps ───────────────────────────────────────────────────
 
+# Experimental: tie sign-in tokens to the client that got them (DPoP, RFC 9449),
+# for clients of Labby and for Labby at connected servers. Clients and servers
+# without it keep their bearer tokens. Applies without a restart.
+# [mcp.extensions.dpop]
+# enabled = true                            # default: false
+
 [mcp_apps]
 # Gateway-wide visibility switches for Labby-owned app surfaces other than the
 # always-available `mcp_app` control tool. Disabling a surface removes its app
