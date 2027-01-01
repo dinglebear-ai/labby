@@ -93,7 +93,7 @@ interface GatewayFormDialogProps {
 
 type GatewayAuthSource = 'paste' | 'env'
 
-const NO_PUBLIC_HOST_HELP = 'Labby has no public https:// address yet. Set LABBY_MCP_GATEWAY_URL or public_urls.mcp_gateway, or add the route on the Protected routes page.'
+const NO_PUBLIC_HOST_HELP = 'Labby has no public https:// address yet. Set LABBY_MCP_GATEWAY_URL or public_urls.mcp_gateway, or add the address on the Protected addresses page.'
 const PROTECTED_ROUTE_SCOPES = ['mcp:read', 'mcp:write']
 const gatewayInputClassName =
   'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
@@ -755,7 +755,7 @@ export function GatewayFormDialog({
       } catch (error) {
         newErrors.protectedPublicPath = error instanceof Error
           ? error.message
-          : 'The path of the protected route is not right'
+          : 'The path of the address is not right'
       }
       if (!publicHost) {
         newErrors.protectedPublicPath = publicHostLoading ? 'Still reading the public address. Try again in a moment.' : NO_PUBLIC_HOST_HELP
@@ -879,7 +879,7 @@ export function GatewayFormDialog({
       && item.public_host === route.public_host && item.public_path === route.public_path)
     if (existingPathRoute && existingPathRoute.name !== route.name) {
       throw new GatewayApiError(
-        `Protected route ${route.public_path} is already assigned to ${existingPathRoute.upstream ?? existingPathRoute.name}. Choose a different path or edit that route first.`,
+        `Protected address ${route.public_path} is already assigned to ${existingPathRoute.upstream ?? existingPathRoute.name}. Choose a different path or change that address first.`,
         409,
       )
     }
@@ -887,7 +887,7 @@ export function GatewayFormDialog({
     // route may be replaced from here.
     if (!existingProtectedRoute && protectedRoutes.some((item) => item.name === route.name)) {
       throw new GatewayApiError(
-        `A protected route named ${route.name} already exists. Edit it on the Protected routes page.`,
+        `A protected address named ${route.name} already exists. Edit it on the Protected addresses page.`,
         409,
       )
     }
@@ -1320,7 +1320,7 @@ export function GatewayFormDialog({
                 <span className="flex min-w-0 items-center gap-2">
                   <ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90" />
                   <Route className="size-4 shrink-0 text-aurora-accent-primary" />
-                  <span>Protected route</span>
+                  <span>Protected address</span>
                 </span>
                 <span className={cn(
                   'max-w-[55%] truncate text-[12px] font-medium',

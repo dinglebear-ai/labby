@@ -23,7 +23,7 @@ import { gatewaysNeedingAttention } from './attention-model'
 /**
  * The Home Overview page head from the Orbit prototype: the "Home" eyebrow,
  * the Overview title with a live status badge, the map hero's heartbeat line
- * ("calls · servers healthy"), and the window, refresh and Needs attention
+ * ("calls · servers connected"), and the window, refresh and Needs attention
  * actions. Below it sit the stat tiles (each a drill-down) and the fleet
  * health strip.
  */
@@ -118,7 +118,7 @@ function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; health
           return <span key={gateway.id} title={`${gateway.name} — ${tone.state}`} style={{ background: tone.color }} />
         })}
       </span>
-      <span className="hs-fleet-count">{healthy}/{total} healthy</span>
+      <span className="hs-fleet-count">{healthy}/{total} connected</span>
     </>
   )
   return mayOpen('/gateways')
@@ -178,16 +178,16 @@ export function OverviewHead({
     : gateways.length === 0
     ? 'no servers'
     : activeGatewayStates.length === 0
-      ? 'no active servers'
+      ? 'all servers are off'
       : attention.length > 0
         ? troubled.length === 0
-          ? 'no unacknowledged alerts'
+          ? 'no new problems'
           : `${troubled.length} need${troubled.length === 1 ? 's' : ''} attention`
         : discovering.length > 0
           ? `${discovering.length} still reading tools`
           : idle.length > 0
             ? `${idle.length} not checked or idle`
-            : 'all systems nominal'
+            : 'everything works'
 
   const activeStatuses = gateways.filter(gateway => gateway.enabled !== false).map(gateway => gateway.status)
   const promptSummary = summarizeCapabilities(activeStatuses, 'prompts')
@@ -195,7 +195,7 @@ export function OverviewHead({
   const partialCatalog = (live.incompleteTools ?? 0) > 0 || promptSummary.incomplete > 0 || resourceSummary.incomplete > 0
   const usageHref = `/usage/?window=${activeWindow}`
   const stats: HeroStat[] = [
-    { label: 'Connected', value: known ? live.connectedServers : '—', tone: known ? 'success' : 'default', href: '/gateways/' },
+    { label: 'Connected', value: known ? healthyCount : '—', tone: known ? 'success' : 'default', href: '/gateways/' },
     { label: 'Offline', value: known ? live.offlineServers : '—', tone: !known ? 'default' : live.offlineServers > 0 ? 'warning' : 'success', href: '/gateways/' },
     { label: 'Tools', value: known ? live.exposedTools : '—', tone: 'secondary', href: '/tools/' },
     { label: 'Prompts', value: known ? promptSummary.exposed : '—', tone: 'info', href: '/gateways/' },

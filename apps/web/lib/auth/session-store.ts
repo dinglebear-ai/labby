@@ -408,7 +408,7 @@ export async function redeemSetupBrowserHandoff(token: string) {
 export class LogoutRevocationError extends Error {
   constructor(public readonly status?: number) {
     super(status === undefined
-      ? 'The server could not be reached to revoke the session. Local sign-out completed; the server session may remain active until it expires.'
+      ? 'You are signed out here. Labby could not be reached, so it may keep the sign-in open until it runs out.'
       : `The server did not confirm sign-out (HTTP ${status}). Local sign-out completed; the server session may remain active until it expires.`)
     this.name = 'LogoutRevocationError'
   }

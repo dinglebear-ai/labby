@@ -46,7 +46,7 @@ export function GatewayRoute({ data }: { data: GatewayMapData }) {
 
       <div className="orbit-route-core" data-linked={data.clients.length ? '1' : undefined}>
         <LabbyIcon size={40} />
-        <span><b>labby-gateway</b><small>{totalKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}</small></span>
+        <span><b>labby-gateway</b><small>{totalKnown ? callsPerMinute(total) : '—'} calls a minute{typeof data.p50Ms === 'number' ? ` · usually ${formatLatency(data.p50Ms)}` : ''}</small></span>
       </div>
 
       {shown.length ? (

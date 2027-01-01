@@ -37,7 +37,7 @@ test('every nav item belongs to exactly one space, matching the Orbit informatio
   const bySpace = Object.fromEntries(consoleSpaces.map((space) => [space.id, space.items.map((item) => item.label)]))
   assert.deepEqual(bySpace, {
     home: ['Map', 'Needs attention', 'Agent requests'],
-    gateway: ['Servers', 'Skills', 'Plugins', 'Import queue', 'Browsers', 'Apps', 'Tools', 'Loadouts', 'Routes', 'Code Mode'],
+    gateway: ['Servers', 'Skills', 'Plugins', 'Import queue', 'Browsers', 'Apps', 'Tools', 'Loadouts', 'Addresses', 'Code Mode'],
     catalog: ['Create', 'Skills', 'Artifacts', 'Snippets'],
     workspace: ['Devices', 'Sessions', 'Agent usage', 'Stash', 'Memory'],
     observe: ['Activity', 'Logs', 'Requests', 'This machine'],

@@ -5491,7 +5491,7 @@ if(!t.state.capabilities.can_create_personal||!t.state.capabilities.can_create_s
 if(!t.state.contract.canCreate)throw new Error("server creation capability was not projected");
 if(!t.state.contract.visibilities.has("private")||!t.state.contract.visibilities.has("shared"))throw new Error("server personal/shared visibility contract drifted");
 t.openWorkspace(true);
-if(!globalThis.__lastHtml.includes("Personal library")||!globalThis.__lastHtml.includes("Shared Labby namespace"))throw new Error("personal/shared authoring choice is not rendered");
+if(!globalThis.__lastHtml.includes("Personal library")||!globalThis.__lastHtml.includes("Shared by everyone"))throw new Error("personal/shared authoring choice is not rendered");
 "#;
         let harness = skill_library_node_harness(body);
         let host = r#"
@@ -6086,14 +6086,14 @@ for (const value of [
 {source}
 const observation = (state, discovered, exposed) => ({{scope:'credential', tools:{{state,discovered,exposed}}, resources:{{state:'unknown'}}, prompts:{{state:'unknown'}}, skills:{{state:'unknown'}}}});
 for (const [state, discovered, exposed, expected] of [
- ['unknown',null,null,'Not discovered: tools'], ['known',0,0,'0 discovered / 0 exposed tools'],
- ['known',91,90,'91 discovered / 90 exposed tools'], ['stale',91,90,'tools (stale)'], ['failed',null,null,'Discovery failed: tools']
+ ['unknown',null,null,'Not read yet: tools'], ['known',0,0,'0 of 0 tools shared'],
+ ['known',91,90,'90 of 91 tools shared'], ['stale',91,90,'tools shared (old numbers)'], ['failed',null,null,'Could not be read: tools']
 ]) {{
  const text = meta({{capability_observation:observation(state,discovered,exposed)}});
- if (!text.includes(expected) || !text.includes('Credential catalog')) throw new Error(state + ': ' + text);
+ if (!text.includes(expected) || !text.includes('With your sign-in')) throw new Error(state + ': ' + text);
 }}
-if (!meta({{}}).includes('Not discovered')) throw new Error('legacy missing metadata claims an empty catalog');
-if (!meta({{capability_observation:{{scope:'global',tools:{{state:'known',discovered:0,exposed:0}}}}}}).includes('Global catalog')) throw new Error('global scope hidden');
+if (!meta({{}}).includes('Not read yet')) throw new Error('legacy missing metadata claims an empty catalog');
+if (!meta({{capability_observation:{{scope:'global',tools:{{state:'known',discovered:0,exposed:0}}}}}}).includes('Shared by everyone')) throw new Error('global scope hidden');
 "#
         ));
     }
@@ -6116,8 +6116,8 @@ if (!meta({{capability_observation:{{scope:'global',tools:{{state:'known',discov
             "observer.disconnect()",
             ".badge.disabled",
             "min-height:44px",
-            "upstreams.length+\" upstream\"",
-            "showing data from",
+            "upstreams.length+\" server\"",
+            "This is from ",
             "value.ok===false",
             "document.documentElement.scrollHeight",
             "initialOutputTimer",
@@ -7470,7 +7470,7 @@ for (const value of [
         for expected in [
             "<main class=\"widget minimized\">",
             "let minimized=true;",
-            "id=\"minimizeToggle\" aria-label=\"Restore inspector\" aria-pressed=\"true\" title=\"Restore inspector\"",
+            "id=\"minimizeToggle\" aria-label=\"Show details\" aria-pressed=\"true\" title=\"Show details\"",
             "class=\"minimize-icon\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" hidden",
             "class=\"restore-icon\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path",
         ] {
@@ -7488,8 +7488,8 @@ for (const value of [
         for expected in [
             "paintHeadMeta",
             "section(\"Calls\"",
-            "section(\"Request\"",
-            "section(\"Response\"",
+            "section(\"Script\"",
+            "section(\"Answer\"",
             "row-error",
             "viewTab(\"pretty\"",
             "viewTab(\"raw\"",

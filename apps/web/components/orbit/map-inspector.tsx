@@ -12,7 +12,7 @@ import { ActionConfirmationDialog } from '@/components/action-confirmation-dialo
 import { connectionAge, formatHostBytes, useOverviewRuntime } from '@/components/dashboard/runtime-panels'
 import { removeGatewayDescription } from '@/components/gateway/gateway-confirmations'
 import { GatewayFormDialog } from '@/components/gateway/gateway-form-dialog'
-import { OrbitInspector, type InspectorAction, type OrbitTone } from '@/components/orbit/orbit-page'
+import { OrbitInspector, type InspectorAction } from '@/components/orbit/orbit-page'
 import { setupTargetFor } from '@/components/orbit/pages/gateway/clients-page'
 import { doctorApi } from '@/lib/api/doctor-client'
 import { gatewayAction } from '@/lib/api/gateway-client'
@@ -77,9 +77,9 @@ export function CoreInspector({ onClose }: { onClose: () => void }) {
       const report = await doctorApi.auditFull()
       const warnings = report.findings.filter((finding) => finding.severity === 'warn').length
       const failures = report.findings.filter((finding) => finding.severity === 'fail' || finding.severity === 'error').length
-      toast.success(failures ? `Audit found ${failures} failing ${failures === 1 ? 'check' : 'checks'}` : warnings ? `Audit passed with ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : 'Audit passed', { description: 'doctor.audit.full' })
+      toast.success(failures ? `Audit found ${failures} failing ${failures === 1 ? 'check' : 'checks'}` : warnings ? `Nothing wrong found with ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : 'Nothing wrong found', { description: 'doctor.audit.full' })
     } catch (error) {
-      toast.error(getErrorMessage(error, 'The audit could not run'))
+      toast.error(getErrorMessage(error, 'The check could not run'))
     } finally {
       setBusy(undefined)
     }
@@ -99,13 +99,13 @@ export function CoreInspector({ onClose }: { onClose: () => void }) {
       bigLabel="calls in 24 h"
       fields={[
         { label: 'Servers', value: data.reads && data.reads.servers !== 'ready' ? 'Unknown' : `${data.servers.length - offline} of ${data.servers.length} connected` },
-        { label: 'p50 / p95', value: day.data ? `${formatLatency(day.data.latency.p50)} / ${formatLatency(day.data.latency.p95)}` : '—' },
+        { label: 'Usual / slow calls', value: day.data ? `${formatLatency(day.data.latency.p50)} / ${formatLatency(day.data.latency.p95)}` : '—' },
         { label: 'Processor / memory', value: metrics?.available ? `${metrics.cpu_percent === null ? '—' : `${Math.round(metrics.cpu_percent)}%`} · ${metrics.memory_used_bytes === null ? '—' : formatHostBytes(metrics.memory_used_bytes)}${metrics.memory_total_bytes ? ` of ${formatHostBytes(metrics.memory_total_bytes)}` : ''}` : '—' },
         { label: 'Uptime', value: typeof health.data?.uptime_s === 'number' ? connectionAge(health.data.uptime_s) : '—' },
         ...(health.data?.pid ? [{ label: 'PID', value: String(health.data.pid), mono: true }] : []),
       ]}
       actions={[
-        { label: 'Run full audit', icon: ShieldCheck, action: 'doctor.audit.full', busy: busy === 'doctor.audit.full', run: () => void audit() },
+        { label: 'Check everything', icon: ShieldCheck, action: 'doctor.audit.full', busy: busy === 'doctor.audit.full', run: () => void audit() },
         ...(mayOpen('/imports') ? [{ label: 'Find servers on this machine', icon: ScanSearch, action: 'gateway.discover', run: () => router.push('/imports') }] : []),
       ]}
       secondary={{ label: 'Troubleshooting', href: '/settings/doctor' }}
@@ -176,7 +176,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
         fields={[
           { label: 'Address', value: gateway.config.url ?? ([gateway.config.command, ...(gateway.config.args ?? [])].filter(Boolean).join(' ') || '—'), mono: true },
           { label: 'Sign-in', value: auth.field },
-          { label: 'p50 / p95', value: !u ? usageUnknown : u.calls ? `${formatLatency(u.p50Ms)} / ${formatLatency(u.p95Ms)}` : 'No calls in 24 h' },
+          { label: 'Usual / slow calls', value: !u ? usageUnknown : u.calls ? `${formatLatency(u.p50Ms)} / ${formatLatency(u.p95Ms)}` : 'No calls in 24 h' },
           { label: 'Last check', value: status.reconciled_at ? formatUiRelativeTime(status.reconciled_at) : '—' },
           { label: 'Origin', value: serverOriginLabel(gateway) },
           ...(status.last_error ? [{ label: 'Last error', value: status.last_error }] : []),
@@ -212,7 +212,7 @@ export function ServerInspector({ id, onClose }: { id: string; onClose: () => vo
 export function ClientInspector({ clientKey, onClose }: { clientKey: string; onClose: () => void }) {
   const data = useGatewayMapData()
   const client = data.clients.find((candidate) => candidate.key === clientKey)
-  if (!client) return <Gone icon={Bot} title="No longer connected" detail="This client is not in the client registry any more." reads={data.clientsStale ? { ...(data.reads ?? ALL_READ), clients: 'failed' } : data.reads} from={['clients']} onClose={onClose} />
+  if (!client) return <Gone icon={Bot} title="No longer connected" detail="Labby no longer knows this app." reads={data.clientsStale ? { ...(data.reads ?? ALL_READ), clients: 'failed' } : data.reads} from={['clients']} onClose={onClose} />
   const sessions = client.sessions ?? 1
   const target = client.raw ? setupTargetFor(client.raw) : undefined
   const command = target ? externalClientCommand([target], 'saved-cli') : undefined
@@ -252,7 +252,7 @@ export function DeviceInspector({ id, onClose }: { id: string; onClose: () => vo
   const { model, reads = ALL_READ, clientsStale } = useFleetMapData()
   const callsKnown = reads.calls === 'ready'
   const device = model.devices.find((candidate) => candidate.id === id)
-  if (!device) return <Gone icon={MonitorSmartphone} title="No longer seen" detail="No client from this origin is in the last hour or the client registry." reads={clientsStale ? { ...reads, clients: 'failed' } : reads} from={['clients', 'calls']} onClose={onClose} />
+  if (!device) return <Gone icon={MonitorSmartphone} title="No longer seen" detail="No app from there was seen in the last hour." reads={clientsStale ? { ...reads, clients: 'failed' } : reads} from={['clients', 'calls']} onClose={onClose} />
   const agents = model.agents.filter((agent) => agent.deviceId === device.id)
   const reaching = [...new Set(agents.flatMap((agent) => agent.servers.map((server) => server.upstream)))]
   const oauth = [...new Set(agents.map((agent) => agent.authorizedClientId).filter(Boolean))]
@@ -335,7 +335,7 @@ export function HourInspector({ since, onClose }: { since: number; onClose: () =
       meta={`Scrubbed · ${today ? 'today' : 'yesterday'}`}
       badges={[!s ? { tone: 'neutral', label: slice.error ? 'Unknown' : 'Loading' } : failed ? { tone: 'warn', label: `${failed} failed` } : { tone: 'success', label: 'Steady' }]}
       big={s ? (perMinute < 10 ? String(Number(perMinute.toFixed(1))) : String(Math.round(perMinute))) : '—'}
-      bigLabel={`calls / min${s?.p95Ms ? ` · p95 ${formatLatency(s.p95Ms)}` : ''}`}
+      bigLabel={`calls a minute${s?.p95Ms ? ` · slow calls ${formatLatency(s.p95Ms)}` : ''}`}
       fields={[{ label: 'What happened', value: s ? `${total.toLocaleString()} calls${busiest && busiest.calls ? `, busiest ${busiest.name} (${busiest.calls.toLocaleString()})` : ''}${failed ? `, ${failed} failed` : ''}` : slice.error ? 'Usage for this hour is unavailable.' : 'Loading…' }]}
       list={{ title: 'Top tools this hour', rows: (s?.top ?? []).map((tool) => ({ a: tool.tool.split('::').pop() ?? tool.tool, b: tool.calls.toLocaleString() })), empty: s ? 'No calls this hour.' : slice.error ? 'Usage for this hour is unavailable.' : 'Loading…' }}
       secondary={{ label: 'Ask Phoenix', run: () => window.dispatchEvent(new Event(OPEN_PHOENIX_EVENT)) }}

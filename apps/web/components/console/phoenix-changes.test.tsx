@@ -406,7 +406,7 @@ test('one discard at a time, and none while the connection is down', async (t) =
   assert.equal(panel.question(), null)
   await panel.press('Discard changes…')
   panel.host.drop()
-  await panel.when(() => /connection to the agent host is back/.test(panel.question()?.textContent ?? ''))
+  await panel.when(() => /connection to the agent service is back/.test(panel.question()?.textContent ?? ''))
   assert.equal([...panel.question()!.querySelectorAll('button')].at(-1)!.disabled, true)
   await panel.press('Cancel')
   assert.match(panel.dialog()!.textContent!, /may be out of date/)

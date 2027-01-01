@@ -30,13 +30,13 @@ const sizeText = (bytes: number) => bytes < 1_048_576 ? `${Math.ceil(bytes / 1_0
 
 /** Why the changes of a folder are not known. */
 function reasonOf({ state, error }: PhoenixFolderChanges): string | undefined {
-  return error ?? (state?.status === 'error' ? state.error?.message ?? 'The agent host gave no reason.' : undefined)
+  return error ?? (state?.status === 'error' ? state.error?.message ?? 'The agent service gave no reason.' : undefined)
 }
 
 const isLooking = (folder: PhoenixFolderChanges) => !reasonOf(folder) && (!folder.state || ['computing', 'recomputing'].includes(folder.state.status))
 
 /** What to say where the agent host is there, and has no changes to follow, as for a chat that was closed. */
-const NO_LIST = 'The agent host keeps no file changes of this chat any more.'
+const NO_LIST = 'The agent service keeps no file changes of this chat any more.'
 
 /** Whether somebody can see this page. */
 function usePageVisible(): boolean {
@@ -105,7 +105,7 @@ function ChangesDialog({ host, folders, online, open, onOpenChange }: { host: Ph
         <DialogDescription className="text-xs text-aurora-text-muted">What differs from the last commit in the folders of this chat, whoever changed it.</DialogDescription>
       </DialogHeader>
       <div className="phoenix-changes-body aurora-scrollbar">
-        {online ? null : <p role="status" className="phoenix-notice">The connection to the agent host is down, so this list may be out of date.</p>}
+        {online ? null : <p role="status" className="phoenix-notice">The connection to the agent service is down, so this list may be out of date.</p>}
         <p role="status" className={notice ? 'phoenix-notice' : 'sr-only'}>{notice}</p>
         {folders?.map((folder) => <FolderChanges key={folder.uri} host={host} folder={folder} online={online} shown={shown} onShow={setShown} onDiscard={(next) => { setNotice(undefined); setAsked(next) }}/>)}
         {folders ? null : <p role="status" className="phoenix-meta">{online ? NO_LIST : 'Looking for file changes…'}</p>}
@@ -178,7 +178,7 @@ function DiscardDialog({ host, asked: { folder, file, label, question, unseen },
       await host.discardChange(folder.uri, file)
       onClose(true)
     } catch (reason) {
-      const why = reason instanceof Error ? reason.message : 'The agent host did not say why.'
+      const why = reason instanceof Error ? reason.message : 'The agent service did not say why.'
       setProblem(reason instanceof PhoenixDiscardError && reason.unknown ? why : `Not discarded: ${why}`)
       setBusy(false)
     }
@@ -193,7 +193,7 @@ function DiscardDialog({ host, asked: { folder, file, label, question, unseen },
         <dt>File</dt><dd>{visible(file.path)}</dd>
         <dt>Folder</dt><dd>{visible(folder.folder || folder.label)}</dd>
       </dl>
-      {stop ? <p role="alert" className="phoenix-agent-error">{stop}</p> : online ? null : <p role="status" className="phoenix-meta">Wait until the connection to the agent host is back.</p>}
+      {stop ? <p role="alert" className="phoenix-agent-error">{stop}</p> : online ? null : <p role="status" className="phoenix-meta">Wait until the connection to the agent service is back.</p>}
       <AlertDialogFooter>
         <AlertDialogCancel disabled={busy}>{stop ? 'Go back' : 'Cancel'}</AlertDialogCancel>
         {stop ? null : <AlertDialogAction disabled={busy || !online || !known} onClick={(event) => { event.preventDefault(); void discard() }} className="bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive/30">{busy ? 'Discarding…' : label}</AlertDialogAction>}
@@ -216,7 +216,7 @@ function useSides(host: PhoenixHost, { before, after, nonce, size }: PhoenixChan
     let stale = false
     Promise.all([before ? host.readContent(before) : NOTHING, after ? host.readContent(after) : NOTHING]).then(
       ([before, after]) => { if (!stale) setRead({ host, wanted, before, after }) },
-      (reason: unknown) => { if (!stale) setRead({ host, wanted, error: reason instanceof Error ? reason.message : 'The agent host did not say why.' }) },
+      (reason: unknown) => { if (!stale) setRead({ host, wanted, error: reason instanceof Error ? reason.message : 'The agent service did not say why.' }) },
     )
     return () => { stale = true }
   }, [host, wanted, isLarge, before, after])

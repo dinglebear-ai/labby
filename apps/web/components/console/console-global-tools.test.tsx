@@ -110,7 +110,7 @@ test('Phoenix says why it is unavailable: no agent account, or an agent host it 
     assert.match(await shown(), /Running this is not available.*You have no Claude or Codex account here\./)
     phoenixTestHost.status = async () => { throw new Error('socket refused') }
     globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'not found' }), { status: 404 })) as typeof fetch
-    assert.match(await shown(), /This Labby does not run the agent host/)
+    assert.match(await shown(), /This Labby does not run the agent service/)
   } finally {
     phoenixTestHost.status = originalStatus
     globalThis.fetch = originalFetch
@@ -174,7 +174,7 @@ test('Phoenix without an agent account links to the page that adds one, for as l
     phoenixTestHost.status = async () => { throw new Error('socket refused') }
     globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'not found' }), { status: 404 })) as typeof fetch
     await toggle()
-    assert.match(panel()?.textContent ?? '', /This Labby does not run the agent host/)
+    assert.match(panel()?.textContent ?? '', /This Labby does not run the agent service/)
     assert.deepEqual(links(), [['View agents', '/agents']])
     phoenixTestHost.status = status
     await toggle()
@@ -391,8 +391,8 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
     assert.equal(panel.querySelector('[title="Click to rename"]')?.textContent, 'Phoenix')
     assert.ok(panel.querySelector('[aria-label^="Context usage"]') === null, 'no meter before the session reports usage')
-    assert.match(panel.textContent ?? '', /Connected to this Labby's agent host/)
-    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent host/)
+    assert.match(panel.textContent ?? '', /Connected to this Labby's agent service/)
+    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent service/)
     assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands', 'nothing completes “@” before there is a chat')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
@@ -476,7 +476,7 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     models: async () => ({ models: [{ model: 'claude', displayName: 'Claude' }] }),
     list: async () => ({ sessions: [{ session_id: 's2', title: 'Other chat', preview: '', message_count: 1, turn_status: 'ready' }] }),
     start: async () => session(false),
-    send: () => new Promise((_resolve, reject) => { drop = () => reject(new Error('The agent host connection closed')) }),
+    send: () => new Promise((_resolve, reject) => { drop = () => reject(new Error('The agent service connection closed')) }),
     read: async (id: string) => { reads += 1; return session(true, id) },
     answerInput: async (...answer: unknown[]) => { sent.push(answer); if (fail) throw new Error('The connection dropped') },
   })

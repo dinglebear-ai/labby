@@ -168,13 +168,13 @@ export function PaletteAddServer({
       <div className="pal-add-foot">
         <PaletteSwitch
           label="Resources"
-          description="Proxy discovered MCP resources downstream."
+          description="Let agents use the resources this server has."
           checked={proxyResources}
           onToggle={() => setProxyResources((value) => !value)}
         />
         <PaletteSwitch
           label="Prompts"
-          description="Proxy discovered MCP prompts downstream."
+          description="Let agents use the prompts this server has."
           checked={proxyPrompts}
           onToggle={() => setProxyPrompts((value) => !value)}
         />

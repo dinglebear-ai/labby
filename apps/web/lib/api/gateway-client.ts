@@ -508,7 +508,7 @@ export const gatewayApi = {
         .then((rows) => ({ rows }))
         .catch((error: unknown) => ({
           rows: [] as BackendGatewayMcpRuntimeView[],
-          warning: `Process details are not available: ${error instanceof Error ? error.message : 'request failed'}. The settings and tools still work.`,
+          warning: `What the process is doing can’t be shown: ${error instanceof Error ? error.message : 'request failed'}. The settings and tools still work.`,
         })),
     ])
     const gateway = await normalizeGatewaySnapshotView(

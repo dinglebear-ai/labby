@@ -233,20 +233,20 @@ export function ActivityPage() {
         : percentile === 'p99'
           ? data.analytics.p99_elapsed_ms
           : data.analytics.p95_elapsed_ms
-      return `${percentile.toUpperCase()} response time is ${formatDuration(value)} over ${formatCompactNumber(data.filtered)} calls.`
+      return `${percentile === 'p50' ? 'Half' : percentile === 'p99' ? '99%' : '95%'} of ${formatCompactNumber(data.filtered)} calls were answered within ${formatDuration(value)}.`
     }
     if (focus === 'throughput') {
       if (focusMetric === 'peak') return `The busiest minute had ${formatCompactNumber(data.analytics.peak_per_min)} calls a minute.`
       if (focusMetric === 'average') return `On average there were ${data.analytics.avg_per_min.toFixed(2)} calls a minute.`
       const hour = data.analytics.busiest_hour
-      return `Busiest local hour is ${String(hour).padStart(2, '0')}:00.`
+      return `The busiest hour starts at ${String(hour).padStart(2, '0')}:00.`
     }
     if (focus === 'hour') {
       const hour = Number.parseInt(focusHour ?? '', 10)
       const count = data.analytics.hourly.find((entry) => entry.hour === hour)?.calls ?? 0
       return Number.isInteger(hour) && hour >= 0 && hour < 24
-        ? `${String(hour).padStart(2, '0')}:00 local hour contains ${formatCompactNumber(count)} calls in this window.`
-        : 'Hourly activity for the selected window.'
+        ? `${String(hour).padStart(2, '0')}:00 to the end of that hour had ${formatCompactNumber(count)} calls.`
+        : 'Calls for each hour of the time you chose.'
     }
     if (focus === 'tokens') {
       return 'Labby does not record tokens for each call. The number of calls, failures, response times, people and servers are exact.'

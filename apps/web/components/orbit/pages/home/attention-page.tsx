@@ -151,8 +151,8 @@ export function AttentionPage(): React.ReactElement {
       <AppHeader breadcrumbs={[{ label: 'Needs attention' }]} />
       <div className="orbit-page" data-attention-page>
         <OrbitPageHead eyebrow="Home" title="Needs attention" sub="Everything that needs attention, is failing or is waiting for you." />
-        {serversRead === 'failed' ? <OrbitBanner title="The server list is unavailable.">Server incidents cannot be listed until it loads.</OrbitBanner>
-          : gatewaysError ? <OrbitBanner title="The server list could not be refreshed.">Server incidents are from the last time it was read.</OrbitBanner> : null}
+        {serversRead === 'failed' ? <OrbitBanner title="The server list is unavailable.">Problems with servers show up when it has loaded.</OrbitBanner>
+          : gatewaysError ? <OrbitBanner title="The server list could not be refreshed.">Problems with servers are from the last time it was read.</OrbitBanner> : null}
         {unreadSources.map((message) => <OrbitBanner key={message} title="Some sources could not be read.">{message}</OrbitBanner>)}
         <OrbitToolbar
           search={search}

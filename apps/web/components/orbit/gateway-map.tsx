@@ -368,7 +368,7 @@ export function GatewayMap({
       />
       <span className="orbit-core-label" style={{ left: cx, top: cy + 66 }}>labby-gateway</span>
       <span className="orbit-core-meta" data-core-meta style={{ left: cx, top: cy + 82 }}>
-        {totalKnown ? callsPerMinute(total) : '—'} calls/min{typeof data.p50Ms === 'number' ? ` · p50 ${formatLatency(data.p50Ms)}` : ''}
+        {totalKnown ? callsPerMinute(total) : '—'} calls a minute{typeof data.p50Ms === 'number' ? ` · usually ${formatLatency(data.p50Ms)}` : ''}
       </span>
       {layout.rings.map((ring) => {
         const label = polar(layout.core, ring.r, RING_LABEL_ANGLE)

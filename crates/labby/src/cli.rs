@@ -556,8 +556,8 @@ mod tests {
         assert_eq!(
             arg.get_help().map(ToString::to_string).as_deref(),
             Some(
-                "Select the Team authority context for team-scoped actions (sent as the \
-                 x-labby-team-id header to the Labby daemon)"
+                "Work as this team, where a command can (sent to Labby as the \
+                 x-labby-team-id header)"
             )
         );
     }

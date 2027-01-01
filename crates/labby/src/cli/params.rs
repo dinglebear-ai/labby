@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn parse_kv_params_rejects_missing_equals() {
         let err = parse_kv_params(vec!["broken".to_string()]).unwrap_err();
-        assert!(err.to_string().contains("expected key=value"));
+        assert!(err.to_string().contains("is not in the form key=value"));
     }
 
     #[test]

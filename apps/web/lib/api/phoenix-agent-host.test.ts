@@ -309,9 +309,9 @@ test('Phoenix names the reason when the host has no agents or the accounts canno
 test('an agent host that cannot be opened or never answers reports why', async () => {
   const refused = { status: async () => { throw new Error('socket closed') } }
   const failing = (status: number) => async () => { throw new PhoenixApiError(status, 'refused') }
-  await assert.rejects(openPhoenixHost(refused, failing(404)), /does not run the agent host/)
+  await assert.rejects(openPhoenixHost(refused, failing(404)), /does not run the agent service/)
   await assert.rejects(openPhoenixHost(refused, failing(403)), /sign in as an admin: refused/)
-  await assert.rejects(openPhoenixHost(refused, failing(503)), /could not reach the agent host: refused/)
+  await assert.rejects(openPhoenixHost(refused, failing(503)), /could not reach the agent service: refused/)
   await assert.rejects(openPhoenixHost(refused, async () => []), /passes WebSocket connections.*socket closed/)
   await assert.rejects(openPhoenixHost({ status: () => new Promise(() => undefined) }, async () => [], 20), /did not answer within 0\.02 seconds/)
 })
@@ -568,7 +568,7 @@ test('a send ends when Phoenix lets the host go while the chat is read again', a
   first.close()
   await settle()
   await phoenix.shutdown()
-  assert.equal(await Promise.race([sending, settle().then(() => 'still waiting')]), 'Phoenix closed its agent host connection')
+  assert.equal(await Promise.race([sending, settle().then(() => 'still waiting')]), 'Phoenix closed its agent service connection')
 })
 
 test('a chat that is gone after a drop ends the send with the reason of the host', async (t) => {
@@ -857,7 +857,7 @@ test('a connection that fails its handshake, or comes after Phoenix let the host
   await new Promise((resolve) => setTimeout(resolve, 0))
   await late.shutdown()
   answer()
-  await assert.rejects(opening, /closed its agent host connection/)
+  await assert.rejects(opening, /closed its agent service connection/)
   assert.deepEqual(closed, ['refused', 'late'])
 })
 

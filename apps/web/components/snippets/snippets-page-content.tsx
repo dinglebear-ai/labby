@@ -523,9 +523,9 @@ export function SnippetsPageContent() {
     }
     setCreateError(null)
     const safeName = createName.trim() || 'my-workflow'
-    const description = createDescription.trim() || 'Reusable Labby workflow'
+    const description = createDescription.trim() || 'A script you can use again'
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(safeName)) {
-      setCreateError('Workflow name must contain lowercase letters, digits, underscores, or hyphens and start with a letter or digit.')
+      setCreateError('Use small letters, digits, _ and - in the name, and start with a letter or digit.')
       return
     }
     if (/[\r\n]/.test(description) || description.startsWith('"') || description.endsWith('"')) {
@@ -971,7 +971,7 @@ export function SnippetsPageContent() {
                           />
                           {snippet.source !== 'builtin' ? (
                             <>
-                              {selectedDetailLoaded && selectedDetail && readWorkflowPlan(selectedDetail.body) ? <DetailButton label="Edit workflow" icon={<Pencil size={11}/>} disabled={running !== null || !selectedDetailLoaded || !selectedDetail.content_digest} onClick={()=>{const plan=readWorkflowPlan(selectedDetail.body);if(!plan)return;resetCreate();setWorkflowPlan(plan);setCreateName(selectedDetail.name);setCreateDescription(selectedDetail.description??'');setCreateInputJson(JSON.stringify(Object.fromEntries(Object.entries(selectedDetail.inputs??{}).filter(([,spec])=>spec.default!==undefined).map(([name,spec])=>[name,spec.default])),null,2));setBuilderInputSpecsState(selectedDetail.inputs??{});setBuilderEdit(selectedDetail);sourceNameRef.current=selectedDetail.name;setCreateBody(selectedDetail.body);setCreateStep(1);setCreateOpen(true)}}/> : null}
+                              {selectedDetailLoaded && selectedDetail && readWorkflowPlan(selectedDetail.body) ? <DetailButton label="Edit snippet" icon={<Pencil size={11}/>} disabled={running !== null || !selectedDetailLoaded || !selectedDetail.content_digest} onClick={()=>{const plan=readWorkflowPlan(selectedDetail.body);if(!plan)return;resetCreate();setWorkflowPlan(plan);setCreateName(selectedDetail.name);setCreateDescription(selectedDetail.description??'');setCreateInputJson(JSON.stringify(Object.fromEntries(Object.entries(selectedDetail.inputs??{}).filter(([,spec])=>spec.default!==undefined).map(([name,spec])=>[name,spec.default])),null,2));setBuilderInputSpecsState(selectedDetail.inputs??{});setBuilderEdit(selectedDetail);sourceNameRef.current=selectedDetail.name;setCreateBody(selectedDetail.body);setCreateStep(1);setCreateOpen(true)}}/> : null}
                               <DetailButton
                                 label="Edit"
                                 icon={<Pencil size={11} />}
@@ -1231,7 +1231,7 @@ export function SnippetsPageContent() {
             ) : createStep === 1 ? (
               <div className="grid gap-4">
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="grid gap-2"><Label htmlFor="snippet-name">Workflow name</Label><Input id="snippet-name" value={createName} onChange={(event) => setCreateName(event.target.value)} placeholder="daily-fleet-check" autoComplete="off" aria-describedby={savesCopy ? 'snippet-name-copy' : undefined} /></div>
+                  <div className="grid gap-2"><Label htmlFor="snippet-name">Snippet name</Label><Input id="snippet-name" value={createName} onChange={(event) => setCreateName(event.target.value)} placeholder="daily-fleet-check" autoComplete="off" aria-describedby={savesCopy ? 'snippet-name-copy' : undefined} /></div>
                   <div className="grid gap-2"><Label htmlFor="snippet-description">What should it accomplish?</Label><Input id="snippet-description" value={createDescription} onChange={(event) => setCreateDescription(event.target.value)} placeholder="Check the fleet and highlight anything unhealthy" /></div>
                   {savesCopy ? <p id="snippet-name-copy" className="col-span-2 text-xs text-aurora-text-muted [overflow-wrap:anywhere]">Saves a copy as {createName.trim()}. {builderEdit?.name} stays unchanged.</p> : null}
                 </div>
@@ -1278,7 +1278,7 @@ export function SnippetsPageContent() {
                 disabled={saving}
                 value={editDescription}
                 onChange={(event) => setEditDescription(event.target.value)}
-                placeholder="What this workflow does"
+                placeholder="What this snippet does"
               />
             </div>
             <div className="grid gap-2">

@@ -126,7 +126,7 @@ export function parseFieldInput(field: SettingsFieldSpec, raw: string | boolean)
   if (['LABBY_MCP_HTTP_HOST', 'mcp.host'].includes(field.key)
     && (text.trim() || field.key === 'LABBY_MCP_HTTP_HOST')
     && !isBindHost(text.trim())) {
-    return invalidFieldInput(text, 'Enter an IP address or DNS host name without a port or URL scheme.')
+    return invalidFieldInput(text, 'Enter an IP address or the name of the machine, without a port or https://.')
   }
   if (field.required && !text.trim()) return invalidFieldInput(text, 'This value is required.')
   return text

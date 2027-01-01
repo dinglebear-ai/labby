@@ -11,7 +11,7 @@ export interface WorkflowPreview { valid: boolean; errors: string[]; waves: stri
 export function validateWorkflow(plan: WorkflowPlan): WorkflowValidation {
   const errors: string[] = []
   const dependencies: Record<string, string[]> = Object.create(null)
-  if (plan?.version !== 1 || !Array.isArray(plan.steps) || !plan.steps.length || plan.steps.length > 128) return { valid: false, errors: ['Workflow version 1 requires 1–128 steps.'], waves: [], dependencies }
+  if (plan?.version !== 1 || !Array.isArray(plan.steps) || !plan.steps.length || plan.steps.length > 128) return { valid: false, errors: ['A snippet has 1 to 128 steps.'], waves: [], dependencies }
   const ids = new Set<string>()
   for (const step of plan.steps) {
     if (!step || typeof step.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(step.id) || !safeSegment(step.id)) { errors.push('Each step requires a safe id of 1–64 letters, numbers, underscores or hyphens.'); continue }

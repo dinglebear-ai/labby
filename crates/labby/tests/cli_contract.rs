@@ -1748,7 +1748,7 @@ fn raw_journal_mode_rejects_json_before_starting_any_external_process() {
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("No journal process was started")
+            .contains("Nothing was started")
     );
 }
 

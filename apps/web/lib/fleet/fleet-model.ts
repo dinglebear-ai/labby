@@ -64,7 +64,7 @@ export function devicePlatform(userAgents: readonly string[]): string | null {
 
 export function deviceLabel(origin: string): string {
   if (origin === 'local') return 'This machine'
-  if (origin === UNKNOWN_ORIGIN) return 'Unknown origin'
+  if (origin === UNKNOWN_ORIGIN) return 'Unknown place'
   return origin
 }
 

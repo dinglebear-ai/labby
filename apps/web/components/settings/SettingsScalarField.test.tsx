@@ -52,7 +52,7 @@ test('SettingsScalarField disables env values the process environment overrides'
     <SettingsScalarField field={field} value="labby=debug" state={overriddenState} onChange={() => undefined} />,
   )
   assert.match(html, /disabled/)
-  assert.match(html, /set in the server&#x27;s process environment/)
+  assert.match(html, /is set where Labby is started/)
   assert.doesNotMatch(html, /config\.toml value/)
 })
 

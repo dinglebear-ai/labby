@@ -26,7 +26,7 @@ export function capabilityDescription(status: GatewayStatus, kind: CapabilityKin
 }
 export function capabilityScopeLabel(status: GatewayStatus): string | undefined {
   const scope = status.capability_observation?.scope
-  return scope === 'credential' ? 'Keys and passwords' : scope === 'global' ? 'Shared catalog' : undefined
+  return scope === 'credential' ? 'Keys and passwords' : scope === 'global' ? 'Shared by everyone' : undefined
 }
 export function summarizeCapabilities(statuses: GatewayStatus[], kind: CapabilityKind) {
   return statuses.reduce((sum, status) => {

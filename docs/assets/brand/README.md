@@ -5,6 +5,7 @@ Rendered brand assets for `labby`, plus the source needed to regenerate them.
 | File | What | Consumed by |
 |---|---|---|
 | `icon.svg` | The mark on its tile, the source for every other size | Unraid plugin and packaging metadata, which reference this stable path |
+| `icon-512.png` | The same at 512 pixels | the MCP registry entry, `server.json` |
 | `labby-banner.svg` | 880x180 README header banner, letters as outlines | source of the PNG |
 | `labby-banner.png` | The banner at 2x | root `README.md` and the npm package's README |
 | `social-preview.png` (in `.github/`) | 1280x640 GitHub social preview card | uploaded by hand, see below |

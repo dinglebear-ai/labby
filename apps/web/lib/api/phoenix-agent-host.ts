@@ -30,7 +30,7 @@ function unreadHistory(meta: Record<string, unknown> | undefined): string | unde
   return 'This chat has earlier messages that are not shown.'
 }
 /** What a chat that is followed says once its connection stays down. */
-export const AGENT_HOST_LOST = 'Phoenix lost its connection to the agent host and could not open it again, so this chat may be out of date. Close Phoenix and open it to try again.'
+export const AGENT_HOST_LOST = 'Phoenix lost its connection to the agent service and could not open it again, so this chat may be out of date. Close Phoenix and open it to try again.'
 
 /** The local wait ends only when connected or when recovery has stopped. */
 export function recoveryWaitResult(connected: boolean, opening: boolean, recovering: boolean): true | undefined {
@@ -42,7 +42,7 @@ const RETRY_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
 // Longer than the host waits for a chat that guidance attaches (labby-agent-host READ_WAIT, 10 s) before it refuses it.
 const STEER_ANSWER_MS = 15_000
 /** What guidance says that the host has not answered: it may have arrived. */
-export const STEER_UNANSWERED = 'The agent host has not answered, so your guidance may or may not have reached the agent. Check the chat before you send it again.'
+export const STEER_UNANSWERED = 'The agent service has not answered, so your guidance may or may not have reached the agent. Check the chat before you send it again.'
 // A connection that lasts this long ends a row of tries.
 const STEADY_MS = 20_000
 
@@ -64,7 +64,7 @@ async function listAccountProviders(machine = ''): Promise<string[]> {
   const accounts = await performServiceAction<Array<{ provider?: string }>, PhoenixApiError>({
     action: 'agent_host.accounts.list',
     params: {},
-    serviceLabel: 'Agent host',
+    serviceLabel: 'Agent service',
     url: agentHostPath(machine),
     source: 'agent-host',
     createError: (message, status, code) => new PhoenixApiError(status, message, code),
@@ -106,7 +106,7 @@ const saidBy = (reason: unknown): string => (reason instanceof Error ? reason.me
 const isUnanswered = (reason: unknown): boolean => reason instanceof AhpClientError && !(reason instanceof RpcError)
 
 /** `reason`, in plain words when it is only the client's. */
-const plainly = (reason: unknown): unknown => isUnanswered(reason) ? new Error('The agent host did not answer, or the connection to it was lost.', { cause: reason }) : reason
+const plainly = (reason: unknown): unknown => isUnanswered(reason) ? new Error('The agent service did not answer, or the connection to it was lost.', { cause: reason }) : reason
 
 /** A chat as the list shows it. */
 function listed(summary: SessionSummary): PhoenixSessionSummary {
@@ -188,7 +188,7 @@ export function userMessage(text: string, attachments: PhoenixSent[]) {
   const message = { text, origin: { kind: 'user' }, ...(items.length ? { attachments: items } : {}) }
   const size = new TextEncoder().encode(JSON.stringify(message)).length
   if (size + ENVELOPE_ALLOWANCE > AGENT_HOST_MESSAGE_LIMIT) {
-    throw new Error('This message and its attachments are over the agent host limit of 4 MiB. Remove or shrink an attachment and send it again.')
+    throw new Error('This message and its attachments are over the limit of 4 MiB. Remove or shrink an attachment and send it again.')
   }
   return message
 }
@@ -293,10 +293,10 @@ export class PhoenixAgentHost {
 
   private noAgentReason(): Pick<PhoenixStatus, 'reason' | 'needsAccount'> {
     if (this.accountsFailure) return { reason: `Phoenix could not read your agent accounts: ${this.accountsFailure.message}` }
-    if (this.machine && this.mirror.root.agents.length === 0) return { reason: `The agent host on ${this.machine} has no agents to run. Install claude-agent-acp or codex-acp there, then restart its Labby.` }
+    if (this.machine && this.mirror.root.agents.length === 0) return { reason: `The agent service on ${this.machine} has no agents to run. Install claude-agent-acp or codex-acp there, then restart its Labby.` }
     if (this.machine) return { reason: `You have no Claude or Codex account on ${this.machine} yet. Add one for a device under Settings, Devices, and for a linked Labby in its own settings.` }
-    if (this.mirror.root.agents.length === 0) return { reason: "This Labby's agent host has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby." }
-    return { reason: "You have no Claude or Codex account on this Labby's agent host yet. Add one in Settings, Agent accounts, then reopen Phoenix.", needsAccount: true }
+    if (this.mirror.root.agents.length === 0) return { reason: "This Labby's agent service has no agents to run. Install claude-agent-acp or codex-acp for the user that runs Labby, then restart Labby." }
+    return { reason: "You have no Claude or Codex account on this Labby's agent service yet. Add one in Settings, Agent accounts, then reopen Phoenix.", needsAccount: true }
   }
 
   /** Notified after every applied snapshot or action. */
@@ -355,7 +355,7 @@ export class PhoenixAgentHost {
     const client = await this.open().catch((reason: unknown) => { throw this.unreachable(reason) })
     try {
       await this.startOn(client, () => {
-        if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent host connection')
+        if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent service connection')
       })
     } catch (reason) {
       void client.shutdown().catch(() => undefined)
@@ -365,7 +365,7 @@ export class PhoenixAgentHost {
   }
 
   private unreachable(cause: unknown): Error {
-    return new Error(`Phoenix could not connect to ${this.machine || 'the agent host'}. Check that ${this.machine ? 'it' : 'Labby'} runs and can be reached, then try again.`, { cause })
+    return new Error(`Phoenix could not connect to ${this.machine || 'the agent service'}. Check that ${this.machine ? 'it' : 'Labby'} runs and can be reached, then try again.`, { cause })
   }
 
   private async startOn(client: AgentHostClient, checkWanted: () => void): Promise<void> {
@@ -543,7 +543,7 @@ export class PhoenixAgentHost {
     if (generation !== this.generation) return
     // A dropped socket ends its subscriptions without an error; an unsubscribe ends one too, on a live socket.
     if (failure === undefined && client.connectionState.status === 'connected') return
-    this.failure = new Dropped(failure instanceof Error ? failure.message : 'The agent host connection closed')
+    this.failure = new Dropped(failure instanceof Error ? failure.message : 'The agent service connection closed')
     // One that never got through its handshake is the business of whoever opened it.
     if (client === this.client) {
       if (Date.now() - this.openedAt >= STEADY_MS) this.tries = 0
@@ -737,7 +737,7 @@ export class PhoenixAgentHost {
   /** `model` is the agent to start, as `models` lists it, and `config` its settings. */
   async start(model?: string, _effort?: string, _signal?: AbortSignal, config: Record<string, PhoenixSettingValue> = {}): Promise<PhoenixSession> {
     const folder = agentHostWorkingFolder(this.machine)
-    if (!folder) throw new Error(`Choose a working folder on ${this.machine || 'the host'} in Phoenix settings, then send again.`)
+    if (!folder) throw new Error(`Choose a working folder on ${this.machine || 'the computer that runs Labby'} in Phoenix settings, then send again.`)
     const client = await this.connection()
     const sessionId = `ahp-session:/${uuid()}`
     await client.request('createSession', { channel: sessionId, workingDirectories: [folderUri(folder)], ...(model ? { provider: model } : {}), ...(Object.keys(config).length ? { config } : {}) })
@@ -746,7 +746,7 @@ export class PhoenixAgentHost {
       await this.waitFor(() => {
         this.checkOpen(sessionId)
         const state = this.mirror.getSession(sessionId)
-        if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent host could not start the session')
+        if (String(state?.lifecycle) === 'failed') throw new Error(state?.creationError?.message ?? 'The agent service could not start the session')
         return String(state?.lifecycle) === 'ready' ? true : undefined
       })
       // The settings came after the first snapshot. Without them the chat still works.
@@ -788,9 +788,9 @@ export class PhoenixAgentHost {
     const { generation, shutdowns } = this
     client.dispatch(chat, { type: 'chat/turnStarted', turnId, startedAt: new Date().toISOString(), message: userMessage(input, attachments) } as unknown as StateAction)
     const ended = () => {
-      if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent host connection')
+      if (shutdowns !== this.shutdowns) throw new Error('Phoenix closed its agent service connection')
       const reason = this.rejected.get(turnId)
-      if (reason) { this.rejected.delete(turnId); throw new Error(`The agent host refused the turn: ${reason}`) }
+      if (reason) { this.rejected.delete(turnId); throw new Error(`The agent service refused the turn: ${reason}`) }
       this.checkOpen(sessionId)
       // Steering completes the turn and starts a successor that carries on,
       // so the send ends only once no turn is running.
@@ -841,7 +841,7 @@ export class PhoenixAgentHost {
     if (answered) {
       const answer = await answered
       if (!answer) throw new Error(STEER_UNANSWERED)
-      if (answer.refused) throw new Error(`The agent host refused this message: ${answer.refused}`)
+      if (answer.refused) throw new Error(`The agent service refused this message: ${answer.refused}`)
     }
     return { session_id: sessionId, status: 'steered' }
   }
@@ -946,14 +946,14 @@ export class PhoenixAgentHost {
    */
   async discardChange(changeset: string, { id, nonce }: { id: string; nonce: string }): Promise<void> {
     const { client } = this
-    if (!client || !this.connected) throw new PhoenixDiscardError('The connection to the agent host is down, so nothing was changed.')
+    if (!client || !this.connected) throw new PhoenixDiscardError('The connection to the agent service is down, so nothing was changed.')
     try {
       await client.request('invokeChangesetOperation', { channel: changeset, operationId: DISCARD, target: { kind: 'resource' as ChangesetOperationTargetKind.Resource, resource: id, nonce } })
     } catch (reason) {
       const code = refusalCode(reason)
       if (code !== undefined) throw new PhoenixDiscardError(saidBy(reason), code === CONFLICT ? 'changed' : undefined)
       this.lookAgain(client, changeset)
-      throw new PhoenixDiscardError('The agent host did not answer, so the changes may or may not have been discarded. Look at the list again.', 'unknown')
+      throw new PhoenixDiscardError('The agent service did not answer, so the changes may or may not have been discarded. Look at the list again.', 'unknown')
     }
   }
 
@@ -1081,7 +1081,7 @@ export class PhoenixAgentHost {
     this.knownViews = new Map()
     this.providers = undefined
     this.mirror = new AhpStateMirror()
-    this.failure = new Error('Phoenix closed its agent host connection')
+    this.failure = new Error('Phoenix closed its agent service connection')
     this.changed()
     this.failure = undefined
     await client?.shutdown().catch(() => undefined)
@@ -1130,14 +1130,14 @@ async function unreachableReason(accounts: AgentHostAccounts, cause: unknown): P
     await accounts()
   } catch (reason) {
     const status = reason instanceof PhoenixApiError ? reason.status : undefined
-    if (status === 404) return 'This Labby does not run the agent host, which Phoenix needs. It starts once sign-in is set up and this version of Labby includes the gateway.'
+    if (status === 404) return 'This Labby does not run the agent service, which Phoenix needs. It starts once sign-in is set up and this version of Labby includes the gateway.'
     const detail = reason instanceof Error ? reason.message : String(reason)
     if (status === 401 || status === 403) return `Phoenix needs you to sign in as an admin: ${detail}`
-    return `Phoenix could not reach the agent host: ${detail}`
+    return `Phoenix could not reach the agent service: ${detail}`
   }
   // What the connection itself said, where Phoenix put it in plain words.
   const said = cause instanceof Error && cause.cause instanceof Error ? cause.cause : cause
-  return 'Phoenix could not open its connection to the agent host. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (said instanceof Error && said.message ? ` (${said.message})` : '')
+  return 'Phoenix could not open its connection to the agent service. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.' + (said instanceof Error && said.message ? ` (${said.message})` : '')
 }
 
 /** A linked machine whose agent host could not be opened. */
@@ -1158,7 +1158,7 @@ async function machineAway(machine: string, accounts: AgentHostAccounts, cause: 
   try {
     await accounts()
   } catch (reason) {
-    if (reason instanceof PhoenixApiError && reason.code === 'unknown_instance') return away(`Phoenix could not open the agent host on ${machine}. Your chats there need your own sign-in to it. If you are signed in already, check that ${machine} runs and is still linked.`, true)
+    if (reason instanceof PhoenixApiError && reason.code === 'unknown_instance') return away(`Phoenix could not open the agent service on ${machine}. Your chats there need your own sign-in to it. If you are signed in already, check that ${machine} runs and is still linked.`, true)
     return away(`Phoenix could not reach ${machine}: ${reason instanceof Error ? reason.message : String(reason)}`)
   }
   return away(`Phoenix could not open its connection to ${machine}. If a proxy stands in front of Labby, check that it passes WebSocket connections to /v1/agent-host.`)
@@ -1182,5 +1182,5 @@ export async function openPhoenixHost(host: Pick<PhoenixHost, 'status'>, account
     clearTimeout(timer)
   }
   if (machine) throw new PhoenixMachineAwayError(`${machine} did not answer within ${waitMs / 1_000} seconds. Check that it runs and can be reached, then try again.`, false)
-  throw new Error(`The agent host did not answer within ${waitMs / 1_000} seconds. Check that it can start in the Labby server's logs, then reopen Phoenix.`)
+  throw new Error(`The agent service did not answer within ${waitMs / 1_000} seconds. Check that it can start in the Labby server's logs, then reopen Phoenix.`)
 }

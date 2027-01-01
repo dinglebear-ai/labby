@@ -180,18 +180,18 @@ async function stageProtectedRouteThroughUi(page: Page, name: string, loadout: s
   await page.getByRole('option', { name: loadout, exact: true }).click()
   const mutation = page.waitForResponse(response => response.request().method() === 'POST'
     && response.request().postData()?.includes('gateway.protected_route.stage_add') === true)
-  await panel.getByRole('button', { name: 'Add route', exact: true }).last().click()
+  await panel.getByRole('button', { name: 'Add address', exact: true }).last().click()
   const response = await mutation
-  assert.equal(response.status(), 200, `Protected route staging returned ${response.status()}: ${await response.text()}`)
+  assert.equal(response.status(), 200, `Protected address staging returned ${response.status()}: ${await response.text()}`)
   await assert.doesNotReject(panel.getByText(name, { exact: true }).first().waitFor({ state: 'visible', timeout: 10_000 }))
   await assert.doesNotReject(panel.getByText(/saved for restart/i).waitFor({ state: 'visible', timeout: 10_000 }))
 }
 
 async function removeProtectedRouteThroughUi(page: Page, name: string) {
   const panel = page.locator('[data-protected-routes-panel]')
-  const removeButton = panel.getByRole('button', { name: `Remove protected route ${name}` })
+  const removeButton = panel.getByRole('button', { name: `Remove protected address ${name}` })
   await removeButton.click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove route', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove address', exact: true }).click()
   // Removing a just-staged add cancels it outright; removing an already
   // mounted route instead leaves a restart-required tombstone.
   await assert.doesNotReject(removeButton.waitFor({ state: 'hidden', timeout: 10_000 }))

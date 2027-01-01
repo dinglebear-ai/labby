@@ -104,7 +104,7 @@ const CONSOLE_SPACE_SOURCE: ConsoleSpaceSource[] = [
       { id: 'Clients', label: 'Apps', href: '/clients', icon: Plug, capability: 'platform.manage', tooltipDetail: 'apps connected to this Labby' },
       { id: 'Capabilities', label: 'Tools', href: '/tools', icon: Wrench, capability: 'scope.read', tooltipDetail: 'tools, resources and prompts' },
       { id: 'Loadouts', label: 'Loadouts', href: '/loadouts', icon: Layers, capability: 'scope.read', tooltipDetail: 'saved choices of tools' },
-      { id: 'Routes', label: 'Routes', href: '/routes', icon: Route, capability: 'platform.manage', tooltipDetail: 'public addresses with sign-in' },
+      { id: 'Routes', label: 'Addresses', href: '/routes', icon: Route, capability: 'platform.manage', tooltipDetail: 'public addresses with sign-in' },
       { id: 'CodeMode', label: 'Code Mode', href: '/code-mode', icon: SquareCode, capability: 'platform.manage', tooltipDetail: 'scripts that use your tools' },
     ],
   },

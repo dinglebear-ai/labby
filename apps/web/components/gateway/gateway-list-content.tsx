@@ -906,7 +906,7 @@ export function GatewayListView({
                   itemsCount === 0 || summary.tools === 0 ? (
                     <EmptyState
                       title="No tools yet"
-                      description="Reload or add a server to build the aggregated tools inventory."
+                      description="Reload or add a server to see its tools here."
                       action={itemsCount === 0 ? { label: 'Add Server', onClick: onCreate } : undefined}
                     />
                   ) : (

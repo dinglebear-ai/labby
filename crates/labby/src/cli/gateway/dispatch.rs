@@ -879,7 +879,7 @@ mod tests {
             error,
             ToolError::Sdk { ref sdk_kind, ref message }
                 if sdk_kind == "daemon_unavailable"
-                    && message.contains("authoritative Labby daemon")
+                    && message.contains("Settings on this machine were not used instead")
         ));
     }
 

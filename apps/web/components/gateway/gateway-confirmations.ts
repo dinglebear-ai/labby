@@ -38,10 +38,10 @@ export function removeGatewayDescription(name: string, importedFrom?: string): s
 }
 
 /** Title for the remove-route confirmation, on every surface that offers it. */
-export const REMOVE_PROTECTED_ROUTE_TITLE = 'Remove protected route?'
+export const REMOVE_PROTECTED_ROUTE_TITLE = 'Remove protected address?'
 
 /** Confirm-button label for the remove-route confirmation. */
-export const REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL = 'Remove route'
+export const REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL = 'Remove address'
 
 /** When removing a protected route reaches its clients. */
 export type ProtectedRouteRemovalEffect =
@@ -66,7 +66,7 @@ export function removeProtectedRouteDescription(name: string, resource: string, 
     case 'after-restart':
       return `This deletes the settings of ${name}. ${resource} stops working after the next Labby restart, and its apps lose it.`
     case 'disabled':
-      return `This deletes the settings of ${name} (${resource}). The route is off, so no app loses anything.`
+      return `This deletes the settings of ${name} (${resource}). The address is off, so no app loses anything.`
     case 'now':
       return `This deletes the settings of ${name}. ${resource} stops working right away, and its apps lose it.`
   }

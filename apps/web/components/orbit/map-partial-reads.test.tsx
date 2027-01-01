@@ -408,7 +408,7 @@ test('Activity counts every call of the hour it shows, not the last hour of Home
     const calls = params.until_unix === 1_800_007_200 ? 120 : 6000
     return { ...usage, window_total_calls: calls, total_calls: calls }
   })
-  assert.match(page.query('[data-core-meta]')?.textContent ?? '', /^2 calls\/min/)
+  assert.match(page.query('[data-core-meta]')?.textContent ?? '', /^2 calls a minute/)
 })
 
 test('the call total does not wait for a server list that could not be read', async () => {
@@ -424,11 +424,11 @@ test('Activity gives the latency of the hour it shows, not of the last hour', as
       : { ...usage, upstreams: [{ upstream: 'github', calls: 7, failed: 0, avg_elapsed_ms: 10, p50_elapsed_ms: 10 }] }
   const page = await mount(activityMap, (action, params) => action !== 'gateway.usage.metrics' || isTimeline(params) ? allUp(action, params) : slice(params))
   const said = () => [page.query('[data-core-meta]')?.textContent, page.query('[data-server="github"]')?.getAttribute('aria-label')]
-  assert.deepEqual(said(), ['0.1 calls/min · p50 640 ms', 'github, 7 calls, 640 ms'])
+  assert.deepEqual(said(), ['0.1 calls a minute · usually 640 ms', 'github, 7 calls, 640 ms'])
   // An hour without calls has no latency to give.
   await act(async () => { page.query('[role="slider"]')!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }) as unknown as Event) })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
-  assert.deepEqual(said(), ['0 calls/min', 'github, 0 calls'])
+  assert.deepEqual(said(), ['0 calls a minute', 'github, 0 calls'])
 })
 
 test('Activity keeps the hour it shows while the sliding timeline moves it, and only that hour', async () => {
@@ -441,13 +441,13 @@ test('Activity keeps the hour it shows while the sliding timeline moves it, and 
   }
   const page = await mount(activityMap, answer)
   const rate = () => page.query('[data-core-meta]')?.textContent ?? ''
-  assert.match(rate(), /^2 calls\/min/)
+  assert.match(rate(), /^2 calls a minute/)
   moved = 60
   held = true
   await page.refresh(answer)
-  assert.match(rate(), /^2 calls\/min/)
+  assert.match(rate(), /^2 calls a minute/)
   assert.equal(page.query('[data-client] small')?.textContent, '7')
   await act(async () => { page.query('[role="slider"]')!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }) as unknown as Event) })
-  assert.match(rate(), /^— calls\/min/)
+  assert.match(rate(), /^— calls a minute/)
   assert.equal(page.query('[data-client] small')?.textContent, '—')
 })

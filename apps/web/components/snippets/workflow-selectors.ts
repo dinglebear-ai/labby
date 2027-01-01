@@ -31,12 +31,12 @@ export function walkMapping(value: unknown, visit: (selector: WorkflowSelector, 
     return selector ? visit(selector, value) : value
   }
   if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return value
-  if (typeof value !== 'object') throw new Error('Mappings must contain JSON values.')
+  if (typeof value !== 'object') throw new Error('Only JSON values work here.')
   if (seen.has(value)) throw new Error('Mappings cannot contain circular values.')
   seen.add(value)
   try {
     if (Array.isArray(value)) return value.map((item) => walkMapping(item, visit, depth + 1, seen))
-    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new Error('Mappings must contain plain JSON objects.')
+    if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new Error('Only plain JSON objects work here.')
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
       if (!safeSegment(key)) throw new Error(`The name "${key}" can't be used here.`)
       return [key, walkMapping(entry, visit, depth + 1, seen)]

@@ -40,7 +40,7 @@ async function saveWithExamples(inputs: Record<string, SnippetInputSpec>, edit: 
   const { SnippetsPageContent } = await import('./snippets-page-content')
   const view = await renderClient(<SidebarProvider><SnippetsPageContent /></SidebarProvider>)
   try {
-    await press('Edit workflow')
+    await press('Edit snippet')
     const field = document.body.querySelector<HTMLTextAreaElement>('#snippet-inputs')!
     const props = Object.keys(field).find((key) => key.startsWith('__reactProps$'))!
     const value = edit(field.value)

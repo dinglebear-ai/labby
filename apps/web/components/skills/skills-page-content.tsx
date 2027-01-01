@@ -262,7 +262,7 @@ export function SkillsPageContent({ upstream, embedded = false }: { upstream?: s
           <DashboardPanel title="Trusting and sharing skills" icon={<Info className="size-4" />}>
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
               <div>
-                <span className={AURORA_CARD_TITLE}>Discover safely, then choose what agents can use</span>
+                <span className={AURORA_CARD_TITLE}>See what there is, then choose what agents can use</span>
                 <p className={cn(AURORA_DENSE_META, 'mt-1 max-w-3xl text-aurora-text-muted')}>
                   A server that has skills is not trusted by itself. Labby reads skills only from servers with <code>proxy_skills</code> turned on, checks every skill, and shares only the ones allowed by <code>expose_skills</code>.
                 </p>

@@ -109,15 +109,15 @@ export function LoadoutsPage() {
         badge={loadouts.length ? { tone: 'success', label: loadouts.length + ' configured' } : undefined}
         actions={canManage ? <OrbitButton tone="primary" icon={<Plus />} aria-label="New loadout" onClick={() => { setEditing(null); setFormOpen(true) }}>New loadout</OrbitButton> : null}
       />
-      {protectedRoutesError ? <OrbitBanner title="Could not verify protected route mounts.">You can&apos;t edit or remove Loadouts until they load. {getErrorMessage(protectedRoutesError, 'The protected routes could not be loaded')}</OrbitBanner> : null}
-      {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Protected routes that are running still use the settings they started with.</OrbitBanner> : null}
+      {protectedRoutesError ? <OrbitBanner title="Could not check which addresses use it.">You can&apos;t edit or remove Loadouts until they load. {getErrorMessage(protectedRoutesError, 'The protected addresses could not be loaded')}</OrbitBanner> : null}
+      {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} Loadout change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Protected addresses that are running still use the settings they started with.</OrbitBanner> : null}
       <OrbitToolbar search={query} onSearch={setQuery} placeholder="Filter loadouts">
         <OrbitButton tone="ghost" icon={<RefreshCw className={cn(isValidating && 'animate-spin')} />} aria-label="Refresh loadouts" title="Refresh loadouts" disabled={isValidating} onClick={() => void refreshLoadouts()} />
         <CollectionViewToggle value={view} onChange={selectView} ariaLabel="Loadout view" />
       </OrbitToolbar>
       {isLoading ? <OrbitCard><p className="orbit-empty"><Loader2 className="mr-2 inline size-4 animate-spin" />Loading Loadouts…</p></OrbitCard>
       : error ? <OrbitCard title="Could not load Loadouts"><p className="gw-card-body gw-meta">{getErrorMessage(error, 'The Loadouts could not be read')}</p></OrbitCard>
-      : loadouts.length === 0 ? <OrbitCard title="No Loadouts yet"><p className="gw-card-body gw-meta">Add a Loadout to save a choice of servers and tools for protected routes.</p></OrbitCard>
+      : loadouts.length === 0 ? <OrbitCard title="No Loadouts yet"><p className="gw-card-body gw-meta">Add a Loadout to save a choice of servers and tools for protected addresses.</p></OrbitCard>
       : visibleLoadouts.length === 0 ? <OrbitCard title="No matching Loadouts"><p className="gw-card-body gw-meta">No names, descriptions, servers or services match “{query.trim()}”.</p></OrbitCard>
       : view === 'cards' ? <div className="gw-tiles">{visibleLoadouts.map((loadout) => {
         const mounts = mountedBy.get(loadout.name) ?? []
@@ -159,13 +159,13 @@ export function LoadoutsPage() {
         <summary className="w-fit cursor-pointer rounded px-1 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Public addresses</summary>
         <div className="orbit-card mt-2 grid gap-3 p-4">
           <p>Put servers, tools, prompts, resources, skills and Code Mode together in one set. Use it here, or export it for Claude Code, Codex or Gemini CLI.</p>
-          <p>A Loadout can also back a protected Labby route. You don&apos;t need one to make, share or export a Loadout.</p>
-          <div className="flex gap-3">{mayOpen('/create') ? <Link className="text-aurora-accent-strong hover:underline" href="/create">Publish in Labby</Link> : null}{mayOpen('/routes') ? <Link className="text-aurora-accent-strong hover:underline" href="/routes">Manage routes</Link> : null}</div>
+          <p>A Loadout can also back a protected address. You don&apos;t need one to make, share or export a Loadout.</p>
+          <div className="flex gap-3">{mayOpen('/create') ? <Link className="text-aurora-accent-strong hover:underline" href="/create">Publish in Labby</Link> : null}{mayOpen('/routes') ? <Link className="text-aurora-accent-strong hover:underline" href="/routes">Manage addresses</Link> : null}</div>
         </div>
       </details>
     </div>
     <LoadoutFormDialog open={formOpen} loadout={editing} gatewayOptions={gatewayOptions} gatewayOptionsLoading={gatewaysLoading} gatewayOptionsError={gatewaysError ? getErrorMessage(gatewaysError, 'The choices could not be loaded') : null} serviceOptions={serviceOptions} onOpenChange={setFormOpen} onSave={async (original, draft) => { if (original) { const current = loadouts.find((loadout) => loadout.name === original); const mounted = (mountedBy.get(original)?.length ?? 0) > 0; if (mounted || current?.restart_required) { await stageLoadoutUpdate(original, draft); toast.success('Loadout ' + draft.name + ' saved. Restart Labby to use it on its routes.') } else { await patchLoadout(original, draft); toast.success('Loadout ' + draft.name + ' updated.') } } else { await addLoadout(draft); toast.success('Loadout ' + draft.name + ' added.') } }} />
-    <ActionConfirmationDialog open={deleting !== null} title="Remove Loadout?" description={deleting ? 'Remove ' + deleting.name + '? If a route still uses it, first choose another Loadout for that route. Both changes can wait for the same restart.' : ''} confirmLabel="Remove Loadout" busy={deleteBusy} onOpenChange={open => !open && setDeleting(null)} onConfirm={async () => { if (!deleting) return; setDeleteBusy(true); try { const mounted = (mountedBy.get(deleting.name)?.length ?? 0) > 0; if (mounted || deleting.restart_required) { await stageLoadoutRemove(deleting.name); toast.success('Loadout removal saved. Restart Labby to apply it.') } else { await removeLoadout(deleting.name); toast.success('Loadout ' + deleting.name + ' removed.') } setDeleting(null) } catch (e) { toast.error(getErrorMessage(e, 'The Loadout could not be removed')) } finally { setDeleteBusy(false) } }} />
+    <ActionConfirmationDialog open={deleting !== null} title="Remove Loadout?" description={deleting ? 'Remove ' + deleting.name + '? If an address still uses it, first choose another Loadout for that address. Both changes can wait for the same restart.' : ''} confirmLabel="Remove Loadout" busy={deleteBusy} onOpenChange={open => !open && setDeleting(null)} onConfirm={async () => { if (!deleting) return; setDeleteBusy(true); try { const mounted = (mountedBy.get(deleting.name)?.length ?? 0) > 0; if (mounted || deleting.restart_required) { await stageLoadoutRemove(deleting.name); toast.success('Loadout removal saved. Restart Labby to apply it.') } else { await removeLoadout(deleting.name); toast.success('Loadout ' + deleting.name + ' removed.') } setDeleting(null) } catch (e) { toast.error(getErrorMessage(e, 'The Loadout could not be removed')) } finally { setDeleteBusy(false) } }} />
   </>
 }
 

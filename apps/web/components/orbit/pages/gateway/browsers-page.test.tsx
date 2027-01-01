@@ -60,7 +60,7 @@ test('failed revocation preserves confirmation for retry; successful retry close
     await act(async () => revoke.click())
     assert.ok(document.querySelector('[data-slot="alert-dialog-content"]'))
     await act(async () => {
-      const confirm = button('Revoke browser')
+      const confirm = button('Remove browser')
       confirm.click()
       confirm.click()
     })
@@ -68,7 +68,7 @@ test('failed revocation preserves confirmation for retry; successful retry close
     await act(async () => rejectFirst(new Error('Revocation denied; sign in again.')))
     assert.equal(calls, 1)
     assert.ok(document.querySelector('[data-slot="alert-dialog-content"]'), 'failed revocation must leave its confirmation open')
-    await act(async () => button('Revoke browser').click())
+    await act(async () => button('Remove browser').click())
     assert.equal(calls, 2)
     assert.ok(document.querySelector('[data-slot="alert-dialog-content"]') === null)
   } finally {

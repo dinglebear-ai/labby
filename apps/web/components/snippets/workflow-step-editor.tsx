@@ -229,7 +229,7 @@ export function WorkflowStepEditor({
         id="workflow-tool-search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="Search the authorized tool catalog"
+        placeholder="Search the tools you may use"
       />
       {error ? <p role="alert">{error}</p> : null}
       {renameError ? <p role="alert">{renameError}</p> : null}

@@ -247,7 +247,7 @@ test('gateway detail uses a compact summary and endpoint control in mock preview
   await assert.doesNotReject(() => page.getByText('Resources').first().waitFor())
   await assert.doesNotReject(() => page.getByText('Prompts').first().waitFor())
   await assert.doesNotReject(() =>
-    page.getByRole('button', { name: 'Copy HTTP target' }).and(
+    page.getByRole('button', { name: 'Copy address' }).and(
       page.locator('[title="http://localhost:3001/mcp"]'),
     ).waitFor(),
   )
@@ -450,7 +450,7 @@ test('overview metrics and volume bars drill into exact Usage slices', { concurr
   await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
   await openHomeSheet(page)
   await page.getByRole('tab', { name: '24h', exact: true }).click()
-  await page.getByTitle('Upstream calls — open details').click()
+  await page.getByTitle('Calls — open details', { exact: true }).click()
   await page.waitForURL((url) => url.pathname === '/usage/' && url.searchParams.get('window') === '24h')
 })
 
@@ -801,13 +801,13 @@ test('browser bridge operator flow approves pairing and grants exact page consen
   await page.goto(`${baseUrl}/browsers/`, { waitUntil: 'networkidle' })
   const approveButton = page.getByRole('button', { name: 'Approve' })
   assert.equal(await approveButton.isDisabled(), true)
-  const fingerprintInput = page.getByRole('textbox', { name: 'Pairing fingerprint for Work Chrome' })
+  const fingerprintInput = page.getByRole('textbox', { name: 'Code for Work Chrome' })
   await fingerprintInput.fill('a1b2c3d4e5f6')
   assert.equal(await fingerprintInput.inputValue(), 'A1B2C3D4E5F6')
   assert.equal(await approveButton.isDisabled(), false)
   await approveButton.click()
   await assert.doesNotReject(() => page.getByText('Example tools').waitFor())
-  const consent = page.getByRole('switch', { name: 'Enable tool execution for Example tools' })
+  const consent = page.getByRole('switch', { name: 'Allow running tools on Example tools' })
   await consent.click()
   await assert.doesNotReject(() => page.getByText('Running is on', { exact: true }).waitFor())
   assert.equal(approved, true)
@@ -847,7 +847,7 @@ test('stale Loadouts clients hard-navigate after a new static build is deployed'
   await page.getByText('Public addresses', { exact: true }).click()
   await Promise.all([
     page.waitForURL((url) => /^\/routes\/?$/.test(url.pathname), { waitUntil: 'networkidle' }),
-    page.getByRole('link', { name: 'Manage routes', exact: true }).click(),
+    page.getByRole('link', { name: 'Manage addresses', exact: true }).click(),
   ]).catch(async (error) => { throw new Error(`${error}\nURL: ${page.url()}\nMarker: ${await page.evaluate(() => '__labbySkewMarker' in window)}\nRequests: ${navigationEvents.join('\n')}\nBody: ${(await page.locator('body').innerText()).slice(0, 1600)}`) })
 
   const staleDocumentSurvived = await page.evaluate(
@@ -1018,7 +1018,7 @@ test('phone table has operable targets and ordered table relationships', { concu
   await page.getByRole('menu').waitFor({ state: 'hidden' })
   // Each column header sits over the cell it labels, in order.
   const headers = table.getByRole('columnheader')
-  assert.deepEqual(await headers.allTextContents(), ['Server', 'Transport', 'Status', 'Tools', 'Calls 1h', 'p50', 'Up'])
+  assert.deepEqual(await headers.allTextContents(), ['Server', 'Type', 'Status', 'Tools', 'Calls, 1 hour', 'Usual time', 'Running for'])
   const headerX = await headers.evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().x)))
   const cellX = await row.getByRole('cell').evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().x)))
   for (const [index, x] of headerX.entries()) assert.ok(Math.abs(cellX[index] - x) <= 1, `column ${index} header at ${x}px, cell at ${cellX[index]}px`)
@@ -1099,7 +1099,7 @@ test('Snippets show persisted history and schema forms enforce required tool map
   assert.equal(await readFile(downloadPath, 'utf8'), '{}')
   await page.getByRole('button',{name:'Run again…',exact:true}).click()
   await page.getByRole('button',{name:'Run now',exact:true}).waitFor()
-  await page.getByText('Starts a new run of the whole workflow; it does not resume the earlier run.',{exact:false}).waitFor()
+  await page.getByText('This runs the whole script again from the start.',{exact:false}).waitFor()
   assert.equal(executions.length,0,'preview must never execute')
   assert.equal(await page.getByRole('button',{name:'Run now',exact:true}).isDisabled(), true, 'changed inputs require explicit acknowledgment')
   await page.getByRole('checkbox', { name: 'I have seen what changed: input (changed)', exact: true }).check()
@@ -1120,12 +1120,12 @@ test('Snippets show persisted history and schema forms enforce required tool map
   await page.getByRole('button', { name: 'New snippet', exact: true }).click()
   await page.getByRole('button', { name: 'All at once' }).click()
   await page.getByRole('button', { name: 'Use this pattern' }).click()
-  await page.getByLabel('Workflow name', { exact: true }).fill('guided-pulse')
+  await page.getByLabel('Snippet name', { exact: true }).fill('guided-pulse')
   await page.getByLabel('Find a tool', { exact: true }).fill('host')
   await page.getByRole('button',{name:'Add host::status · Host status',exact:true}).click()
   await page.getByLabel('host *', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Build draft', exact: true }).click()
-  await page.getByText('step-1: Required parameter "host" is missing.', { exact: true }).waitFor()
+  await page.getByText('step-1: "host" is needed.', { exact: true }).waitFor()
   await page.getByRole('button',{name:'Declare input for host',exact:true}).click()
   await page.getByRole('button',{name:'Build draft',exact:true}).click()
   await page.getByText('Runnable draft',{exact:true}).waitFor()

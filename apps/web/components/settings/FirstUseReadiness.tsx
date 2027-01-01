@@ -68,13 +68,13 @@ export function FirstUseReadiness(): React.ReactElement {
     const status = state.checks.find((item) => item.check === name)?.status
     return status !== 'verified' && status !== 'deferred'
   })
-  return <SettingsCard title={state?.ready ? 'Your first-use checks passed' : 'Complete your first setup'} description="Follow these steps to get from installation to a working MCP tool. Verified results are saved so you can return later.">
+  return <SettingsCard title={state?.ready ? 'Your first-use checks passed' : 'Complete your first setup'} description="Follow these steps to get from installation to a working MCP tool. Labby remembers what worked, so you can come back later.">
     <div className="space-y-4 px-4 py-4 sm:px-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-aurora-text-muted" role="status">{loading ? 'Reading your saved checks…' : state ? `${completed} ${completed === 1 ? 'check' : 'checks'} verified of ${READINESS_CHECKS.length}${state.checks.some((item) => item.status === 'deferred') ? '; external applications deferred' : ''}` : session.status === 'authenticated' ? 'Your checks could not be verified.' : 'Sign in to read your setup progress.'}</p>
         <Button data-visible-label className="self-start sm:self-auto" size="sm" variant="outline" disabled={loading || saving || session.status !== 'authenticated'} onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh checks</Button>
       </div>
-      <Progress value={completed / READINESS_CHECKS.length * 100} aria-label="Verified setup checks" aria-valuetext={`${completed} of ${READINESS_CHECKS.length} checks verified`} className="h-1.5" />
+      <Progress value={completed / READINESS_CHECKS.length * 100} aria-label="Setup steps that work" aria-valuetext={`${completed} of ${READINESS_CHECKS.length} steps work`} className="h-1.5" />
       {nextCheck && !loading && <Link href={FIRST_USE_TASKS[nextCheck].href} className="flex items-center justify-between gap-3 rounded-lg bg-aurora-control-surface px-4 py-3 text-sm text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-2 focus-visible:outline-aurora-accent-primary"><span><span className="mb-1 block text-xs text-aurora-text-muted">Next step</span><span className="font-medium">{FIRST_USE_TASKS[nextCheck].label}</span></span><ArrowRight className="size-4 shrink-0 text-aurora-accent-strong" aria-hidden="true" /></Link>}
       {error && <p className="text-sm text-aurora-error" role="alert">{error}</p>}
     </div>

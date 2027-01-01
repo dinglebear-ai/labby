@@ -73,7 +73,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
-        setSshHostsError(error instanceof Error ? error.message : 'SSH hosts could not be loaded')
+        setSshHostsError(error instanceof Error ? error.message : 'Machines could not be loaded')
       })
     return () => controller.abort()
   }, [connection])
@@ -154,7 +154,7 @@ export function GatewayCustomConnectionForm(props: GatewayCustomConnectionFormPr
           <Input id="name" readOnly={Boolean(props.lockedByRoute)} value={name} onChange={(event) => onNameChange(event.target.value)} placeholder="my-gateway" className={cn(inputClassName, errors.name && 'border-destructive')} />
           {errors.name ? <p className="text-sm text-destructive">{errors.name}</p> : <FieldDescription>
             {props.lockedByRoute
-              ? `Protected route ${props.lockedByRoute} uses this ID. Change Display name to rename the server in Labby. To change the ID, update the route and restart Labby first.`
+              ? `Protected address ${props.lockedByRoute} uses this ID. Change Display name to rename the server in Labby. To change the ID, change the address and restart Labby first.`
               : 'A short name that stays the same, used in tool names and routes. Small letters, numbers and hyphens.'}
           </FieldDescription>}
         </Field>

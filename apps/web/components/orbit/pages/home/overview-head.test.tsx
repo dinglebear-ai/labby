@@ -68,7 +68,7 @@ test('overview does not call unchecked credential servers nominal', () => {
     capability_observation: { scope: 'credential', tools: unknown, resources: unknown, prompts: unknown, skills: unknown },
   }))
   assert.match(html, /1 not checked or idle/)
-  assert.doesNotMatch(html, /all systems nominal/)
+  assert.doesNotMatch(html, /everything works/)
 })
 
 function renderGatewayHero(gateway: Gateway): string {
@@ -195,7 +195,7 @@ test('sampled token values meet large-text contrast on the stat tile in both the
 })
 
 test('overview quantities preserve exact catalog counts and semantic theme foregrounds', () => {
-  const html = renderToStaticMarkup(<OverviewHead gateways={[]} live={{ totalServers: 57, connectedServers: 50, offlineServers: 7, discoveredTools: 1002, exposedTools: 1002, warnings: 0 }} metrics={undefined} activeWindow="1h" onWindowChange={() => {}} onRefresh={() => {}} loadedAt={null}/> )
+  const html = renderToStaticMarkup(<OverviewHead gateways={Array.from({ length: 50 }, () => gatewayWithStatus({}))} live={{ totalServers: 57, connectedServers: 50, offlineServers: 7, discoveredTools: 1002, exposedTools: 1002, warnings: 0 }} metrics={undefined} activeWindow="1h" onWindowChange={() => {}} onRefresh={() => {}} loadedAt={null}/> )
   assert.match(html, /data-overview-quantity="Connected"[^>]*color:var\(--aurora-success\)[^>]*>50</)
   assert.match(html, /data-overview-quantity="Offline"[^>]*color:var\(--aurora-warn\)[^>]*>7</)
   assert.match(html, /data-overview-quantity="Tools"[^>]*color:var\(--aurora-accent-pink\)[^>]*>1,002</)

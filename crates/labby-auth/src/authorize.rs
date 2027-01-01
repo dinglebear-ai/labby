@@ -311,7 +311,7 @@ pub async fn authorize(
         let redirect_host = url::Url::parse(&query.redirect_uri)
             .ok()
             .and_then(|url| url.host_str().map(str::to_string))
-            .unwrap_or_else(|| "local application".to_string());
+            .unwrap_or_else(|| "the app".to_string());
         Ok(crate::pages::consent(
             "Let this app in?",
             &format!("If you continue, you sign in first and then go back to {redirect_host}."),
@@ -1894,7 +1894,7 @@ pub mod tests {
             .await
             .unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(html.contains("redirect you to localhost."));
+        assert!(html.contains("go back to localhost."));
         assert!(html.contains("Continue"));
         assert!(!html.contains("secret-client-state"));
     }

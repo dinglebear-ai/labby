@@ -65,7 +65,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
     && (session.loginAvailable === undefined || session.bearerLoginAvailable === undefined)
 
   const introCopy = errorMessage
-    ? 'Labby could not verify your current session.'
+    ? 'Labby could not check whether you are signed in.'
     : bearerAvailable && loginAvailable
       ? 'Sign in with your provider, or with the access token from setup.'
       : bearerAvailable

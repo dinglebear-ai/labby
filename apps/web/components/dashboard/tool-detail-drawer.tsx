@@ -44,7 +44,7 @@ export function ToolDetailDrawer({
       subtitle={`Server called · ${WINDOW_LABELS[window]}`}
     >
       {error && !detail ? (
-        <ErrorNotice message="Couldn't load target details." onRetry={() => mutate()} />
+        <ErrorNotice message="The details could not be loaded." onRetry={() => mutate()} />
       ) : !detail || isLoading ? (
         <div className="flex flex-col gap-6">
           <Skeleton className="h-20 w-full" />

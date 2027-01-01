@@ -266,7 +266,7 @@ export function DevicesSettingsPage(): React.ReactElement {
       if (!retried && devices?.some((device) => device.name === as && device.state === 'ready')) throw new Error(`You already have a device named ${as}. Give this one another name.`)
       const { host_key: key, signed_in: signedIn, already } = await checkSshHost(ssh)
       if (!key.known) {
-        if (!key.fingerprint) throw new Error(`${ssh} did not show its SSH host key. Try again.`)
+        if (!key.fingerprint) throw new Error(`${ssh} did not say who it is. Try again.`)
         return setNewKey({ ssh, name: as, key, retried })
       }
       if (!signedIn) throw new Error(`This Labby’s SSH key cannot sign in to ${ssh}. On the machine this Labby runs on, as its user, run: ssh-copy-id ${ssh}. Then try again.`)
@@ -389,7 +389,7 @@ export function DevicesSettingsPage(): React.ReactElement {
               layout="stacked"
               label="SSH host"
               htmlFor="device-ssh"
-              description="A host this Labby’s SSH key can sign in to. Labby installs itself there. Agents and terminals you open on it run as that SSH user, with that user’s files."
+              description="A machine this Labby can sign in to with its SSH key. Labby installs itself there. Agents and terminals you open on it run as that SSH user, with that user’s files."
               control={
                 <>
                   <Input ref={host} id="device-ssh" list="device-ssh-hosts" style={SETTINGS_CONTROL_STYLE} value={ssh} placeholder="host or user@host" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={adding} onChange={(event) => { setSsh(event.target.value); setAddError(undefined) }} />

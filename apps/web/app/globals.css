@@ -2319,6 +2319,7 @@ html:not(.light) .orbit-sheet {
 }
 
 .orbit-map-note {
+  text-align: left;
   display: flex;
   gap: 12px;
   align-items: flex-start;

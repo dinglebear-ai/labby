@@ -13,8 +13,8 @@ test('public addresses with sign-in panel renders management controls', () => {
     </SWRConfig>,
   )
 
-  assert.match(markup, /Protected MCP routes/)
-  assert.match(markup, /Add route/)
+  assert.match(markup, /Protected addresses/)
+  assert.match(markup, /Add address/)
   assert.match(markup, /Public name/)
   assert.match(markup, /Loadout/)
   assert.match(markup, /Private address/)
@@ -25,7 +25,7 @@ test('public addresses with sign-in panel renders management controls', () => {
 
 test('upstream route view keeps the editor closed until Add route is used', () => {
   const markup = renderToStaticMarkup(<SWRConfig value={{ provider: () => new Map() }}><ProtectedMcpRoutesPanel upstreamNames={['cortex']} /></SWRConfig>)
-  assert.match(markup, /Add route/)
+  assert.match(markup, /Add address/)
   assert.doesNotMatch(markup, /id="protected-route-public-host"/)
   assert.doesNotMatch(markup, /<table/)
 })

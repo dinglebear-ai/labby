@@ -156,7 +156,7 @@ export function ExecutionPreview({
           <DialogDescription>
             Check the inputs and what the tools may do. Run now runs the snippet as it is. The record never keeps your inputs.
             {executionId
-              ? ' Starts a new run of the whole workflow; it does not resume the earlier run.'
+              ? ' This runs the whole script again from the start.'
               : null}
           </DialogDescription>
         </DialogHeader>

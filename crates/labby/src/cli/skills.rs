@@ -163,10 +163,8 @@ mod tests {
             .render_long_help()
             .to_string();
         assert!(!help.contains("--project-id"));
-        assert!(help.contains(
-            "Local reads do not grant access to shared or private artifact-backed skills"
-        ));
-        assert!(help.contains("authenticated HTTP or MCP client"));
+        assert!(help.contains("Shared and private skills of your library are not shown here"));
+        assert!(help.contains("open those in an app that is signed in to Labby"));
     }
 
     #[tokio::test]

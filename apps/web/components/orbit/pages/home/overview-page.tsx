@@ -160,7 +160,7 @@ export function OverviewSheetPage() {
               ) : metricsLoading ? (
                 <Skeleton className="h-[200px] w-full" />
               ) : (
-                <MetricsUnavailable message="Target rankings are unavailable." />
+                <MetricsUnavailable message="The list of most used tools can’t be shown." />
               )}
             </DashboardPanel> },
           ...(metrics ? [

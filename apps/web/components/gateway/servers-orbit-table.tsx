@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { Eye, FileText, MoreHorizontal, Pencil, Play, RefreshCw, Search, Server, Trash2, TriangleAlert, Wrench } from 'lucide-react'
 
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
-import { OrbitBadge, OrbitCellName, OrbitMeter, OrbitTable, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
+import { OrbitBadge, OrbitCellName, OrbitMeter, OrbitTable, type OrbitColumn } from '@/components/orbit/orbit-page'
 import { useMayOpenPage } from '@/components/auth/page-access'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { connectionAge } from '@/components/dashboard/runtime-panels'
@@ -24,7 +24,7 @@ type ServerRow = { gateway: Gateway; usage?: UpstreamUsage; status: ReturnType<t
 type CleanupSummary = { preview?: { label: string; occurredAt: string }; cleanup?: { label: string; occurredAt: string } }
 
 /**
- * The Servers table from the Orbit prototype: name, transport, status, tools
+ * The Servers table from the Orbit prototype: name, type, status, tools
  * exposed of discovered, calls over the last hour, median latency and process
  * age. Rows open the server, or only select it when the session may not open
  * its page; the trailing menu keeps every row action of the detailed table,
@@ -67,17 +67,17 @@ export function ServersOrbitTable({
 
   const columns: OrbitColumn<ServerRow>[] = [
     { id: 'server', label: 'Server', width: '1.5fr', render: (row) => <OrbitCellName icon={<Server />} tone="warn" mono>{serverName(row.gateway)}</OrbitCellName> },
-    { id: 'transport', label: 'Connection type', width: '.7fr', render: (row) => <span className="orbit-muted">{row.gateway.transport}</span> },
-    { id: 'status', label: 'Status', width: '1fr', render: (row) => <OrbitBadge tone={row.status.tone} icon={row.status.icon} pulse={row.status.pulse}>{row.status.label}</OrbitBadge> },
+    { id: 'transport', label: 'Type', width: '.7fr', render: (row) => <span className="orbit-muted" title={row.gateway.transport}>{row.gateway.transport === 'stdio' ? 'Command' : 'Web'}</span> },
+    { id: 'status', label: 'Status', width: '1.3fr', render: (row) => <OrbitBadge tone={row.status.tone} icon={row.status.icon} pulse={row.status.pulse}>{row.status.label}</OrbitBadge> },
     { id: 'tools', label: 'Tools', width: '.7fr', render: (row) => `${row.gateway.status?.exposed_tool_count ?? 0} / ${row.gateway.status?.discovered_tool_count ?? 0}` },
-    { id: 'traffic', label: 'Calls 1h', width: '1fr', render: (row) => (
+    { id: 'traffic', label: 'Calls, 1 hour', width: '1fr', render: (row) => (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
         <OrbitMeter value={row.usage?.calls ?? 0} max={maxCalls} tone={row.status.tone === 'warn' ? 'warn' : 'accent'} />
         <span className="orbit-muted">{row.usage?.calls ?? 0}</span>
       </span>
     ) },
-    { id: 'latency', label: 'p50', width: '.7fr', render: (row) => (row.usage?.calls && typeof row.usage.p50Ms === 'number' ? formatMs(row.usage.p50Ms) : <span className="orbit-muted">—</span>) },
-    { id: 'age', label: 'Up', width: '.7fr', render: (row) => (typeof row.gateway.status?.age_seconds === 'number' ? connectionAge(row.gateway.status.age_seconds) : <span className="orbit-muted">—</span>) },
+    { id: 'latency', label: 'Usual time', width: '.8fr', render: (row) => (row.usage?.calls && typeof row.usage.p50Ms === 'number' ? formatMs(row.usage.p50Ms) : <span className="orbit-muted">—</span>) },
+    { id: 'age', label: 'Running for', width: '.8fr', render: (row) => (typeof row.gateway.status?.age_seconds === 'number' ? connectionAge(row.gateway.status.age_seconds) : <span className="orbit-muted">—</span>) },
   ]
 
   return (

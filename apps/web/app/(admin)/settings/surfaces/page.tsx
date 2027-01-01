@@ -52,7 +52,7 @@ export default function SurfacesPage(): React.ReactElement {
         {settings ? (
           <SettingsScalarSection
             title="Ways to connect"
-            description="Set the public app and MCP addresses, accepted request hosts, and browser origins. Changes that could bypass authentication are shown for inspection and require a separate security flow."
+            description="Set the web addresses of this Labby and who may reach them. Settings that could let someone in without signing in are only shown here."
             section="surfaces"
             state={settings}
             fields={fields}

@@ -243,7 +243,7 @@ export function SettingsScalarField({
       {hasEnvOverrideWarning(field, state) ? (
         <span style={{ display: 'block', marginTop: 4, color: 'var(--aurora-warn)' }}>
           {isProcessEnvOverride
-            ? `${envOverride} is set in the server's process environment, which takes precedence over .env. Change it where the server is started; edits here would have no effect.`
+            ? `${envOverride} is set where Labby is started, and that wins over this page. Change it there.`
             : `${envOverride} is set as an environment variable, and that wins over this setting. Change or remove it there first.`}
         </span>
       ) : null}

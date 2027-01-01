@@ -140,7 +140,7 @@ test('a host that refuses the key, or whose key changed, is not added', async ()
     assert.match(page.alert(), /the host key of dev changed/)
     check = () => Response.json({ host_key: { known: false }, signed_in: false })
     await page.submit()
-    assert.match(page.alert(), /did not show its SSH host key/)
+    assert.match(page.alert(), /did not say who it is/)
     assert.equal(page.sent('devices.add').length, 0)
     assert.equal(page.button('Add device')?.disabled, false)
   } finally { await page.unmount() }

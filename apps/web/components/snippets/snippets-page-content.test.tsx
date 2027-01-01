@@ -800,7 +800,7 @@ test('guided edits preserve required nullable typed contracts and optimistic dig
  let created:Record<string,unknown>|undefined
  globalThis.fetch=(async(url,init)=>{const payload=JSON.parse(String(init?.body??'{}'));if(payload.action==='snippets.create')created=payload.params;return new Response(JSON.stringify(String(url).includes('/tools/describe')?{path:'host.status',id:'host::status',namespace:'host',name:'status',description:'Status',helper:'host.status',signature:'()',tags:[],input_schema:{type:'object',required:['ratio','token'],properties:{ratio:{type:'number'},token:{type:'string',writeOnly:true}}}}:payload.action==='snippets.list'?{snippets:[snippet]}:payload.action==='snippets.history'?{receipts:[],receipt_status:'persisted',next_cursor:null}:payload.action==='snippets.validate'?{valid:true}:snippet),{headers:{'content-type':'application/json'}})}) as typeof fetch
  const view=await renderClient(<SidebarProvider><SnippetsPageContent/></SidebarProvider>);const click=async(text:string)=>{const button=Array.from(document.body.querySelectorAll('button')).find(button=>button.textContent?.trim()===text);assert.ok(button,text);await act(async()=>button.click())}
- try{await waitFor(()=>assert.ok(Array.from(document.body.querySelectorAll('button')).some(button=>button.textContent==='Edit workflow')));await click('Edit workflow');await waitFor(()=>assert.ok(document.body.querySelector('[aria-label="Value source for host::status ratio"]')));await click('Build draft');await waitFor(()=>assert.match(document.body.textContent??'',/Runnable draft/));const body=Array.from(document.body.querySelectorAll('pre')).find(pre=>pre.textContent?.includes('```js'))!.textContent!;assert.match(body,/ratio:\n {4}type: number\n {4}required: true\n {4}nullable: false\n {4}description: Current ratio/);assert.match(body,/flag:\n {4}type: boolean\n {4}required: false\n {4}default: false/);assert.match(body,/token:\n {4}type: string\n {4}required: true/);await click('Check and save');await waitFor(()=>assert.ok(created));assert.equal(created!.expected_digest,'source-digest');assert.equal(created!.force,true)}finally{await view.unmount()}
+ try{await waitFor(()=>assert.ok(Array.from(document.body.querySelectorAll('button')).some(button=>button.textContent==='Edit snippet')));await click('Edit snippet');await waitFor(()=>assert.ok(document.body.querySelector('[aria-label="Value source for host::status ratio"]')));await click('Build draft');await waitFor(()=>assert.match(document.body.textContent??'',/Runnable draft/));const body=Array.from(document.body.querySelectorAll('pre')).find(pre=>pre.textContent?.includes('```js'))!.textContent!;assert.match(body,/ratio:\n {4}type: number\n {4}required: true\n {4}nullable: false\n {4}description: Current ratio/);assert.match(body,/flag:\n {4}type: boolean\n {4}required: false\n {4}default: false/);assert.match(body,/token:\n {4}type: string\n {4}required: true/);await click('Check and save');await waitFor(()=>assert.ok(created));assert.equal(created!.expected_digest,'source-digest');assert.equal(created!.force,true)}finally{await view.unmount()}
 })
 
 function reactChange(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -834,14 +834,14 @@ test('guided edit waits for the newly selected workflow body', async () => {
     return jsonResponse({ receipts: [] })
   }) as typeof fetch)
   try {
-    await waitFor(() => assert.ok(buttonNamed('Edit workflow')))
+    await waitFor(() => assert.ok(buttonNamed('Edit snippet')))
     const row = Array.from(view.container.querySelectorAll('.orbit-tr button[aria-pressed]')).find(row => row.textContent?.includes('beta'))!
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })))
-    const edit = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Edit workflow')
+    const edit = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Edit snippet')
     assert.ok(!edit || edit.disabled, 'old workflow must not remain editable under beta selection')
     await act(async () => resolveB(jsonResponse(b)))
-    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
-    await act(async () => buttonNamed('Edit workflow').click())
+    await waitFor(() => assert.equal(buttonNamed('Edit snippet').disabled, false))
+    await act(async () => buttonNamed('Edit snippet').click())
     assert.equal(document.body.querySelector<HTMLInputElement>('#snippet-name')?.value, 'beta')
   } finally { await view.unmount() }
 })
@@ -889,7 +889,7 @@ test('every field in the snippet builder has an accessible name', async () => {
     const custom = Array.from(document.body.querySelectorAll('button')).find((button) => button.textContent?.includes('Start from code'))!
     await act(async () => custom.click())
     await click('Use this pattern')
-    assert.deepEqual(fieldNames(), [['snippet-name', 'Workflow name'], ['snippet-description', 'What should it accomplish?'], ['snippet-inputs', 'Example inputs']])
+    assert.deepEqual(fieldNames(), [['snippet-name', 'Snippet name'], ['snippet-description', 'What should it accomplish?'], ['snippet-inputs', 'Example inputs']])
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'named-fields'))
     await click('Review code')
     assert.deepEqual(fieldNames(), [['snippet-body', 'Snippet source']])
@@ -952,7 +952,7 @@ test('the snippet dialogs expose the current step, real labels and their errors'
     assert.deepEqual(danglingLabels(), [])
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
     await click('Review code')
-    assert.deepEqual(alerts(), ['Workflow name must contain lowercase letters, digits, underscores, or hyphens and start with a letter or digit.'])
+    assert.deepEqual(alerts(), ['Use small letters, digits, _ and - in the name, and start with a letter or digit.'])
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'a-name'))
     await click('Review code')
     assert.deepEqual(currentStep(), ['3Review and run'])
@@ -1041,8 +1041,8 @@ test('guided save drops schema-sensitive aliased defaults while preserving ephem
     return jsonResponse({ valid: true })
   }) as typeof fetch)
   try {
-    await waitFor(() => assert.ok(buttonNamed('Edit workflow')))
-    await act(async () => buttonNamed('Edit workflow').click())
+    await waitFor(() => assert.ok(buttonNamed('Edit snippet')))
+    await act(async () => buttonNamed('Edit snippet').click())
     await waitFor(() => assert.match(document.body.textContent ?? '', /What the tool needs/))
     assert.match(document.body.querySelector<HTMLTextAreaElement>('#snippet-inputs')!.value, /private-fixture-value/)
     await act(async () => buttonNamed('Build draft').click())
@@ -1286,15 +1286,15 @@ test('unfinished text in a workflow step asks before it is discarded, and an ope
   }) as typeof fetch)
   const field = (id: string) => document.body.querySelector<HTMLInputElement>(`#${id}`)!
   try {
-    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
-    await press('Edit workflow')
+    await waitFor(() => assert.equal(buttonNamed('Edit snippet').disabled, false))
+    await press('Edit snippet')
     await waitFor(() => assert.ok(field('tool-mapping-0')))
     await pressEscape()
     assert.equal(discardQuestion() === null, true)
     assert.equal(draftDialogs(), 0, 'loading the tool schema is not a change')
 
     for (const [id, value] of [['tool-mapping-0', '{'], ['step-name-0', 'renamed'], ['dependencies-read', 'other']] as const) {
-      await press('Edit workflow')
+      await press('Edit snippet')
       await waitFor(() => assert.ok(field('tool-mapping-0')))
       await act(async () => reactChange(field(id), value))
       await pressEscape()
@@ -1363,8 +1363,8 @@ async function editedWorkflow(body: (code: string) => string, change: () => Prom
     return jsonResponse({ valid: true, receipts: [] })
   }) as typeof fetch)
   try {
-    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
-    await press('Edit workflow')
+    await waitFor(() => assert.equal(buttonNamed('Edit snippet').disabled, false))
+    await press('Edit snippet')
     await change()
     await press('Check and save')
     await waitFor(() => assert.ok(saved))
@@ -1485,8 +1485,8 @@ test('source typed and saved earlier is not taken for unsaved typing when the wo
     return jsonResponse({ valid: true, receipts: [] })
   }) as typeof fetch)
   const openWorkflow = async () => {
-    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
-    await press('Edit workflow')
+    await waitFor(() => assert.equal(buttonNamed('Edit snippet').disabled, false))
+    await press('Edit snippet')
   }
   try {
     await openWorkflow()
@@ -1511,8 +1511,8 @@ test('the question about typed code closes with the draft when another user sign
     return jsonResponse(action === 'snippets.list' ? { snippets: [await draftSnippet()] } : action === 'snippets.get' ? await draftSnippet() : { receipts: [] })
   }) as typeof fetch)
   try {
-    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
-    await press('Edit workflow')
+    await waitFor(() => assert.equal(buttonNamed('Edit snippet').disabled, false))
+    await press('Edit snippet')
     await press('Build draft')
     await press('Edit code')
     await typeSource('async () => "first"')
@@ -1784,13 +1784,13 @@ test('going back in the snippet builder leaves the error of the later step behin
     await press('Use this pattern')
     await act(async () => reactChange(document.body.querySelector<HTMLInputElement>('#snippet-name')!, 'Not A Name'))
     await press('Build draft')
-    assert.match(builderAlerts().join(), /Workflow name must contain/)
+    assert.match(builderAlerts().join(), /Use small letters, digits/)
     await press('Back')
     assert.deepEqual(builderAlerts(), [])
     await press('Use this pattern')
-    assert.doesNotMatch(builderAlerts().join(), /Workflow name must contain/)
+    assert.doesNotMatch(builderAlerts().join(), /Use small letters, digits/)
     await press('Build draft')
-    assert.match(builderAlerts().join(), /Workflow name must contain/, 'the draft is checked again')
+    assert.match(builderAlerts().join(), /Use small letters, digits/, 'the draft is checked again')
   } finally { await view.unmount() }
 })
 
@@ -1823,8 +1823,8 @@ async function savedWorkflows(run: (store: Map<string, string>, writes: Array<Re
     return jsonResponse({ valid: true, receipts: [] })
   }) as typeof fetch)
   try {
-    await waitFor(() => assert.equal(buttonNamed('Edit workflow').disabled, false))
-    await press('Edit workflow')
+    await waitFor(() => assert.equal(buttonNamed('Edit snippet').disabled, false))
+    await press('Edit snippet')
     await run(store, writes)
   } finally { await view.unmount() }
 }

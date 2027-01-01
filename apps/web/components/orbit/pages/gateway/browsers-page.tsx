@@ -179,7 +179,7 @@ export function BrowsersPage() {
     } },
     { id: 'pages', label: 'Pages', width: '.5fr', render: (row) => row.kind === 'browser' && availability.sessions ? pagesByBrowser.get(row.browser.id) ?? 0 : <span className="orbit-muted">—</span> },
     { id: 'seen', label: 'Last seen', width: '.8fr', render: (row) => <span className="orbit-muted">{row.kind === 'pairing' ? `Expires ${formatUiRelativeTime(row.pairing.expires_at * 1000)}` : row.browser.last_seen_at ? formatUiRelativeTime(row.browser.last_seen_at * 1000) : 'Never'}</span> },
-    { id: 'pairing', label: 'Fingerprint', width: '1.3fr', render: (row) => {
+    { id: 'pairing', label: 'Code', width: '1.3fr', render: (row) => {
       if (row.kind === 'browser') return <span className="orbit-muted" title={formatUiDateTime(row.browser.paired_at * 1000)}>Paired {formatUiDateTime(row.browser.paired_at * 1000)}</span>
       const { pairing } = row
       const fingerprint = pairingFingerprints[pairing.id] ?? ''
@@ -269,7 +269,7 @@ export function BrowsersPage() {
                       <h3 className="gw-tile-title">{pageLabel(session)}</h3>
                       <div className="gw-meta break-all">{session.origin}{session.sanitized_path} · {browserName(data.browsers, session.browser_id)}</div>
                     </div>
-                    <label className="flex items-center gap-[9px] text-xs font-semibold text-aurora-text-primary"><span>{session.enabled ? 'Running is on' : 'Running is off'}</span><Switch aria-label={`Allow running tools on ${pageLabel(session)}`} checked={session.enabled} disabled={Boolean(busyKey)} onCheckedChange={(checked) => void mutate(`session:${session.id}`, () => browserApi.setSessionEnabled(session.id, checked, session.catalog_digest), `running ${pageLabel(session)} is ${checked ? 'enabled' : 'disabled'}`)} /></label>
+                    <label className="flex items-center gap-[9px] text-xs font-semibold text-aurora-text-primary"><span>{session.enabled ? 'Running is on' : 'Running is off'}</span><Switch aria-label={`Allow running tools on ${pageLabel(session)}`} checked={session.enabled} disabled={Boolean(busyKey)} onCheckedChange={(checked) => void mutate(`session:${session.id}`, () => browserApi.setSessionEnabled(session.id, checked, session.catalog_digest), `Running tools on ${pageLabel(session)} is now ${checked ? 'on' : 'off'}`)} /></label>
                   </div>
                   <div className="gw-tags">
                     <OrbitBadge tone="neutral">Tab {session.tab_id}</OrbitBadge>
@@ -291,7 +291,7 @@ export function BrowsersPage() {
           ) : null}
         </OrbitCard>
 
-        <ActionConfirmationDialog open={Boolean(revokeTarget)} title="Disconnect this browser?" description={`This disconnects ${revokeTarget?.display_name ?? 'the browser'}, disables its active page sessions, and requires a new pairing before it can reconnect.`} confirmLabel="Revoke browser" busy={Boolean(busyKey)} onOpenChange={(open) => { if (!open) setRevokeTarget(undefined) }} onConfirm={() => { if (!revokeTarget) return; const target = revokeTarget; void mutate(`revoke:${target.id}`, () => browserApi.revoke(target.id), `${target.display_name} revoked`).then((succeeded) => { if (succeeded) setRevokeTarget(undefined) }) }} />
+        <ActionConfirmationDialog open={Boolean(revokeTarget)} title="Disconnect this browser?" description={`This disconnects ${revokeTarget?.display_name ?? 'the browser'}. Agents can no longer use its pages, and it has to be paired again.`} confirmLabel="Remove browser" busy={Boolean(busyKey)} onOpenChange={(open) => { if (!open) setRevokeTarget(undefined) }} onConfirm={() => { if (!revokeTarget) return; const target = revokeTarget; void mutate(`revoke:${target.id}`, () => browserApi.revoke(target.id), `${target.display_name} revoked`).then((succeeded) => { if (succeeded) setRevokeTarget(undefined) }) }} />
       </div>
     </>
   )

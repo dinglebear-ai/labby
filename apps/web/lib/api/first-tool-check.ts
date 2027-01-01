@@ -21,7 +21,7 @@ export async function listFirstUseTools(name: string, expectedUrl: string, signa
 }
 export async function verifyFirstUseTool(name: string, expectedUrl: string, tool: string, fingerprint: string, arguments_: Record<string, unknown> = {}) {
   const result = await verificationAction<{ verified: boolean; server: string; tool: string }>('mcp.verification.call', { name, expected_url: expectedUrl, tool, expected_fingerprint: fingerprint, arguments: arguments_, approved: true })
-  if (result.verified !== true || result.server !== name || result.tool !== tool) throw new Error('The tool call did not return verified first-use evidence.')
+  if (result.verified !== true || result.server !== name || result.tool !== tool) throw new Error('The tool ran, but Labby could not confirm it.')
   return result
 }
 

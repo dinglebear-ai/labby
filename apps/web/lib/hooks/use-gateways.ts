@@ -266,29 +266,29 @@ function mockRoutesAfterSave(
     ? { ...route, upstream: rename.to }
     : route)
   if (!change) return routes
-  if (mockProtectedRoutesHaveRestartDebt()) throw new Error('Protected route changes are staged for restart')
+  if (mockProtectedRoutesHaveRestartDebt()) throw new Error('Protected address changes are staged for restart')
   const name = change.operation === 'remove' ? change.name : change.name ?? change.route.name
   if (name.trim().startsWith('team:') || (change.operation === 'upsert' && change.route.name.trim().startsWith('team:'))) {
     throw new Error('Use the separately scoped protected-route workflow for Team routes')
   }
   const existing = routes.find(route => route.name === name)
   if (mockRouteIsSubset(existing) || (change.operation === 'upsert' && mockRouteIsSubset(change.route))) {
-    throw new Error('Gateway subset protected routes require staged changes')
+    throw new Error('Gateway subset protected addresses require staged changes')
   }
   if (change.operation === 'remove') {
-    if (!existing) throw new Error('Protected route not found')
+    if (!existing) throw new Error('Protected address not found')
     return routes.filter(route => route.name !== name)
   }
-  if (change.name && !existing) throw new Error('Protected route not found')
+  if (change.name && !existing) throw new Error('Protected address not found')
   const route = change.route
   const upstreams = new Set(getMockGatewaysFallback().map(item => item.name).filter(name => name !== rename?.from))
   if (newUpstream) upstreams.add(newUpstream)
   if (rename) upstreams.add(rename.to)
-  if (route.upstream && !upstreams.has(route.upstream)) throw new Error('Protected route upstream is not configured')
-  if (route.name !== name && routes.some(item => item.name === route.name)) throw new Error('Protected route name already exists')
+  if (route.upstream && !upstreams.has(route.upstream)) throw new Error('Protected address upstream is not configured')
+  if (route.name !== name && routes.some(item => item.name === route.name)) throw new Error('Protected address name already exists')
   if (routes.some(item => item.name !== name && item.enabled && route.enabled
     && item.public_host === route.public_host && item.public_path === route.public_path)) {
-    throw new Error('Protected route path is already assigned')
+    throw new Error('Protected address path is already assigned')
   }
   return [...routes.filter(item => item.name !== name), route]
 }
@@ -1000,7 +1000,7 @@ export function useGatewayMutations() {
         const current = mockLoadouts.find((item) => item.name === name)
         if (!current) throw new Error(`Loadout ${name} not found`)
         if (mockLoadoutHasEnabledRoute(name)) {
-          throw new Error(`Loadout ${name} is mounted by an enabled protected route; stage the update for restart`)
+          throw new Error(`Loadout ${name} is mounted by an enabled protected address; stage the update for restart`)
         }
         const updated = { ...current, ...patch, name: patch.name ?? current.name }
         if (updated.name !== name && mockLoadouts.some((item) => item.name === updated.name)) {
@@ -1092,7 +1092,7 @@ export function useGatewayMutations() {
         && route.target.loadout === name
       )
       if (desiredReference) {
-        throw new Error('Loadout ' + name + ' is still referenced by protected route ' + desiredReference.name + '; stage that route away from the Loadout first')
+        throw new Error('Loadout ' + name + ' is still referenced by protected address ' + desiredReference.name + '; stage that route away from the Loadout first')
       }
       const runtime = mockRuntimeLoadouts.find((item) => item.name === name)
       if (!runtime) {
@@ -1138,7 +1138,7 @@ export function useGatewayMutations() {
       if (!removed) throw new Error(`Loadout ${name} not found`)
       const referencedBy = mockLoadoutBlockingRemoveReference(name)
       if (referencedBy) {
-        throw new Error(`Loadout ${name} is still referenced by protected route ${referencedBy.name}; update or remove that route first`)
+        throw new Error(`Loadout ${name} is still referenced by protected address ${referencedBy.name}; update or remove that route first`)
       }
       mockLoadouts = mockLoadouts.filter((item) => item.name !== name)
       mockRuntimeLoadouts = mockRuntimeLoadouts.filter((item) => item.name !== name)
@@ -1165,7 +1165,7 @@ export function useGatewayMutations() {
         }
         mockProtectedRoutes = [...mockProtectedRoutes.filter((item) => item.name !== route.name), staged]
         const view = mockProtectedRouteStateRows().find((item) => item.name === route.name)
-        if (!view) throw new Error(`Protected route ${route.name} disappeared from mock desired/runtime state`)
+        if (!view) throw new Error(`Protected address ${route.name} disappeared from mock desired/runtime state`)
         const restartRequired = mockProtectedRoutesHaveRestartDebt()
         if (!restartRequired) mockRuntimeProtectedRoutes = cloneMockProtectedRoutes(mockProtectedRoutes)
         await mutate(PROTECTED_MCP_ROUTES_KEY, mockProtectedRouteStateRows(), false)
@@ -1175,7 +1175,7 @@ export function useGatewayMutations() {
           pending_operation: view.pending_operation ?? null,
           restart_note: restartRequired
             ? 'Saved for the next Labby restart.'
-            : 'Desired route state matches the running route set; no restart is required.',
+            : 'Labby already uses what you saved. No restart is needed.',
         }
       }
       const result = await gatewayApi.stageProtectedRouteAdd(route, signal)
@@ -1200,7 +1200,7 @@ export function useGatewayMutations() {
         }
         mockProtectedRoutes = mockProtectedRoutes.map((item) => item.name === name ? staged : item)
         const view = mockProtectedRouteStateRows().find((item) => item.name === route.name)
-        if (!view) throw new Error(`Protected route ${route.name} disappeared from mock desired/runtime state`)
+        if (!view) throw new Error(`Protected address ${route.name} disappeared from mock desired/runtime state`)
         const restartRequired = mockProtectedRoutesHaveRestartDebt()
         if (!restartRequired) mockRuntimeProtectedRoutes = cloneMockProtectedRoutes(mockProtectedRoutes)
         await mutate(PROTECTED_MCP_ROUTES_KEY, mockProtectedRouteStateRows(), false)
@@ -1210,7 +1210,7 @@ export function useGatewayMutations() {
           pending_operation: view.pending_operation ?? null,
           restart_note: restartRequired
             ? 'Saved for the next Labby restart.'
-            : 'Desired route state matches the running route set; no restart is required.',
+            : 'Labby already uses what you saved. No restart is needed.',
         }
       }
       const result = await gatewayApi.stageProtectedRouteUpdate(name, route, signal)
@@ -1225,7 +1225,7 @@ export function useGatewayMutations() {
       if (USE_MOCK_DATA) {
         await abortableMockDelay(300, signal)
         const existing = mockProtectedRoutes.find((item) => item.name === name)
-        if (!existing) throw new Error('Protected route ' + name + ' not found')
+        if (!existing) throw new Error('Protected address ' + name + ' not found')
         const runtime = mockRuntimeProtectedRoutes.find((item) => item.name === name)
         if (!runtime) {
           mockProtectedRoutes = mockProtectedRoutes.filter((item) => item.name !== name)
@@ -1237,8 +1237,8 @@ export function useGatewayMutations() {
             restart_required: restartRequired,
             pending_operation: null,
             restart_note: restartRequired
-              ? 'This route change was cancelled, but other protected route changes still require a restart.'
-              : 'Desired route state matches the running route set; no restart is required.',
+              ? 'This change was cancelled, but other protected address changes still require a restart.'
+              : 'Labby already uses what you saved. No restart is needed.',
           }
         }
         mockProtectedRoutes = mockProtectedRoutes.filter((item) => item.name !== name)
@@ -1252,8 +1252,8 @@ export function useGatewayMutations() {
             restart_required: restartRequired,
             pending_operation: null,
             restart_note: restartRequired
-              ? 'This route change was cancelled, but other protected route changes still require a restart.'
-              : 'Desired route state matches the running route set; no restart is required.',
+              ? 'This change was cancelled, but other protected address changes still require a restart.'
+              : 'Labby already uses what you saved. No restart is needed.',
           }
         }
         await mutate(PROTECTED_MCP_ROUTES_KEY, mockProtectedRouteStateRows(), false)
@@ -1263,7 +1263,7 @@ export function useGatewayMutations() {
           pending_operation: view.pending_operation ?? null,
           restart_note: restartRequired
             ? 'Saved for the next Labby restart.'
-            : 'Desired route state matches the running route set; no restart is required.',
+            : 'Labby already uses what you saved. No restart is needed.',
         }
       }
       const result = await gatewayApi.stageProtectedRouteRemove(name, signal)
@@ -1278,14 +1278,14 @@ export function useGatewayMutations() {
       if (USE_MOCK_DATA) {
         await abortableMockDelay(300, signal)
         if (mockProtectedRoutes.some((item) => item.name === route.name)) {
-          throw new Error(`Protected route ${route.name} already exists`)
+          throw new Error(`Protected address ${route.name} already exists`)
         }
         if (mockProtectedRoutesHaveRestartDebt()) {
-          throw new Error('Other route changes wait for a restart. Save this one for the restart too, or restart Labby first')
+          throw new Error('Other address changes wait for a restart. Save this one for the restart too, or restart Labby first')
         }
         const runtimeExisting = mockRuntimeProtectedRoutes.find((item) => item.name === route.name)
         if (mockRouteIsSubset(route) || mockRouteIsSubset(runtimeExisting)) {
-          throw new Error(`Protected route ${route.name} involves a gateway subset; stage the add for restart`)
+          throw new Error(`Protected address ${route.name} involves a gateway subset; stage the add for restart`)
         }
         mockProtectedRoutes = [...mockProtectedRoutes, route]
         mockRuntimeProtectedRoutes = [...mockRuntimeProtectedRoutes, route]
@@ -1310,10 +1310,10 @@ export function useGatewayMutations() {
         const desiredExisting = mockProtectedRoutes.find((item) => item.name === name)
         const runtimeExisting = mockRuntimeProtectedRoutes.find((item) => item.name === name)
         if (mockProtectedRoutesHaveRestartDebt()) {
-          throw new Error('Other route changes wait for a restart. Save this one for the restart too, or restart Labby first')
+          throw new Error('Other address changes wait for a restart. Save this one for the restart too, or restart Labby first')
         }
         if (mockRouteIsSubset(desiredExisting) || mockRouteIsSubset(runtimeExisting) || mockRouteIsSubset(route)) {
-          throw new Error(`Protected route ${name} involves a gateway subset; stage the update for restart`)
+          throw new Error(`Protected address ${name} involves a gateway subset; stage the update for restart`)
         }
         mockProtectedRoutes = mockProtectedRoutes.map((item) => (item.name === name ? route : item))
         mockRuntimeProtectedRoutes = mockRuntimeProtectedRoutes.map((item) => (item.name === name ? route : item))
@@ -1333,14 +1333,14 @@ export function useGatewayMutations() {
         await abortableMockDelay(300, signal)
         const removed = mockProtectedRoutes.find((item) => item.name === name)
         if (!removed) {
-          throw new Error(`Protected route ${name} not found`)
+          throw new Error(`Protected address ${name} not found`)
         }
         const runtimeExisting = mockRuntimeProtectedRoutes.find((item) => item.name === name)
         if (mockProtectedRoutesHaveRestartDebt()) {
-          throw new Error('Other route changes wait for a restart. Save this one for the restart too, or restart Labby first')
+          throw new Error('Other address changes wait for a restart. Save this one for the restart too, or restart Labby first')
         }
         if (mockRouteIsSubset(removed) || mockRouteIsSubset(runtimeExisting)) {
-          throw new Error(`Protected route ${name} involves a gateway subset; stage the removal for restart`)
+          throw new Error(`Protected address ${name} involves a gateway subset; stage the removal for restart`)
         }
         mockProtectedRoutes = mockProtectedRoutes.filter((item) => item.name !== name)
         mockRuntimeProtectedRoutes = mockRuntimeProtectedRoutes.filter((item) => item.name !== name)

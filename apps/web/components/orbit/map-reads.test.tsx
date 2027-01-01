@@ -257,14 +257,14 @@ test('Protected routes says it could not read the routes, not that none are conf
     return <RoutesPage />
   }, () => undefined)
   assert.match(page.text(), /could not be loaded/)
-  assert.doesNotMatch(page.text(), /No protected routes yet|All0/)
+  assert.doesNotMatch(page.text(), /No protected addresses yet|All0/)
   await page.close()
 
   const waiting = await mount(async () => {
     const { RoutesPage } = await import('./pages/gateway/routes-page.tsx')
     return <RoutesPage />
   }, () => new Promise(() => {}))
-  assert.match(waiting.text(), /Loading protected routes/)
+  assert.match(waiting.text(), /Loading protected addresses/)
   assert.doesNotMatch(waiting.text(), /All0/)
 })
 
@@ -274,12 +274,12 @@ test('the protected routes panel in Settings does not call unread routes unconfi
     return <ProtectedMcpRoutesPanel />
   }
   const page = await mount(panel, () => undefined)
-  assert.match(page.text(), /Protected routes could not be read/)
-  assert.doesNotMatch(page.text(), /No protected routes yet/)
+  assert.match(page.text(), /Protected addresses could not be read/)
+  assert.doesNotMatch(page.text(), /No protected addresses yet/)
   await page.close()
 
   const empty = await mount(panel, () => [])
-  assert.match(empty.text(), /No protected routes yet/)
+  assert.match(empty.text(), /No protected addresses yet/)
 })
 
 test('Stash says it could not read the files, not that it is empty', async () => {

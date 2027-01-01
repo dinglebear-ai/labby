@@ -450,7 +450,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
         )
       }
     } catch (error) {
-      toast.error(getErrorMessage(error, 'The processes could not be cleaned up'))
+      toast.error(getErrorMessage(error, 'The leftovers could not be cleaned up'))
     } finally {
       setIsCleaningRuntime(false)
       setIsAggressiveCleanup(previousAggressive)
@@ -709,7 +709,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     { value: 'overview', label: 'Overview' },
     { value: 'catalog', label: 'Catalog', count: catalogCount },
     { value: 'activity', label: 'Activity', count: usage.data?.filtered },
-    { value: 'routes', label: 'Routes', count: routeCount },
+    { value: 'routes', label: 'Addresses', count: routeCount },
     { value: 'config', label: 'Variables' },
     { value: 'runtime', label: 'Process' },
     { value: 'logs', label: 'Logs' },
@@ -737,7 +737,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                     toast.error('It could not be copied')
                   }
                 }}
-                aria-label={gateway.transport === 'http' ? 'Copy HTTP target' : 'Copy command'}
+                aria-label={gateway.transport === 'http' ? 'Copy address' : 'Copy command'}
                 title={endpointDisplay}
               >
                 {gateway.transport === 'http' ? <Globe size={13} aria-hidden="true" /> : <Terminal size={13} aria-hidden="true" />}
@@ -790,12 +790,12 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   <span className="gw-meta">{usage.data ? `${usage.data.analytics.failed} failed` : 'last 24 h'}</span>
                 </div>
                 <div className="gw-mini" title="Half of the calls in the last 24 hours were answered within this time">
-                  <span className="gw-eyebrow">p50</span>
+                  <span className="gw-eyebrow">Usual time</span>
                   <span className="gw-metric">{usageMetrics.data ? `${usageMetrics.data.p50_elapsed_ms} ms` : DETAIL_NO_DATA}</span>
                   <span className="gw-meta">last 24 h</span>
                 </div>
                 <div className="gw-mini" title="95% of the calls in the last 24 hours were answered within this time">
-                  <span className="gw-eyebrow">p95</span>
+                  <span className="gw-eyebrow">Slow calls</span>
                   <span className="gw-metric">{usageMetrics.data ? `${usageMetrics.data.p95_elapsed_ms} ms` : DETAIL_NO_DATA}</span>
                   <span className="gw-meta">last 24 h</span>
                 </div>
@@ -1110,7 +1110,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                     />
                     <SettingRow
                       title="Trust its skills"
-                      description="Opt in to aggregating Skills from this upstream. Skill instructions can direct agent behavior."
+                      description="Also share the skills this server has. Agents follow what skills say, so only do this for servers you trust."
                       checked={skillExposureEnabled}
                       onCheckedChange={handleProxySkillsToggle}
                     />
@@ -1167,7 +1167,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   icon={<Cpu size={11} />}
                   label="Process"
                   value={gateway.status.pid ? `pid ${gateway.status.pid}` : 'Not running'}
-                  sub={gateway.status.pgid ? `pgid ${gateway.status.pgid}` : 'No process group recorded'}
+                  sub={gateway.status.pgid ? `pgid ${gateway.status.pgid}` : 'No process known'}
                 />
                 <DetailStatCard
                   icon={<Clock size={11} />}

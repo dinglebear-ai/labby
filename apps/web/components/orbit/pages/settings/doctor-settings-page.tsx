@@ -82,15 +82,15 @@ export function DoctorSettingsPage(): React.ReactElement {
 
   const runAudit = useCallback(async () => {
     setAuditing(true)
-    setAudit({ title: 'Full audit' })
-    setAudit(await settle('Full audit', doctorApi.auditFull()))
+    setAudit({ title: 'Check everything' })
+    setAudit(await settle('Check everything', doctorApi.auditFull()))
     setAuditing(false)
   }, [])
 
   const degraded = sections.find((section) => section.title === 'Features')?.report?.findings.filter((finding) => finding.severity !== 'ok') ?? []
   const auditButton = (
     <OrbitButton tone="primary" icon={auditing ? <Loader2 className="animate-spin" /> : <ShieldCheck />} disabled={auditing} onClick={() => void runAudit()}>
-      Run full audit
+      Check everything
     </OrbitButton>
   )
 
@@ -107,13 +107,13 @@ export function DoctorSettingsPage(): React.ReactElement {
       <SettingsCard title="Checks">
         {sections.map((section) => <FindingRows key={section.title} section={section} />)}
         <SettingsRow
-          label="Full audit"
+          label="Check everything"
           description="Runs every check and reports each finding."
-          control={<OrbitButton disabled={auditing} onClick={() => void runAudit()}>Run audit</OrbitButton>}
+          control={<OrbitButton disabled={auditing} onClick={() => void runAudit()}>Check now</OrbitButton>}
         />
       </SettingsCard>
 
-      {audit ? <SettingsCard title="Full audit"><FindingRows section={audit} /></SettingsCard> : null}
+      {audit ? <SettingsCard title="Check everything"><FindingRows section={audit} /></SettingsCard> : null}
 
       <SettingsCard title="How everything is doing" description="Your servers and how they are set up.">
         {isLoading ? (

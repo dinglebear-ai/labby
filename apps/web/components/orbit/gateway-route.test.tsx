@@ -61,7 +61,7 @@ test('the phone map does not show a missing read as zero', async () => {
   const view = await show({ servers: [server('one', 0)] as GatewayMapData['servers'], reads: { servers: 'ready', calls: 'failed', clients: 'failed' } })
   try {
     assert.equal(view.container.querySelector('.orbit-route-servers small')?.textContent, 'Connected')
-    assert.match(view.container.querySelector('.orbit-route-core')?.textContent ?? '', /— calls\/min/)
+    assert.match(view.container.querySelector('.orbit-route-core')?.textContent ?? '', /— calls a minute/)
     assert.doesNotMatch(view.container.textContent ?? '', /No app is connected/)
     assert.ok(view.container.querySelector('[role="alert"]'))
   } finally { await view.unmount() }

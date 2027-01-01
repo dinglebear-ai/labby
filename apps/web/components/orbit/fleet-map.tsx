@@ -130,7 +130,7 @@ export function FleetMap({ data, width, height }: { data: FleetMapData; width?: 
 
       <CoreHeartbeat x={layout.core.x} y={layout.core.y} />
       <span className="orbit-core-label" style={{ left: layout.core.x, top: layout.core.y + 66 }}>labby-gateway</span>
-      <span className="orbit-core-meta" style={{ left: layout.core.x, top: layout.core.y + 82 }}>{callsKnown ? callsPerMinute(totalCalls) : '—'} calls/min</span>
+      <span className="orbit-core-meta" style={{ left: layout.core.x, top: layout.core.y + 82 }}>{callsKnown ? callsPerMinute(totalCalls) : '—'} calls a minute</span>
 
       {layout.servers.length ? (() => {
         const top = layout.servers.reduce((highest, server) => (server.y < highest.y ? server : highest))

@@ -69,21 +69,21 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
 
   return (
     <>
-      <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Protected routes' }]} />
+      <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Protected addresses' }]} />
       <div className="orbit-page" data-orbit-gateway data-routes-page>
         <OrbitPageHead
           eyebrow="Gateway"
-          title="Protected routes"
+          title="Protected addresses"
           sub="Public addresses that ask people to sign in. Each leads to a Loadout, one server or another MCP address."
           actions={<>
             <OrbitButton icon={smoking ? <Loader2 className="animate-spin" /> : <Zap />} disabled={smoking || routes.length === 0} onClick={() => void smokeAll()}>Smoke test all</OrbitButton>
-            <OrbitButton tone="primary" icon={<Plus />} onClick={startCreate}>Add route</OrbitButton>
+            <OrbitButton tone="primary" icon={<Plus />} onClick={startCreate}>Add address</OrbitButton>
           </>}
         />
-        {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} protected route change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>The running process is still serving its startup-mounted gateway-subset routes.</OrbitBanner> : null}
-        {error ? <OrbitBanner title="Protected routes could not be loaded.">{getErrorMessage(error, 'The protected routes could not be loaded')}</OrbitBanner> : null}
-        <OrbitToolbar search={filter} onSearch={setFilter} placeholder="Filter routes" chips={[{ id: 'all', label: 'All', count: isLoading || unread ? undefined : routes.length }]} active="all" />
-        {isLoading ? <OrbitCard><p className="orbit-empty">Loading protected routes…</p></OrbitCard> : (
+        {pendingRestartCount > 0 ? <OrbitBanner title={`${pendingRestartCount} protected address change${pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.`}>Labby still uses the addresses it started with. Restart it to use the changes.</OrbitBanner> : null}
+        {error ? <OrbitBanner title="Protected addresses could not be loaded.">{getErrorMessage(error, 'The protected addresses could not be loaded')}</OrbitBanner> : null}
+        <OrbitToolbar search={filter} onSearch={setFilter} placeholder="Find an address" chips={[{ id: 'all', label: 'All', count: isLoading || unread ? undefined : routes.length }]} active="all" />
+        {isLoading ? <OrbitCard><p className="orbit-empty">Loading protected addresses…</p></OrbitCard> : (
           <OrbitTable
             columns={columns}
             rows={visible}
@@ -98,11 +98,11 @@ function RoutesPageView({ routes, isLoading, error, pendingRestartCount, pending
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem disabled={route.pending_operation === 'remove'} onClick={() => startEdit(route)}>Edit</DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" disabled={pendingAction === `remove:${route.name}` || route.pending_operation === 'remove'} onClick={() => remove(route)}>Remove protected route</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" disabled={pendingAction === `remove:${route.name}` || route.pending_operation === 'remove'} onClick={() => remove(route)}>Remove protected address</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            empty={unread ? 'Protected routes could not be read.' : routes.length === 0 ? 'No protected routes yet.' : undefined}
+            empty={unread ? 'Protected addresses could not be read.' : routes.length === 0 ? 'No protected addresses yet.' : undefined}
           />
         )}
         {editorDialog}
