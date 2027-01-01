@@ -33,6 +33,7 @@ pub mod envelope;
 pub mod error;
 #[cfg(feature = "gateway")]
 pub(crate) mod extension_proxy;
+pub(crate) mod extensions;
 pub(crate) mod file_stash;
 #[cfg(feature = "gateway")]
 pub(crate) mod files_extension;
