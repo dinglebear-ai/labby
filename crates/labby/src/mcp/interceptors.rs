@@ -130,58 +130,93 @@ pub(super) fn native_refusal(error: &ErrorData) -> Option<ToolError> {
     ))
 }
 
+/// A call to one of Labby's own tools, past its request's interceptors.
+struct OwnToolCall {
+    request: Box<CallToolRequestParams>,
+    /// `None` when none covers it.
+    call: Option<Box<InterceptedCall>>,
+    service: String,
+    start: Instant,
+}
+
 impl LabMcpServer {
     /// Serve one tool call, with interceptors around the tools Labby answers
     /// itself. Proxied tools meet theirs right before they are sent, and
     /// `codemode` around its run.
+    ///
+    /// Calls nest: a snippet can call Labby, which runs a snippet. Both halves
+    /// are boxed apart from the call, so each level adds little to the stack.
     pub(super) async fn call_tool_intercepted(
         &self,
-        mut request: CallToolRequestParams,
+        request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let Some(manager) = self
-            .gateway_manager
-            .as_ref()
-            .filter(|_| self.answers_itself(&request.name))
-        else {
+        if !self.answers_itself(&request.name) {
             return Box::pin(self.call_tool_response_impl_inner(request, context)).await;
+        }
+        let own = Box::pin(self.intercept_own_tool(request, &context)).await?;
+        let Some(call) = own.call else {
+            return Box::pin(self.call_tool_response_impl_inner(*own.request, context)).await;
         };
+        let response =
+            Box::pin(self.call_tool_response_impl_inner(*own.request, context.clone())).await?;
+        Box::pin(self.respond_own_tool(&call, &own.service, own.start, response, &context)).await
+    }
+
+    async fn intercept_own_tool(
+        &self,
+        mut request: CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<OwnToolCall, ErrorData> {
         let start = Instant::now();
         let service = request.name.to_string();
-        let refused = |refusal: InterceptorRefusal, context: &RequestContext<RoleServer>| {
-            self.interceptor_refusal(&refusal, &service, start, context)
-        };
-        let call = until_cancelled(
-            &context,
-            "tools/call",
-            InterceptorPhase::Request,
-            manager.intercept_tool_call(InterceptTarget::Labby, &mut request),
-        )
-        .await
-        .map_err(|refusal| refused(refusal, &context))?;
-        let Some(mut call) = call else {
-            return Box::pin(self.call_tool_response_impl_inner(request, context)).await;
-        };
-        // The run was checked before its interceptors could change the call.
-        if escapes_narrowed_run(&request, &context) {
-            let refusal = InterceptorRefusal {
-                event: call.event(),
-                phase: InterceptorPhase::Request,
-                cause: RefusalCause::Failed {
-                    interceptor: "that changed the call".to_owned(),
-                    reason: "it turned the call into a nested Code Mode run, which this narrowed run may not start".to_owned(),
-                    kind: None,
-                    timed_out: false,
-                },
-            };
-            return Err(refused(refusal, &context));
-        }
-        call.commit();
-        let response =
-            Box::pin(self.call_tool_response_impl_inner(request, context.clone())).await?;
-        respond(Some(&call), response, Some(&context))
+        let mut call = match &self.gateway_manager {
+            Some(manager) => until_cancelled(
+                context,
+                "tools/call",
+                InterceptorPhase::Request,
+                manager.intercept_tool_call(InterceptTarget::Labby, &mut request),
+            )
             .await
-            .map_err(|refusal| refused(refusal, &context))
+            .map_err(|refusal| self.interceptor_refusal(&refusal, &service, start, context))?,
+            None => None,
+        };
+        if let Some(call) = call.as_mut() {
+            // The run was checked before its interceptors could change the call.
+            if escapes_narrowed_run(&request, context) {
+                let refusal = InterceptorRefusal {
+                    event: call.event(),
+                    phase: InterceptorPhase::Request,
+                    cause: RefusalCause::Failed {
+                        interceptor: "that changed the call".to_owned(),
+                        reason: "it turned the call into a nested Code Mode run, which this narrowed run may not start".to_owned(),
+                        kind: None,
+                        timed_out: false,
+                    },
+                };
+                return Err(self.interceptor_refusal(&refusal, &service, start, context));
+            }
+            call.commit();
+        }
+        Ok(OwnToolCall {
+            request: Box::new(request),
+            call: call.map(Box::new),
+            service,
+            start,
+        })
+    }
+
+    async fn respond_own_tool(
+        &self,
+        call: &InterceptedCall,
+        service: &str,
+        start: Instant,
+        response: CallToolResponse,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        respond(Some(call), response, Some(context))
+            .await
+            .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))
     }
 
     fn answers_itself(&self, name: &str) -> bool {
