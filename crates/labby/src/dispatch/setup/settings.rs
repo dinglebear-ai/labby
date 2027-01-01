@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 use crate::dispatch::error::ToolError;
 
+pub(super) mod in_dotenv;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsBackend {
@@ -106,6 +108,11 @@ pub enum SettingsSourceKind {
 pub struct SettingsValueSource {
     pub source: SettingsSourceKind,
     pub overridden_by_env: Option<String>,
+    /// Changing it changes who can sign in, so only the operator may: on the
+    /// host, or as the configured administrator in the web app. Other clients
+    /// are refused.
+    #[serde(default)]
+    pub operator_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1049,6 +1056,7 @@ fn value_for_field(
                 SettingsValueSource {
                     source: SettingsSourceKind::Env,
                     overridden_by_env: Some(field.key.to_string()),
+                    operator_only: operator_only_env(field.key),
                 },
             ));
         }
@@ -1062,38 +1070,76 @@ fn value_for_field(
                     SettingsSourceKind::Env
                 },
                 overridden_by_env: None,
+                operator_only: operator_only_env(field.key),
             },
         ));
     }
-    let override_source = env_override_source(env_path, field)?;
-    let mut value = override_source.as_ref().map_or_else(
-        || crate::config::config_json_value_for_path(cfg, field.key),
-        |(_, value)| env_override_value(field, value),
-    );
-    if field.control == SettingsControl::ReadOnly {
-        value = redact_value(value);
-        value = cap_readonly_value(value, 0);
-    }
-    let source = if let Some((name, _)) = override_source.clone() {
-        SettingsValueSource {
-            source: SettingsSourceKind::Env,
-            overridden_by_env: Some(name.to_string()),
-        }
-    } else if !explicit_config_paths.contains(field.key) {
-        SettingsValueSource {
-            source: SettingsSourceKind::Default,
-            overridden_by_env: None,
-        }
-    } else {
-        SettingsValueSource {
-            source: SettingsSourceKind::ConfigToml,
-            overridden_by_env: None,
-        }
+    let held = in_dotenv::holder(env_path, field)?;
+    let (value, source, overridden_by_env) = match &held {
+        Some(in_dotenv::Holder::Outside(name, value)) => (
+            env_override_value(field, value),
+            SettingsSourceKind::Env,
+            Some((*name).to_string()),
+        ),
+        Some(in_dotenv::Holder::Dotenv(_, value)) if !value.is_empty() => (
+            env_override_value(field, value),
+            SettingsSourceKind::Env,
+            None,
+        ),
+        _ => (
+            crate::config::config_json_value_for_path(cfg, field.key),
+            if explicit_config_paths.contains(field.key) {
+                SettingsSourceKind::ConfigToml
+            } else {
+                SettingsSourceKind::Default
+            },
+            None,
+        ),
     };
-    Ok((value, source))
+    let value = if field.control == SettingsControl::ReadOnly {
+        cap_readonly_value(redact_value(value), 0)
+    } else {
+        value
+    };
+    let operator_only = match &held {
+        Some(in_dotenv::Holder::Outside(name, _) | in_dotenv::Holder::Dotenv(name, _)) => {
+            operator_only_env(name)
+        }
+        None => false,
+    };
+    Ok((
+        value,
+        SettingsValueSource {
+            source,
+            overridden_by_env,
+            operator_only,
+        },
+    ))
 }
 
-fn explicit_config_paths(config_path: &str) -> Result<BTreeSet<String>, ToolError> {
+/// The config.toml keys and variables that hold fully only after a restart.
+pub(super) fn waits_for_restart() -> BTreeSet<&'static str> {
+    settings_fields()
+        .into_iter()
+        .filter(|field| {
+            matches!(
+                field.apply_mode,
+                SettingsApplyMode::Restart | SettingsApplyMode::Partial
+            )
+        })
+        .flat_map(|field| std::iter::once(field.key).chain(field.env_override))
+        .collect()
+}
+
+/// Whether only the operator may write this variable; see
+/// [`super::SetupCaller`].
+fn operator_only_env(name: &str) -> bool {
+    super::SetupCaller::Delegated
+        .ensure_may_write([name])
+        .is_err()
+}
+
+pub(super) fn explicit_config_paths(config_path: &str) -> Result<BTreeSet<String>, ToolError> {
     let raw = match std::fs::read_to_string(config_path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1185,18 +1231,6 @@ fn env_current_value(
         let value = env_process_value(field);
         (!value.is_null()).then_some(value)
     }))
-}
-
-fn env_override_source(
-    path: &std::path::Path,
-    field: &SettingsFieldSpec,
-) -> Result<Option<(&'static str, String)>, ToolError> {
-    let Some(name) = field.env_override else {
-        return Ok(None);
-    };
-    Ok(env_file_value_by_name(path, name)?
-        .or_else(|| crate::dispatch::helpers::env_non_empty(name))
-        .map(|value| (name, value)))
 }
 
 fn env_override_value(field: &SettingsFieldSpec, value: &str) -> Value {
@@ -1345,7 +1379,9 @@ pub fn config_patches_from_entries(
                 param: entry.key.clone(),
             });
         }
-        if let Some((name, _)) = env_override_source(&super::client::env_path(), field)? {
+        if let Some(in_dotenv::Holder::Outside(name, _)) =
+            in_dotenv::holder(&super::client::env_path(), field)?
+        {
             return Err(ToolError::InvalidParam {
                 message: format!(
                     "setting `{}` is overridden by env var `{name}` and cannot be edited here",
@@ -1768,7 +1804,10 @@ fn env_file_value(
     Ok(Some(json!(raw)))
 }
 
-fn env_file_value_by_name(path: &std::path::Path, name: &str) -> Result<Option<String>, ToolError> {
+pub(super) fn env_file_value_by_name(
+    path: &std::path::Path,
+    name: &str,
+) -> Result<Option<String>, ToolError> {
     let iter = match dotenvy::from_path_iter(path) {
         Ok(iter) => iter,
         Err(error) if error.not_found() => return Ok(None),

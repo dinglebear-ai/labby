@@ -3301,6 +3301,101 @@
   },
 {
     "service": "setup",
+    "action": "settings.restart",
+    "canonical_action": null,
+    "applicable_surfaces": [
+      "mcp",
+      "api"
+    ],
+    "applicable_features": [
+      "all",
+      "api-docs",
+      "base",
+      "default",
+      "gateway-host",
+      "lab-admin",
+      "no-default",
+      "skills"
+    ],
+    "scenario_kind": "destructive_isolated",
+    "scenario_id": "destructive_isolated::setup::settings_restart",
+    "minimum_evidence": "live_state_transition",
+    "setup_ref": "disposable-home",
+    "fixture_params": {
+      "fixture": "isolated_setup_destructive",
+      "parameters": {}
+    },
+    "required": true,
+    "exclusion_reason": null,
+    "persistence_class": "durable",
+    "scenario_owner": "stateful_workflow_runner"
+  },
+{
+    "service": "setup",
+    "action": "settings.restart.confirm",
+    "canonical_action": null,
+    "applicable_surfaces": [
+      "mcp",
+      "api"
+    ],
+    "applicable_features": [
+      "all",
+      "api-docs",
+      "base",
+      "default",
+      "gateway-host",
+      "lab-admin",
+      "no-default",
+      "skills"
+    ],
+    "scenario_kind": "live_invoke",
+    "scenario_id": "live_invoke::setup::settings_restart_confirm",
+    "minimum_evidence": "live_error_path",
+    "setup_ref": "disposable-home",
+    "fixture_params": {
+      "fixture": "isolated_setup_readonly",
+      "parameters": {
+        "id": "$fixture.id"
+      }
+    },
+    "required": true,
+    "exclusion_reason": null,
+    "persistence_class": "none",
+    "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "setup",
+    "action": "settings.restart.state",
+    "canonical_action": null,
+    "applicable_surfaces": [
+      "mcp",
+      "api"
+    ],
+    "applicable_features": [
+      "all",
+      "api-docs",
+      "base",
+      "default",
+      "gateway-host",
+      "lab-admin",
+      "no-default",
+      "skills"
+    ],
+    "scenario_kind": "live_invoke",
+    "scenario_id": "live_invoke::setup::settings_restart_state",
+    "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home",
+    "fixture_params": {
+      "fixture": "isolated_setup_readonly",
+      "parameters": {}
+    },
+    "required": true,
+    "exclusion_reason": null,
+    "persistence_class": "reconstructed",
+    "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "setup",
     "action": "settings.schema",
     "canonical_action": null,
     "applicable_surfaces": [

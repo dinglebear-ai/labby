@@ -1,0 +1,183 @@
+use serde_json::json;
+
+use super::guard::{Files, before_write};
+use super::record::{self, Change, Phase};
+use super::start::{self, Start};
+use super::*;
+use crate::config::{ConfigScalarPatch, ConfigScalarValue, LabConfig};
+use crate::dispatch::setup::settings::in_dotenv;
+
+const UNIT: &str = "labby.service";
+
+fn env(name: &str, value: &str) -> in_dotenv::Change {
+    in_dotenv::Change {
+        name: name.into(),
+        value: Some(value.into()),
+    }
+}
+
+/// An installation with a port in `.env` and a log queue in config.toml.
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".env"),
+            "LABBY_MCP_HTTP_PORT=8765\nLABBY_PUBLIC_URL=https://old.example\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "config_version = 1\n[local_logs]\nqueue_capacity = 5\n",
+        )
+        .unwrap();
+        Self(dir)
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn text(&self, file: &str) -> String {
+        std::fs::read_to_string(self.root().join(file)).unwrap()
+    }
+
+    /// What Settings does for a change.
+    fn change(&self, config: &[ConfigScalarPatch], mut env: Vec<in_dotenv::Change>) {
+        let config_path = self.root().join("config.toml");
+        let env_path = self.root().join(".env");
+        let current: LabConfig = toml::from_str(&self.text("config.toml")).unwrap();
+        let files = Files {
+            config: &current,
+            config_path: &config_path,
+            env_path: &env_path,
+        };
+        before_write(&files, config, &mut env).unwrap();
+        crate::config::patch_config_scalars(&config_path, config).unwrap();
+        in_dotenv::write(&env_path, &env).unwrap();
+    }
+
+    fn phase(&self) -> Option<Phase> {
+        record::read(self.root())
+            .unwrap()
+            .map(|record| record.phase)
+    }
+}
+
+#[test]
+fn a_start_that_fails_has_the_next_one_put_the_old_values_back() {
+    let home = Home::new();
+    let before = (home.text(".env"), home.text("config.toml"));
+    home.change(
+        &[
+            ConfigScalarPatch::new("local_logs.queue_capacity", ConfigScalarValue::I64(9)),
+            ConfigScalarPatch::new("local_logs.subscriber_capacity", ConfigScalarValue::I64(7)),
+        ],
+        vec![env("LABBY_MCP_HTTP_PORT", "1"), env("LABBY_LOG", "debug")],
+    );
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+
+    assert_eq!(start::at(home.root(), "other.service").unwrap(), Start::Go);
+    assert_eq!(start::at(home.root(), UNIT).unwrap(), Start::Go);
+    assert!(home.text(".env").contains("PORT=1\n"), "it is on trial");
+
+    let Start::Again(record) = start::at(home.root(), UNIT).unwrap() else {
+        panic!("the process before never got to serve");
+    };
+    assert_eq!(record.changes.len(), 4);
+    assert_eq!(home.text(".env").trim_end(), before.0.trim_end());
+    assert_eq!(home.text("config.toml"), before.1);
+
+    assert!(matches!(home.phase(), Some(Phase::Undone { .. })));
+    assert_eq!(start::at(home.root(), UNIT).unwrap(), Start::Go, "no loop");
+}
+
+#[test]
+fn a_restart_by_somebody_else_does_not_use_up_the_trial() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+    for _ in 0..3 {
+        assert_eq!(start::at(home.root(), UNIT).unwrap(), Start::Go);
+        running::start_trial_over(home.root(), UNIT).unwrap();
+    }
+    assert!(home.text(".env").contains("PORT=9000"));
+}
+
+#[test]
+fn a_restart_from_outside_accepts_what_was_saved() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    assert_eq!(start::at(home.root(), UNIT).unwrap(), Start::Go);
+    assert_eq!(home.phase(), None);
+    assert!(home.text(".env").contains("PORT=9000"));
+}
+
+#[test]
+fn the_value_that_holds_is_the_one_remembered() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9001")]);
+    let record = record::read(home.root()).unwrap().unwrap();
+    assert_eq!(
+        record.changes,
+        [Change {
+            place: Place::Dotenv,
+            name: "LABBY_MCP_HTTP_PORT".into(),
+            old: Some(json!("8765")),
+        }]
+    );
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "8765")]);
+    assert_eq!(home.phase(), None, "changed back: nothing waits");
+}
+
+#[test]
+fn labby_goes_on_answering_to_its_old_address() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_PUBLIC_URL", "https://new.example")]);
+    assert!(
+        home.text(".env")
+            .contains("LABBY_MCP_ALLOWED_HOSTS=old.example\n")
+    );
+    home.change(
+        &[],
+        vec![env("LABBY_PUBLIC_URL", "https://new.example/labby")],
+    );
+    assert!(
+        home.text(".env")
+            .contains("LABBY_MCP_ALLOWED_HOSTS=old.example\n"),
+        "the same host"
+    );
+}
+
+#[test]
+fn nothing_changes_during_a_trial() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    changeable(home.root()).unwrap();
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+    assert_eq!(changeable(home.root()).unwrap_err().kind(), "conflict");
+}
+
+#[test]
+fn an_address_is_tried_before_it_is_saved() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    assert!(running::listenable("127.0.0.1", port, 1).is_err());
+    running::listenable("127.0.0.1", port, port).expect("its own port");
+    // Reserved for documentation, so no machine has it.
+    assert!(running::listenable("192.0.2.1", 8765, 8765).is_err());
+    running::listenable("[127.0.0.1]", 0, 1).expect("brackets");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_unit_is_the_last_service_of_the_cgroup() {
+    let unit = running::unit_in;
+    assert_eq!(
+        unit("0::/system.slice/labby.service\n").as_deref(),
+        Some(UNIT)
+    );
+    assert_eq!(unit("0::/user.slice/session-1.scope\n"), None);
+}

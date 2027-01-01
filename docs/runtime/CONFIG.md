@@ -232,13 +232,16 @@ reloads. Deleting the file while Labby runs applies nothing, so its servers stay
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
 
+Labby can do that restart itself and takes the old values back if nobody gets in
+with the new ones: see [Restart for changed settings](../design/SETTINGS_RESTART.md).
+
 When a save changes a section that needs a restart, the daemon logs one warning
 naming those sections, and repeats it only when that set changes. Stdio
 upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
 Bearer, header and stdio `secret_env` credentials saved in `.env` reconnect
 the upstreams that use them; a stdio child restarts with the new value. That includes the host service, whose unit also loads `.env` through
 `EnvironmentFile=`: a key whose inherited value matches the file at startup
-counts as file-managed. A key set to a different value in the process
+counts as file-managed, for credentials and for Settings alike. A key set to a different value in the process
 environment is an external override and stays authoritative until restart.
 
 ## Supported Sections

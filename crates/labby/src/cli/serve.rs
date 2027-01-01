@@ -1802,6 +1802,13 @@ async fn run_http(
             });
         }
     }
+    // What the trial of changed settings waits for needs a listener.
+    crate::dispatch::setup::settings_restart::Running::announce(
+        Arc::clone(&door),
+        tcp_listener
+            .as_ref()
+            .and_then(|listener| listener.local_addr().ok()),
+    );
     let hosted_listener = async move {
         match transport {
             Transport::Http => {
@@ -1880,7 +1887,7 @@ async fn run_http(
     #[cfg(feature = "gateway")]
     crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
-    Ok(ExitCode::SUCCESS)
+    Ok(crate::dispatch::setup::settings_restart::exit_code())
 }
 
 /// Where this configuration keeps state that is not in the installation's
@@ -2237,6 +2244,7 @@ async fn hosted_shutdown(transport: &'static str, auto_update: bool) -> Result<(
         result = wait_for_shutdown_signal(transport) => result,
         result = wait_for_reload_signals(transport) => result,
         () = crate::self_update::server_update_loop(), if auto_update => Ok(()),
+        () = crate::dispatch::setup::settings_restart::requested() => Ok(()),
     };
     // Before the drain: systemd signals the agents together with Labby, and
     // clients still hear why their replies end.

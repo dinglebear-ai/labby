@@ -136,11 +136,10 @@ async fn dispatch_inner(
                 let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
                 crate::config::followed::may_change(&keys)?;
             }
-            blocking_params(
-                "settings.config.update",
-                params,
-                settings_config_update_action,
-            )
+            let params = params.clone();
+            run_blocking_setup("settings.config.update", move || {
+                settings_config_update_action(caller, &params)
+            })
             .await
         }
         "settings.advanced_state" => {
@@ -152,6 +151,26 @@ async fn dispatch_inner(
             .await
         }
         "settings.env_schema" => settings_env_schema_action(),
+        "settings.restart.state" => {
+            run_blocking_setup("settings.restart.state", || {
+                to_json(super::settings_restart::state()?)
+            })
+            .await
+        }
+        "settings.restart" => {
+            let now = params.get("now").and_then(Value::as_bool).unwrap_or(false);
+            run_blocking_setup("settings.restart", move || {
+                to_json(super::settings_restart::restart(now)?)
+            })
+            .await
+        }
+        "settings.restart.confirm" => {
+            let id = crate::dispatch::helpers::require_str(params, "id")?.to_owned();
+            run_blocking_setup("settings.restart.confirm", move || {
+                to_json(super::settings_restart::confirm(&id)?)
+            })
+            .await
+        }
         "check" => run_blocking_setup("check", setup_check_action).await,
         "repair" => run_blocking_setup("repair", setup_repair_action).await,
         "proxy.configure" => {
@@ -320,40 +339,44 @@ fn settings_env_update_action(caller: SetupCaller, params: &Value) -> Result<Val
     caller.ensure_may_write(entries.iter().map(|entry| entry.key.as_str()))?;
     let env_entries = super::settings::env_entries_from_updates(&entries)?;
     let env = env_path();
-    let expected_mtime = snapshot_mtime(&env);
+    let _changing = one_change_at_a_time();
     super::settings::validate_env_previous(&entries, &env)?;
-    let outcome = env_merge::merge(
-        &env,
-        MergeRequest {
-            entries: env_entries
-                .into_iter()
-                .map(|entry| EnvEntry::new(entry.key, entry.value))
-                .collect(),
-            force: true,
-            expected_mtime,
-        },
-    )
-    .map_err(map_merge_err)?;
+    let mut changes = env_entries
+        .into_iter()
+        .map(|entry| super::settings::in_dotenv::Change {
+            name: entry.key,
+            value: Some(entry.value),
+        })
+        .collect();
+    let path = config_toml_path().map_err(config_path_error)?;
+    write_settings(&path, &env, &[], &[], &mut changes)?;
     tracing::info!(
         surface = "dispatch",
         service = "setup",
         action = "settings.env.update.success",
-        written = outcome.written,
+        written = changes.len(),
         "settings env update success"
     );
     settings_state_action(params)
 }
 
-fn settings_config_update_action(params: &Value) -> Result<Value, ToolError> {
+fn settings_config_update_action(caller: SetupCaller, params: &Value) -> Result<Value, ToolError> {
+    use super::settings::in_dotenv;
+
     let entries = parse_update_entries(params)?;
-    let patches = super::settings::config_patches_from_entries(&entries)?;
+    // Checks every entry, whichever file it goes to.
+    super::settings::config_patches_from_entries(&entries)?;
     let path = config_toml_path().map_err(|error| ToolError::Sdk {
         sdk_kind: "internal_error".into(),
         message: format!("cannot resolve config.toml path: {error}"),
     })?;
+    let env = env_path();
+    let _changing = one_change_at_a_time();
+    let current = load_settings_config(&path)?;
+    let (entries, mut in_env) = in_dotenv::split(caller, &current, &env, entries)?;
+    let patches = super::settings::config_patches_from_entries(&entries)?;
     let expected = super::settings::expected_config_scalars(&entries)?;
-    let outcome = crate::config::patch_config_scalars_checked(&path, &patches, &expected)
-        .map_err(config_io_error)?;
+    let outcome = write_settings(&path, &env, &patches, &expected, &mut in_env)?;
     if patches
         .iter()
         .any(|patch| patch.path == "services.built_in_upstream_apis_enabled")
@@ -364,12 +387,63 @@ fn settings_config_update_action(params: &Value) -> Result<Value, ToolError> {
         state: super::settings::state_response(
             &outcome.config,
             path.display().to_string(),
-            env_path().display().to_string(),
+            env.display().to_string(),
             requested_section(params)?.as_str(),
         )?,
         backup_path: outcome.backup_path.map(|path| path.display().to_string()),
         maintenance_warning: outcome.maintenance_warning,
     })
+}
+
+fn config_path_error(error: anyhow::Error) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "internal_error".into(),
+        message: format!("cannot resolve config.toml path: {error}"),
+    }
+}
+
+/// Held from the look at the old values until the new ones are written.
+fn one_change_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Write checked changes to both files, and remember what they replace until
+/// Labby has restarted with them.
+fn write_settings(
+    config_path: &std::path::Path,
+    env: &std::path::Path,
+    patches: &[crate::config::ConfigScalarPatch],
+    expected: &[crate::config::ExpectedConfigScalar],
+    in_env: &mut Vec<super::settings::in_dotenv::Change>,
+) -> Result<crate::config::ConfigPatchOutcome, ToolError> {
+    use super::settings_restart::{Files, before_write};
+
+    let files = Files {
+        config: &load_settings_config(config_path)?,
+        config_path,
+        env_path: env,
+    };
+    let remembered = before_write(&files, patches, in_env)?;
+    let root = env.parent().unwrap_or(std::path::Path::new("."));
+    let outcome = match crate::config::patch_config_scalars_checked(config_path, patches, expected)
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            remembered.forget(root);
+            return Err(config_io_error(error));
+        }
+    };
+    if let Err(error) = super::settings::in_dotenv::write(env, in_env) {
+        // What went to config.toml is still to be remembered.
+        if patches.is_empty() {
+            remembered.forget(root);
+        }
+        return Err(error);
+    }
+    Ok(outcome)
 }
 
 fn settings_env_schema_action() -> Result<Value, ToolError> {

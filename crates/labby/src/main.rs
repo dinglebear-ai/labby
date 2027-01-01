@@ -29,6 +29,8 @@ fn run() -> ExitCode {
 
 fn main() -> ExitCode {
     labby::cli::serve::hold_reload_signal(std::env::args_os());
+    // Before the listener is taken: this may start the program over.
+    labby::dispatch::setup::settings_restart::before_start();
     labby::restart_listener::receive();
     let runner = std::thread::Builder::new()
         .name("labby-main".into())
