@@ -41,6 +41,8 @@ struct AddParams {
     #[serde(default)]
     expose_agents: Option<Vec<String>>,
     #[serde(default)]
+    only_skills: Option<std::collections::BTreeSet<String>>,
+    #[serde(default)]
     create: bool,
 }
 
@@ -229,6 +231,33 @@ async fn edit(
     .map_err(edit_error)
 }
 
+/// Use more of a source, adding it when there is none of its name, and answer
+/// once its skills can or cannot be loaded. For the `discover` service.
+pub(crate) async fn pick(
+    source: GitSkillSourceConfig,
+    picked: config_write::Picked,
+) -> Result<(), ToolError> {
+    let name = source.name.clone();
+    edit(move |path| config_write::pick(path, &source, &picked)).await?;
+    // The first fetch of a new source; one that is there has its files.
+    let status = git_sources::sync_now(Some(&name))
+        .await
+        .map_err(sync_error)?;
+    let failed = status.into_iter().find(|source| source.commit.is_none());
+    if let Some(reason) = failed.and_then(|source| source.last_error) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "upstream_error".to_string(),
+            message: format!("it is in Stash, but its files could not be fetched: {reason}"),
+        });
+    }
+    git_sources::publish_switches()
+        .await
+        .map_err(|reason| ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: format!("it is in Stash, but Labby does not serve it yet: {reason}"),
+        })
+}
+
 async fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, ToolError> {
     let (source, skill) = (source.to_string(), skill.to_string());
     tokio::task::spawn_blocking(move || git_sources::find_skill(&source, &skill))
@@ -333,6 +362,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 expose_agents: params.expose_agents,
                 // `upsert` keeps the switches of a source that exists.
                 disabled_skills: Default::default(),
+                only_skills: params.only_skills,
             };
             edit(move |path| config_write::upsert(path, &source, create)).await?;
             list().await

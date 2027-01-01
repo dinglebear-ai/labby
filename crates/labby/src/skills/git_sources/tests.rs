@@ -47,6 +47,7 @@ fn source(url: &Path) -> GitSkillSourceConfig {
         expose_skills: None,
         expose_agents: None,
         disabled_skills: Default::default(),
+        only_skills: None,
     }
 }
 
@@ -1092,4 +1093,25 @@ async fn a_name_that_moves_to_another_source_changes_its_owner() {
     assert_eq!(owner().as_deref(), Some("other"));
     let status = |source: usize| runtime.statuses().remove(source).skills.remove(0).status;
     assert_eq!((status(0), status(1)), ("off", "served"));
+}
+
+#[tokio::test]
+async fn a_source_uses_only_the_skills_it_picks() {
+    let remote = upstream();
+    commit_skills(remote.path(), &["alpha", "beta"]);
+    let home = tempfile::tempdir().unwrap();
+    let mut source = source(remote.path());
+    sync_source(home.path(), &source).await.unwrap();
+    source.only_skills = Some(BTreeSet::from(["beta".to_string(), "gone".to_string()]));
+    let offered = offered_skills(&cached_root(home.path(), &source).unwrap());
+    assert_eq!(offered, ["beta"]);
+    source.only_skills = Some(BTreeSet::new());
+    let offered = offered_skills(&cached_root(home.path(), &source).unwrap());
+    assert!(offered.is_empty());
+    // What is left out can still be looked through.
+    let checkout = live_checkout(home.path(), &source).unwrap();
+    let all = skills_in(&checkout, None)
+        .into_iter()
+        .map(|skill| skill.name);
+    assert!(all.eq(["alpha", "beta"]));
 }

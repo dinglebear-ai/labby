@@ -4,6 +4,7 @@
 //! every other section survive byte for byte. The whole edited file is
 //! validated exactly as at startup before it is written.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::config::host_write::{HostConfigLock, HostWriteError};
@@ -12,6 +13,9 @@ use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 /// The key that lists the skills of one source that are turned off. An update
 /// through [`upsert`] leaves it as it is.
 const DISABLED: &str = "disabled_skills";
+
+/// The key that lists the only skills of one source that are used.
+const ONLY: &str = "only_skills";
 
 /// Why a config edit was refused.
 #[derive(Debug)]
@@ -100,6 +104,13 @@ fn fill(entry: &mut toml_edit::Table, source: &GitSkillSourceConfig) {
     // does not say keeps the choice.
     set_exposed(entry, "expose_skills", source.expose_skills.as_deref());
     set_exposed(entry, "expose_agents", source.expose_agents.as_deref());
+    if let Some(only) = &source.only_skills {
+        set_names(entry, ONLY, only);
+    }
+}
+
+fn set_names(entry: &mut toml_edit::Table, key: &str, names: &BTreeSet<String>) {
+    entry[key] = toml_edit::value(names.iter().collect::<toml_edit::Array>());
 }
 
 fn set_exposed(entry: &mut toml_edit::Table, key: &str, patterns: Option<&[String]>) {
@@ -176,6 +187,73 @@ pub(super) fn expose(
     commit(&lock, &document)
 }
 
+/// What [`pick`] changes of a source.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Picked {
+    /// Skill folders to use, besides the ones in use.
+    pub(crate) skills: BTreeSet<String>,
+    /// Subagents to give to chats, each `plugin:name`, or to stop giving.
+    pub(crate) agents: BTreeSet<String>,
+    /// Whether all of these are turned on or off.
+    pub(crate) on: bool,
+}
+
+/// Use more of the source `source.name`, adding it as it is given when there is
+/// none of that name. An entry that is there keeps everything else it says.
+pub(super) fn pick(
+    config_path: &Path,
+    source: &GitSkillSourceConfig,
+    picked: &Picked,
+) -> Result<SkillsPreferences, EditError> {
+    let lock = HostConfigLock::acquire(config_path)?;
+    let mut document = lock.read()?;
+    // What the entry says now, read as at startup.
+    let known = crate::config::parse_snapshot(&document.to_string())
+        .map_err(|error| EditError::Invalid(error.to_string()))?
+        .skills
+        .sources
+        .into_iter()
+        .find(|known| known.name == source.name);
+    let entries = sources_array(&mut document)?;
+    let index = match position(entries, &source.name) {
+        Some(index) => index,
+        None => {
+            entries.push(toml_edit::Table::new());
+            entries.len() - 1
+        }
+    };
+    let entry = entries
+        .get_mut(index)
+        .ok_or_else(|| EditError::Invalid("skills.sources entry vanished".into()))?;
+    if known.is_none() {
+        fill(entry, source);
+    }
+    let mut next = known.unwrap_or_else(|| source.clone());
+    // A source without the list uses every skill already.
+    if let Some(only) = &mut next.only_skills {
+        only.extend(picked.skills.iter().cloned());
+        set_names(entry, ONLY, only);
+    }
+    let mut agents = next.expose_agents.unwrap_or_default();
+    agents.retain(|known| !picked.agents.contains(known));
+    if picked.on {
+        next.disabled_skills
+            .retain(|skill| !picked.skills.contains(skill));
+        agents.extend(picked.agents.iter().cloned());
+    } else {
+        next.disabled_skills.extend(picked.skills.iter().cloned());
+    }
+    if next.disabled_skills.is_empty() {
+        entry.remove(DISABLED);
+    } else {
+        set_names(entry, DISABLED, &next.disabled_skills);
+    }
+    if !picked.agents.is_empty() {
+        set_exposed(entry, "expose_agents", Some(&agents));
+    }
+    commit(&lock, &document)
+}
+
 /// Turn the skill folder `skill` of the source `name` on or off.
 pub(super) fn switch_skill(
     config_path: &Path,
@@ -246,6 +324,7 @@ mod tests {
             expose_skills: None,
             expose_agents: None,
             disabled_skills: Default::default(),
+            only_skills: None,
         }
     }
 

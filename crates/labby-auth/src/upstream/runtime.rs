@@ -21,10 +21,7 @@ async fn initialize_runtime_parts(
     upstreams: &[UpstreamConfig],
     auth_config: &AuthConfig,
     encryption_key_raw: Option<&str>,
-) -> Result<Option<(SqliteStore, EncryptionKey)>> {
-    if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) {
-        return Ok(None);
-    }
+) -> Result<(SqliteStore, EncryptionKey)> {
     let encryption_key_raw = encryption_key_raw
         .and_then(|value| (!value.trim().is_empty()).then_some(value))
         .context("LABBY_OAUTH_ENCRYPTION_KEY is required when upstream OAuth is configured")?;
@@ -47,7 +44,7 @@ async fn initialize_runtime_parts(
     )
     .await
     .context("open sqlite store for upstream oauth")?;
-    Ok(Some((sqlite, key)))
+    Ok((sqlite, key))
 }
 
 /// Build the upstream OAuth runtime for the upstreams that declare an `oauth`
@@ -64,6 +61,45 @@ pub async fn build_upstream_oauth_runtime(
     if !upstreams.iter().any(|upstream| upstream.oauth.is_some()) {
         return Ok(None);
     }
+    build(upstreams, auth_config, encryption_key_raw)
+        .await
+        .map(Some)
+}
+
+/// [`build_upstream_oauth_runtime`] for a server that runs on: also without an
+/// upstream that declares `oauth`, so that the first one can be added and signed
+/// in to without a restart.
+///
+/// Nothing needs the runtime then, so what is missing or wrong turns it off
+/// instead of stopping the start.
+pub async fn build_upstream_oauth_runtime_ahead(
+    upstreams: &[UpstreamConfig],
+    auth_config: &AuthConfig,
+    encryption_key_raw: Option<&str>,
+) -> Result<Option<UpstreamOauthRuntime>> {
+    let encryption_key_raw = encryption_key_raw.filter(|value| !value.trim().is_empty());
+    let declared = upstreams.iter().any(|upstream| upstream.oauth.is_some());
+    if declared || encryption_key_raw.is_none() || auth_config.public_url.is_none() {
+        return build_upstream_oauth_runtime(upstreams, auth_config, encryption_key_raw).await;
+    }
+    match build(upstreams, auth_config, encryption_key_raw).await {
+        Ok(runtime) => Ok(Some(runtime)),
+        Err(error) => {
+            tracing::warn!(
+                service = "upstream_oauth",
+                %error,
+                "upstream sign-in is off until its settings are corrected"
+            );
+            Ok(None)
+        }
+    }
+}
+
+async fn build(
+    upstreams: &[UpstreamConfig],
+    auth_config: &AuthConfig,
+    encryption_key_raw: Option<&str>,
+) -> Result<UpstreamOauthRuntime> {
     let Some(public_url) = auth_config.public_url.as_ref() else {
         anyhow::bail!(
             "LABBY_PUBLIC_URL is required when upstream OAuth is configured; it must be the explicit public callback base"
@@ -73,19 +109,16 @@ pub async fn build_upstream_oauth_runtime(
         public_url.scheme() == "https" || crate::config::is_loopback_http_url(public_url),
         "public_url must be absolute https://, or a loopback http:// origin, when upstream oauth is configured"
     );
-    let Some((sqlite, key)) =
-        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?
-    else {
-        return Ok(None);
-    };
+    let (sqlite, key) =
+        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?;
     let redirect_uri = build_upstream_oauth_callback_uri(public_url)?;
 
-    Ok(Some(build_upstream_oauth_runtime_from_parts(
+    Ok(build_upstream_oauth_runtime_from_parts(
         upstreams,
         sqlite,
         key,
         redirect_uri,
-    )))
+    ))
 }
 
 /// Build the outbound OAuth runtime with a host-provided callback URI.
@@ -111,11 +144,8 @@ pub async fn build_upstream_oauth_runtime_with_redirect(
         "upstream OAuth redirect URI must use http:// or https://"
     );
 
-    let Some((sqlite, key)) =
-        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?
-    else {
-        return Ok(None);
-    };
+    let (sqlite, key) =
+        initialize_runtime_parts(upstreams, auth_config, encryption_key_raw).await?;
 
     Ok(Some(build_upstream_oauth_runtime_from_parts(
         upstreams,
@@ -271,5 +301,29 @@ mod tests {
         .err()
         .expect("shared Google runtime must require provider token encryption");
         assert!(error.to_string().contains("TOKEN_ENCRYPTION_KEY"));
+    }
+
+    #[tokio::test]
+    async fn sign_in_is_ready_before_the_first_upstream_that_needs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = AuthConfig {
+            public_url: Some(url::Url::parse("https://lab.example.com").unwrap()),
+            sqlite_path: dir.path().join("auth.db"),
+            ..AuthConfig::default()
+        };
+        let key = "0000000000000000000000000000000000000000000000000000000000000000";
+        let ready = async |auth: &AuthConfig, key: Option<&str>| {
+            let runtime = build_upstream_oauth_runtime_ahead(&[], auth, key).await;
+            runtime
+                .expect("nothing needs it, so nothing may fail")
+                .is_some()
+        };
+        assert!(ready(&auth, Some(key)).await);
+        assert!(!ready(&auth, None).await);
+        assert!(!ready(&auth, Some("wrong")).await);
+        assert!(!ready(&AuthConfig::default(), Some(key)).await);
+        let needed = test_oauth_upstream(UpstreamOauthCredentialSource::Dedicated);
+        let broken = build_upstream_oauth_runtime_ahead(&[needed], &auth, Some("wrong")).await;
+        assert!(broken.is_err());
     }
 }

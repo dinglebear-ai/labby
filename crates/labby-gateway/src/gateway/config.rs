@@ -1554,6 +1554,15 @@ pub(crate) fn default_secret_env_credential_name(name: &str, child: &str) -> Str
     format!("LABBY_GW_{}_ENV_{child}", normalized_env_segment(name))
 }
 
+/// Default credential-file key for the secret header `header` of upstream `name`.
+pub(crate) fn default_secret_header_credential_name(name: &str, header: &str) -> String {
+    format!(
+        "LABBY_GW_{}_HEADER_{}",
+        normalized_env_segment(name),
+        normalized_env_segment(header)
+    )
+}
+
 fn normalized_env_segment(name: &str) -> String {
     let normalized = name
         .trim()

@@ -340,8 +340,9 @@ pub(crate) fn code_mode_full_annotations() -> ToolAnnotations {
 /// Advertised safety hints for a registry-backed service tool.
 ///
 /// `destructiveHint` is the least-safe union of the service's action catalog,
-/// except for `server_logs`: that admin-only surface can disclose sensitive
-/// free-text and is deliberately kept behind the next-hop destructive gate.
+/// except for `server_logs` and `discover`: one can disclose sensitive free-text,
+/// the other can add programs, and both are admin-only and deliberately kept
+/// behind the next-hop destructive gate.
 /// The other hints are reviewed service-level claims; absence of a destructive
 /// action is not enough to infer that a service is read-only.
 #[must_use]
@@ -360,6 +361,9 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         // `server_logs` is operationally read-only, but advertising it as such
         // would bypass the conservative next-hop gate described above.
         SERVER_LOGS_TOOL_NAME => (false, true, false, false),
+        // Discover can put a program from the web on this machine and start it,
+        // so a caller that may not execute doesn't reach it at the next hop.
+        "discover" => (false, true, false, true),
         // Registries are extensible in tests and future feature slices. New
         // services get conservative hints until their behavior is audited.
         _ => (false, true, false, true),
@@ -1131,6 +1135,7 @@ mod tests {
         ("doctor", false, false, true, true),
         ("artifacts", false, true, false, true),
         ("browser", false, true, false, true),
+        ("discover", false, true, false, true),
         ("gateway", false, true, false, true),
         ("lab_admin", true, false, true, false),
         ("oauth_relay", false, true, false, true),

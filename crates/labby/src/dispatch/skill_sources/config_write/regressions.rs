@@ -56,3 +56,51 @@ fn a_skill_switch_edits_one_source_and_survives_an_update_of_it() {
         Err(EditError::Invalid(_))
     ));
 }
+
+#[test]
+fn picks_are_added_to_what_a_source_already_uses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "# keep me\n").unwrap();
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    };
+    let mut browsed = source("team");
+    browsed.only_skills = Some(BTreeSet::new());
+    let one = Picked {
+        skills: names(&["review"]),
+        agents: names(&["kit:critic"]),
+        on: false,
+    };
+    let prefs = pick(&path, &browsed, &one).unwrap();
+    assert_eq!(prefs.sources[0].only_skills, Some(names(&["review"])));
+    assert_eq!(prefs.sources[0].disabled_skills, names(&["review"]));
+    assert_eq!(prefs.sources[0].expose_agents, Some(Vec::new()));
+
+    // The entry that is there wins over what the caller brings along.
+    let mut other = browsed.clone();
+    other.git_ref = Some("other".into());
+    let on = Picked { on: true, ..one };
+    let two = Picked {
+        skills: names(&["plan"]),
+        ..Picked::default()
+    };
+    pick(&path, &other, &on).unwrap();
+    let prefs = pick(&path, &other, &two).unwrap();
+    let found = &prefs.sources[0];
+    assert_eq!(found.git_ref.as_deref(), Some("main"));
+    assert_eq!(found.only_skills, Some(names(&["plan", "review"])));
+    assert_eq!(found.disabled_skills, names(&["plan"]));
+    assert_eq!(found.expose_agents, Some(vec!["kit:critic".to_string()]));
+
+    // A source that is used whole needs no list, only the switch.
+    upsert(&path, &source("whole"), false).unwrap();
+    let prefs = pick(&path, &source("whole"), &two).unwrap();
+    assert_eq!(prefs.sources[1].only_skills, None);
+    assert_eq!(prefs.sources[1].disabled_skills, names(&["plan"]));
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("# keep me")
+    );
+}

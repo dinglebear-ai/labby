@@ -8,6 +8,7 @@ use crate::security::stdio_secret_env::{MAX_SECRET_ENV_ENTRIES, MAX_SECRET_ENV_V
 use labby_runtime::error::ToolError;
 
 use super::*;
+use crate::gateway::manager::secret_env::SecretValues;
 
 const FAKE_A: &str = "fake-secret-a-51f0";
 const FAKE_B: &str = "fake-secret-b-77e2";
@@ -77,7 +78,14 @@ impl Fixture {
     }
 }
 
-fn secret_values(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+fn secret_values(values: &[(&str, &str)]) -> SecretValues {
+    SecretValues {
+        env: pairs(values),
+        ..SecretValues::default()
+    }
+}
+
+fn pairs(values: &[(&str, &str)]) -> BTreeMap<String, String> {
     values
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
@@ -335,5 +343,56 @@ async fn spec_cannot_point_a_child_at_an_unrelated_installation_secret() {
 
         assert_eq!(error.kind(), "invalid_param", "{credential}");
         assert!(!fixture.config_toml().contains("figma"));
+    }
+}
+
+#[tokio::test]
+async fn header_values_go_to_the_credential_file_and_rotate_in_place() {
+    let fixture = Fixture::new();
+    let spec = |name: &str| -> UpstreamConfig {
+        let mut spec = fixture_http_upstream(name);
+        spec.enabled = false;
+        spec.headers
+            .insert("x-api-key".to_string(), "placeholder".to_string());
+        spec
+    };
+    let secrets = |values: &[(&str, &str)]| SecretValues {
+        headers: pairs(values),
+        ..SecretValues::default()
+    };
+    let add = |spec, secrets| {
+        let manager = &fixture.manager;
+        manager.add_scoped_with_route(spec, None, secrets, None, None, Default::default(), None)
+    };
+    let view = add(spec("weather"), secrets(&[("X-API-Key", FAKE_A)]))
+        .await
+        .expect("add");
+    assert_not_exposed(&fixture, Some(&view), None);
+    let stored = fixture.upstream("weather");
+    let credential = "LABBY_GW_WEATHER_HEADER_X_API_KEY";
+    assert!(stored.headers.is_empty());
+    assert_eq!(stored.headers_env["X-API-Key"], credential);
+    assert_eq!(fixture.dotenv()[credential], FAKE_A);
+
+    let patch = GatewayUpdatePatch::default();
+    let rotated = secrets(&[("x-api-key", FAKE_B)]);
+    fixture
+        .manager
+        .update_with_route("weather", patch, None, rotated, None, None, None)
+        .await
+        .expect("rotate");
+    assert_eq!(fixture.upstream("weather").headers_env.len(), 1);
+    assert_eq!(fixture.dotenv()[credential], FAKE_B);
+
+    for refused in [
+        ("Authorization", FAKE_C),
+        ("bad name", FAKE_C),
+        ("X-Two-Lines", "fake-secret-c-0d93\nX-Other: 1"),
+    ] {
+        let error = add(spec("other"), secrets(&[refused]))
+            .await
+            .expect_err(refused.0);
+        assert_eq!(error.kind(), "invalid_param");
+        assert_not_exposed(&fixture, None, Some(&error));
     }
 }

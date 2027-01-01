@@ -38,6 +38,8 @@ pub mod cli;
 mod cli_mcp;
 pub(crate) mod composition;
 pub mod config;
+#[cfg(feature = "gateway")]
+pub(crate) mod discover;
 #[allow(unreachable_pub)]
 pub mod dispatch;
 #[allow(unreachable_pub)]

@@ -1,0 +1,483 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::merge::{Query, merge, rank};
+use super::run::Misfit;
+use super::*;
+
+fn registry_answer(servers: &[Value]) -> Value {
+    let servers: Vec<Value> = servers
+        .iter()
+        .map(|server| json!({"server": server}))
+        .collect();
+    json!({"servers": servers})
+}
+
+fn one(server: Value) -> registry::Entry {
+    let (mut entries, left) = registry::entries(&[registry_answer(&[server])]);
+    assert!(left.is_empty(), "{left:?}");
+    entries.remove(0)
+}
+
+fn given(values: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let pairs = values.iter();
+    pairs
+        .map(|(name, value)| ((*name).into(), (*value).into()))
+        .collect()
+}
+
+#[test]
+fn a_makers_own_server_is_told_from_someone_elses() {
+    let remote = |url: &str| json!([{"type": "streamable-http", "url": url}]);
+    let own =
+        one(json!({"name": "com.figma.mcp/mcp", "remotes": remote("https://mcp.figma.com/mcp")}));
+    assert!(own.item.official);
+    assert_eq!(own.item.by.as_deref(), Some("figma.com"));
+    assert_eq!(own.item.title, "Figma");
+    let account = one(json!({
+        "name": "io.github.github/github-mcp-server",
+        "title": "GitHub",
+        "repository": {"url": "https://github.com/github/github-mcp-server"},
+        "remotes": remote("https://api.githubcopilot.com/mcp/"),
+    }));
+    assert!(account.item.official);
+    let other = one(json!({
+        "name": "io.github.someone/figma-mcp",
+        "repository": {"url": "https://github.com/someone/figma-mcp"},
+        "remotes": remote("https://figma.example.com/mcp"),
+    }));
+    assert!(!other.item.official);
+    // A domain someone owns says nothing of an address that is not on it.
+    let elsewhere =
+        one(json!({"name": "com.shop/figma", "remotes": remote("https://mcp.figma.com/mcp")}));
+    assert!(!elsewhere.item.official);
+}
+
+#[test]
+fn servers_that_lead_back_into_the_network_are_left_out_with_a_reason() {
+    let server = |name: &str, url: &str| json!({"name": name, "remotes": [{"type": "streamable-http", "url": url}]});
+    let bad = [
+        "http://example.com/mcp",
+        "https://127.0.0.1/mcp",
+        "https://[::1]/mcp",
+        "https://192.168.1.4/mcp",
+        "https://localhost/mcp",
+        "https://7f000001.c0a80001.rbndr.us/mcp",
+        "https://10.0.0.1.nip.io/mcp",
+        "https://name:word@example.com/mcp",
+        "https://example.com/go?to=http://169.254.169.254/latest",
+        "https://a-b-c.trycloudflare.com/mcp",
+    ];
+    for url in bad {
+        let (entries, left) = registry::entries(&[registry_answer(&[server("a.b/c", url)])]);
+        assert!(entries.is_empty(), "{url}");
+        assert_eq!(left.len(), 1, "{url}");
+    }
+    // The name of a harmless host may hold one of these words.
+    for url in ["https://notnip.io/mcp", "https://${tenant}.example.com/mcp"] {
+        assert_eq!(safety::refusal(url), None, "{url}");
+    }
+}
+
+#[test]
+fn a_withdrawn_server_or_one_with_an_old_transport_is_no_item() {
+    let withdrawn = json!({"servers": [{
+        "server": {"name": "a.b/c", "remotes": [{"type": "streamable-http", "url": "https://example.com/mcp"}]},
+        "_meta": {"io.modelcontextprotocol.registry/official": {"status": "deleted"}},
+    }]});
+    let old = registry_answer(&[
+        json!({"name": "a.b/d", "remotes": [{"type": "sse", "url": "https://example.com/sse"}]}),
+    ]);
+    let (entries, left) = registry::entries(&[withdrawn, old]);
+    assert!(entries.is_empty() && left.is_empty());
+}
+
+#[test]
+fn a_key_goes_where_it_belongs_and_never_into_the_spec() {
+    let entry = one(json!({
+        "name": "com.example/mcp",
+        "remotes": [{
+            "type": "streamable-http",
+            "url": "https://{region}.example.com/mcp",
+            "variables": {"region": {"default": "eu", "choices": ["eu", "us"]}},
+            "headers": [
+                {"name": "Authorization", "value": "Bearer {token}", "isRequired": true, "isSecret": true},
+                {"name": "X-API-Key", "isRequired": true, "isSecret": true},
+                {"name": "X-Team", "isRequired": false},
+                {"name": "X-Client", "value": "labby"},
+            ],
+        }],
+    }));
+    let run = &entry.runs[0];
+    let secret: Vec<_> = run
+        .needs
+        .iter()
+        .map(|need| (&*need.name, need.secret, need.required))
+        .collect();
+    assert_eq!(
+        secret,
+        [
+            ("region", false, false),
+            ("token", true, true),
+            ("X-API-Key", true, true),
+            ("X-Team", false, false)
+        ]
+    );
+    assert_eq!(
+        run.fill(&given(&[("token", "t")])).err(),
+        Some(Misfit::Missing("X-API-Key".into()))
+    );
+    assert_eq!(
+        run.fill(&given(&[("nope", "t")])).err(),
+        Some(Misfit::Unknown("nope".into()))
+    );
+    let all = [
+        ("token", "Bearer s3cret"),
+        ("X-API-Key", "k3y"),
+        ("region", "us"),
+    ];
+    let filled = run.fill(&given(&all)).unwrap_or_else(|_| panic!("it fits"));
+    assert_eq!(filled.spec["url"], "https://us.example.com/mcp");
+    assert_eq!(filled.spec["headers"], json!({"X-Client": "labby"}));
+    assert_eq!(filled.bearer.as_deref(), Some("s3cret"));
+    assert_eq!(filled.secret_headers, given(&[("X-API-Key", "k3y")]));
+    let spec = Value::Object(filled.spec).to_string();
+    assert!(!spec.contains("s3cret") && !spec.contains("k3y"));
+    let wrong = [("token", "t"), ("X-API-Key", "k"), ("region", "mars")];
+    assert_eq!(
+        run.fill(&given(&wrong)).err(),
+        Some(Misfit::NotAChoice("region".into()))
+    );
+}
+
+#[test]
+fn a_value_cannot_bring_a_name_to_fill_in() {
+    let entry = one(json!({
+        "name": "com.example/mcp",
+        "remotes": [{"type": "streamable-http", "url": "https://example.com/{a}/{b}"}],
+    }));
+    let filled = entry.runs[0].fill(&given(&[("a", "${b}"), ("b", "x")]));
+    let filled = filled.unwrap_or_else(|_| panic!("it fits"));
+    assert_eq!(filled.spec["url"], "https://example.com/${b}/x");
+}
+
+#[test]
+fn packages_become_commands() {
+    let entry = one(json!({
+        "name": "io.github.acme/notes",
+        "packages": [
+            {"registryType": "npm", "identifier": "@acme/notes", "version": "1.2.0", "transport": {"type": "stdio"},
+             "packageArguments": [
+                {"type": "positional", "valueHint": "folder", "isRequired": true},
+                {"type": "named", "name": "--level", "valueHint": "level"},
+                {"type": "named", "name": "--verbose"},
+             ],
+             "environmentVariables": [{"name": "NOTES_KEY", "isRequired": true, "isSecret": true}, {"name": "MODE", "value": "mcp"}]},
+            {"registryType": "pypi", "identifier": "acme-notes", "version": "2.0", "transport": {"type": "stdio"}},
+            {"registryType": "oci", "identifier": "ghcr.io/acme/notes:3", "transport": {"type": "stdio"},
+             "environmentVariables": [{"name": "NOTES_KEY", "isRequired": true, "isSecret": true}]},
+            {"registryType": "npm", "identifier": "@acme/web", "transport": {"type": "streamable-http"}},
+            {"registryType": "npm", "identifier": "--evil", "transport": {"type": "stdio"}},
+        ],
+    }));
+    let targets: Vec<_> = entry.runs.iter().map(|run| &*run.target).collect();
+    assert_eq!(
+        targets,
+        [
+            "npx -y @acme/notes@1.2.0 ${folder}",
+            "uvx acme-notes==2.0",
+            "docker run -i --rm ghcr.io/acme/notes:3"
+        ]
+    );
+    assert_eq!(
+        entry.item.keys,
+        [
+            "npm:@acme/notes",
+            "pypi:acme-notes",
+            "oci:ghcr.io/acme/notes"
+        ]
+    );
+    let filled = entry.runs[0].fill(&given(&[("folder", "/data"), ("NOTES_KEY", "k3y")]));
+    let filled = filled.unwrap_or_else(|_| panic!("it fits"));
+    assert_eq!(
+        filled.spec["args"],
+        json!(["-y", "@acme/notes@1.2.0", "/data"])
+    );
+    assert_eq!(filled.spec["env"], json!({"MODE": "mcp"}));
+    assert_eq!(filled.secret_env, given(&[("NOTES_KEY", "k3y")]));
+    let docker = entry.runs[2].fill(&given(&[("NOTES_KEY", "k3y")]));
+    let docker = docker.unwrap_or_else(|_| panic!("it fits"));
+    assert_eq!(
+        docker.spec["args"],
+        json!([
+            "run",
+            "-e",
+            "NOTES_KEY",
+            "-i",
+            "--rm",
+            "ghcr.io/acme/notes:3"
+        ])
+    );
+}
+
+#[test]
+fn a_package_that_wants_a_key_on_its_command_line_cannot_be_run() {
+    let answer = registry_answer(&[json!({
+        "name": "io.github.acme/notes",
+        "packages": [{"registryType": "npm", "identifier": "notes", "transport": {"type": "stdio"},
+            "packageArguments": [{"type": "named", "name": "--key", "isRequired": true, "isSecret": true}]}],
+    })]);
+    assert!(registry::entries(&[answer]).0.is_empty());
+}
+
+#[test]
+fn skills_sh_names_become_ids_and_odd_ones_are_skipped() {
+    let answer = json!({"skills": [
+        {"id": "acme/skills/review", "skillId": "review", "name": "Review", "source": "acme/skills", "installs": 1200},
+        {"skillId": "../up", "source": "acme/skills"},
+        {"skillId": "x", "source": "acme"},
+        {"skillId": "x", "source": "acme/../etc"},
+    ]});
+    let items = skills_sh::items(&answer);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, "skill:acme/skills/review");
+    assert_eq!(
+        (items[0].installs, items[0].by.as_deref()),
+        (Some(1200), Some("acme"))
+    );
+}
+
+#[test]
+fn the_same_thing_shows_once_with_every_place_it_is_in() {
+    let item = |id: &str, kind, source: &str, key: &str| {
+        let mut item = Item::new(id.into(), kind, "Notes", source, "notes");
+        item.keys = vec![key.to_string()];
+        item
+    };
+    let mut curated = item(
+        "plugin:claude/notes",
+        Kind::Server,
+        CLAUDE,
+        "url:notes.example/mcp",
+    );
+    curated.official = true;
+    let merged = merge([
+        item(
+            "server:com.notes/mcp",
+            Kind::Server,
+            REGISTRY,
+            "url:notes.example/mcp",
+        ),
+        item(
+            "skill:a/b/notes",
+            Kind::Skill,
+            SKILLS_SH,
+            "url:notes.example/mcp",
+        ),
+        curated.clone(),
+        item(
+            "plugin:codex/notes",
+            Kind::Server,
+            CODEX,
+            "url:notes.example/mcp",
+        ),
+        curated,
+    ]);
+    assert_eq!(merged.len(), 2);
+    let places: Vec<_> = merged[0]
+        .found_in
+        .iter()
+        .map(|place| &*place.source)
+        .collect();
+    assert_eq!(places, [REGISTRY, CLAUDE, CODEX]);
+    assert_eq!(merged[0].id, "server:com.notes/mcp");
+    assert!(merged[0].official);
+}
+
+#[test]
+fn an_address_or_a_package_is_the_same_without_its_version() {
+    let address = run::address_key;
+    assert_eq!(
+        address("https://Mcp.Example.com/mcp/"),
+        address("https://mcp.example.com/mcp?a=1")
+    );
+    assert_ne!(
+        address("https://mcp.example.com/a"),
+        address("https://mcp.example.com/b")
+    );
+    let package = run::package_key;
+    assert_eq!(
+        package("npx", &["-y", "@a/b@1"]),
+        package("/usr/bin/npx", &["@a/b"])
+    );
+    assert_eq!(
+        package("uvx", &["--from", "a==1", "b"]),
+        Some("pypi:a".into())
+    );
+    assert_eq!(
+        package("docker", &["run", "-v", "/a:/b", "ghcr.io/a/b@sha256:1"]),
+        Some("oci:ghcr.io/a/b".into())
+    );
+    assert_eq!(package("python", &["server.py"]), None);
+}
+
+#[test]
+fn the_makers_own_comes_first_and_every_word_has_to_fit() {
+    let item = |title: &str, by: &str, official| {
+        let mut item = Item::new(title.into(), Kind::Server, title, REGISTRY, title);
+        item.by = Some(by.into());
+        item.official = official;
+        item
+    };
+    let all = vec![
+        item("Figma helper", "someone", false),
+        item("Figma", "figma.com", true),
+        item("Notes", "someone", false),
+    ];
+    let titles = |text: &str| -> Vec<String> {
+        let ranked = rank(all.clone(), &Query::new(text));
+        ranked.into_iter().map(|item| item.title).collect()
+    };
+    assert_eq!(titles("figma"), ["Figma", "Figma helper"]);
+    assert_eq!(titles("figma helpers"), ["Figma helper"]);
+    assert!(titles("figma boat").is_empty());
+}
+
+fn file(checkout: &Path, path: &str, body: &str) {
+    let path = checkout.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+}
+
+fn repo(checkout: &Path, source: &str) -> repos::Repo {
+    let config = json!({"name": "team", "url": "https://github.com/acme/plugins.git"});
+    repos::Repo {
+        source: source.into(),
+        name: "team".into(),
+        config: serde_json::from_value(config).unwrap(),
+        checkout: checkout.into(),
+    }
+}
+
+#[test]
+fn a_marketplace_lists_its_plugins_and_a_plugin_of_one_thing_is_that_thing() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    file(
+        dir,
+        ".claude-plugin/marketplace.json",
+        r#"{"name":"acme","plugins":[
+            {"name":"kit","source":"./kit","description":"All of it","author":{"name":"Acme"}},
+            {"name":"only","source":"./only"},
+            {"name":"far","source":{"source":"github","repo":"acme/far"}}
+        ]}"#,
+    );
+    file(
+        dir,
+        "kit/.mcp.json",
+        r#"{"mcpServers":{"web":{"type":"http","url":"https://kit.example.com/mcp","headers":{"X-API-Key":"${KIT_KEY}"}}}}"#,
+    );
+    file(
+        dir,
+        "kit/skills/one/SKILL.md",
+        "---\nname: one\ndescription: The first\n---\nHi\n",
+    );
+    file(
+        dir,
+        "kit/agents/helper.md",
+        "---\nname: helper\ndescription: Helps\n---\nHi\n",
+    );
+    file(dir, "kit/commands/go.md", "Go");
+    file(
+        dir,
+        "only/skills/solo/SKILL.md",
+        "---\nname: solo\ndescription: Alone\n---\nHi\n",
+    );
+    let listing = repos::read_listing(home.path(), dir, "team", None);
+    assert!(listing.market);
+    assert_eq!(listing.remote.len(), 1);
+    let repo = repo(dir, CLAUDE);
+    let have = Have::default();
+    let items: Vec<Item> = listing
+        .plugins
+        .iter()
+        .flat_map(|plugin| repo.plugin_items(plugin, None, &have))
+        .collect();
+    let told: Vec<_> = items.iter().map(|item| (&*item.id, item.kind)).collect();
+    assert_eq!(
+        told,
+        [
+            ("plugin:claude/kit", Kind::Plugin),
+            ("plugin:claude/only", Kind::Skill)
+        ]
+    );
+    assert_eq!(
+        items[0].parts,
+        Some(Counts {
+            servers: 1,
+            skills: 1,
+            agents: 1,
+            others: 1
+        })
+    );
+    assert_eq!(items[0].by.as_deref(), Some("Acme"));
+    assert_eq!(
+        (&*items[1].title, items[1].description.as_deref()),
+        ("solo", Some("Alone"))
+    );
+    let parts = repo.parts(&listing.plugins[0], &have);
+    let ids: Vec<_> = parts.iter().map(|part| &*part.id).collect();
+    assert_eq!(ids, ["server/web", "skill/one", "agent/helper"]);
+    let need = &parts[0].run.as_ref().unwrap().needs[0];
+    assert_eq!((&*need.name, need.secret), ("KIT_KEY", true));
+}
+
+#[test]
+fn what_is_in_stash_says_so_by_its_switch() {
+    let source = |more: Value| {
+        let mut all = json!({"name": "team", "url": "git@github.com:acme/plugins.git"});
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        Have {
+            sources: vec![serde_json::from_value(all).unwrap()],
+            ..Have::default()
+        }
+    };
+    let url = "https://github.com/acme/plugins";
+    let looks = source(json!({"only_skills": []}));
+    assert_eq!(looks.skill(url, None, "one"), None);
+    let on = source(json!({"only_skills": ["one"]}));
+    assert!(on.skill(url, None, "one").unwrap().on);
+    assert_eq!(on.skill(url, None, "two"), None);
+    let off = source(json!({"only_skills": ["one"], "disabled_skills": ["one"]}));
+    assert!(!off.skill(url, None, "one").unwrap().on);
+    assert_eq!(
+        off.skill("https://github.com/other/plugins", None, "one"),
+        None
+    );
+    let folder = source(json!({"root": "kit"}));
+    assert!(folder.skill(url, Some("kit/inner"), "one").is_some());
+    assert!(folder.skill(url, Some("kitchen"), "one").is_none());
+}
+
+#[test]
+fn only_a_repository_on_github_has_a_short_name() {
+    assert_eq!(github("https://github.com/a/b.git").as_deref(), Some("a/b"));
+    assert_eq!(github("git@github.com:a/b").as_deref(), Some("a/b"));
+    assert_eq!(
+        github("https://github.com/a/b/tree/main/x").as_deref(),
+        Some("a/b")
+    );
+    for url in [
+        "https://gitlab.com/a/b",
+        "https://github.com/a",
+        "https://github.com/../b",
+        "https://github.com/-a/b",
+    ] {
+        assert_eq!(github(url), None, "{url}");
+    }
+}

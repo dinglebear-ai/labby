@@ -55,7 +55,9 @@ Labby is centered on the current gateway/operator surface:
 Use the generated service, action, and CLI catalogs below for the complete
 current product surface instead of copying inventories into hand-written
 documentation. Standalone ACP chat, Marketplace/MCP Registry browser, Fleet,
-Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract. Bounded provider-backed discovery
+Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract. The
+[Discover service](./docs/services/DISCOVER.md) reads the MCP Registry, skills.sh
+and plugin marketplaces without bringing the old browser back. Bounded provider-backed discovery
 through the `artifacts` control-plane service does not restore those products.
 
 ## Quick Start

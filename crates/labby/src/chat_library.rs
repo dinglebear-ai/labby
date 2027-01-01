@@ -30,6 +30,8 @@ mod shelf;
 mod skills;
 mod store;
 
+#[cfg(feature = "gateway")]
+pub(crate) use scan::agents_in;
 pub(crate) use scan::{PluginNames, plugin_name};
 pub(crate) use shelf::{Checkout, current, prune, refresh};
 pub(crate) use store::{Hash, write, write_new};

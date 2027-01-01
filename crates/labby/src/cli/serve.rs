@@ -2756,7 +2756,7 @@ async fn build_gateway_runtime(
             )
             .await?
         } else {
-            crate::oauth::upstream::runtime::build_upstream_oauth_runtime(
+            crate::oauth::upstream::runtime::build_upstream_oauth_runtime_ahead(
                 &config.upstream,
                 auth_config,
                 upstream_oauth_key.as_deref(),

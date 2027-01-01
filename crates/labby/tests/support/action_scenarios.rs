@@ -185,6 +185,7 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/stash.json"),
         include_str!("../fixtures/e2e_actions/artifacts.json"),
         include_str!("../fixtures/e2e_actions/skill_sources.json"),
+        include_str!("../fixtures/e2e_actions/discover.json"),
         include_str!("../fixtures/e2e_actions/oauth_relay.json"),
     ];
     let compiled_services = crate::action_matrix::compiled_intents()

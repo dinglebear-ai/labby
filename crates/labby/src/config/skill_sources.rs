@@ -12,6 +12,7 @@
 //! expose_skills = ["review-*"]     # optional; default is every skill
 //! expose_agents = ["review-kit:*"] # optional; default is no subagent
 //! disabled_skills = ["old-notes"]   # optional; skills in it that agents never see
+//! only_skills = ["review-code"]     # optional; use no other skill of the repository
 //! ```
 
 use std::collections::BTreeSet;
@@ -26,6 +27,8 @@ pub const MIN_SKILL_SOURCE_INTERVAL_SECS: u64 = 30;
 pub const MAX_SKILL_SOURCES: usize = 128;
 /// Most entries in one `expose_` list.
 const MAX_EXPOSED: usize = 1024;
+/// Most skills of one source that can be picked.
+const MAX_ONLY_SKILLS: usize = 1024;
 /// Most skills of one source that can be turned off.
 pub const MAX_DISABLED_SKILLS: usize = 1024;
 
@@ -77,6 +80,11 @@ pub struct GitSkillSourceConfig {
     /// drops the skill, so it is still off if the skill comes back.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_skills: BTreeSet<String>,
+    /// Skill folder names that are used. Omit to use every skill. An empty list
+    /// keeps the repository only to look through: Labby neither lists nor serves
+    /// a skill of it. Skills the repository adds later are left out too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_skills: Option<BTreeSet<String>>,
 }
 
 impl GitSkillSourceConfig {
@@ -92,6 +100,7 @@ impl GitSkillSourceConfig {
     pub fn same_except_switches(&self, other: &Self) -> bool {
         Self {
             disabled_skills: other.disabled_skills.clone(),
+            only_skills: other.only_skills.clone(),
             expose_skills: other.expose_skills.clone(),
             expose_agents: other.expose_agents.clone(),
             ..self.clone()
@@ -199,6 +208,14 @@ impl SkillsPreferences {
                     "source {name:?} can turn off at most {MAX_DISABLED_SKILLS} skills"
                 ));
             }
+            let only = source.only_skills.iter().flatten();
+            if only.clone().count() > MAX_ONLY_SKILLS
+                || !only.into_iter().all(|skill| is_skill_folder_name(skill))
+            {
+                return Err(format!(
+                    "source {name:?} only_skills must hold at most {MAX_ONLY_SKILLS} plain skill folder names"
+                ));
+            }
             if !source
                 .disabled_skills
                 .iter()
@@ -237,6 +254,7 @@ mod tests {
             expose_skills: None,
             expose_agents: None,
             disabled_skills: BTreeSet::new(),
+            only_skills: None,
         }
     }
 

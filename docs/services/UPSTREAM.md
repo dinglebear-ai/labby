@@ -1325,9 +1325,15 @@ printf '%s\n%s\n' "$KEY_A" "$KEY_B" | labby server set figma --env FIGMA_API_KEY
 - **Redaction.** Reads return names only: `gateway.get`/`gateway.list` and
   `labby server get|list` report `secret_env` as a list of child variable
   names. The spawn log records variable names only. Dry-run previews show
-  `[redacted]`, and Code Mode parameter traces redact `secret_env_values` and
-  `bearer_token_value`.
+  `[redacted]`, and Code Mode parameter traces redact `secret_env_values`,
+  `secret_header_values` and `bearer_token_value`.
 
 API and MCP callers pass the values as the write-only `secret_env_values`
 object (child name to value) on `gateway.add` or `gateway.update`, with the
 same validation. No action returns a value.
+
+An upstream with an address can need a secret in a header other than
+`Authorization`, such as `X-API-Key`. `secret_header_values` (header name to
+value) on the same two actions stores each one in the credential file as
+`LABBY_GW_<NAME>_HEADER_<HEADER>` and keeps only that name, in `headers_env`.
+`Authorization` is refused there; it is `bearer_token_value`.
