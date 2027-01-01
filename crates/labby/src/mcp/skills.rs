@@ -303,7 +303,8 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         {
             let Some(manager) = self.gateway_manager.as_ref() else {
-                return Ok(SkillRegistryContext::first_party_only());
+                return Ok(SkillRegistryContext::first_party_only()
+                    .with_only_skills(self.route_scope.only_skills().cloned()));
             };
             let access = if manager.code_mode_enabled().await {
                 ToolAccess::CodeModeOnly
@@ -331,7 +332,8 @@ impl LabMcpServer {
                 }
             };
             let registry =
-                SkillRegistryContext::with_manager(std::sync::Arc::clone(manager), scope);
+                SkillRegistryContext::with_manager(std::sync::Arc::clone(manager), scope)
+                    .with_only_skills(self.route_scope.only_skills().cloned());
             return Ok(match self.artifact_access_for_request(context).await? {
                 Some(access) => registry.with_artifact_access(access),
                 None => registry,
@@ -340,7 +342,8 @@ impl LabMcpServer {
 
         #[cfg(not(feature = "gateway"))]
         {
-            let registry = SkillRegistryContext::first_party_only();
+            let registry = SkillRegistryContext::first_party_only()
+                .with_only_skills(self.route_scope.only_skills().cloned());
             Ok(match self.artifact_access_for_request(context).await? {
                 Some(access) => registry.with_artifact_access(access),
                 None => registry,

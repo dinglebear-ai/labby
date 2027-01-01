@@ -71,7 +71,8 @@ pub(super) fn clamp_semantic_query(mut query: String) -> String {
 /// restating the formulas — the semantic-scope security invariant rests on
 /// the two sites never diverging.
 ///
-/// - snippets are included only for snippet-capable callers on unscoped runs;
+/// - snippets are included for snippet-capable callers on unscoped runs, and on
+///   scoped ones only when the scope lists them;
 /// - CLI executions use the one-shot catalog when unscoped or trusted-local.
 ///   Explicitly scoped authenticated callers use their live catalog.
 pub fn discovery_render_params(
@@ -79,7 +80,8 @@ pub fn discovery_render_params(
     surface: CodeModeSurface,
     scope: &ToolScope,
 ) -> (bool, bool) {
-    let include_snippets = caller.can_use_snippets() && !scope.is_scoped();
+    let include_snippets = caller.can_use_snippets()
+        && (!scope.is_scoped() || (scope.lists_snippets() && !scope.is_read_only()));
     // A local CLI without a gateway pool also uses the one-shot catalog for a
     // snippet's declared tools. The host limits upstreams before any probe.
     let use_cache = surface == CodeModeSurface::Cli
@@ -104,6 +106,7 @@ pub fn discovery_render_params(
 pub fn discovery_entry_visible(entry: &CatalogDescriptor, scope: &ToolScope) -> bool {
     match entry.kind {
         CodeModeCatalogKind::Tool => scope.allows(&entry.namespace, &entry.name),
+        CodeModeCatalogKind::Snippet => scope.allows_snippet(&entry.name),
         _ => true,
     }
 }
@@ -283,6 +286,9 @@ pub struct ToolScope {
     access: CodeModeToolAccess,
     #[serde(default)]
     resources_disabled: bool,
+    // None means that no list applies, not that every snippet may run.
+    #[serde(default)]
+    snippets: Option<BTreeSet<String>>,
     // None means the surface supplied no Skills binding; Some(None) explicitly disables it.
     #[serde(skip)]
     request_skill_context: Option<Option<String>>,
@@ -318,6 +324,7 @@ impl fmt::Debug for ToolScope {
             .field("tools", &self.tools)
             .field("access", &self.access)
             .field("resources_disabled", &self.resources_disabled)
+            .field("snippets", &self.snippets)
             .field("admin_namespaces_omitted", &self.admin_namespaces_omitted)
             .finish_non_exhaustive()
     }
@@ -363,6 +370,7 @@ impl ToolScope {
             tools: clean_set(tools),
             access: CodeModeToolAccess::Full,
             resources_disabled: false,
+            snippets: None,
             request_skill_context: None,
             request_native_context: None,
             admin_namespaces_omitted: false,
@@ -474,6 +482,33 @@ impl ToolScope {
         self
     }
 
+    /// Hold exactly these snippets. A scoped run may use them, and no other.
+    #[must_use]
+    pub fn with_only_snippets(mut self, names: Option<BTreeSet<String>>) -> Self {
+        self.snippets = names;
+        self
+    }
+
+    /// The only snippets this scope holds, if it lists them.
+    #[must_use]
+    pub fn only_snippets(&self) -> Option<&BTreeSet<String>> {
+        self.snippets.as_ref()
+    }
+
+    /// Whether this scope lists its snippets one by one.
+    #[must_use]
+    pub fn lists_snippets(&self) -> bool {
+        self.snippets.is_some()
+    }
+
+    /// Whether this scope leaves room for the snippet with this name.
+    #[must_use]
+    pub fn allows_snippet(&self, name: &str) -> bool {
+        self.snippets
+            .as_ref()
+            .is_none_or(|names| names.contains(name))
+    }
+
     /// Whether upstream resource discovery and reads are enabled.
     #[must_use]
     pub fn allows_resources(&self) -> bool {
@@ -540,6 +575,9 @@ impl ToolScope {
         if self.resources_disabled {
             value["resources_disabled"] = Value::Bool(true);
         }
+        if let Some(snippets) = &self.snippets {
+            value["snippets"] = serde_json::json!(snippets);
+        }
         value.to_string()
     }
 }
@@ -559,6 +597,14 @@ pub(crate) fn source_capability_within_lookup(source: &str, lookup: &str) -> boo
     };
     if (lookup.is_read_only() && !source.is_read_only())
         || (!lookup.allows_resources() && source.allows_resources())
+    {
+        return false;
+    }
+    if let Some(snippets) = &lookup.snippets
+        && source
+            .snippets
+            .as_ref()
+            .is_none_or(|set| !set.is_subset(snippets))
     {
         return false;
     }

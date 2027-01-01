@@ -1,11 +1,10 @@
 name: Native Linux ARM64 package smoke
 
-# Pull requests build the native ARM64 archive only when packaging, toolchain,
-# or native build inputs change. Main is smoked nightly, and the release
-# workflow qualifies ARM64 again before publication.
+# Pull requests and protected main pushes use the same packaging inputs.
+# Nightly runs still cover other changes. Releases build independently.
 on:
   pull_request:
-    paths:
+    paths: &package-inputs
       - .github/workflows/arm64-package-smoke.yml
       - .github/workflows/release.yml
       - .github/actions/build-gateway-admin/**
@@ -18,12 +17,16 @@ on:
   # Dependency and version bumps (Cargo.toml, Cargo.lock, crate manifests)
   # do not smoke on pull requests; the nightly run on main covers them, and
   # the release matrix builds ARM64 natively for every release as well.
+  push:
+    branches: [main]
+    paths: *package-inputs
   schedule:
     - cron: '17 8 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: arm64-package-smoke-${{ github.event.pull_request.number || github.ref }}
+  # Pushes, nightly runs and manual runs on main must not cancel each other.
+  group: arm64-package-smoke-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -36,16 +39,34 @@ env:
   LABBY_CODE_MODE_POOL_SIZE: "0"
 
 jobs:
-  package-smoke:
-    name: Build and smoke native ARM64 archive
+  frontend-checks:
+    name: Check Gateway Admin on Linux ARM64
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - &checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/build-gateway-admin
+        with:
+          phase: checks
+
+  package-smoke:
+    name: Build and smoke native ARM64 archive
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    environment:
+      name: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'labby-kache-main' || 'labby-kache-read' }}
+      deployment: false
+    env:
+      KACHE_S3_BUCKET: labby-ci-kache
+      KACHE_S3_PREFIX: rust/main
+      KACHE_S3_ENDPOINT: ${{ vars.KACHE_S3_ENDPOINT }}
+    steps:
+      - *checkout
       - name: Verify exact PR head and native runner
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -55,9 +76,57 @@ jobs:
           test "$(uname -s)" = Linux
           test "$(uname -m)" = aarch64
       - uses: ./.github/actions/build-gateway-admin
+        # Build a fresh export with a stable ID for unchanged embedded files.
+        env:
+          NEXT_BUILD_ID: ${{ hashFiles('apps/web/**', 'docs/**/*.md', 'scripts/install.sh') }}
+        with:
+          phase: export
+          enable-cache: "false"
       - uses: ./.github/actions/setup-rust-kache
         with:
           targets: aarch64-unknown-linux-gnu
+          save-cache: ${{ github.event_name != 'push' }}
+      - name: Select the Labby MinIO cache
+        id: minio
+        if: &use-minio >-
+          ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          KACHE_S3_PREFIX_ENFORCED: ${{ vars.KACHE_S3_PREFIX_ENFORCED }}
+          KACHE_S3_ACCESS_KEY: &writer-id ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_ID || '' }}
+          KACHE_S3_SECRET_KEY: &writer-secret ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && secrets.LABBY_CACHE_WRITER_SECRET || '' }}
+        run: |
+          set -euo pipefail
+          : "${KACHE_S3_ENDPOINT:?Missing MinIO endpoint}"
+          python3 scripts/ci/check-cache-boundary.py --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --run-id "$GITHUB_RUN_ID" --allow-nightly
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            cat > "$RUNNER_TEMP/kache.toml" <<EOF
+          [cache.remote]
+          type = "s3"
+          bucket = "$KACHE_S3_BUCKET"
+          region = "us-east-1"
+          prefix = "$KACHE_S3_PREFIX"
+          endpoint = "$KACHE_S3_ENDPOINT"
+          anonymous = true
+          EOF
+            echo "KACHE_CONFIG=$RUNNER_TEMP/kache.toml" >> "$GITHUB_ENV"
+          else
+            : "${KACHE_S3_ACCESS_KEY:?Missing main cache writer}"
+          fi
+      - name: Cache native ARM64 release compilations
+        if: *use-minio
+        uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288
+        with:
+          version: '2.6.1'
+          s3-bucket: ${{ env.KACHE_S3_BUCKET }}
+          s3-prefix: ${{ env.KACHE_S3_PREFIX }}
+          s3-endpoint: ${{ env.KACHE_S3_ENDPOINT }}
+          s3-access-key-id: *writer-id
+          s3-secret-access-key: *writer-secret
+          manifest-key: arm64-package-release
+          cache-executables: 'true'
+          save-cache: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+          pr-comment: 'false'
       - name: Build natively and package archive
         run: |
           set -euo pipefail

@@ -304,6 +304,18 @@ async fn ten_versions_are_kept_and_the_oldest_blob_is_handed_back() {
     assert_eq!(sizes(&store, &id).await, [5, 10, 9, 8, 7, 6, 4, 3, 2]);
 }
 
+/// The artifact `plan` as its agent shows it, with content of this length.
+fn plan(bytes: u64) -> NewArtifact {
+    NewArtifact {
+        artifact_id: "plan".into(),
+        title: "Plan".into(),
+        agent: "codex".into(),
+        session: "ahp-session:/one".into(),
+        chat: "ahp-chat:/one".into(),
+        digest: format!("digest-{bytes}"),
+    }
+}
+
 /// Store `bytes` as the next version of the artifact `plan`.
 async fn save_artifact(store: &FileStashStore, bytes: u64) -> String {
     let pending = store
@@ -318,16 +330,12 @@ async fn save_artifact(store: &FileStashStore, bytes: u64) -> String {
         )
         .await
         .unwrap();
-    let artifact = NewArtifact {
-        artifact_id: "plan".into(),
-        title: "Plan".into(),
-        agent: "codex".into(),
-        session: "ahp-session:/one".into(),
-        chat: "ahp-chat:/one".into(),
-        digest: format!("digest-{bytes}"),
-    };
     store
-        .set_upload_artifact(pending.upload_id.clone(), "text/markdown".into(), artifact)
+        .set_upload_artifact(
+            pending.upload_id.clone(),
+            "text/markdown".into(),
+            plan(bytes),
+        )
         .await
         .unwrap();
     store
@@ -338,12 +346,20 @@ async fn save_artifact(store: &FileStashStore, bytes: u64) -> String {
 }
 
 #[tokio::test]
-async fn an_artifact_is_not_saved_over_and_its_older_version_can_come_back() {
+async fn an_artifact_is_not_saved_over_by_agents_and_its_older_version_can_come_back() {
     let (_temp, store) = store().await;
     let id = save_artifact(&store, 3).await;
     assert_eq!(save_artifact(&store, 4).await, id);
-    // Its name is taken for every other save, by an agent or a person.
-    for reader in [Reader::Agent, Reader::Person] {
+    // Also when the owner turned it on for them, which lets them read it.
+    for allowed in [false, true] {
+        store
+            .mutate_metadata(
+                "owner".into(),
+                id.clone(),
+                MetadataMutation::SetAgentAccess { allowed },
+            )
+            .await
+            .unwrap();
         let reserved = store
             .reserve_upload_within(
                 "owner".into(),
@@ -352,7 +368,7 @@ async fn an_artifact_is_not_saved_over_and_its_older_version_can_come_back() {
                 9,
                 i64::MAX,
                 roomy(),
-                UploadKind::Replace(reader),
+                UploadKind::Replace(Reader::Agent),
             )
             .await;
         assert!(matches!(reserved, Err(FileStashStoreError::Conflict)));
@@ -377,6 +393,59 @@ async fn an_artifact_is_not_saved_over_and_its_older_version_can_come_back() {
     assert_eq!(current.artifact.unwrap().version, 4);
     assert_eq!(sizes(&store, &id).await, [3, 4]);
     assert_eq!(counted(&store).await, (12, 1, 12, 1));
+}
+
+#[tokio::test]
+async fn undoing_an_owners_save_gives_an_artifact_its_agents_content_back() {
+    let (_temp, store) = store().await;
+    let id = save_artifact(&store, 3).await;
+    let held = || store.has_artifact("owner".into(), plan(3));
+    let before = file(&store, "owner", &id).await;
+    assert!(held().await.unwrap());
+
+    // Saves as its owner and returns the new blob.
+    let save = async |bytes| {
+        let upload = store
+            .reserve_upload_within(
+                "owner".into(),
+                "Plan.md".into(),
+                key(artifacts::FOLDER, "Plan.md"),
+                bytes,
+                i64::MAX,
+                roomy(),
+                UploadKind::Replace(Reader::Person),
+            )
+            .await
+            .unwrap()
+            .upload_id;
+        store.mark_blob_published(upload.clone()).await.unwrap();
+        assert_eq!(store.commit_upload(upload.clone()).await.unwrap(), id);
+        upload
+    };
+    let undo = |blob: String| store.undo_save("owner".into(), id.clone(), blob);
+    let refused = save(7).await;
+    assert!(!held().await.unwrap());
+    undo(refused).await.unwrap();
+    // The same content from its agent is again no new version.
+    assert_eq!(file(&store, "owner", &id).await, before);
+    assert!(held().await.unwrap());
+
+    // Also when two are undone, the older one first.
+    let (first, second) = (save(5).await, save(6).await);
+    undo(first).await.unwrap();
+    assert!(!held().await.unwrap());
+    undo(second).await.unwrap();
+    assert_eq!(file(&store, "owner", &id).await, before);
+    assert!(held().await.unwrap());
+
+    // An earlier save of the owner's still counts after a later one is undone.
+    save(8).await;
+    let refused = save(9).await;
+    undo(refused).await.unwrap();
+    let current = file(&store, "owner", &id).await;
+    assert_eq!(current.size_bytes, 8);
+    assert_eq!(current.artifact.unwrap().version, 2);
+    assert!(!held().await.unwrap());
 }
 
 #[tokio::test]

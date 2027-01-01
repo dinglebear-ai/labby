@@ -85,6 +85,7 @@ impl SnippetToolDeclarations {
         }
         let mut scope = ToolScope::scoped_namespaces(namespaces, tools)
             .with_resources_visible(parent.allows_resources())
+            .with_only_snippets(parent.only_snippets().cloned())
             .with_link_namespaces(parent.link_namespaces().cloned())
             .with_linked_namespaces(parent.linked_namespaces().clone());
         scope.set_link_hops(parent.link_hops());

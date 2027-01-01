@@ -30,7 +30,8 @@ identifiers were removed. Commit links remain the authoritative historical recor
   stays under the same item, which keeps its last 10 (`stash.versions`, download
   `?version=N`). Items name their session and chat, and a canvas's `instanceId`
   finds its item. They start off for agents: MCP callers do not see them until the
-  owner allows it with `stash.set_agent_access`.
+  owner allows it with `stash.set_agent_access`. The owner can save over one in
+  Labby's own pages and apps, which adds a version; other agents still cannot.
 - **stash:** a Code Mode script hands a stash file to any tool by its ID:
   `{ stash: id }` where the tool takes a file, and
   `{ stash: id, as: "base64" | "text" }` where it takes the contents as a string,

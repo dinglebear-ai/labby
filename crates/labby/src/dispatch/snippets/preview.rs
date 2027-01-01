@@ -153,6 +153,8 @@ pub(super) async fn prepare(
     // Running a snippet needs no admin authority: every tool call it makes is
     // checked against the caller's own scope and caller identity. Preview,
     // replay, and the fingerprint-guarded exec authorize at their entry points.
+    // A replay takes the name from its record, not from the request.
+    super::dispatch::require_listed(&context.execution_scope, name)?;
     let name = name.to_owned();
     let agent = context.is_agent();
     let snippet = super::dispatch::store_operation(move |home| {

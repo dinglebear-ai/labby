@@ -147,9 +147,16 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_pr_arm64_smoke_uses_exact_head_and_cannot_publish(self):
         workflow = yaml.load((ROOT / '.github/workflows/arm64-package-smoke.yml').read_text(), Loader=yaml.BaseLoader)
         # Pull requests smoke ARM64 only for packaging, toolchain, and
-        # native-build inputs; main is smoked nightly, not on every merge.
-        self.assertEqual(['pull_request', 'schedule', 'workflow_dispatch'], list(workflow['on']))
+        # native-build inputs. Matching main pushes warm the cache.
+        self.assertEqual(['pull_request', 'push', 'schedule', 'workflow_dispatch'], list(workflow['on']))
+        self.assertEqual({'branches': ['main'], 'paths': workflow['on']['pull_request']['paths']},
+                         workflow['on']['push'])
         self.assertTrue(workflow['on']['schedule'][0]['cron'])
+        # Push, nightly, and manual runs share refs/heads/main. Only a newer
+        # run of the same event may cancel one.
+        self.assertEqual(
+            'arm64-package-smoke-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
+            workflow['concurrency']['group'])
         paths = set(workflow['on']['pull_request']['paths'])
         for build_input in ('rust-toolchain.toml', '.cargo/**', 'crates/*/build.rs', '.github/actions/build-gateway-admin/**', '.github/actions/setup-rust-kache/**', '.github/workflows/release.yml'):
             self.assertIn(build_input, paths)
@@ -164,7 +171,17 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual('${{ github.event.pull_request.head.repo.full_name || github.repository }}', checkout['with']['repository'])
         self.assertEqual('${{ github.event.pull_request.head.sha || github.sha }}', checkout['with']['ref'])
         self.assertEqual('false', checkout['with']['persist-credentials'])
+        checks = workflow['jobs']['frontend-checks']
+        self.assertEqual(job['runs-on'], checks['runs-on'])
+        self.assertEqual(checkout, checks['steps'][0])
+        for task, phase in ((checks, 'checks'), (job, 'export')):
+            self.assertNotIn('needs', task)
+            web = next(step for step in task['steps'] if step.get('uses') == './.github/actions/build-gateway-admin')
+            self.assertEqual(phase, web['with']['phase'])
+            if phase == 'export':
+                self.assertEqual('false', web['with']['enable-cache'])
         run_steps = '\n'.join(step.get('run', '') for step in steps)
+        self.assertIn('cargo build --package labby --bin labby --all-features --locked --release', run_steps)
         self.assertIn('test "$(uname -m)" = aarch64', run_steps)
         self.assertIn('sha256sum --check --strict', run_steps)
         self.assertIn('tar -C candidate -xzf', run_steps)
@@ -1472,6 +1489,17 @@ class ReleaseHelperTests(unittest.TestCase):
         self.assertNotEqual(0, subprocess.run(trusted, env=os.environ | capability, check=False).returncode)
         capability["KACHE_S3_PREFIX_ENFORCED"] = "true"
         self.assertEqual(0, subprocess.run(trusted, env=os.environ | capability, check=False).returncode)
+        # Only a caller that opts in may write from a nightly run, and only on main.
+        for event, ref, extra, accepted in (
+            ("schedule", "refs/heads/main", [], False),
+            ("schedule", "refs/heads/main", ["--allow-nightly"], True),
+            ("schedule", "refs/heads/topic", ["--allow-nightly"], False),
+            ("workflow_dispatch", "refs/heads/main", ["--allow-nightly"], False),
+            ("pull_request", "refs/pull/1/merge", ["--allow-nightly"], False),
+        ):
+            command = ["python3", script, "--event", event, "--ref", ref, "--run-id", "42", *extra]
+            result = subprocess.run(command, env=os.environ | capability, check=False)
+            self.assertEqual(accepted, result.returncode == 0, (event, ref, extra))
 
     def test_provenance_verifier_pins_identity_and_offline_trust_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

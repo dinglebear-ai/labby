@@ -1867,6 +1867,19 @@ pub struct GatewayLoadoutConfig {
     /// [`GatewayLoadoutConfig::upstreams`].
     #[serde(default)]
     pub services: Vec<String>,
+    /// The only Agent Skills this Loadout holds, by `skill://` URI. A skill of
+    /// an MCP server may be listed without selecting that server, and then only
+    /// the skill is reachable. Absent holds every skill the selection has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// The only snippets this Loadout holds, by name. Absent leaves them to the
+    /// `snippets` service, and out of Code Mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippets: Option<Vec<String>>,
+    /// The only File Stash files this Loadout holds, by file ID. Absent holds
+    /// every file the caller may read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     /// Redacted references to host-custodied credentials. A loadout may select
     /// a binding generation, but never contains or returns secret material.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1890,6 +1903,9 @@ impl Default for GatewayLoadoutConfig {
             description: None,
             upstreams: Vec::new(),
             services: Vec::new(),
+            skills: None,
+            snippets: None,
+            files: None,
             credential_bindings: Vec::new(),
             expose_code_mode: false,
             expose_tools: true,
@@ -1934,6 +1950,10 @@ impl GatewayLoadoutConfig {
                 .filter(|name| services.contains(name.as_str()))
                 .cloned()
                 .collect(),
+            // A route has no selection of single items to narrow these with.
+            skills: self.skills.clone(),
+            snippets: self.snippets.clone(),
+            files: self.files.clone(),
             credential_bindings: self
                 .credential_bindings
                 .iter()
