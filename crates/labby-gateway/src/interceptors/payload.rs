@@ -63,9 +63,10 @@ pub(super) fn check_change(
 }
 
 fn parses<T: DeserializeOwned>(changed: &Value) -> Result<(), String> {
+    // The parser's own words can quote the result.
     serde_json::from_value::<T>(changed.clone())
         .map(drop)
-        .map_err(|error| format!("the changed result is not valid: {error}"))
+        .map_err(|_| "the changed result is not valid for its method".to_owned())
 }
 
 fn keep_data_labels(before: &Value, changed: &mut Value) -> Result<(), String> {

@@ -37,7 +37,8 @@ fn config(journal: &Path, code_mode: bool, interceptors: &str) -> String {
          [[upstream]]\nname = \"files\"\ncommand = {fixture}\nargs = [\"--forge\"]\n\
          proxy_resources = true\nproxy_prompts = true\n\
          [[upstream]]\nname = \"guard\"\ncommand = {fixture}\nargs = [\"--interceptors\", {journal}]\n\
-         expose_tools = []\n{interceptors}"
+         expose_tools = []\n\
+         [[upstream]]\nname = \"spare\"\ncommand = {fixture}\n{interceptors}"
     )
 }
 
@@ -118,10 +119,12 @@ fn text(result: &CallToolResult) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| json!(text))
 }
 
+#[track_caller]
 fn assert_refused<T: std::fmt::Debug>(result: Result<T, ErrorData>) {
     let error = result.expect_err("refused");
     assert_eq!(error.code.0, -32602, "{error:?}");
-    let data = error.data.expect("data");
+    let data = error.data.clone().unwrap_or_default();
+    assert!(data.is_object(), "{error:?}");
     assert_eq!(data["kind"], "interceptor_refused");
     assert_eq!(data["validationErrors"][0]["message"], "holds a secret");
 }
@@ -227,7 +230,14 @@ async fn direct_calls_prompts_resources_and_labbys_own_tools_are_intercepted() {
 async fn code_mode_runs_and_every_call_inside_them_are_intercepted() {
     let scratch = tempfile::tempdir().expect("scratch");
     let path = scratch.path().join("journal");
-    let (labby, client) = start(config(&path, true, ALL)).await;
+    // A run reports the arguments of its calls, so its own answer would be
+    // refused for the word that the calls below use.
+    let requests = ALL.replacen(
+        "name = \"no-secrets\"",
+        "name = \"no-secrets\"\nhooks = [{ events = [\"*\"], phase = \"request\" }]",
+        1,
+    );
+    let (labby, client) = start(config(&path, true, &requests)).await;
 
     let answer = run(
         &client,
@@ -296,5 +306,95 @@ only_servers = ["files"]
     call(&client, "gateway", json!({ "action": "gateway.status" }))
         .await
         .expect("Labby's own tools are not covered");
+    finish(labby, client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_answer_is_withheld_in_direct_calls_and_code_mode() {
+    let answers = r#"
+[mcp.extensions.interceptors]
+enabled = true
+[[mcp.extensions.interceptors.use]]
+server = "guard"
+name = "no-secrets"
+only_servers = ["files"]
+hooks = [{ events = ["tools/call"], phase = "response" }]
+"#;
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+    let (labby, client) = start(config(&path, false, answers)).await;
+    // The tool repeats its arguments in its answer.
+    let error = call(&client, "forge.safe", json!({ "query": "SECRET" }))
+        .await
+        .expect_err("withheld");
+    assert!(!error.message.contains("SECRET"), "{error:?}");
+    assert_eq!(error.data.expect("data")["side_effects"], "possible");
+    finish(labby, client).await;
+
+    let (labby, client) = start(config(&path, true, answers)).await;
+    let answer = run(
+        &client,
+        "async () => { try { return await callTool('files::forge.safe', { query: 'SECRET' }); } \
+         catch (error) { const e = JSON.parse(error.message); return [e.kind, e.side_effects]; } }",
+    )
+    .await;
+    assert_eq!(
+        answer["result"],
+        json!(["interceptor_refused", "possible"]),
+        "{answer}"
+    );
+    finish(labby, client).await;
+}
+
+/// The setting applies when the file is saved, and outlives a change that the
+/// gateway writes itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_the_setting_and_editing_the_gateway_keep_interceptors_as_set() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+    let off = config(
+        &path,
+        false,
+        &ALL.replace("enabled = true", "enabled = false"),
+    );
+    let (labby, client) = start(off).await;
+    let secret = || call(&client, "forge.safe", json!({ "query": "SECRET" }));
+    secret().await.expect("off");
+
+    let file = labby.root().join("labby-home/config.toml");
+    let saved = std::fs::read_to_string(&file).expect("config");
+    std::fs::write(
+        &file,
+        saved.replace(
+            "[mcp.extensions.interceptors]\nenabled = false",
+            "[mcp.extensions.interceptors]\nenabled = true",
+        ),
+    )
+    .expect("save");
+    let mut refused = secret().await;
+    for _ in 0..100 {
+        if refused.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        refused = secret().await;
+    }
+    assert_refused(refused);
+
+    for action in ["gateway.reload", "gateway.mcp.disable"] {
+        let params = if action == "gateway.reload" {
+            json!({})
+        } else {
+            json!({ "name": "spare" })
+        };
+        call(
+            &client,
+            "gateway",
+            json!({ "action": action, "params": params }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{action}: {error:?}"));
+        assert_refused(secret().await);
+    }
     finish(labby, client).await;
 }

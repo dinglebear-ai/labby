@@ -57,9 +57,15 @@ Not covered:
   for these still runs for the events above;
 - skills methods, events and other extensions that Labby passes through;
 - JSON-RPC errors from a server. A tool result with `isError` is covered;
+- questions a server asks the user during a call, and the answers to them;
 - protected routes that forward to a backend without Labby's MCP server;
-- Labby's command line and web API. They are also the way to fix a setup whose
-  interceptor blocks the `gateway` tool.
+- Labby's command line and web API, except tools started from the command
+  palette. They are also the way to fix a setup whose interceptor blocks the
+  `gateway` tool.
+
+Labby finds out who serves a `ui://` widget or a `skill://` file only while
+reading it. Every listed interceptor covers those reads, whatever `only_servers`
+says. So does a name behind a linked Labby.
 
 Servers that each person signs in to (OAuth) can be covered, but cannot host
 interceptors.
@@ -91,7 +97,8 @@ A refusal reaches the app as JSON-RPC error `-32602` with the reasons in
 refuses; a refusal without a severity counts as one.
 
 An interceptor that fails, is too slow, answers wrongly, or is not found stops
-what it covers with kind `interceptor_failed`, unless `fail_open` is set. If
+what it covers with kind `interceptor_failed`, unless `fail_open` or audit mode is
+set. If
 Labby has never reached its server it does not know its events, so it stops all
 of them unless `hooks` names some. Recorders never stop a call once Labby
 knows that they are recorders; set `fail_open` on them to cover that first time
@@ -105,14 +112,15 @@ a background task, whose result would get past the interceptor. If it does so
 anyway, the answer is held back. A `codemode` run that Labby itself turns into a
 task is still covered.
 
-A call that asks the user a question is checked again when the answer comes
-back.
-
 ## What is kept
 
 Recorders receive full arguments and results, which can hold secrets. Choose
 what they cover with `only_servers` and `hooks`, and see to it that their server
-deletes what it stores. Labby itself stores none of it: it logs which
+deletes what it stores. A server gets three recordings at once; up to 512 wait
+in all. Past that, and when a recorder fails or Labby stops, a recording is lost
+and the call goes on, so do not take recorders for a complete audit log.
+
+Labby itself stores none of it: it logs which
 interceptor ran and what it decided, and keeps counters until it restarts.
 
 `gateway.interceptors.status` shows each listed interceptor, whether it

@@ -1,14 +1,17 @@
 //! The gateway manager's side: which interceptors cover a call, where they
 //! live, and the two calls each path makes around its work.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures::future::{BoxFuture, join_all};
+use futures::FutureExt as _;
+use futures::future::{BoxFuture, Shared, join_all};
 use labby_runtime::agent_error::sanitize_error_text;
 use labby_runtime::mcp_extensions::McpExtension;
-use labby_runtime::mcp_extensions::interceptors::{InterceptorPhase, InterceptorUse, LABBY_TARGET};
+use labby_runtime::mcp_extensions::interceptors::{
+    DEFAULT_INTERCEPTOR_TIMEOUT_MS, InterceptorPhase, InterceptorUse, LABBY_TARGET,
+};
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, CustomRequest, GetMeta as _, JsonObject,
     RequestMetaObject,
@@ -21,7 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::policy::{ActiveInterceptor, ListedInterceptor, covers_target};
 use super::run::{
-    CallPlan, Direction, InterceptorLink, InterceptorRefusal, Recordings, RefusalCause,
+    CallPlan, Direction, InterceptorLink, InterceptorRefusal, RecorderSlots, Recordings,
+    RefusalCause,
 };
 use super::status::{InterceptorStatus, InterceptorTally, InterceptorsStatus};
 use super::wire::{
@@ -83,17 +87,20 @@ impl<'a> InterceptTarget<'a> {
 
 type Listing = Result<BTreeMap<String, Value>, String>;
 
-#[derive(Debug, Default)]
+/// One server's interceptors as last listed, and the request for a newer list.
+#[derive(Default)]
 struct CachedListing {
     until: Option<Instant>,
     listing: Option<Listing>,
+    flight: Option<Shared<BoxFuture<'static, Listing>>>,
 }
 
 /// What the manager keeps between calls.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InterceptorRuntime {
     tally: Arc<InterceptorTally>,
-    lists: dashmap::DashMap<String, Arc<tokio::sync::Mutex<CachedListing>>>,
+    slots: Arc<RecorderSlots>,
+    lists: Mutex<HashMap<String, CachedListing>>,
 }
 
 /// A call whose request went through its interceptors.
@@ -135,9 +142,8 @@ impl InterceptedCall {
             .run(InterceptorPhase::Response, self.response_direction, payload)
             .await?;
         let result = if outcome.changed {
-            serde_json::from_value(outcome.payload).map_err(|error| {
-                self.withheld(format!("the changed result is not valid: {error}"))
-            })?
+            serde_json::from_value(outcome.payload)
+                .map_err(|_| self.withheld("the changed result is not valid".to_owned()))?
         } else {
             result
         };
@@ -240,7 +246,10 @@ impl GatewayManager {
         let split = uri
             .strip_prefix("lab://upstream/")
             .and_then(|rest| rest.split_once('/'));
-        let own = uri.starts_with("lab://") || uri.starts_with("stash://");
+        // Who serves another `ui://` or `skill://` is only found while reading.
+        let own = uri.starts_with("lab://")
+            || uri.starts_with("stash://")
+            || crate::upstream::pool::is_reserved_labby_ui_uri(uri);
         let (target, uri) = self
             .locate(
                 split,
@@ -305,7 +314,8 @@ impl GatewayManager {
             .iter()
             .filter(|entry| covers_target(entry, target.name()))
             .collect();
-        let mut interceptors = self.resolve_interceptors(&entries).await;
+        let deadline = Instant::now() + config.total_timeout();
+        let mut interceptors = self.resolve_interceptors(&entries, deadline).await;
         interceptors.retain(|one| {
             one.applies(event, InterceptorPhase::Request)
                 || one.applies(event, InterceptorPhase::Response)
@@ -321,12 +331,14 @@ impl GatewayManager {
             total_timeout: config.total_timeout(),
             link: Arc::new(ManagerLink(self.clone())),
             tally: Arc::clone(&self.interceptors.tally),
+            slots: Arc::clone(&self.interceptors.slots),
         };
         let outcome = plan
-            .run(
+            .run_until(
                 InterceptorPhase::Request,
                 target.direction(InterceptorPhase::Request),
                 payload(),
+                deadline,
             )
             .await?;
         Ok(Some((
@@ -339,9 +351,21 @@ impl GatewayManager {
         )))
     }
 
-    async fn resolve_interceptors(&self, entries: &[&InterceptorUse]) -> Vec<ListedInterceptor> {
+    /// Look every entry up, each within its own timeout and DEADLINE.
+    async fn resolve_interceptors(
+        &self,
+        entries: &[&InterceptorUse],
+        deadline: Instant,
+    ) -> Vec<ListedInterceptor> {
         join_all(entries.iter().map(|entry| async move {
-            match self.find_interceptor(entry).await {
+            let own = entry.timeout_ms.unwrap_or(DEFAULT_INTERCEPTOR_TIMEOUT_MS);
+            let until = deadline.min(Instant::now() + Duration::from_millis(own));
+            let found = tokio::time::timeout_at(until, self.find_interceptor(entry))
+                .await
+                .unwrap_or_else(|_| {
+                    Err("its server did not list its interceptors in time".to_owned())
+                });
+            match found {
                 Ok(active) => ListedInterceptor::Active(Box::new(active)),
                 Err(reason) => ListedInterceptor::Unusable {
                     entry: (*entry).clone(),
@@ -367,24 +391,56 @@ impl GatewayManager {
         ActiveInterceptor::resolve(entry, &descriptor)
     }
 
-    /// The description of interceptor NAME on SERVER, from a list that is at
-    /// most [`LIST_FRESH`] old. Callers that arrive together share one
-    /// request, and an unreachable server keeps its last known list.
+    /// The description of interceptor NAME on SERVER. A list older than
+    /// [`LIST_FRESH`] is used once more while a newer one is fetched, so only
+    /// the first call waits. Calls that arrive together share one request, which
+    /// none of them can cut short.
     async fn server_interceptor(&self, server: &str, name: &str) -> Result<Option<Value>, String> {
-        let slot = Arc::clone(
-            &self
+        let (known, flight) = {
+            let mut lists = self
                 .interceptors
                 .lists
-                .entry(server.to_owned())
-                .or_default(),
-        );
-        let mut cached = slot.lock().await;
-        if cached.until.is_none_or(|until| until <= Instant::now()) {
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let cached = lists.entry(server.to_owned()).or_default();
+            if cached.until.is_none_or(|until| until <= Instant::now()) && cached.flight.is_none() {
+                cached.flight = Some(self.refresh_interceptors(server.to_owned()));
+            }
+            let usable = match &cached.listing {
+                // An earlier failure is only believed until it is asked again.
+                Some(Err(_)) => cached.flight.is_none(),
+                other => other.is_some(),
+            };
+            (
+                cached.listing.clone().filter(|_| usable),
+                cached.flight.clone(),
+            )
+        };
+        let listing = match (known, flight) {
+            (Some(known), _) => known,
+            (None, Some(flight)) => flight.await,
+            (None, None) => Err("its server was not asked for its interceptors".to_owned()),
+        };
+        listing.map(|listed| listed.get(name).cloned())
+    }
+
+    /// Ask SERVER for its interceptors in a task of its own and keep the
+    /// answer. A failure leaves the last known list in place.
+    fn refresh_interceptors(&self, server: String) -> Shared<BoxFuture<'static, Listing>> {
+        let manager = self.clone();
+        let task = tokio::spawn(async move {
             let listed =
-                match tokio::time::timeout(LIST_TIMEOUT, self.list_interceptors(server)).await {
-                    Ok(listed) => listed,
-                    Err(_) => Err("its server did not list its interceptors in time".to_owned()),
-                };
+                tokio::time::timeout(LIST_TIMEOUT, manager.list_interceptors(&server)).await;
+            let listed = listed.unwrap_or_else(|_| {
+                Err("its server did not list its interceptors in time".to_owned())
+            });
+            let mut lists = manager
+                .interceptors
+                .lists
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let cached = lists.entry(server.clone()).or_default();
+            cached.flight = None;
             cached.until = Some(
                 Instant::now()
                     + if listed.is_ok() {
@@ -402,14 +458,16 @@ impl GatewayManager {
                     reason = %reason,
                     "could not refresh a server's interceptors; the last known ones stand"
                 ),
-                _ => cached.listing = Some(listed),
+                _ => cached.listing = Some(listed.clone()),
             }
+            listed
+        });
+        async move {
+            task.await
+                .unwrap_or_else(|_| Err("asking its server for its interceptors failed".to_owned()))
         }
-        match &cached.listing {
-            Some(Ok(listed)) => Ok(listed.get(name).cloned()),
-            Some(Err(reason)) => Err(reason.clone()),
-            None => Err("its server was not asked for its interceptors".to_owned()),
-        }
+        .boxed()
+        .shared()
     }
 
     async fn list_interceptors(&self, server: &str) -> Listing {
@@ -501,7 +559,8 @@ impl GatewayManager {
         let enabled = config.enabled == Some(true);
         let listed = if enabled {
             let entries: Vec<&InterceptorUse> = config.entries.iter().collect();
-            self.resolve_interceptors(&entries).await
+            self.resolve_interceptors(&entries, Instant::now() + LIST_TIMEOUT)
+                .await
         } else {
             config
                 .entries
@@ -579,16 +638,8 @@ fn changed_arguments(mut payload: Value) -> Option<JsonObject> {
 }
 
 fn call_context(trace_id: Option<String>) -> InvokeContext {
-    let attribution = labby_runtime::usage_actor::attribution();
     InvokeContext {
-        principal: labby_runtime::usage_actor::current().map(|id| Principal {
-            kind: if attribution.is_some_and(|one| one.agent_id.is_some()) {
-                "agent"
-            } else {
-                "user"
-            },
-            id,
-        }),
+        principal: labby_runtime::usage_actor::current().map(|id| Principal { kind: "user", id }),
         trace_id,
         timestamp: jiff::Timestamp::now().to_string(),
     }

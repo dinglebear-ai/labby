@@ -14,6 +14,7 @@ use rmcp::{ErrorData, RoleServer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::dispatch::error::ToolError;
 use crate::mcp::catalog::{CODE_MODE_READ_TOOL_NAME, CODE_MODE_TOOL_NAME, CODE_MODE_UI_TOOL_NAME};
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name;
@@ -50,6 +51,25 @@ where
             .map_err(|refusal| refusal.to_error_data()),
         None => Ok(result),
     }
+}
+
+/// The error of a script's `labby::` call that an interceptor stopped. Its
+/// JSON-RPC code alone reads like a wrong parameter.
+pub(super) fn native_refusal(error: &ErrorData) -> Option<ToolError> {
+    let data = error.data.as_ref()?;
+    let kind = data.get("kind")?.as_str()?;
+    if !matches!(kind, "interceptor_refused" | "interceptor_failed") {
+        return None;
+    }
+    let side_effects = serde_json::from_value(data.get("side_effects")?.clone()).ok()?;
+    Some(ToolError::contract(
+        kind,
+        error.message.to_string(),
+        serde_json::Map::new(),
+        None,
+        None,
+        Some(side_effects),
+    ))
 }
 
 impl LabMcpServer {

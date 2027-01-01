@@ -245,6 +245,9 @@ fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
 /// Keep the JSON-RPC error's class (invalid params, a policy denial, …) instead
 /// of reporting an internal error.
 fn native_error(error: &rmcp::ErrorData) -> ToolError {
+    if let Some(refusal) = super::interceptors::native_refusal(error) {
+        return refusal;
+    }
     ToolError::Sdk {
         sdk_kind: mcp_error_data_kind(error).to_owned(),
         message: error.message.to_string(),

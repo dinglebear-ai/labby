@@ -97,6 +97,7 @@ impl Setup {
             total_timeout: Duration::from_secs(15),
             link: Arc::<FakeLink>::clone(&link),
             tally: Arc::default(),
+            slots: Arc::default(),
         };
         (link, plan)
     }
@@ -297,22 +298,72 @@ async fn a_broken_interceptor_stops_the_call_unless_it_may_fail_open() {
 
 #[tokio::test]
 async fn an_interceptor_that_cannot_be_used_stops_what_it_might_cover() {
-    // Recorders have no audit mode, so this entry cannot run.
-    for (fail_open, hooks, goes_on) in [
-        (false, None, false),
-        (true, None, true),
-        (false, Some("prompts/get"), true),
-        (false, Some("tools/call"), false),
+    // Widened hooks make the entry unusable.
+    for (mut settings, event, goes_on) in [
+        (json!({}), "tools/call", false),
+        (json!({ "fail_open": true }), "tools/call", true),
+        (json!({ "mode": "audit" }), "tools/call", true),
+        (json!({}), "prompts/get", true),
     ] {
-        let mut settings = json!({ "mode": "audit", "fail_open": fail_open });
-        if let Some(event) = hooks {
-            settings["hooks"] = json!([{ "events": [event], "phase": "request" }]);
-        }
+        settings["hooks"] = json!([{ "events": [event], "phase": "request" }]);
         let (link, plan) = setup()
-            .with("log", "sink", json!({}), settings.clone(), pass)
+            .with(
+                "x",
+                "validation",
+                json!({ "hooks": [] }),
+                settings.clone(),
+                pass,
+            )
             .plan(EVENT_TOOLS_CALL);
         assert_eq!(send(&plan).await.is_ok(), goes_on, "{settings}");
         assert!(names(&link).is_empty());
+    }
+    // Without hooks of its own it might cover anything. Recorders have no audit
+    // mode, but the operator's word that it may not block stands.
+    let (_, plan) = setup()
+        .with("log", "sink", json!({}), json!({ "mode": "audit" }), pass)
+        .plan(EVENT_TOOLS_CALL);
+    send(&plan).await.expect("audit never blocks");
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_recorders_take_only_their_share_of_a_server() {
+    let (link, plan) = setup()
+        .with("slow", "sink", json!({}), json!({}), pass)
+        .plan(EVENT_TOOLS_CALL);
+    for _ in 0..20 {
+        send(&plan).await.expect("goes on").recordings.send();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(names(&link).len(), MAX_RECORDINGS_PER_SERVER);
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(names(&link).len(), 20, "the others waited their turn");
+}
+
+#[tokio::test]
+async fn a_malformed_answer_never_repeats_the_payload() {
+    for (kind, answer) in [
+        (
+            "mutation",
+            json!({ "type": "mutation", "modified": true, "payload": { "content": "hunter2" } }),
+        ),
+        (
+            "validation",
+            json!({ "type": "validation", "valid": "hunter2" }),
+        ),
+    ] {
+        let (_, plan) = setup()
+            .with("x", kind, json!({}), json!({}), move |_| Ok(answer.clone()))
+            .plan(EVENT_TOOLS_CALL);
+        let result = plan
+            .run(
+                InterceptorPhase::Response,
+                Direction::Receiving,
+                json!({ "content": [] }),
+            )
+            .await;
+        let message = refusal(result).message();
+        assert!(!message.contains("hunter2"), "{message}");
     }
 }
 

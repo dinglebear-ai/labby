@@ -14,7 +14,7 @@ use labby_runtime::agent_error::sanitize_error_text;
 use labby_runtime::mcp_extensions::interceptors::{InterceptorMode, InterceptorPhase};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use super::payload::check_change;
@@ -26,10 +26,28 @@ use super::wire::{InterceptorKind, InvokeContext, InvokeParams, InvokeResult, Se
 const MAX_MESSAGE_CHARS: usize = 512;
 /// Most validation messages that reach the caller.
 const MAX_MESSAGES: usize = 20;
-/// Recordings in flight at once. Further ones are dropped and counted.
-const MAX_RECORDINGS: usize = 32;
-static RECORDINGS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAX_RECORDINGS)));
+/// Recordings sent or waiting at once. Further ones are dropped and counted.
+const MAX_WAITING_RECORDINGS: usize = 512;
+static WAITING_RECORDINGS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_WAITING_RECORDINGS)));
+/// Recordings one server gets at once. Fewer than the calls Labby sends a
+/// server at once, so slow recorders leave room for its checks and tools.
+const MAX_RECORDINGS_PER_SERVER: usize = 3;
+
+/// The recording slots of each server.
+#[derive(Debug, Default)]
+pub struct RecorderSlots(dashmap::DashMap<String, Arc<Semaphore>>);
+
+impl RecorderSlots {
+    fn of(&self, server: &str) -> Arc<Semaphore> {
+        Arc::clone(
+            &self
+                .0
+                .entry(server.to_owned())
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_RECORDINGS_PER_SERVER))),
+        )
+    }
+}
 
 /// Calls an interceptor on its server.
 pub trait InterceptorLink: Send + Sync {
@@ -163,6 +181,7 @@ pub struct CallPlan {
     pub total_timeout: Duration,
     pub link: Arc<dyn InterceptorLink>,
     pub tally: Arc<InterceptorTally>,
+    pub slots: Arc<RecorderSlots>,
 }
 
 /// A payload its interceptors let through, and the recorders still to be told.
@@ -183,8 +202,7 @@ struct Recording {
     target: Option<String>,
     phase: InterceptorPhase,
     timeout: Duration,
-    /// `None` when too many others are on their way.
-    permit: Option<OwnedSemaphorePermit>,
+    slots: Arc<Semaphore>,
     link: Arc<dyn InterceptorLink>,
     tally: Arc<InterceptorTally>,
 }
@@ -200,9 +218,11 @@ impl Recordings {
 
 impl Recording {
     async fn send(self) {
-        let result = if self.permit.is_none() {
+        let waiting = Arc::clone(&WAITING_RECORDINGS).try_acquire_owned();
+        let result = if waiting.is_err() {
             Err("too many recordings are still on their way".to_owned())
         } else {
+            let _slot = self.slots.acquire().await;
             let sent = self
                 .link
                 .invoke(&self.server, self.params, self.target.as_deref());
@@ -277,6 +297,17 @@ impl CallPlan {
         payload: Value,
     ) -> Result<PhaseOutcome, InterceptorRefusal> {
         let deadline = Instant::now() + self.total_timeout;
+        self.run_until(phase, direction, payload, deadline).await
+    }
+
+    /// [`Self::run`] with a deadline that started earlier.
+    pub(super) async fn run_until(
+        &self,
+        phase: InterceptorPhase,
+        direction: Direction,
+        payload: Value,
+        deadline: Instant,
+    ) -> Result<PhaseOutcome, InterceptorRefusal> {
         let mut active = Vec::new();
         for one in &self.interceptors {
             if !one.applies(self.event, phase) {
@@ -286,7 +317,8 @@ impl CallPlan {
                 ListedInterceptor::Active(one) => active.push(one.as_ref()),
                 ListedInterceptor::Unusable { entry, reason } => {
                     self.tally.failed(&entry.server, &entry.name, reason);
-                    let fail_open = entry.fail_open == Some(true);
+                    let fail_open =
+                        entry.fail_open == Some(true) || entry.mode == Some(InterceptorMode::Audit);
                     tracing::warn!(
                         surface = "dispatch",
                         service = "interceptors",
@@ -577,7 +609,7 @@ impl CallPlan {
             target: self.target.clone(),
             phase,
             timeout: one.timeout,
-            permit: Arc::clone(&RECORDINGS).try_acquire_owned().ok(),
+            slots: self.slots.of(&one.entry.server),
             link: Arc::clone(&self.link),
             tally: Arc::clone(&self.tally),
         }
@@ -595,8 +627,9 @@ fn read_answer(
     {
         return Err("it answered for the other phase".to_owned());
     }
+    // The parser's own words can quote the payload.
     let result: InvokeResult = serde_json::from_value(answer)
-        .map_err(|error| format!("its answer is not a valid interceptor result: {error}"))?;
+        .map_err(|_| "its answer is not a valid interceptor result".to_owned())?;
     let own = match result {
         InvokeResult::Validation { .. } => InterceptorKind::Validation,
         InvokeResult::Mutation { .. } => InterceptorKind::Mutation,

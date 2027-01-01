@@ -6,7 +6,6 @@ use labby_runtime::mcp_extensions::interceptors::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const INTERCEPTORS_EXTENSION_ID: &str = "io.modelcontextprotocol/interceptors";
 pub const METHOD_LIST: &str = "interceptors/list";
 /// Singular in the draft; the working group is considering the plural.
 pub const METHOD_INVOKE: &str = "interceptor/invoke";

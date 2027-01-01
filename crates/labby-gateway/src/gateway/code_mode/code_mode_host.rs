@@ -2415,8 +2415,6 @@ fn native_call_error(
         )
 }
 
-/// A failed prompt fetch. One held after a 429 was never sent, and its own
-/// kind says so.
 fn interceptor_call_error(refusal: &InterceptorRefusal, id: &str) -> CodeModeCallError {
     CodeModeCallError::new(refusal.kind(), refusal.message())
         .with_tool(id.to_owned())
@@ -2439,10 +2437,15 @@ async fn intercept_host_outcome(
         return Ok(outcome);
     };
     let refused = |refusal: InterceptorRefusal| interceptor_call_error(&refusal, id);
-    let result = call
-        .respond(CallToolResult::structured(outcome.value))
-        .await
-        .map_err(refused)?;
+    let sent = CallToolResult::structured(outcome.value);
+    let result = call.respond(sent.clone()).await.map_err(refused)?;
+    // The script gets the structured form. A redaction of the text alone would
+    // be lost on it.
+    if result.content != sent.content && result.structured_content == sent.structured_content {
+        return Err(refused(call.withheld(
+            "the change left the structured content as it was".to_owned(),
+        )));
+    }
     outcome.value = result.structured_content.ok_or_else(|| {
         refused(call.withheld("the changed result has no structured content".to_owned()))
     })?;
@@ -2454,6 +2457,8 @@ fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
     interceptor_call_error(refusal, id).into_contract_tool_error()
 }
 
+/// A failed prompt fetch. One held after a 429 was never sent, and its own
+/// kind says so.
 fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
     let sdk_kind = if matches!(error, CapabilityCallError::RateLimited { .. }) {
         "rate_limited"

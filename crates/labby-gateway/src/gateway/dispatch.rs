@@ -233,6 +233,7 @@ pub async fn dispatch_with_manager_scoped(
         | "gateway.remove"
         | "gateway.reload"
         | "gateway.status"
+        | "gateway.interceptors.status"
         | "gateway.client_config.get"
         | "gateway.discovered_tools"
         | "gateway.discovered_resources"
