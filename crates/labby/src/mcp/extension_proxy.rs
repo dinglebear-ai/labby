@@ -142,6 +142,12 @@ impl LabMcpServer {
         // its entry is Labby's own reading of every visible upstream's
         // settings rather than the generic agreed-settings union.
         aggregated.extensions.remove(FILES_EXTENSION_ID);
+        let shown = declarations
+            .iter()
+            .filter(|declaration| visible(&declaration.upstream))
+            .collect::<Vec<_>>();
+        self.settle_openai_declarations(&mut aggregated, &pool, &shown)
+            .await;
         let files = advertised_files_settings(
             declarations
                 .iter()

@@ -73,7 +73,7 @@ impl McpExtension {
                 setting: "openai",
                 spec: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md",
                 revision: "8ffe0f651cf6118f666f6c3e76904b1d98a86ae9", // v0.3.0
-                on_by_default: false, // true once Labby implements it
+                on_by_default: true,
                 server_keys: &["openai/mentions"],
                 client_keys: &["openai/elicitation"],
             },
@@ -188,6 +188,11 @@ pub fn install(preferences: &McpExtensionsPreferences) -> PreviousSwitches {
         .filter(|extension| preferences.enabled(*extension))
         .fold(0, |bits, extension| bits | extension.bit());
     PreviousSwitches(ENABLED.swap(bits, Ordering::AcqRel))
+}
+
+/// The switches as they are now, to compare with later ones.
+pub fn switches() -> PreviousSwitches {
+    PreviousSwitches(ENABLED.load(Ordering::Acquire))
 }
 
 /// Undo an [`install`] whose configuration did not apply after all.

@@ -15,7 +15,9 @@ use crate::gateway::runtime::runtime_origin_tag;
 use crate::gateway::types::GatewayCatalogDiff;
 use crate::upstream::pool::UpstreamPool;
 use crate::upstream::types::UpstreamRuntimeOwner;
-use labby_runtime::catalog_notify::{SOURCE_GATEWAY_RELOAD_FULL, SOURCE_GATEWAY_RELOAD_SELECTIVE};
+use labby_runtime::catalog_notify::{
+    SOURCE_GATEWAY_RELOAD_FULL, SOURCE_GATEWAY_RELOAD_SELECTIVE, SOURCE_MCP_EXTENSIONS_SET,
+};
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::GatewayConfig;
 
@@ -945,6 +947,17 @@ impl GatewayManager {
             "gateway reconcile"
         );
         Ok(diff)
+    }
+
+    /// Tell clients to list again after `[mcp.extensions]` changed: an
+    /// extension can bring its own tools and resources.
+    pub fn notify_mcp_extensions_changed(&self) {
+        let diff = GatewayCatalogDiff {
+            tools_changed: true,
+            resources_changed: true,
+            ..GatewayCatalogDiff::default()
+        };
+        self.notify_catalog_changes(&diff, SOURCE_MCP_EXTENSIONS_SET);
     }
 
     /// `source` is the emitting site, carried through to the MCP peer fanout so

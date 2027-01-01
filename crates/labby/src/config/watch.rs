@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use labby_gateway::gateway::manager::GatewayManager;
@@ -300,6 +301,8 @@ struct WatchHost {
     registry_before: Option<bool>,
     /// The MCP extension switches to restore unless the reload applies.
     extensions_before: Option<labby_runtime::mcp_extensions::PreviousSwitches>,
+    /// Set when this save changed one of those switches.
+    extensions_changed: Arc<AtomicBool>,
     applied: Option<(crate::config::LabConfig, toml::Table)>,
     done: Option<tokio::sync::oneshot::Sender<Option<(crate::config::LabConfig, toml::Table)>>>,
 }
@@ -321,6 +324,9 @@ impl labby_gateway::gateway::manager::FileChangeHost for WatchHost {
         }
         // Ownership of an extension shapes the catalog the reconcile publishes.
         let before = labby_runtime::mcp_extensions::install(&config.mcp.extensions);
+        if before != labby_runtime::mcp_extensions::switches() {
+            self.extensions_changed.store(true, Ordering::Release);
+        }
         self.extensions_before.get_or_insert(before);
         self.applied = Some((config, table));
         Ok(())
@@ -588,9 +594,11 @@ async fn reload_gateway(
     credentials_changed: Vec<String>,
 ) -> Option<(crate::config::LabConfig, toml::Table)> {
     let (done, finished) = tokio::sync::oneshot::channel();
+    let extensions_changed = Arc::new(AtomicBool::new(false));
     let host = WatchHost {
         registry_before: None,
         extensions_before: None,
+        extensions_changed: Arc::clone(&extensions_changed),
         applied: None,
         done: Some(done),
     };
@@ -612,7 +620,13 @@ async fn reload_gateway(
             "config.toml change was not applied; the running gateway keeps its previous config"
         ),
     }
-    finished.await.ok().flatten()
+    let applied = finished.await.ok().flatten();
+    // The reconcile compares only the gateway's own settings, so a saved
+    // extension switch would otherwise change what is listed without a word.
+    if applied.is_some() && extensions_changed.load(Ordering::Acquire) {
+        manager.notify_mcp_extensions_changed();
+    }
+    applied
 }
 
 /// Top-level sections whose restart-bound settings differ from the startup file.

@@ -176,9 +176,10 @@ upstream follow the same redirect policy.
 - Immutable embedded contract resources carry a 60-second private cache lifetime.
   Dynamic catalogs, application resources, and authorization-dependent state keep
   their existing cache policy.
-- Native tool, resource, and prompt descriptors have stable display titles and
-  use the server icon supplied once in the initialization response. The embedded
-  icon works offline. Upstream titles and icons pass through unchanged.
+- Native tool, resource, and prompt descriptors have stable display titles. Each
+  native tool carries its own small PNG icon; resources and prompts use the
+  server icon supplied once in the initialization response. The embedded icons
+  work offline. Upstream titles and icons pass through unchanged.
 - Destructive confirmation uses the SDK signed request-state format alongside
   the existing bounded, expiring single-use store and caller/request binding.
   Signing keys are process-local; restarting the process invalidates pending

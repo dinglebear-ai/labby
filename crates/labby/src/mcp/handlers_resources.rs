@@ -41,7 +41,7 @@ use labby_gateway::upstream::pool::linked_wire::{marked_via, pass_on};
 #[cfg(feature = "gateway")]
 pub(crate) use crate::app_assets::{
     ADD_SERVER_APP_SKYBRIDGE_URI, ADD_SERVER_APP_URI, GATEWAY_STATUS_APP_SKYBRIDGE_URI,
-    GATEWAY_STATUS_APP_URI, MCP_APPS_APP_SKYBRIDGE_URI, MCP_APPS_APP_URI,
+    GATEWAY_STATUS_APP_URI, MCP_APPS_APP_SKYBRIDGE_URI, MCP_APPS_APP_URI, OPENAI_APP_URI,
     SETTINGS_APP_SKYBRIDGE_URI, SETTINGS_APP_URI,
 };
 pub(crate) use crate::app_assets::{
@@ -481,6 +481,19 @@ pub(crate) const SETTINGS_APP_RESOURCE_DESCRIPTORS: &[AppResourceDescriptor] = &
     },
 ];
 
+/// The page of OpenAI's extensions. ChatGPT binds entry points to the MCP Apps
+/// resource, so it has no skybridge variant.
+#[cfg(feature = "gateway")]
+pub(crate) const OPENAI_APP_RESOURCE_DESCRIPTORS: &[AppResourceDescriptor] =
+    &[AppResourceDescriptor {
+        uri: OPENAI_APP_URI,
+        name: "openai/home",
+        runtime: CodeModeRuntime::McpApp,
+        tool_name: Some(super::openai::HOME_TOOL),
+        resource_description: "Labby's page and file viewer for ChatGPT",
+        skybridge_widget_description: None,
+    }];
+
 #[cfg(feature = "gateway")]
 pub(crate) const MCP_APPS_APP_RESOURCE_DESCRIPTORS: &[AppResourceDescriptor] = &[
     AppResourceDescriptor {
@@ -611,6 +624,15 @@ fn gateway_status_app() -> OwnedAppRegistration {
         descriptors: GATEWAY_STATUS_APP_RESOURCE_DESCRIPTORS,
         html: GATEWAY_STATUS_APP_FALLBACK_HTML,
         version: &GATEWAY_STATUS_APP_VERSION,
+    }
+}
+
+#[cfg(feature = "gateway")]
+fn openai_app() -> OwnedAppRegistration {
+    OwnedAppRegistration {
+        descriptors: OPENAI_APP_RESOURCE_DESCRIPTORS,
+        html: crate::app_assets::OPENAI_APP_HTML,
+        version: &crate::app_catalog::OPENAI_APP_VERSION,
     }
 }
 
@@ -1065,6 +1087,11 @@ impl LabMcpServer {
                     break;
                 }
             }
+        }
+
+        #[cfg(feature = "gateway")]
+        if !resources.finished() && self.openai_visible(&context) {
+            resources.accept(openai_app_resource());
         }
 
         if !resources.finished()
@@ -1884,6 +1911,23 @@ impl LabMcpServer {
                 .read_settings_app_resource_impl(&uri, &resource_uri_log, &subject, start, &context)
                 .await
                 .map(Into::into);
+        }
+        #[cfg(feature = "gateway")]
+        if uri.starts_with(OPENAI_APP_URI) {
+            let result = self
+                .read_openai_app(&uri, &context)
+                .ok_or_else(|| unknown_resource_error(&uri, true))
+                .inspect_err(|error| {
+                    self.resource_dispatch_failure(&context, "read_resource", start, error);
+                })?;
+            self.trace_dispatch_outcome(
+                &context,
+                "lab",
+                "read_resource",
+                start.elapsed().as_millis(),
+                DispatchLogOutcome::Success,
+            );
+            return Ok(result.into());
         }
         // Any other `ui://` is an upstream MCP Apps (mcp-ui) widget resource
         // (referenced by a tool result's `_meta.ui.resourceUri`): reverse-look-up
@@ -2995,6 +3039,36 @@ pub(crate) fn gateway_status_app_resource_uri_for_tool(tool_name: &str) -> Optio
 #[cfg(feature = "gateway")]
 pub(crate) fn gateway_status_app_skybridge_uri_for_tool(tool_name: &str) -> Option<String> {
     gateway_status_app().uri_for_tool(CodeModeRuntime::Skybridge, tool_name)
+}
+
+/// Address of the page of OpenAI's extensions, with its cache-bust suffix.
+#[cfg(feature = "gateway")]
+pub(crate) fn openai_app_uri() -> String {
+    openai_app().versioned_uri(OPENAI_APP_URI)
+}
+
+/// The listed resource of that page. It says up front that the page fills the
+/// screen, so the app need not start it to find out.
+#[cfg(feature = "gateway")]
+pub(crate) fn openai_app_resource() -> Resource {
+    let mut resource = openai_app().resource(&OPENAI_APP_RESOURCE_DESCRIPTORS[0]);
+    if let Some(meta) = resource.meta.as_mut() {
+        meta.0.insert(
+            "openai/ui".to_string(),
+            json!({
+                "availableDisplayModes": ["inline", "fullscreen"],
+                "preferredDisplayMode": "fullscreen",
+            }),
+        );
+    }
+    resource
+}
+
+/// The page itself. `None` for an address that is not the page's.
+#[cfg(feature = "gateway")]
+pub(crate) fn openai_app_html(uri: &str) -> Option<String> {
+    let app = openai_app();
+    app.inline_html(app.descriptor(uri)?).ok()
 }
 
 #[cfg(feature = "gateway")]
@@ -4414,11 +4488,12 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             .await
             .expect("list tools");
         assert!(tools.tools.iter().any(|tool| tool.title.is_some()));
-        assert!(
-            !serde_json::to_string(&tools)
-                .unwrap()
-                .contains("data:image")
-        );
+        // Icons count toward every listing, so each stays a small picture.
+        for tool in &tools.tools {
+            for icon in tool.icons.iter().flatten() {
+                assert!(icon.src.len() <= 1_280, "{}: {}", tool.name, icon.src.len());
+            }
+        }
 
         // Listed for in-band discovery — the contract is documentation, so it
         // is advertised at the same visibility as `lab://catalog`.

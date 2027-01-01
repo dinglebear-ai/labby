@@ -98,6 +98,8 @@ mod pooled_progress;
 mod probe;
 mod rate_limit;
 pub(crate) use rate_limit::connect_failure_kind;
+mod mention_limits;
+pub mod openai_forms;
 #[cfg(test)]
 mod probe_active_calls_tests;
 mod prompts_exposure;
@@ -454,6 +456,8 @@ pub struct UpstreamPool {
     /// Per-upstream single-flight gates. Only registry lookup holds this mutex;
     /// disjoint snapshots never queue behind another upstream's network I/O.
     resource_snapshot_warmup: Arc<helpers::SnapshotFlights>,
+    /// Limits on the @-mention searches that reach upstreams.
+    mention_limits: Arc<mention_limits::MentionLimits>,
     /// Per-upstream single-flight gates for cold prompt snapshot warm-up.
     prompt_snapshot_warmup: Arc<helpers::SnapshotFlights>,
     /// Last failed prompt warm-up per upstream, keyed to the connection it ran
@@ -861,6 +865,7 @@ impl UpstreamPool {
             notification_tx,
             subscription_tasks: Arc::new(RwLock::new(HashMap::new())),
             resource_snapshot_warmup: Arc::default(),
+            mention_limits: Arc::default(),
             prompt_snapshot_warmup: Arc::default(),
             prompt_warmup_failures: Arc::default(),
             subscription_refresh_pending: Arc::new(Mutex::new(BTreeSet::new())),
