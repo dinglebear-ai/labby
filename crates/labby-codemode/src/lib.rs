@@ -45,6 +45,7 @@ mod js;
 mod keeping;
 pub mod labels;
 mod local_provider;
+mod mcp_helpers;
 mod namespace_alias;
 mod normalize;
 mod pool;
@@ -127,6 +128,7 @@ pub use input::{
 pub use keeping::{ArtifactToKeep, StashChoice};
 pub use labby_runtime::CodeModeConfig;
 pub use local_provider::LOCAL_PROVIDER_NAMESPACES;
+pub use mcp_helpers::{CompletionQuery, EventPoll};
 pub use namespace_alias::{
     NamespaceResolution, ambiguous_namespace_message, backtick_list, display_name,
     namespace_alias_key, resolve_namespace_alias, unknown_namespace_guidance,

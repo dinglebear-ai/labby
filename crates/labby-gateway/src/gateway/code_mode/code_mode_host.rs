@@ -292,80 +292,12 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
     ) -> Result<Value, ToolError> {
-        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
-            rest.split_once("::")
-        } else {
-            prompt.split_once('/')
-        }
-        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
-        .ok_or_else(|| ToolError::InvalidParam {
-            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
-                .to_string(),
-            param: "prompt".to_string(),
-        })?;
-
-        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
-        let linked = match self.upstream_config(upstream).await {
-            Some(_) => None,
-            None => self.linked_namespace(upstream, caller, scope).await?,
-        };
-        let linked = linked.map(|(link, address)| {
-            let prefix = linked::prompt_prefix(&address);
-            (link, format!("{prefix}{native_name}"))
-        });
-        let (upstream, native_name) = linked
-            .as_ref()
-            .map_or((upstream, native_name), |(link, name)| {
-                (link.as_str(), name.as_str())
-            });
-
-        if self
-            .scope_upstreams(scope)
-            .await
-            .is_some_and(|allowed| !allowed.contains(upstream))
-        {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
-            });
-        }
-
-        let config = self
-            .upstream_config(upstream)
-            .await
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is not configured"),
-            })?;
-        if !config.enabled || config.priority <= 0.0 {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is disabled"),
-            });
-        }
-
-        if !config.proxy_prompts {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
-            });
-        }
-
-        let exposure =
-            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
-        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".into(),
-                message: "prompt is unavailable".into(),
-            });
-        }
-
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
-        };
+        let super::completion::PromptRoute {
+            config,
+            native_name,
+            pool,
+        } = super::completion::prompt_route(self, &prompt, caller, scope).await?;
+        let upstream = config.name.as_str();
 
         let arguments = arguments
             .as_object()
@@ -1170,6 +1102,62 @@ impl CodeModeHost for GatewayManager {
     ) -> Result<Value, ToolError> {
         super::resources::resource_operation(self, operation, params, caller, surface, scope, &ctx)
             .await
+    }
+
+    async fn list_resource_templates(
+        &self,
+        upstream: String,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::completion::list_resource_templates(
+            self, &upstream, caller, surface, scope,
+        ))
+        .await
+    }
+
+    async fn complete(
+        &self,
+        query: labby_codemode::CompletionQuery,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::completion::complete(
+            self, query, caller, surface, scope,
+        ))
+        .await
+    }
+
+    async fn list_events(
+        &self,
+        upstream: Option<String>,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::events::list_events(
+            self,
+            upstream.as_deref(),
+            caller,
+            surface,
+            scope,
+        ))
+        .await
+    }
+
+    async fn poll_events(
+        &self,
+        poll: labby_codemode::EventPoll,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::events::poll_events(
+            self, poll, caller, surface, scope,
+        ))
+        .await
     }
 
     async fn get_prompt(
@@ -2997,7 +2985,7 @@ fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
 
 /// A failed prompt fetch. One held after a 429 was never sent, and its own
 /// kind says so.
-fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
+pub(super) fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
     let sdk_kind = if matches!(error, CapabilityCallError::RateLimited { .. }) {
         "rate_limited"
     } else {

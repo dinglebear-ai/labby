@@ -281,6 +281,17 @@ persist between executions.
 - `codemode.listResources(upstream)` returns `{ resources: [...] }` for one
   visible upstream. Pass a returned `resources[].uri` unchanged to
   `codemode.readResource(uri)`; resource URIs are not tool IDs.
+- `codemode.listResourceTemplates(upstream)` returns `{ resourceTemplates: [...] }`.
+  Fill in the `{variables}` of a `uriTemplate` and pass the result to `readResource`.
+- `codemode.complete(target, { argument, value, arguments })` asks the server for
+  suggested values, as `{ values, hasMore }`. `target` is a listed `uriTemplate` or a
+  Prompt ID, `value` what is known so far, and `arguments` the others already filled in.
+- `codemode.listEvents(upstream?)` returns `{ events: [...] }`, and
+  `codemode.pollEvents(name, { cursor, waitMs })` returns
+  `{ events, cursor, truncated, hasMore }`. Without `cursor` it starts from now; pass
+  the returned one to go on. `waitMs` waits for the first event, and an event whose
+  `delivery` has no `poll` needs it. Events need an MCP caller on the main route with
+  the `lab` scope; the CLI and narrowed routes have none.
 - `codemode.run(name, input)` executes a discovered saved snippet within the
   enclosing run scope; frontmatter tool declarations are not reapplied on this
   nested path. This helper, and finding saved snippets with `codemode.search()`,

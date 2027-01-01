@@ -196,6 +196,13 @@ pub(super) async fn resource_operation(
     provider.resource_operation(token, operation, params).await
 }
 
+pub(super) fn reads_operator_resources(caller: &CodeModeCaller, scope: &ToolScope) -> bool {
+    caller.is_admin()
+        && caller.can_use_snippets()
+        && scope.allowed_namespaces().is_none()
+        && scope.allowed_tools().is_none()
+}
+
 pub(super) async fn read_local_resource(
     manager: &GatewayManager,
     uri: &str,
@@ -214,11 +221,7 @@ async fn local_document(
 ) -> Result<Value, ToolError> {
     // These are gateway operator views. A tool/route subset must not expose
     // aggregate metadata about capabilities outside that subset.
-    if !caller.is_admin()
-        || !caller.can_use_snippets()
-        || scope.allowed_namespaces().is_some()
-        || scope.allowed_tools().is_some()
-    {
+    if !reads_operator_resources(caller, scope) {
         return Err(ToolError::Forbidden {
             message: "Labby operator resources require an unscoped admin or trusted-local caller"
                 .into(),
@@ -248,7 +251,10 @@ async fn local_document(
             let servers = manager.gateway_servers_doc_scoped(&enrichment).await?;
             json!({"servers":servers,"discovery":{"tools":"codemode.search({query, kinds: ['tool']})",
                 "skills":"codemode.listSkills()","artifacts":"codemode.listArtifacts()",
-                "resources":"codemode.listResources(upstream)","kinds":["tool","skill","command","prompt","subagent","snippet"]}})
+                "resources":"codemode.listResources(upstream)",
+                "resource_templates":"codemode.listResourceTemplates(upstream)",
+                "suggested_values":"codemode.complete(uriTemplateOrPromptId, {argument, value})",
+                "events":"codemode.listEvents(upstream)","kinds":["tool","skill","command","prompt","subagent","snippet"]}})
         }
         _ => {
             let name = uri
@@ -277,11 +283,7 @@ pub(super) async fn list_resources(
     scope: &ToolScope,
 ) -> Result<Value, ToolError> {
     if upstream == "labby" {
-        if !caller.is_admin()
-            || !caller.can_use_snippets()
-            || scope.allowed_namespaces().is_some()
-            || scope.allowed_tools().is_some()
-        {
+        if !reads_operator_resources(caller, scope) {
             return Err(ToolError::Forbidden {
                 message: "Labby operator resources require unscoped admin access".into(),
                 required_scopes: vec!["lab:admin".into()],
@@ -299,6 +301,74 @@ pub(super) async fn list_resources(
         }
         return Ok(json!({ "resources": resources }));
     }
+    let ResourceUpstream {
+        config,
+        subject,
+        behind,
+        pool,
+    } = resource_upstream(manager, upstream, caller, surface, scope).await?;
+    let upstream = config.name.as_str();
+    let resources = if let Some(subject) = subject.as_deref() {
+        pool.subject_resource_listing(&config, subject)
+            .await
+            .map_err(|_| ToolError::Sdk {
+                sdk_kind: "provider_unavailable".into(),
+                message: "upstream resource listing failed".into(),
+            })?
+    } else {
+        let allowed = BTreeSet::from([upstream.to_string()]);
+        pool.ensure_resource_snapshots_allowed(Some(&allowed)).await;
+        let observation = pool.cached_global_observation(upstream).await.resources;
+        use crate::gateway::view_models::CapabilityObservationState;
+        if matches!(
+            observation.state,
+            CapabilityObservationState::Failed | CapabilityObservationState::Unknown
+        ) {
+            return Err(ToolError::Sdk {
+                sdk_kind: "provider_unavailable".into(),
+                message: "upstream resource catalog is unavailable".into(),
+            });
+        }
+        pool.cached_upstream_resources_with_provenance_allowed(Some(&allowed))
+            .await
+            .into_iter()
+            .map(|listed| listed.resource)
+            .collect()
+    };
+    let resources = resources
+        .into_iter()
+        .filter(|resource: &rmcp::model::Resource| {
+            behind
+                .as_ref()
+                .is_none_or(|prefix| resource.uri.starts_with(prefix.as_str()))
+        })
+        .map(|mut resource| {
+            pass_on(&mut resource.meta, &[]);
+            resource
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({ "resources": resources }))
+}
+
+/// The upstream a run named, ready for a resource request.
+pub(super) struct ResourceUpstream {
+    pub(super) config: labby_runtime::gateway_config::UpstreamConfig,
+    /// The caller's own sign-in, for an upstream that uses one.
+    pub(super) subject: Option<String>,
+    /// What the URIs of a namespace behind a linked Labby start with.
+    pub(super) behind: Option<String>,
+    pub(super) pool: Arc<crate::upstream::pool::UpstreamPool>,
+}
+
+/// Resolve UPSTREAM for a resource request of this run. Scope is checked before
+/// anything is connected.
+pub(super) async fn resource_upstream(
+    manager: &GatewayManager,
+    upstream: &str,
+    caller: &CodeModeCaller,
+    surface: CodeModeSurface,
+    scope: &ToolScope,
+) -> Result<ResourceUpstream, ToolError> {
     // A linked Labby lists the resources behind it with their own Labby URIs.
     let linked = match manager.upstream_config(upstream).await {
         Some(_) => None,
@@ -348,44 +418,10 @@ pub(super) async fn list_resources(
         sdk_kind: "provider_unavailable".to_string(),
         message: "gateway upstream pool is unavailable".to_string(),
     })?;
-    let resources = if let Some(subject) = subject {
-        pool.subject_resource_listing(&config, subject)
-            .await
-            .map_err(|_| ToolError::Sdk {
-                sdk_kind: "provider_unavailable".into(),
-                message: "upstream resource listing failed".into(),
-            })?
-    } else {
-        let allowed = BTreeSet::from([upstream.to_string()]);
-        pool.ensure_resource_snapshots_allowed(Some(&allowed)).await;
-        let observation = pool.cached_global_observation(upstream).await.resources;
-        use crate::gateway::view_models::CapabilityObservationState;
-        if matches!(
-            observation.state,
-            CapabilityObservationState::Failed | CapabilityObservationState::Unknown
-        ) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".into(),
-                message: "upstream resource catalog is unavailable".into(),
-            });
-        }
-        pool.cached_upstream_resources_with_provenance_allowed(Some(&allowed))
-            .await
-            .into_iter()
-            .map(|listed| listed.resource)
-            .collect()
-    };
-    let resources = resources
-        .into_iter()
-        .filter(|resource: &rmcp::model::Resource| {
-            behind
-                .as_ref()
-                .is_none_or(|prefix| resource.uri.starts_with(prefix.as_str()))
-        })
-        .map(|mut resource| {
-            pass_on(&mut resource.meta, &[]);
-            resource
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({ "resources": resources }))
+    Ok(ResourceUpstream {
+        subject: subject.map(str::to_owned),
+        config,
+        behind,
+        pool,
+    })
 }

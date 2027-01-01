@@ -17,6 +17,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
+use labby_codemode::EventPoll;
 use labby_codemode::file_handles::RunArtifacts;
 use labby_gateway::gateway::code_mode::native::{
     CodeModeNativeProvider, NativeInterception, StashHandover, nested_execution_refused,
@@ -26,9 +27,11 @@ use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use labby_runtime::error::ToolError;
 use rmcp::RoleServer;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ReadResourceResult, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    ContentBlock, ReadResourceResult, ResourceTemplate, Tool,
 };
 use rmcp::service::RequestContext;
+use tracing::Instrument as _;
 
 use crate::mcp::permanent_tools::SkillLibraryDescriptorMode;
 use crate::mcp::server::LabMcpServer;
@@ -54,6 +57,15 @@ const MAX_PICTURES_PER_RUN: usize = 4;
 const MAX_PICTURE_BYTES_PER_RUN: usize = 7 * 1024 * 1024;
 
 impl NativeRequest {
+    /// The original request's context, marked as used from inside its run.
+    fn inner_context(&self) -> RequestContext<RoleServer> {
+        let mut context = self.context.clone();
+        context.extensions.insert(NativeCodeModeDispatch);
+        // A nested run's request still carries the mark of the call around it.
+        context.extensions.remove::<PastInterceptors>();
+        context
+    }
+
     async fn tools(&self) -> &[Tool] {
         self.tools
             .get_or_init(|| self.server.code_mode_native_tool_descriptors(&self.context))
@@ -266,10 +278,7 @@ fn dispatch(
         // protocol and capabilities are carried over so request-scoped
         // checks, like destructive confirmation, see the real client.
         call.meta = caller_meta(&native.context);
-        let mut context = native.context.clone();
-        context.extensions.insert(NativeCodeModeDispatch);
-        // A nested run's request still carries the mark of the call around it.
-        context.extensions.remove::<PastInterceptors>();
+        let mut context = native.inner_context();
         if let Some(past) = past {
             context.extensions.insert(past);
         }
@@ -449,6 +458,70 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 }
                 kept => kept,
             }
+        })
+    }
+
+    fn resource_templates<'a>(
+        &'a self,
+        token: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ResourceTemplate>, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            Ok(match stash_request(token).await {
+                Ok(_) => vec![crate::mcp::file_stash::template()],
+                Err(error) if error.kind() == "not_found" => Vec::new(),
+                Err(error) => return Err(error),
+            })
+        })
+    }
+
+    fn complete<'a>(
+        &'a self,
+        token: &'a str,
+        request: CompleteRequestParams,
+    ) -> Pin<Box<dyn Future<Output = Result<CompleteResult, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let native = stash_request(token).await?;
+            native
+                .server
+                .complete_impl(request, native.inner_context())
+                .await
+                .map_err(|error| native_error(&error))
+        })
+    }
+
+    fn list_events<'a>(
+        &'a self,
+        token: &'a str,
+        upstream: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<serde_json::Value>, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let native = request(token)?;
+            native
+                .server
+                .script_events(upstream, &native.inner_context())
+                .await
+        })
+    }
+
+    fn poll_events<'a>(
+        &'a self,
+        token: &'a str,
+        poll: EventPoll,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, ToolError>> + Send + 'a>> {
+        Box::pin(async move {
+            let native = request(token)?;
+            let attribution = labby_runtime::usage_actor::attribution()
+                .unwrap_or_else(|| native.server.request_usage_attribution(&native.context));
+            // A task of its own: opening an upstream stream from as deep as a
+            // script's call would overflow a worker's stack in debug builds.
+            let wait = async move {
+                let context = native.inner_context();
+                native.server.script_poll(poll, &context).await
+            };
+            let wait = labby_runtime::usage_actor::scope_attributed(attribution, wait);
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(wait.in_current_span()))
+                .await
+                .map_err(|error| ToolError::internal_message(error.to_string()))?
         })
     }
 }

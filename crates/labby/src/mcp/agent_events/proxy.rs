@@ -16,6 +16,7 @@
 //!
 //! An upstream outside those rules reads as an unknown event, as on the
 //! resource path, so its existence does not leak.
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,6 +30,7 @@ use rmcp::{
     service::RequestContext,
 };
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::UpstreamConfig;
 use crate::dispatch::agent_events::{
@@ -43,7 +45,7 @@ use super::{check_name_header, event_error};
 
 /// How often a proxied stream rechecks the caller's authority, matching the
 /// local stream's default heartbeat.
-const AUTHORITY_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const AUTHORITY_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 const SUBSCRIPTION_ID_META: &str = "io.modelcontextprotocol/subscriptionId";
 
@@ -177,6 +179,55 @@ impl LabMcpServer {
             .collect()
     }
 
+    /// The events of UPSTREAM alone, named as [`Self::list_proxied_events`]
+    /// names them, or why they could not be listed. One that has no events
+    /// lists none.
+    pub(super) async fn named_proxied_events(
+        &self,
+        upstream: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Vec<Value>, ErrorData> {
+        let (config, subject) = self.event_route(upstream, Access::Read, context).await?;
+        let pool = self.event_pool().await?;
+        let mut events = match pool
+            .named_upstream_events(&config, subject.as_deref())
+            .await
+        {
+            Err(UpstreamEventError::Unavailable) => Vec::new(),
+            listed => listed.map_err(upstream_error)?,
+        };
+        for event in &mut events {
+            prefix_name(event, &config.name);
+        }
+        Ok(events)
+    }
+
+    /// The upstream that CONTEXT may reach for ACCESS, and the subject it is
+    /// reached as. One outside the caller's rules reads as an unknown event.
+    async fn event_route<'a>(
+        &self,
+        upstream: &str,
+        access: Access,
+        context: &'a RequestContext<RoleServer>,
+    ) -> Result<(UpstreamConfig, Option<std::borrow::Cow<'a, str>>), ErrorData> {
+        let auth = context::auth_context_from_extensions(&context.extensions);
+        let config = match &self.gateway_manager {
+            Some(manager) => manager.upstream_config(upstream).await,
+            None => None,
+        };
+        let Some(config) = config else {
+            return Err(event_error(EventError::UnknownEvent));
+        };
+        if !self.event_upstream_visible(&config, auth, access).await {
+            return Err(event_error(EventError::UnknownEvent));
+        }
+        let subject = self.event_subject(context);
+        if config.oauth.is_some() && subject.is_none() {
+            return Err(event_error(EventError::UnknownEvent));
+        }
+        Ok((config, subject))
+    }
+
     /// Forward `events/poll`, `events/stream`, `events/subscribe` or
     /// `events/unsubscribe` for a `{upstream}/{name}` event.
     pub(super) async fn proxied_event_request(
@@ -195,21 +246,7 @@ impl LabMcpServer {
         if access == Access::Subscribe && !self.event_webhooks_enabled() {
             return Err(event_error(EventError::Unsupported("webhook")));
         }
-        let auth = context::auth_context_from_extensions(&context.extensions);
-        let config = match &self.gateway_manager {
-            Some(manager) => manager.upstream_config(upstream).await,
-            None => None,
-        };
-        let Some(config) = config else {
-            return Err(event_error(EventError::UnknownEvent));
-        };
-        if !self.event_upstream_visible(&config, auth, access).await {
-            return Err(event_error(EventError::UnknownEvent));
-        }
-        let subject = self.event_subject(context);
-        if config.oauth.is_some() && subject.is_none() {
-            return Err(event_error(EventError::UnknownEvent));
-        }
+        let (config, subject) = self.event_route(upstream, access, context).await?;
         let capabilities = context::forwardable_client_capabilities(Some(request.get_meta()));
         let mut params = request.params.unwrap_or_else(|| json!({}));
         params["name"] = Value::String(event.to_owned());
@@ -256,7 +293,11 @@ impl LabMcpServer {
         Ok(CustomResult::new(value))
     }
 
-    async fn proxied_event_stream(
+    /// Run one upstream `events/stream` with FORWARD as its receiver, until it
+    /// ends, CANCEL fires, or the caller's authority lapses. The second part
+    /// of the answer is that lapse.
+    #[allow(clippy::too_many_arguments)]
+    async fn relay_event_stream<F, Fut>(
         &self,
         pool: &UpstreamPool,
         config: &UpstreamConfig,
@@ -264,7 +305,19 @@ impl LabMcpServer {
         params: Value,
         capabilities: rmcp::model::ClientCapabilities,
         context: &RequestContext<RoleServer>,
-    ) -> Result<CustomResult, ErrorData> {
+        cancel: CancellationToken,
+        forward: F,
+    ) -> Result<
+        (
+            Result<Option<Value>, UpstreamEventError>,
+            Option<NoticeError>,
+        ),
+        ErrorData,
+    >
+    where
+        F: FnMut(CustomNotification) -> Fut,
+        Fut: Future<Output = bool>,
+    {
         // A pooled connection's handler drops notifications, so only a
         // dedicated relay connection can carry a stream.
         if !context::upstream_uses_capability_relay(config) {
@@ -282,11 +335,10 @@ impl LabMcpServer {
         require_current(authority.as_ref())
             .await
             .map_err(|error| event_error(error.into()))?;
-        let stream_cancel = context.ct.child_token();
         let lapsed: Arc<std::sync::Mutex<Option<NoticeError>>> = Arc::default();
         let watch = {
             let authority = Arc::clone(&authority);
-            let stream_cancel = stream_cancel.clone();
+            let stream_cancel = cancel.clone();
             let lapsed = Arc::clone(&lapsed);
             async move {
                 let mut misses = 0;
@@ -302,6 +354,39 @@ impl LabMcpServer {
                 }
             }
         };
+        let stream = pool.stream_upstream_events(
+            config,
+            subject,
+            context.peer.clone(),
+            self.relay_session_id,
+            capabilities,
+            params,
+            RequestMetaObject::default(),
+            forward,
+            cancel,
+        );
+        // The watch only cancels the stream; the stream itself always ends
+        // the select, after telling the upstream to stop.
+        let outcome = tokio::select! {
+            outcome = stream => outcome,
+            () = watch => unreachable!("the authority watch never completes"),
+        };
+        let lapsed = lapsed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        Ok((outcome, lapsed))
+    }
+
+    async fn proxied_event_stream(
+        &self,
+        pool: &UpstreamPool,
+        config: &UpstreamConfig,
+        subject: Option<&str>,
+        params: Value,
+        capabilities: rmcp::model::ClientCapabilities,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
         let opened = Arc::new(AtomicBool::new(false));
         let forward = {
             let peer = context.peer.clone();
@@ -327,27 +412,18 @@ impl LabMcpServer {
                 }
             }
         };
-        let stream = pool.stream_upstream_events(
-            config,
-            subject,
-            context.peer.clone(),
-            self.relay_session_id,
-            capabilities,
-            params,
-            RequestMetaObject::default(),
-            forward,
-            stream_cancel,
-        );
-        // The watch only cancels the stream; the stream itself always ends
-        // the select, after telling the upstream to stop.
-        let outcome = tokio::select! {
-            outcome = stream => outcome,
-            () = watch => unreachable!("the authority watch never completes"),
-        };
-        let lapsed = lapsed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let (outcome, lapsed) = self
+            .relay_event_stream(
+                pool,
+                config,
+                subject,
+                params,
+                capabilities,
+                context,
+                context.ct.child_token(),
+                forward,
+            )
+            .await?;
         if let Some(error) = lapsed {
             let mut notification = CustomNotification::new(
                 "notifications/events/terminated",
@@ -409,6 +485,48 @@ impl LabMcpServer {
             }
             Err(error) => Err(upstream_error(error)),
         }
+    }
+
+    /// Hand every notification of the upstream event NAME's stream to FORWARD,
+    /// for a receiver inside Labby instead of the caller's own stream.
+    pub(super) async fn receive_proxied_events<F, Fut>(
+        &self,
+        name: &str,
+        mut params: Value,
+        context: &RequestContext<RoleServer>,
+        cancel: CancellationToken,
+        mut forward: F,
+    ) -> Result<(), ErrorData>
+    where
+        F: FnMut(CustomNotification) -> Fut,
+        Fut: Future<Output = bool>,
+    {
+        let (upstream, event) = split_name(name).ok_or_else(|| event_error(EventError::Invalid))?;
+        let (config, subject) = self.event_route(upstream, Access::Read, context).await?;
+        params["name"] = Value::String(event.to_owned());
+        let pool = self.event_pool().await?;
+        let prefix = config.name.clone();
+        let (outcome, lapsed) = self
+            .relay_event_stream(
+                &pool,
+                &config,
+                subject.as_deref(),
+                params,
+                context::forwardable_client_capabilities(Some(&context.meta)),
+                context,
+                cancel,
+                move |mut notification: CustomNotification| {
+                    if let Some(params) = notification.params.as_mut() {
+                        prefix_name(params, &prefix);
+                    }
+                    forward(notification)
+                },
+            )
+            .await?;
+        if let Some(error) = lapsed {
+            return Err(event_error(error.into()));
+        }
+        outcome.map(drop).map_err(upstream_error)
     }
 }
 

@@ -129,6 +129,18 @@ impl<'a> UpstreamRequestLog<'a> {
         }
     }
 
+    pub(super) fn resource_templates_list(upstream: &'a str, subject_scoped: bool) -> Self {
+        Self {
+            upstream,
+            capability: "resources",
+            operation: "resources.templates.list",
+            subject_scoped,
+            transport: None,
+            item_kind: None,
+            item: None,
+        }
+    }
+
     pub(super) fn prompts_list(upstream: &'a str, subject_scoped: bool) -> Self {
         Self {
             upstream,

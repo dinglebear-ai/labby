@@ -56,7 +56,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
     pub(crate) async fn call_tool_id_on_clock(
         &self,
         id: &str,
-        params: Value,
+        mut params: Value,
         clock: &crate::input::RunClock,
         reserve: Duration,
         caller: CodeModeCaller,
@@ -75,6 +75,15 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
             return Err(CodeModeCallError::new(
                 "timeout",
                 "Code Mode execution timed out",
+            ));
+        }
+        let remaining = clock
+            .deadline()
+            .saturating_duration_since(tokio::time::Instant::now());
+        if !crate::mcp_helpers::fit_wait(id, &mut params, remaining.saturating_sub(reserve)) {
+            return Err(CodeModeCallError::new(
+                "timeout",
+                "the run has too little time left to wait for an event; nothing was read, so a later run can go on from the same cursor",
             ));
         }
         tokio::select! {
@@ -187,6 +196,14 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         match tool {
             "read_artifact" | "artifact_info" | "list_artifacts" => {
                 crate::artifact_access::dispatch(tool, &params, caller, scope).await
+            }
+            "list_resource_templates" | "complete" | "list_events" | "poll_events" => {
+                // Boxed: one of these futures in every tool call's would take
+                // much of a worker's stack.
+                Box::pin(crate::mcp_helpers::dispatch(
+                    host, tool, &params, caller, surface, scope,
+                ))
+                .await
             }
             "list_resources" => {
                 let upstream = params

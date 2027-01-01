@@ -30,6 +30,7 @@ use super::{GatewayManager, GatewayRuntimeHandle};
 mod cleanup;
 mod code_mode;
 mod code_mode_checks;
+mod code_mode_mcp_helpers;
 mod config_ops;
 mod enrichment;
 mod imports;
