@@ -15,7 +15,7 @@
 //! The owner's approval rules go the same way, with the same choice: they are
 //! used beside the ones made on the machine, and are gone once it stops
 //! following. Trusted folders are a machine's own and never cross.
-//! [`SharedSettings::rules`] and [`SharedSettings::take_rules`] are all there is
+//! `SharedSettings::rules` and `SharedSettings::take_rules` are all there is
 //! to it.
 
 use std::collections::BTreeMap;
