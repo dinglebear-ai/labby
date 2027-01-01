@@ -721,9 +721,11 @@ listed by its ID address.
 Access is the same as everywhere else in the Stash. A file that is off for agents,
 or not on a loadout's list, is missing from listings, search results, lookups and
 reads, and so is a folder that holds nothing else. A name such a file holds cannot
-be taken; the answer says only that the name is not available.
+be taken; the answer says only that the name is not available. While an upload that
+is under way holds a name, the answer is that the Stash is busy, and a retry helps.
 
-Each file has a `revision` that changes with every save, through any door. A write
+Each file has a `revision` that changes with every save, through any door. Only
+restoring an older version brings back the revision that content had. A write
 names either the revision it starts from (`ifMatch`) or that nothing may be there
 yet (`ifNoneMatch: "*"`). Labby checks it again in the transaction that stores the
 file, so of two writers that read the same revision only one succeeds. The other gets
@@ -736,8 +738,11 @@ What it refuses:
   `stash.delete` can ask. `resources/delete` answers `notSupported` and says so.
 - Writing a folder, a file shared by someone else, or an agent's
   [artifact](#agents-artifacts), and any write over a connection whose loadout
-  lists its files.
-- More than 8 MiB in one write. Use `stash.upload_link` for a larger file.
+  lists its files or that has tools turned off.
+- More than 8 MiB in one write. Over HTTP the limit comes sooner: the whole request
+  can have 4 MiB, which is about 3 MB of a binary file, and the HTTP transport
+  refuses a larger one before Labby sees it. Use `stash.upload_link` for a larger
+  file.
 
 Watching an address for changes is not part of it: a client that subscribes to a
 Stash address gets no updates. Use [`stash.watch`](#watching-a-folder).

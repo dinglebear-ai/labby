@@ -185,8 +185,15 @@ impl ResourceTarget {
             .collect::<Option<Vec<_>>>()
             .ok_or(ResourceOpError::InvalidUri)?
             .join("/");
-        match normalize_folder(&segments) {
-            Ok(path) if !path.is_empty() => Ok(Self::Tree(path)),
+        // A file's folder may be as long as a folder gets, and its name comes
+        // on top of that.
+        let (folder, name) = split_path(&segments);
+        match (normalize_folder(folder), normalize_folder(name)) {
+            (Ok(folder), Ok(name))
+                if !name.is_empty() && (!folder.is_empty() || !segments.starts_with('/')) =>
+            {
+                Ok(Self::Tree(joined(&folder, &name)))
+            }
             _ => Err(ResourceOpError::InvalidUri),
         }
     }
@@ -226,12 +233,17 @@ fn digest<'a>(domain: &str, parts: impl IntoIterator<Item = &'a str>) -> String 
 }
 
 /// Which state of its content a file is in. Every save stores a new blob, so
-/// the same value never stands for two contents. It is a digest because blob
+/// the same value never stands for two contents. Restoring an older version
+/// brings its revision back with it. It is a digest because blob
 /// names are internal.
 fn file_revision(file: &FileView) -> String {
+    revision_of(&file.file_id, &file.blob_key, &file.content_type)
+}
+
+fn revision_of(file_id: &str, blob_key: &str, content_type: &str) -> String {
     digest(
         "labby-stash-file-revision-v1",
-        [&*file.file_id, &*file.blob_key, &*file.content_type],
+        [file_id, blob_key, content_type],
     )
 }
 
@@ -747,7 +759,10 @@ impl FileStashService {
         }
         let mut ancestor = split_path(path).0;
         while !ancestor.is_empty() {
-            if self.own_file(principal, ancestor).await?.is_some() {
+            // A folder can share its path with a file, and takes new files then.
+            if self.own_file(principal, ancestor).await?.is_some()
+                && !self.has_folder(principal, ancestor).await?
+            {
                 return Err(ResourceOpError::NotSupported(
                     "part of this path is a file, not a folder".into(),
                 ));
@@ -823,7 +838,7 @@ impl FileStashService {
                 "this connection can only read the Stash files its loadout lists".into(),
             ));
         }
-        let (replaces, folder, name) = match (&precondition, &target) {
+        let (mut replaces, mut folder, mut name) = match (&precondition, &target) {
             (_, ResourceTarget::Root | ResourceTarget::Shared) => {
                 return Err(ResourceOpError::NotSupported(
                     "only files under stash://me/tree can be written".into(),
@@ -856,7 +871,7 @@ impl FileStashService {
             replaces.as_ref().map(|file| &*file.content_type),
             &name,
         )?;
-        let metadata = UploadMetadata {
+        let mut metadata = UploadMetadata {
             content_type: content_type.clone(),
             // A file that deletes itself keeps its time when it is rewritten.
             retain_seconds: replaces
@@ -884,12 +899,18 @@ impl FileStashService {
             match reserved {
                 Ok(reserved) => break reserved,
                 Err(FileStashStoreError::Conflict) => {
-                    self.explain_conflict(principal, &target, &precondition)
-                        .await?;
+                    // A file named by its ID can have moved meanwhile.
+                    if let Some(file) = self
+                        .explain_conflict(principal, &target, &precondition)
+                        .await?
+                    {
+                        folder.clone_from(&file.folder);
+                        name.clone_from(&file.display_name);
+                        metadata.folder.clone_from(&file.folder);
+                        replaces = Some(file);
+                    }
                     if attempt == NAME_ATTEMPTS {
-                        return Err(ResourceOpError::NotSupported(
-                            "this name is not available".into(),
-                        ));
+                        return Err(self.name_taken(principal, &folder, &name).await?);
                     }
                     attempt += 1;
                     tokio::time::sleep(NAME_RETRY).await;
@@ -922,38 +943,70 @@ impl FileStashService {
             return Err(error.into());
         }
         self.announce_landed(principal, &file_id);
-        // What this write stored, even if another one followed it already.
-        let file = FileView {
-            blob_key,
-            size_bytes: size,
-            content_type,
-            ..self.metadata(principal, &file_id).await?
+        // What this write stored, even if another one followed it already. The
+        // file may be gone or hidden by now, or the store busy, and none of that
+        // makes the write a failure.
+        let (name, modified_at) = match self.metadata(principal, &file_id).await {
+            Ok(file) => (file.display_name, file.updated_at),
+            Err(_) => (name, unix_now()),
         };
-        let entry = file_entry(uri.to_owned(), &file);
+        let revision = revision_of(&file_id, &blob_key, &content_type);
         Ok(WrittenResource {
-            entry,
-            revision: file_revision(&file),
+            entry: ResourceEntry {
+                uri: uri.to_owned(),
+                name,
+                revision: Some(revision.clone()),
+                file: Some(FileFacts {
+                    content_type,
+                    size_bytes: size,
+                    modified_at,
+                    file_uri: format!("{FILES_PREFIX}{file_id}"),
+                }),
+                snippet: None,
+            },
+            revision,
             previous: replaces.as_ref().map(file_revision),
         })
     }
 
+    /// Why a name that looks free to the caller cannot be had: an upload holds
+    /// it for now, or something the caller does not see has it.
+    async fn name_taken(
+        &self,
+        principal: &PrincipalId,
+        folder: &str,
+        name: &str,
+    ) -> OpResult<ResourceOpError> {
+        let (_, key) = normalize_name(name).map_err(|_| ResourceOpError::InvalidUri)?;
+        let (store, _) = self.stores().await?;
+        let held = store
+            .upload_holds_name(principal.as_str().to_owned(), joined(folder, &key))
+            .await
+            .map_err(map_error)?;
+        Ok(if held {
+            map_error(FileStashStoreError::Busy).into()
+        } else {
+            ResourceOpError::NotSupported("this name is not available".into())
+        })
+    }
+
     /// Say why the store found a write's precondition broken. `Ok` means that
-    /// the caller sees no reason: the name is held by something else.
+    /// the caller sees no reason, and has the file to replace as it is now.
     async fn explain_conflict(
         &self,
         principal: &PrincipalId,
         target: &ResourceTarget,
         precondition: &Precondition,
-    ) -> OpResult<()> {
+    ) -> OpResult<Option<FileView>> {
         match (precondition, target) {
             (Precondition::Revision(wanted), _) => self
                 .replaced_by_write(principal, target, wanted)
                 .await
-                .map(|_| ()),
+                .map(Some),
             (Precondition::Absent, ResourceTarget::Tree(path)) => {
-                self.check_new_path(principal, path).await
+                self.check_new_path(principal, path).await.map(|()| None)
             }
-            (Precondition::Absent, _) => Ok(()),
+            (Precondition::Absent, _) => Ok(None),
         }
     }
 

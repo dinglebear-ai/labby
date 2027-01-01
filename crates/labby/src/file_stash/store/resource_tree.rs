@@ -5,6 +5,8 @@
 //! rows that [`visible_to`] lets the reader see, which makes a folder that holds
 //! nothing but hidden files as absent as the files.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::{
@@ -119,7 +121,52 @@ fn has_folder(c: &Connection, owner: &str, folder: &str, reader: &Reader) -> Res
     .map_err(FileStashStoreError::sqlite)
 }
 
+/// Every folder that holds a file `reader` sees, in it or below it.
+fn all_folders(c: &Connection, owner: &str, reader: &Reader) -> Result<HashSet<String>> {
+    let mut statement = c
+        .prepare(&format!(
+            "SELECT DISTINCT f.folder FROM files f WHERE f.owner_principal_id=?1 AND f.folder<>'' AND {LIVE} AND {visible}",
+            visible = visible_to("f.", 2)
+        ))
+        .map_err(FileStashStoreError::sqlite)?;
+    let rows = statement
+        .query_map(params![owner, reader.filter()], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(FileStashStoreError::sqlite)?;
+    let mut folders = HashSet::new();
+    for folder in rows {
+        let folder = folder.map_err(FileStashStoreError::sqlite)?;
+        let mut path = folder.as_str();
+        while folders.insert(path.to_owned()) {
+            match path.rsplit_once('/') {
+                Some((parent, _)) => path = parent,
+                None => break,
+            }
+        }
+    }
+    Ok(folders)
+}
+
 impl FileStashStore {
+    /// Whether an upload that is under way holds this name.
+    pub(crate) async fn upload_holds_name(
+        &self,
+        owner: String,
+        collision_key: String,
+    ) -> Result<bool> {
+        self.with_read_connection(move |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pending_uploads WHERE owner_principal_id=?1 AND collision_key=?2)",
+                    params![owner, collision_key],
+                    |row| row.get(0),
+                )
+                .map_err(FileStashStoreError::sqlite)
+        })
+        .await
+    }
+
     /// The owner's own file with this folder and name, as `reader` sees it.
     pub(crate) async fn owned_file_named(
         &self,
@@ -207,13 +254,21 @@ impl FileStashStore {
                 )
                 .map_err(FileStashStoreError::sqlite)?
                 .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(FileStashStoreError::sqlite)?
+                .map_err(FileStashStoreError::sqlite)?;
+            let siblings: HashSet<String> = if files.is_empty() {
+                HashSet::new()
+            } else {
+                subfolders(&tx, &owner, &folder, &reader, "", usize::MAX)?
+                    .into_iter()
+                    .collect()
+            };
+            let files = files
                 .into_iter()
                 .map(|file| {
-                    let path = format!("{}{}", below(&folder), file.display_name);
-                    has_folder(&tx, &owner, &path, &reader).map(|shadowed| (file, shadowed))
+                    let shadowed = siblings.contains(&file.display_name);
+                    (file, shadowed)
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect();
             Ok(DirectoryRows { folders, files })
         })
         .await
@@ -308,6 +363,7 @@ impl FileStashStore {
             let mut found = Vec::new();
             let mut last = None;
             let mut looked_at = 0;
+            let mut folders = None;
             while let Some(row) = rows.next().map_err(FileStashStoreError::sqlite)? {
                 // One more row than is used shows that there is more to see.
                 if looked_at == SCAN_ROWS || found.len() == query.limit {
@@ -331,9 +387,14 @@ impl FileStashStore {
                 };
                 last = Some(position.clone());
                 if keep(&position.path, shared) {
+                    let shadowed = !shared
+                        && match &mut folders {
+                            Some(folders) => folders,
+                            none => none.insert(all_folders(connection, &principal, &reader)?),
+                        }
+                        .contains(&position.path);
                     found.push(TreeMatch {
-                        shadowed: !shared
-                            && has_folder(connection, &principal, &position.path, &reader)?,
+                        shadowed,
                         position,
                         file,
                         snippet: row.get(20).map_err(FileStashStoreError::sqlite)?,

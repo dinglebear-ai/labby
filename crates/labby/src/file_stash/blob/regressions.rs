@@ -383,6 +383,11 @@ async fn a_nearly_full_volume_refuses_a_save_before_anything_is_written() {
 /// Leave a published upload that replaces `name`, as a crash between the
 /// blob's publication and its commit would.
 async fn crashed_replace(blobs: &BlobStore, name: &str, body: &[u8]) -> String {
+    let kind = UploadKind::Replace(crate::file_stash::Reader::Person);
+    crashed_save(blobs, name, body, kind).await
+}
+
+async fn crashed_save(blobs: &BlobStore, name: &str, body: &[u8], kind: UploadKind) -> String {
     let pending = blobs
         .store
         .reserve_upload_within(
@@ -399,7 +404,7 @@ async fn crashed_replace(blobs: &BlobStore, name: &str, body: &[u8]) -> String {
                 max_instance_live_files: None,
                 disk: None,
             },
-            UploadKind::Replace(crate::file_stash::Reader::Person),
+            kind,
         )
         .await
         .unwrap();
@@ -447,6 +452,29 @@ async fn restart_finishes_a_replace_and_rolls_back_one_whose_name_was_taken() {
     let lost = save("b", b"old").await;
     let replacing = crashed_replace(&blobs, "a", b"newer").await;
     let stranded = crashed_replace(&blobs, "b", b"newer").await;
+    // One that named the content it replaces, which is not there any more.
+    let changed = save("c", b"old").await;
+    let exact = UploadKind::ReplaceExact(crate::file_stash::Reader::Agent, changed.clone());
+    let outdated = crashed_save(&blobs, "c", b"newer", exact).await;
+    let (reservation, admission) = blobs
+        .reserve_replacing(
+            &crate::file_stash::PrincipalId::for_test("owner"),
+            "c".into(),
+            "c".into(),
+            3,
+            crate::file_stash::Reader::Agent,
+        )
+        .await
+        .unwrap();
+    blobs
+        .write_reserved(
+            reservation,
+            admission,
+            &b"now"[..],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     // `b` goes away and another file takes its name before the restart.
     store.delete_file("owner".into(), lost).await.unwrap();
     let taker = save("b", b"x").await;
@@ -476,17 +504,19 @@ async fn restart_finishes_a_replace_and_rolls_back_one_whose_name_was_taken() {
     assert_eq!(
         store.usage("owner".into()).await.unwrap(),
         StashUsage {
-            committed_bytes: 9,
+            committed_bytes: 15,
             reserved_bytes: 0,
-            live_files: 2,
-            kept_versions: 1,
+            live_files: 3,
+            kept_versions: 2,
             owned_shared_file_count: 0,
         }
     );
     let restarted_blobs = restarted.blob_store().await.unwrap();
-    assert_eq!(
-        regular_size(&restarted_blobs.blobs, &stranded).unwrap(),
-        None
-    );
+    for rolled_back in [stranded, outdated] {
+        assert_eq!(
+            regular_size(&restarted_blobs.blobs, &rolled_back).unwrap(),
+            None
+        );
+    }
     restarted.shutdown().await;
 }

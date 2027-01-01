@@ -248,7 +248,7 @@ async fn a_write_is_refused_when_the_file_changed() {
     ));
     assert_eq!(desk.content(uri).await, "two");
 
-    // The same bytes are a new state too, so an old revision never fits again.
+    // The same bytes are a new state too, so the old revision does not fit.
     let third = desk
         .write(
             uri,
@@ -590,6 +590,83 @@ async fn shared_files_are_read_only_and_name_no_folder() {
     ));
     desk.hide(&file).await;
     assert!(reader.listed(agents, "stash://me/shared").await.is_empty());
+}
+
+/// Names that a file, a folder or an upload already has.
+#[tokio::test]
+async fn names_in_use_are_told_apart() {
+    let desk = desk(50).await;
+    // A folder that shares its path with a file still takes new files.
+    desk.create("a", "file").await;
+    desk.act(
+        "stash.save_text",
+        serde_json::json!({"filename": "one.md", "folder": "a", "content": "1"}),
+    )
+    .await;
+    desk.create("a/two.md", "2").await;
+    assert_eq!(desk.content("stash://me/tree/a/two.md").await, "2");
+
+    // A name that an upload holds is free or taken soon, so that one is a retry.
+    let (_, blobs) = desk.person.stores().await.unwrap();
+    let _held = blobs
+        .reserve(&desk.owner, "late.md".into(), "late.md".into(), 3)
+        .await
+        .unwrap();
+    let late = desk
+        .write("stash://me/tree/late.md", text("x"), Precondition::Absent)
+        .await;
+    assert!(
+        matches!(&late, Err(ResourceOpError::Failed(error)) if error.kind() != "internal_error"),
+        "{late:?}"
+    );
+}
+
+/// A name on top of the longest folder there can be.
+#[tokio::test]
+async fn the_longest_paths_have_an_address() {
+    let desk = desk(50).await;
+    let folder = [
+        "a".repeat(255),
+        "b".repeat(255),
+        "c".repeat(255),
+        "d".repeat(255),
+    ]
+    .join("/");
+    let path = format!("{folder}/{}", "e".repeat(200));
+    let file = desk.create(&path, "deep").await;
+    assert_eq!(desk.content(&file.entry.uri).await, "deep");
+    let too_long = format!("stash://me/tree/{folder}/{}/f", "e".repeat(200));
+    assert!(matches!(
+        ResourceTarget::parse(&too_long),
+        Err(ResourceOpError::InvalidUri)
+    ));
+}
+
+/// The write happened, so it is no failure that the file went out of the
+/// caller's sight right after.
+#[tokio::test]
+async fn a_stored_write_succeeds_even_if_the_file_is_hidden_at_once() {
+    let desk = desk(50).await;
+    let first = desk.create("plan.md", "one").await;
+    let hide = async {
+        desk.hide(&first).await;
+        Ok(())
+    };
+    let written = desk
+        .agents
+        .write_resource(
+            &desk.owner,
+            &first.entry.uri,
+            text("two"),
+            Precondition::Revision(first.revision.clone()),
+            None,
+            hide,
+        )
+        .await
+        .unwrap();
+    assert_ne!(written.revision, first.revision);
+    assert_eq!(written.entry.file.unwrap().size_bytes, 3);
+    assert_eq!(desk.content(&first.entry.uri).await, "two");
 }
 
 #[tokio::test]

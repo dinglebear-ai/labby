@@ -9,7 +9,7 @@ use rmcp::model::{NumberOrString, ReadResourceRequestParams, ReadResourceRespons
 use rmcp::service::RunningService;
 
 use super::*;
-use crate::mcp::route_scope::McpRouteScope;
+use crate::mcp::route_scope::{McpRouteCapabilityGates, McpRouteScope};
 
 #[cfg(feature = "gateway")]
 mod upstream;
@@ -65,6 +65,10 @@ struct Stash {
 }
 
 async fn stash() -> Stash {
+    stash_on(McpRouteScope::Root).await
+}
+
+async fn stash_on(route: McpRouteScope) -> Stash {
     use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -83,8 +87,10 @@ async fn stash() -> Stash {
         .unwrap();
     let files =
         crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash")).await;
+    let mut server = server(access, files);
+    server.route_scope = route;
     Stash {
-        running: run(server(access, files)),
+        running: run(server),
         identity,
         _directory: directory,
     }
@@ -411,6 +417,34 @@ async fn a_reader_may_look_but_not_write() {
         .await
         .unwrap_err();
     assert_eq!(reason(&error), (-32602, "notFound"));
+}
+
+/// A route without tools never let anyone save to the Stash.
+#[tokio::test]
+async fn a_route_without_tools_takes_no_write() {
+    switch(true);
+    let loadout: crate::config::GatewayLoadoutConfig = serde_json::from_value(json!({
+        "name": "reading",
+        "services": ["stash"],
+        "expose_tools": false,
+        "expose_resources": true,
+    }))
+    .unwrap();
+    let stash = stash_on(McpRouteScope::protected_subset_with_capabilities(
+        "reading",
+        Vec::<String>::new(),
+        ["stash"],
+        McpRouteCapabilityGates::from_loadout(&loadout),
+    ))
+    .await;
+    let uri = "stash://me/tree/new.md";
+    let write = json!({"uri": uri, "contents": {"text": "x"}, "ifNoneMatch": "*"});
+    let error = stash.call("resources/write", write).await.unwrap_err();
+    assert_eq!(reason(&error), (-32011, "notSupported"));
+    stash
+        .call("resources/stat", json!({"uri": "stash://me/tree"}))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

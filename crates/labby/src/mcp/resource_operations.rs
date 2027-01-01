@@ -523,6 +523,15 @@ impl LabMcpServer {
         if !self.file_stash_resources_visible(context) {
             return Err(operation_error(method, &uri, ResourceOpError::NotFound));
         }
+        // A route without tools has no way to save to the Stash, so this must
+        // not become one.
+        if method.changes() && !self.route_scope.exposes_tools() {
+            return Err(operation_error(
+                method,
+                &uri,
+                ResourceOpError::NotSupported("this connection can only read Stash files".into()),
+            ));
+        }
         if method.changes() && !self.may_write(context) {
             return Err(needs_write_scope(method, &uri));
         }
