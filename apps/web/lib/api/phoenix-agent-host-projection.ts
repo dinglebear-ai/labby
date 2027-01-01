@@ -26,7 +26,6 @@ type TurnLike = {
   duration?: number
   message: { text?: string; attachments?: Array<{ label?: string; type?: string; displayKind?: string }> }
   responseParts: Part[]
-  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; _meta?: Record<string, unknown> } | undefined
   state?: string
 }
 export type AgentHostChat = {
@@ -36,6 +35,23 @@ export type AgentHostChat = {
   turns: TurnLike[]
   activeTurn?: TurnLike
   _meta?: Record<string, unknown>
+}
+
+/**
+ * What the agent host worked out for every app, in the session's `_meta.labby`.
+ * A number it does not know is missing.
+ */
+export type AgentHostSummary = {
+  notices?: Array<{ id: string; level: 'info' | 'warning' | 'error'; text: string; at: string; turn?: string }>
+  usage?: {
+    /** All input, with what came from a cache. */
+    input?: number
+    cached?: number
+    output?: number
+    context?: { used: number; size: number }
+    cost?: { amount: number; currency: string }
+    limits?: Array<{ window: string; used_percent?: number; resets_at?: string }>
+  }
 }
 
 /** What Phoenix reads of an AHP session: its chats, and what each of them waits for. */
@@ -271,7 +287,7 @@ function pendingInput(request: InputRequest): PhoenixPendingInput {
   return { requestId: request.id, ...questions, ...(request.url ? { link: agentLink(request.url) } : {}) }
 }
 
-function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
+function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView, usage?: AgentHostSummary['usage']) {
   const started = Date.parse(turn.startedAt ?? '')
   const timed = Number.isFinite(started)
   const above = Math.max(view.messages.at(-1)?.created_at_ms ?? 0, view.events.at(-1)?.received_at_ms ?? 0)
@@ -327,34 +343,47 @@ function projectTurn(turn: TurnLike, finished: boolean, view: PhoenixChatView) {
       push('status/notification', { message: text(part.content) })
     }
   }
-  if (turn.usage) {
-    // The host puts the agent's own context report (used of size) in _meta.context.
-    const context = turn.usage._meta?.context && typeof turn.usage._meta.context === 'object' ? turn.usage._meta.context as { used?: unknown; size?: unknown } : {}
-    const used = typeof context.used === 'number' ? context.used : undefined
-    const size = typeof context.size === 'number' ? context.size : undefined
-    const input = turn.usage.inputTokens
-    const output = turn.usage.outputTokens
-    const total = used ?? (input !== undefined || output !== undefined ? (input ?? 0) + (output ?? 0) : undefined)
-    if (total !== undefined || size !== undefined) {
-      push('thread/tokenUsage/updated', {
-        tokenUsage: { total: { totalTokens: total, inputTokens: input, outputTokens: output, cachedInputTokens: turn.usage.cacheReadTokens }, modelContextWindow: size },
-      })
-    }
+  // Plan limits alone say nothing of this chat.
+  if (usage && (usage.context || usage.input !== undefined || usage.output !== undefined)) {
+    push('thread/tokenUsage/updated', {
+      tokenUsage: { total: { totalTokens: usage.context?.used, inputTokens: usage.input, outputTokens: usage.output, cachedInputTokens: usage.cached }, modelContextWindow: usage.context?.size },
+    })
   }
   if (!finished) return
   if (answer.length) view.messages.push({ role: 'assistant', text: answer.join(''), created_at_ms: at(), ...time, turn_id: turn.id })
   if (turn.state === 'cancelled') push('turn/status', { message: 'Stopped' })
 }
 
-/** Phoenix's view of one AHP chat: finished turns, then the running one. */
-export function projectAgentHostChat(chat: AgentHostChat | undefined): PhoenixChatView {
+const NOTICE_METHOD = { info: 'status/notification', warning: 'warning', error: 'error' }
+
+/** Puts the session's notices among the events, by when they came. */
+function addNotices(view: PhoenixChatView, notices: NonNullable<AgentHostSummary['notices']>) {
+  if (!notices.length) return
+  const last = view.events.at(-1)?.received_at_ms ?? 0
+  for (const { level, text: message, at, turn } of notices) {
+    const time = Date.parse(at)
+    view.events.push({ method: NOTICE_METHOD[level] ?? NOTICE_METHOD.info, params: { ...(turn ? { turnId: turn } : {}), message }, received_at_ms: Number.isFinite(time) ? time : last, sequence: 0 })
+  }
+  view.events.sort((left, right) => (left.received_at_ms ?? 0) - (right.received_at_ms ?? 0))
+  view.events.forEach((event, sequence) => { event.sequence = sequence })
+}
+
+/**
+ * Phoenix's view of one AHP chat: finished turns, then the running one. The
+ * session's `summary` has its notices, and what the whole chat used, which
+ * shows at its newest turn.
+ */
+export function projectAgentHostChat(chat: AgentHostChat | undefined, summary: AgentHostSummary = {}): PhoenixChatView {
   const view: PhoenixChatView = { messages: [], events: [], approvals: [], inputs: [], running: false }
   if (!chat) return view
-  chat.turns.forEach((turn) => projectTurn(turn, true, view))
+  const newest = chat.activeTurn ?? chat.turns.at(-1)
+  const usageOf = (turn: TurnLike) => turn === newest ? summary.usage : undefined
+  chat.turns.forEach((turn) => projectTurn(turn, true, view, usageOf(turn)))
   if (chat.activeTurn) {
     view.running = true
-    projectTurn(chat.activeTurn, false, view)
+    projectTurn(chat.activeTurn, false, view, usageOf(chat.activeTurn))
   }
+  addNotices(view, summary.notices ?? [])
   const last = chat.turns.at(-1)
   if (!view.running && last?.state === 'error') {
     const failure = [...last.responseParts].reverse().find((part) => part.kind === 'error')
