@@ -83,26 +83,33 @@ pub(crate) async fn tell_stash_changes(
     let Some(mut listener) = listener else {
         return std::future::pending().await;
     };
+    // A client that comes back may have missed a change to its files, and one
+    // could have happened since this subscription was acknowledged: have it read
+    // them again. Lists it reads itself when it opens a subscription, as with
+    // every other source of list changes here.
+    let mut lists = false;
     loop {
         if !listener.admitted().await {
+            lists = true;
             tokio::time::sleep(NO_RIGHTS).await;
             continue;
         }
-        // A client that comes back may have missed any change, and one could
-        // have happened since this subscription was acknowledged: have it read
-        // again. So does one that had no rights for a while.
-        let mut news = Some(StashNews::Missed);
-        while let Some(told) = news {
-            if !pass_on(&told, target).await {
+        if !pass_on(&StashNews::Missed, target, lists).await {
+            return;
+        }
+        while let Some(told) = listener.next().await {
+            if !pass_on(&told, target, true).await {
                 return;
             }
-            news = listener.next().await;
         }
+        // Who gets rights back sees another list, too.
+        lists = true;
     }
 }
 
-/// Hand one piece of news over. Says whether that worked.
-async fn pass_on(news: &StashNews, target: &NotificationTarget) -> bool {
+/// Hand one piece of news over, and unless `lists` nothing about the list.
+/// Says whether that worked.
+async fn pass_on(news: &StashNews, target: &NotificationTarget, lists: bool) -> bool {
     let files: &[String] = target.resource_subscriptions();
     let updated: Vec<&String> = match news {
         StashNews::Updated(uri) => files.iter().filter(|file| *file == uri).take(1).collect(),
@@ -117,7 +124,8 @@ async fn pass_on(news: &StashNews, target: &NotificationTarget) -> bool {
             return false;
         }
     }
-    matches!(news, StashNews::Updated(_))
+    !lists
+        || matches!(news, StashNews::Updated(_))
         || !target.wants_resource_list_changed()
         || handed_over(target.notify_resource_list_changed()).await
 }

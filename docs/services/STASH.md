@@ -435,9 +435,10 @@ Team's Stash is chosen in the request's `_meta` or by the route.
 
 - **Coming back.** Labby keeps no record of what a listener missed. Instead it
   starts by telling one to read: MCP gets `updated` for every address it listens
-  for and `list_changed` if it asked for that, and the HTTP stream starts with
-  `list_changed`. On the HTTP stream that message means "read again all you
-  show". The same happens when a listener is too slow to be told each change.
+  for, and the HTTP stream starts with `list_changed`. On the HTTP stream that
+  message means "read again all you show". Over MCP an app reads its lists
+  itself when it opens a subscription. A listener that is too slow to be told
+  each change is told to read everything again, lists included.
 - **Who hears.** Only someone who can read the file, or could until this change.
   Labby looks the rights up for each change and every 5 minutes. For a listener
   who lost them, the HTTP stream ends, and an MCP stream goes on without news of

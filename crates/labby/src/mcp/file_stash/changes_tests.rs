@@ -201,7 +201,8 @@ async fn a_new_file_changes_the_list_once_for_all_that_came_with_it() {
     let labby = labby().await;
     let mut stream = labby.listen(json!({"resourcesListChanged": true})).await;
     let opened = heard(&mut stream, SOON).await;
-    assert_eq!(opened.matches(LISTED).count(), 1, "{opened}");
+    // An app reads the list itself when it begins to listen.
+    assert!(!opened.contains(LISTED), "{opened}");
     for name in ["a.md", "b.md", "c.md"] {
         labby.save(name, "one").await;
     }
