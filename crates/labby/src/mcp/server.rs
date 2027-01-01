@@ -416,6 +416,10 @@ pub struct LabMcpServer {
     /// reused for a later interactive relay. The historical field name is kept
     /// to avoid a noisy mechanical rename.
     pub(crate) relay_session_id: u64,
+    /// What this handler's caller may follow, where it is known before a
+    /// subscription is acknowledged.
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))]
+    pub(crate) noted_caller: crate::mcp::own_resources::NotedCaller,
     #[cfg(test)]
     pub(crate) code_mode_widget_callbacks_enabled_for_test: bool,
 }
@@ -1044,7 +1048,9 @@ impl ServerHandler for LabMcpServer {
                 uris.iter()
                     .filter(|uri| {
                         #[cfg(feature = "gateway")]
-                        if self.resource_uri_deliverable(uri, &deliverable) {
+                        if self.resource_uri_deliverable(uri, &deliverable)
+                            || self.may_follow_own(uri, self.noted_caller.documents)
+                        {
                             return true;
                         }
                         self.take_stash_uri(uri, &mut stash_files)
@@ -1058,6 +1064,24 @@ impl ServerHandler for LabMcpServer {
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
         let caller_view = self.for_caller(&context.request_context().extensions).await;
+        // The acknowledgment is out by now and names what Labby took on. Where
+        // that is nothing, an open stream would be a silent one: end it and say
+        // why. So too where it is more than this caller may read, which only a
+        // connection without a request of its own can come to.
+        self.refuse_silent_subscription(
+            context.requested(),
+            context.accepted(),
+            context.request_context(),
+        )?;
+        #[cfg(feature = "gateway")]
+        caller_view.check_own_resources(
+            context
+                .accepted()
+                .resource_subscriptions
+                .as_deref()
+                .unwrap_or_default(),
+            context.request_context(),
+        )?;
         // Seed from the contract this session actually completed through
         // `tools/list`, never from a fresh live-state sample. Re-sampling here
         // loses the list(A) -> mutate(B) -> subscribe race by treating B as if
@@ -1152,11 +1176,16 @@ impl ServerHandler for LabMcpServer {
             work.only_listens();
         }
         let stopping = &self.peers.stopping;
-        tokio::select! {
-            () = context.cancelled() => {}
-            () = stopping.cancelled() => {}
-            () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => {}
-        }
+        #[cfg(feature = "gateway")]
+        let own = self.follow_own_resources(context.request_context(), &registered.target);
+        #[cfg(not(feature = "gateway"))]
+        let own = std::future::pending();
+        let ended = tokio::select! {
+            () = context.cancelled() => Ok(()),
+            () = stopping.cancelled() => Ok(()),
+            () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => Ok(()),
+            ended = own => ended,
+        };
 
         let mut peers = self.peers.write().await;
         peers.retain(|registered| registered.registration_id != registration_id);
@@ -1170,7 +1199,7 @@ impl ServerHandler for LabMcpServer {
             route_scope = route_scope_label,
             "mcp notification subscription disconnected"
         );
-        Ok(())
+        ended
     }
 
     #[allow(deprecated)]
@@ -1184,12 +1213,20 @@ impl ServerHandler for LabMcpServer {
             .legacy_peer_target()
             .await
             .ok_or_else(ErrorData::method_not_found::<rmcp::model::SubscribeRequestMethod>)?;
+        #[cfg(feature = "gateway")]
+        if caller_view.own_resource_subscribable(&request.uri) {
+            caller_view.check_own_resources(std::slice::from_ref(&request.uri), &context)?;
+            target.subscribe_resource(&request.uri);
+            self.follow_own_resources_for_session(&context, target);
+            return Ok(());
+        }
         if !caller_view.resource_uri_subscribable(&request.uri) {
             return Err(super::agent_error::invalid_params(
                 "invalid_param",
                 format!(
-                    "Resource `{}` cannot be subscribed on this route: no upstream visible here delivers updates for it.",
-                    request.uri
+                    "`{}` cannot be followed: {}.",
+                    request.uri,
+                    super::own_resources::why_not_subscribable(&request.uri)
                 ),
                 None,
                 &labby_runtime::agent_error::AgentErrorContext::for_service_action(
@@ -1327,9 +1364,13 @@ impl ServerHandler for LabMcpServer {
         let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
-        Ok(provenance::stamp_list_resources_result(
-            Box::pin(caller_view.list_resources_impl(request, context)).await?,
-        ))
+        #[cfg(feature = "gateway")]
+        let asked_by = context.clone();
+        #[cfg_attr(not(feature = "gateway"), allow(unused_mut))]
+        let mut listed = Box::pin(caller_view.list_resources_impl(request, context)).await?;
+        #[cfg(feature = "gateway")]
+        caller_view.say_what_can_be_followed(&mut listed.resources, &asked_by);
+        Ok(provenance::stamp_list_resources_result(listed))
     }
 
     async fn list_resource_templates(
@@ -1811,16 +1852,21 @@ impl LabMcpServer {
     /// Whether `uri` is an exact resource URI some upstream visible on this
     /// route has acknowledged for update delivery.
     #[cfg(feature = "gateway")]
-    fn resource_uri_deliverable(
+    pub(crate) fn resource_uri_deliverable(
         &self,
         uri: &str,
         deliverable: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     ) -> bool {
-        self.route_scope.exposes_resources()
+        // `for_caller` narrows every other request like this.
+        let route_scope = match (&self.route_scope, &self.noted_caller.member) {
+            (McpRouteScope::Root, Some(member)) => member,
+            (route_scope, _) => route_scope,
+        };
+        route_scope.exposes_resources()
             && deliverable.get(uri).is_some_and(|owners| {
                 owners
                     .iter()
-                    .any(|owner| self.route_scope.allows_upstream(owner))
+                    .any(|owner| route_scope.allows_upstream(owner))
             })
     }
 
@@ -1922,6 +1968,7 @@ mod tests {
             transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }

@@ -374,7 +374,9 @@ impl LabMcpServer {
         Arc::new(alert_reader::McpAlertReader::new(self, context))
     }
 
-    fn event_authority(
+    /// What tells whether the caller's sign-in still holds. `None` for a kind of
+    /// sign-in that cannot be asked again.
+    pub(crate) fn event_authority(
         &self,
         identity: &labby_auth::VerifiedIdentity,
         context: &RequestContext<RoleServer>,

@@ -130,7 +130,7 @@ async fn pass_on(news: &StashNews, target: &NotificationTarget, lists: bool) -> 
         || handed_over(target.notify_resource_list_changed()).await
 }
 
-async fn handed_over(notice: impl Future<Output = Result<(), ()>>) -> bool {
+pub(crate) async fn handed_over(notice: impl Future<Output = Result<(), ()>>) -> bool {
     let timeout = crate::config::resolved_catalog_notification_timeout();
     matches!(tokio::time::timeout(timeout, notice).await, Ok(Ok(())))
 }

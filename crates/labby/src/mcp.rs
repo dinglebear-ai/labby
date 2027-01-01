@@ -69,6 +69,7 @@ mod notice_identity;
 #[cfg(feature = "gateway")]
 pub(crate) mod openai;
 pub(crate) mod origin_guard;
+pub(crate) mod own_resources;
 pub(crate) mod pagination;
 pub(crate) mod peer_contract;
 pub mod peers;

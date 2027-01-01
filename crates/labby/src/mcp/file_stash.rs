@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use labby_runtime::agent_error::{AgentErrorContext, AgentSideEffectRisk};
-use rmcp::model::{ErrorCode, ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
+use rmcp::model::{
+    Annotations, ErrorCode, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use tokio::io::AsyncReadExt;
@@ -18,7 +20,7 @@ use crate::mcp::context::{
 use crate::mcp::server::LabMcpServer;
 
 mod changes;
-pub(crate) use changes::tell_stash_changes;
+pub(crate) use changes::{handed_over, tell_stash_changes};
 #[cfg(feature = "gateway")]
 mod keeping;
 #[cfg(feature = "gateway")]
@@ -425,6 +427,7 @@ impl LabMcpServer {
                     &self.file_stash_service(),
                     &principal,
                     self.file_stash_runtime.page_limit(),
+                    self.stash_changes_served(),
                 )
                 .await
             },
@@ -842,6 +845,7 @@ async fn collect_file_stash_resources(
     service: &FileStashService,
     principal: &PrincipalId,
     page_limit: usize,
+    subscribable: bool,
 ) -> Result<Vec<Resource>, ToolError> {
     let mut cursor = None;
     let mut files = Vec::new();
@@ -861,16 +865,25 @@ async fn collect_file_stash_resources(
         }
         cursor = Some(next);
     }
-    Ok(files.into_iter().map(resource_for_file).collect())
+    Ok(files
+        .into_iter()
+        .map(|file| resource_for_file(file, subscribable))
+        .collect())
 }
 
-pub(super) fn resource_for_file(file: FileView) -> Resource {
+pub(super) fn resource_for_file(file: FileView, subscribable: bool) -> Resource {
+    let mut annotations = Annotations::default()
+        .with_audience(vec![Role::User, Role::Assistant])
+        .with_priority(0.5);
+    annotations.last_modified = jiff::Timestamp::from_second(file.updated_at)
+        .ok()
+        .map(|changed| changed.to_string());
     let name = if file.folder.is_empty() {
         file.display_name
     } else {
         format!("{}/{}", file.folder, file.display_name)
     };
-    super::native_metadata::native_resource(
+    let mut resource = super::native_metadata::native_resource(
         Resource::new(file.uri, name)
             .with_description(if file.owned {
                 "File Stash file owned by the caller"
@@ -878,8 +891,11 @@ pub(super) fn resource_for_file(file: FileView) -> Resource {
                 "File Stash file shared with the caller"
             })
             .with_mime_type(file.content_type)
-            .with_size(file.size_bytes),
-    )
+            .with_size(file.size_bytes)
+            .with_annotations(annotations),
+    );
+    super::native_metadata::mark_subscribable(&mut resource, subscribable);
+    resource
 }
 
 pub(crate) fn template() -> ResourceTemplate {
@@ -971,6 +987,7 @@ mod tests {
             transport_label: "http",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         };
         let (transport, _client) = tokio::io::duplex(64);
@@ -1045,7 +1062,7 @@ mod tests {
         assert_eq!(json["contents"][0]["mimeType"], "text/markdown");
         assert!(json["contents"][0].get("blob").is_none());
         let service = running.service().file_stash_service();
-        let resources = collect_file_stash_resources(&service, &principal, 50)
+        let resources = collect_file_stash_resources(&service, &principal, 50, true)
             .await
             .unwrap();
         let descriptor = serde_json::to_value(&resources[0]).unwrap();
@@ -1309,7 +1326,7 @@ mod tests {
             64,
         );
         let principal = PrincipalId::for_test("principal-1");
-        let resources = collect_file_stash_resources(&service, &principal, 2)
+        let resources = collect_file_stash_resources(&service, &principal, 2, true)
             .await
             .expect("resources");
         assert_eq!(resources.len(), 3, "must not freeze the first service page");
