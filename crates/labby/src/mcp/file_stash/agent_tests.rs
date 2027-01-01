@@ -25,16 +25,18 @@ async fn fixture() -> Fixture {
 }
 
 async fn fixture_with(route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime>) -> Fixture {
-    build_fixture(route_runtime, None).await
+    build_fixture(route_runtime, None, None).await
 }
 
 async fn fixture_with_public_url(public_url: &str) -> Fixture {
-    build_fixture(Default::default(), Some(public_url)).await
+    build_fixture(Default::default(), Some(public_url), None).await
 }
 
+/// With a `runner`, scripts really run.
 async fn build_fixture(
     route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime>,
     public_url: Option<&str>,
+    runner: Option<labby_gateway::gateway::code_mode::RunnerSpawn>,
 ) -> Fixture {
     use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir().unwrap();
@@ -68,12 +70,14 @@ async fn build_fixture(
             .await
             .with_public_url(public_url),
     );
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            directory.path().join("config.toml"),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
+    let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
+        directory.path().join("config.toml"),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
     );
+    let manager = Arc::new(match runner {
+        Some(runner) => manager.with_code_mode_runner_spawn(runner),
+        None => manager,
+    });
     let mut config = crate::config::LabConfig::default();
     config.code_mode.enabled = true;
     manager
@@ -935,5 +939,141 @@ async fn a_run_hands_a_file_to_a_tool_as_its_owner_or_someone_it_is_shared_with(
     drop(owner);
     assert!(provider.open_stash_file(&token, &id).await.is_err());
     drop(other);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn someone_who_left_the_team_is_told_nothing_more_by_a_running_watch() {
+    let store = crate::dispatch::codemode_notices::NoticeStore::memory().unwrap();
+    let fixture = fixture_with(Arc::new(
+        crate::mcp::runtime::McpRouteRuntime::with_notification_store(store.clone()),
+    ))
+    .await;
+    let access = fixture.access.store().await.unwrap();
+    access
+        .create_team(
+            crate::access::CreateTeamInput::new(fixture.identity.clone(), "crew", "Crew").unwrap(),
+        )
+        .await
+        .unwrap();
+    access
+        .execute_test_statement(
+            "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES('eli-link','eli','external','https://accounts.google.com','eli',NULL,'active',1,1,2,2)",
+        )
+        .await
+        .unwrap();
+    access
+        .add_team_member(
+            crate::access::AddTeamMemberInput::new(
+                fixture.identity.clone(),
+                "crew",
+                "eli",
+                crate::access::TeamRole::Member,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let eli = labby_auth::VerifiedIdentity::external(
+        labby_auth::Authenticator::BrowserSession,
+        "https://accounts.google.com",
+        "eli",
+    )
+    .unwrap();
+    let mut context = fixture.agent_context();
+    let parts = context
+        .extensions
+        .get_mut::<axum::http::request::Parts>()
+        .unwrap();
+    parts.extensions.insert(eli);
+    let auth = parts
+        .extensions
+        .get_mut::<labby_auth::auth_context::AuthContext>()
+        .unwrap();
+    auth.sub = "eli".into();
+    auth.actor_key = Some("eli-agent".into());
+
+    let service = fixture.running.service();
+    let watch = json!({"folder":"vml","owner_kind":"team","owner_id":"crew"});
+    service
+        .dispatch_caller_bound_service("stash", "stash.watch", watch, &context)
+        .await
+        .unwrap();
+    let save = async |name: &str| {
+        let params = json!({
+            "filename":name,"content":"x","folder":"vml","owner_kind":"team","owner_id":"crew"
+        });
+        let (failed, saved) = fixture.call("stash.save_text", params).await;
+        assert!(!failed, "{saved}");
+        fixture.runtime.watches().settled().await;
+    };
+    // What came since the last look: a notice comes again only after 30 seconds.
+    let told = async || {
+        let recipient =
+            crate::mcp::notice_identity::legacy_notice_recipient(service, &context).unwrap();
+        store
+            .deliver(recipient, |batch| {
+                let all = batch.notifications.iter();
+                Some(all.map(|notice| notice.message.clone()).collect::<String>())
+            })
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    };
+    save("before.md").await;
+    assert!(told().await.contains("before.md"));
+    access
+        .execute_test_statement(
+            "UPDATE team_memberships SET status='suspended' WHERE principal_id='eli'",
+        )
+        .await
+        .unwrap();
+    save("after.md").await;
+    assert!(!told().await.contains("after.md"));
+    // The watch itself still runs: it was only Eli who was not to hear.
+    access
+        .execute_test_statement(
+            "UPDATE team_memberships SET status='active' WHERE principal_id='eli'",
+        )
+        .await
+        .unwrap();
+    save("again.md").await;
+    let last = told().await;
+    assert!(
+        last.contains("again.md") && !last.contains("after.md"),
+        "{last}"
+    );
+    fixture.close().await;
+}
+
+/// A snippet hands over what it looked at as a Code Mode run does.
+#[tokio::test]
+async fn a_picture_that_a_snippet_looks_at_comes_with_its_result() {
+    let runner = crate::dispatch::gateway::config_store::test_labby_runner_spawn();
+    let fixture = build_fixture(Default::default(), None, Some(runner)).await;
+    let (_, saved) = fixture
+        .call("stash.save_file", json!({"filename":"a.png","data":PNG}))
+        .await;
+    let source = "---\nname: look\ndescription: Looks at a picture\n---\n```js\nasync (input) => { await callTool('labby::stash', { action: 'stash.view', params: { file_id: input.id } }); return 'seen'; }\n```";
+    let mut request =
+        CallToolRequestParams::new("snippets").with_arguments(serde_json::Map::from_iter([
+            ("action".to_owned(), "snippets.exec".into()),
+            (
+                "params".to_owned(),
+                json!({"name":"look","body":source,"source_format":"markdown","params":{"id":found(&saved, "file_id")}}),
+            ),
+        ]));
+    request.meta = Fixture::request("stash.view", &json!({})).meta;
+    let CallToolResponse::Complete(result) = fixture.send(request).await else {
+        panic!("expected a completed call");
+    };
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let pictures: Vec<_> = result
+        .content
+        .iter()
+        .filter_map(|block| block.as_image())
+        .map(|image| (&*image.mime_type, &*image.data))
+        .collect();
+    assert_eq!(pictures, [("image/png", PNG)]);
     fixture.close().await;
 }
