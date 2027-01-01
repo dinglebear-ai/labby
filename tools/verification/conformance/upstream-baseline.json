@@ -23,12 +23,13 @@
     "reviewed_release": "0.2.0"
   },
   "skills_extension": {
-    "repository": "modelcontextprotocol/modelcontextprotocol",
+    "repository": "modelcontextprotocol/ext-skills",
     "ref": "main",
-    "commit": "d6b31a03504c15677d49b922b6b6ace0ef65728d",
+    "commit": "1556add740cef9fb4322ee084f6ecaa4574fdece",
     "contract": "docs/contracts/skills-extension.md",
     "watched_paths": [
-      "docs/seps/2640-skills-extension.mdx"
+      "specification/",
+      "schema/"
     ],
     "name": "Skills extension (SEP-2640)",
     "code": [
