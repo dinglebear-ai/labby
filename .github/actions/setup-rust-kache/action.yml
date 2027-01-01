@@ -66,9 +66,22 @@ runs:
         # Give active downloads time to finish. Killing the refresh at 60s
         # left runners requesting a removed libdbus-1-dev from stale indexes.
         # Bound stalled connections separately so APT can try another mirror.
-        # shellcheck disable=SC2086
-        if ! $sudo_prefix timeout 180s apt-get -o Acquire::http::Timeout=10 -o Acquire::Languages=none update; then
-          echo "::warning::apt-get update failed or timed out. Trying the available package indexes."
+        # A download can also crawl without ever idling for that long, so a
+        # refresh that runs out of time gets one more try, without the Azure
+        # mirror that hosted runners ask first. APT resumes partial indexes.
+        refreshed=false
+        for limit in 120s 180s; do
+          # shellcheck disable=SC2086
+          if $sudo_prefix timeout "$limit" apt-get -o Acquire::http::Timeout=10 -o Acquire::Languages=none update; then
+            refreshed=true
+            break
+          fi
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            $sudo_prefix sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+          fi
+        done
+        if [ "$refreshed" = false ]; then
+          echo "::warning::apt-get update failed or timed out twice. Trying the available package indexes."
         fi
         # shellcheck disable=SC2086
         $sudo_prefix apt-get install -y $packages

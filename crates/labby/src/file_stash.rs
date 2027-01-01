@@ -1,4 +1,5 @@
 //! Process-owned persistence foundation for the principal-scoped File Stash.
+mod approvals;
 mod artifacts;
 mod blob;
 mod runtime;
@@ -8,6 +9,7 @@ mod visits;
 #[cfg(feature = "gateway")]
 mod watches;
 pub(crate) use crate::access::AccessPrincipalId as PrincipalId;
+pub(crate) use approvals::{Asked, StashApprovals};
 pub(crate) use artifacts::{NewArtifact, StashArtifact, StashVersion, name_key};
 pub(crate) use blob::{BlobStore, DownloadRelease, OpenedBlob, UploadAdmission};
 pub(crate) use runtime::{FileStashRuntime, FileStashStatus};
@@ -19,4 +21,4 @@ pub(crate) use store::{
 };
 pub(crate) use visits::{LinkVisits, PendingVisit};
 #[cfg(feature = "gateway")]
-pub(crate) use watches::{WatchRefused, covers};
+pub(crate) use watches::{StillAllowed, WatchRefused, covers};

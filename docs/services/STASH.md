@@ -293,7 +293,7 @@ first bytes, not from its name or stored type: PNG, JPEG, GIF, or WebP of at mos
 3.75 MB. HTTP answers `file`, `mime_type`, and the base64 `data`.
 
 Inside Code Mode a script's result is text, so pictures that the run looks at are
-added after that result, at most four per run and 7 MiB together as base64, and do
+added after that result, also after that of a snippet, at most four per run and 7 MiB together as base64, and do
 not count against the size limit of its text. One too many is refused with
 `quota_exceeded`. The script gets the file's metadata:
 
@@ -373,6 +373,8 @@ A file landed in your stash folder "vml/shots": "after.png" (52 KB). Its ID is 0
   an OAuth client, a credential, or local stdio, directly or as `labby::stash`
   inside Code Mode. HTTP and the web UI have no inbox and get `invalid_param`.
   A Labby whose agent notifications are off answers `service_unavailable`.
+  Access is checked again for every file that lands: someone who left the Team or
+  lost their access hears nothing more, however long their watch still runs.
 - **What is watched.** The folder and every folder inside it; `vml` covers
   `vml/shots`. An empty `folder` watches files that are in no folder, and nothing
   else. A watch only ever tells about files of the stash it was made for.
@@ -742,9 +744,20 @@ form elicitation. The question names what it covers: the filename, size, and
 folder, or the count, total size, and first names for several files, and for a
 grant the recipient. An answer counts only for the very files it was asked about.
 If a file joined or left the folder in the meantime, nothing happens and the next call asks
-again. A call that cannot succeed fails without a question. A client without form
-elicitation cannot delete or share. HTTP callers and the web UI act for a
+again. A call that cannot succeed fails without a question. HTTP callers and the web UI act for a
 signed-in person and are not asked here.
+
+Some apps cannot show that question, or close it unseen. The call then does
+nothing and fails with `confirmation_required`, an `approval_url` and
+`expires_in_seconds`. The agent gives the address, `/approve/?id=<id>`, to the
+person, who signs in to Labby in a browser, reads the same question and approves
+or declines. After a yes, the agent makes the same call again and it goes ahead,
+once. Only the person whose Stash the agent acts in can open the question, and
+only a browser sign-in with a CSRF token answers it: an access token finds
+nothing at `GET` or `POST /v1/stash/approvals/{id}`. A question ends after 15
+minutes, and so does an answer that is not used. At most 8 wait per person. They
+are kept in memory, so a restart ends them. Without `LABBY_PUBLIC_URL` there is no
+address to give, and a client without form elicitation cannot delete or share.
 
 Grants are explicit, read-only, and bind one file to one grantee AccessStore
 `PrincipalId`. Revocation is effective for the next open, including an already
