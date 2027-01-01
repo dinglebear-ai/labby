@@ -11,12 +11,20 @@
 //! its files, how it is reached, what runs on it, who may use it, or that is
 //! secret, crosses the relay. Neither does a switch that Labby's own settings
 //! page asks to confirm.
+//!
+//! The owner's approval rules go the same way, with the same choice: they are
+//! used beside the ones made on the machine, and are gone once it stops
+//! following. Trusted folders are a machine's own and never cross.
+//! [`SharedSettings::rules`] and [`SharedSettings::take_rules`] are all there is
+//! to it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use labby_agent_host::OwnerId;
 use labby_agent_host::accounts::Accounts;
+use labby_agent_host::approvals::{Approvals, Rule};
 use serde_json::Value;
 
 use crate::config::followed::{ACP_V2, IDLE_STOP, SETTINGS};
@@ -44,6 +52,8 @@ pub struct SharedSettings {
     offer_acp_v2: Arc<dyn Fn(bool) + Send + Sync>,
     /// Hears whose settings are taken here now, by that Labby's name.
     followed: Arc<dyn Fn(Option<String>) + Send + Sync>,
+    /// What people allowed agents for good.
+    approvals: Option<Approvals>,
     /// See [`Self::hold`].
     choice: Arc<tokio::sync::Mutex<()>>,
 }
@@ -57,6 +67,7 @@ impl SharedSettings {
             file,
             offer_acp_v2,
             followed: Arc::new(|_| {}),
+            approvals: None,
             choice: Arc::default(),
         }
     }
@@ -65,6 +76,28 @@ impl SharedSettings {
     pub fn with_followed(mut self, followed: Arc<dyn Fn(Option<String>) + Send + Sync>) -> Self {
         self.followed = followed;
         self
+    }
+
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: Approvals) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+
+    /// The approval rules of `owner` for a machine that follows this Labby.
+    /// `None` when they can't be read: it then keeps those it has.
+    pub(super) async fn rules(&self, owner: &OwnerId) -> Option<Vec<Rule>> {
+        let rules = self.approvals.as_ref()?.to_followers(owner).await;
+        rules.inspect_err(rules_failed).ok()
+    }
+
+    /// Use the approval rules `given` by the Labby that `owner` follows, and no
+    /// others of it. `None` when it follows none any more.
+    pub(super) async fn take_rules(&self, owner: &OwnerId, given: Option<Vec<Rule>>) {
+        if let Some(approvals) = &self.approvals {
+            let taken = approvals.follow(owner, given.unwrap_or_default()).await;
+            drop(taken.inspect_err(rules_failed));
+        }
     }
 
     /// Say whose settings are taken here, after that can have changed.
@@ -161,6 +194,17 @@ impl SharedSettings {
         taken.refused.extend(refused);
         Ok(taken)
     }
+}
+
+fn rules_failed(error: &labby_agent_host::AgentHostError) {
+    tracing::warn!(
+        service = super::SERVICE,
+        event = "relay.approvals",
+        outcome = "failed",
+        kind = error.kind(),
+        %error,
+        "approval rules could not be shared"
+    );
 }
 
 fn given(text: &str) -> Result<Given, String> {

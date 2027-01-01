@@ -176,6 +176,7 @@ const WEB_PAGES: &[&str] = &[
     "/settings",
     "/settings/accounts",
     "/settings/advanced",
+    "/settings/approvals",
     "/settings/authentication",
     "/settings/backup",
     "/settings/core",

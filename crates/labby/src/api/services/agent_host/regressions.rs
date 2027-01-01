@@ -403,3 +403,61 @@ async fn an_open_socket_ends_with_its_grant() {
     assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
     assert_eq!(named.ended().await, SIGNED_OUT);
 }
+
+/// What agents may do unasked is a person's to say: not an agent's, whatever
+/// it was given.
+#[tokio::test]
+async fn approval_rules_are_changed_by_a_person_who_signed_in() {
+    use crate::access::test_support::browser;
+
+    const REFUSED: &str = "not with an access credential";
+    let ask = async |action: &str, scope: &str, session: bool, who: Option<VerifiedIdentity>| {
+        let (state, mut auth) = unreadable();
+        auth.scopes = vec![scope.into()];
+        auth.via_session = session;
+        let params = serde_json::json!({"tool": "Bash", "match": "git status"});
+        let request = serde_json::json!({"action": format!("agent_host.approvals.{action}"), "params": params});
+        let request = Json(serde_json::from_value(request).unwrap());
+        let (auth, who) = (Some(Extension(auth)), who.map(Extension));
+        let refused = handle_action(
+            State(state),
+            None,
+            HeaderMap::new(),
+            auth,
+            who,
+            None,
+            request,
+        );
+        refused
+            .await
+            .map(|_| ())
+            .map_err(|error| error.error.to_string())
+    };
+    let credential =
+        || VerifiedIdentity::local_credential(Authenticator::ProductCredential, "made-up").unwrap();
+    for change in ["add", "set", "remove", "import"] {
+        // An access credential, and a browser's session that came from one.
+        for (session, who) in [(false, Some(credential())), (true, None)] {
+            let refused = ask(change, "lab:admin", session, who).await.unwrap_err();
+            assert!(refused.contains(REFUSED), "{change}: {refused}");
+        }
+        // What an agent's own token and a reader's have.
+        for scope in ["lab", "lab:read", "mcp:tools"] {
+            let refused = ask(change, scope, true, Some(browser("ana")))
+                .await
+                .unwrap_err();
+            assert!(refused.contains("lab:admin"), "{change}: {refused}");
+        }
+        // Someone who signed in gets as far as being looked up.
+        let other = ask(change, "lab:admin", true, Some(browser("ana")))
+            .await
+            .unwrap_err();
+        assert!(
+            !other.contains(REFUSED) && !other.contains("requires"),
+            "{change}: {other}"
+        );
+    }
+    // To look is no change.
+    let list = ask("list", "lab:admin", false, Some(credential())).await;
+    assert!(list.err().is_none_or(|refused| !refused.contains(REFUSED)));
+}

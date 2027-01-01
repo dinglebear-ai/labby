@@ -100,7 +100,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
             .private_no_store()
             .when("mounted only when API authentication is configured on a standalone host")
             .side_effects(
-                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; gives webhook triggers their keys; lists the chats of the machine's own Claude and Codex and adds them as the caller's sessions; installs or removes Labby on the caller's devices over SSH",
+                "adds, signs in, removes, checks, pools or shares the caller's Claude and Codex accounts, or reads their plan use, the tokens chats used or how sessions went, also from linked Labbys; gives webhook triggers their keys; lists the chats of the machine's own Claude and Codex and adds them as the caller's sessions; installs or removes Labby on the caller's devices over SSH; changes what agents may do without asking the caller",
             ),
         RouteDescriptor::new(
             "GET",
@@ -303,6 +303,14 @@ async fn handle_action(
             required_scopes: vec!["lab:admin".into()],
         }));
     }
+    // An agent can be given an access credential, and would then allow itself
+    // what it likes.
+    if withdrawable && accounts::approvals::changes(&request.action) {
+        return Err(ApiError::new(ToolError::Forbidden {
+            message: "what agents may do unasked is changed by a person who signed in, or with this Labby's own token, not with an access credential".into(),
+            required_scopes: vec!["lab:admin".into()],
+        }));
+    }
     let mut made_by = made_by(identity.as_ref());
     if let Some(by) = made_by.as_mut().filter(|_| makes_key) {
         lasting_right(&state, by, auth.email.clone()).await?;
@@ -333,6 +341,7 @@ async fn handle_action(
                 links,
                 caller,
                 devices: accounts::devices::installation_devices().await,
+                approvals: accounts::approvals::installation_approvals(),
                 host,
             };
             let mut result = accounts::dispatch(&context, &action, params).await?;

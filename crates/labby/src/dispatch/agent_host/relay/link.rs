@@ -831,14 +831,18 @@ impl Link {
         {
             // The machine joined again with another key, so this link is old.
             Ok(false) => {}
-            Ok(true) => tracing::warn!(
-                service = SERVICE,
-                event = "relay.ended",
-                labby = %self.joined.labby_name,
-                machine = %self.joined.machine,
-                reason = %why,
-                "the Labby this machine joined does not take it any more; its accounts are withdrawn"
-            ),
+            Ok(true) => {
+                tracing::warn!(
+                    service = SERVICE,
+                    event = "relay.ended",
+                    labby = %self.joined.labby_name,
+                    machine = %self.joined.machine,
+                    reason = %why,
+                    "the Labby this machine joined does not take it any more; its accounts are withdrawn"
+                );
+                let _held = self.settings.hold().await;
+                self.settings.take_rules(&self.joined.owner, None).await;
+            }
             Err(error) => tracing::error!(
                 service = SERVICE,
                 event = "relay.ended",
@@ -1398,23 +1402,36 @@ impl Link {
                 "something shared with this machine was left out"
             );
         }
-        self.take_settings(answer.settings).await;
+        self.take_settings(answer.settings, answer.approvals).await;
         Ok(())
     }
 
     /// Make this Labby's settings those of the main one, if this machine's
     /// owner chose that. What goes wrong is shown and tried again next time:
     /// chats and loans do not depend on it.
-    async fn take_settings(&self, given: Option<Value>) {
+    async fn take_settings(&self, given: Option<Value>, rules: Option<Value>) {
         let owner = &self.joined.owner;
         let held = self.settings.hold().await;
         match self.accounts.settings_from().await {
             Ok(Some((follower, _))) if follower == *owner => {}
             Ok(_) => {
+                self.settings.take_rules(owner, None).await;
                 self.state().settings = Settings::default();
                 return;
             }
             Err(error) => return self.settings_failed(error.to_string()),
+        }
+        match rules.map(serde_json::from_value).transpose() {
+            Ok(None) => {}
+            Ok(rules) => self.settings.take_rules(owner, rules).await,
+            Err(error) => tracing::warn!(
+                service = SERVICE,
+                event = "relay.approvals",
+                outcome = "failed",
+                labby = %self.joined.labby_name,
+                reason = %error,
+                "the approval rules of the Labby this machine joined can't be read"
+            ),
         }
         let Some(given) = given else {
             return self.settings_failed(format!(

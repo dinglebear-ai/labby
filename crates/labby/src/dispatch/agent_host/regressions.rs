@@ -66,6 +66,7 @@ async fn chats_are_only_for_who_may_use_the_machines_login() {
         actor: None,
         caller: usage::UsageCaller::default(),
         devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+        approvals: Ok(approvals::at(dir.path())),
         host: Some(host),
         made_by: None,
         relay: None,

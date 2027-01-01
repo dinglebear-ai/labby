@@ -166,6 +166,11 @@ pub struct SyncAnswer {
     /// Read apart, since loans do not wait for them.
     #[serde(default)]
     settings: Option<Value>,
+    /// The owner's approval rules, for a machine that follows the settings.
+    /// `None` from one that is older or could not read them: the machine then
+    /// keeps those it has. Read apart too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approvals: Option<Value>,
 }
 
 /// The main Labby's answer to a [`labby_agent_host::accounts::LimitReport`].
@@ -683,8 +688,16 @@ impl Relay {
             follow,
             "where this Labby takes its settings from was chosen"
         );
+        if !follow {
+            self.settings.take_rules(owner, None).await;
+        }
         self.settings.say_followed(&self.accounts).await;
         Ok(())
+    }
+
+    /// Tell the machines that somebody's approval rules changed here.
+    pub(super) fn rules_changed(&self) {
+        self.hub.tell_all(&ToMachine::Changed);
     }
 
     /// Tell the machines when this Labby's settings are others than they were
@@ -718,6 +731,7 @@ impl Relay {
             .forget_joined(owner)
             .await
             .map_err(tool_error)?;
+        self.settings.take_rules(owner, None).await;
         self.settings.say_followed(&self.accounts).await;
         tracing::info!(
             service = SERVICE,

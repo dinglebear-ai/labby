@@ -1,0 +1,264 @@
+//! Which folders can be trusted, and which files in them a trust covers.
+//!
+//! Every path is judged where it really leads: links are followed, also one to
+//! a file that is not there yet. Names are compared without regard to capitals,
+//! because on some disks `.GIT` is `.git`.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+
+/// Folders that hold what runs as the person, or their keys.
+const SETTINGS_FOLDERS: &[&str] = &[
+    ".git",
+    ".claude",
+    ".codex",
+    ".vscode",
+    ".cursor",
+    ".idea",
+    ".husky",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".devcontainer",
+];
+/// Files that do, wherever they are.
+const SETTINGS_FILES: &[&str] = &[
+    ".mcp.json",
+    ".claude.json",
+    ".gitconfig",
+    ".gitmodules",
+    ".gitattributes",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".bash_aliases",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".profile",
+    ".envrc",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".pnpmfile.cjs",
+    ".ripgreprc",
+    ".netrc",
+    ".pypirc",
+];
+/// Folders of the system: too wide, though not the root folder.
+const SYSTEM_FOLDERS: &[&str] = &[
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/library",
+    "/opt",
+    "/private",
+    "/private/etc",
+    "/private/tmp",
+    "/private/var",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/system",
+    "/tmp",
+    "/usr",
+    "/usr/local",
+    "/var",
+    "/var/tmp",
+    "/volumes",
+    "/mnt",
+    "/media",
+];
+/// As many links as Linux follows.
+const MAX_LINKS: usize = 40;
+
+/// The folders on this machine that nothing may be trusted to reach.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Machine {
+    /// The person's home folder. Without one, no folder is trusted.
+    pub(super) home: Option<PathBuf>,
+    /// Labby's own, with its accounts and these rules.
+    pub(super) private: Option<PathBuf>,
+}
+
+fn name(part: Component<'_>) -> String {
+    part.as_os_str().to_string_lossy().to_lowercase()
+}
+
+fn is_settings(name: &str) -> bool {
+    SETTINGS_FOLDERS.contains(&name) || SETTINGS_FILES.contains(&name)
+}
+
+fn lower(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+fn is_inside(path: &Path, folder: &Path) -> bool {
+    lower(path).starts_with(lower(folder))
+}
+
+/// Where the absolute `path` really leads, also for what is not there yet.
+/// `None` when that cannot be told.
+pub(super) fn real(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let parts = |path: &Path| -> Vec<OsString> {
+        path.components()
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let mut left: VecDeque<OsString> = parts(path).into();
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = left.pop_front() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        at.push(&part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return None;
+                }
+                let target = std::fs::read_link(&at).ok()?;
+                at.pop();
+                for part in parts(&target).into_iter().rev() {
+                    left.push_front(part);
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(at)
+}
+
+impl Machine {
+    /// Why the folder `path` can never be trusted, or where it really is.
+    pub(super) fn trustable(&self, path: &Path) -> Result<PathBuf, String> {
+        let shown = path.display();
+        if !path.is_absolute() {
+            return Err("a trusted folder needs its whole path, from the root folder on".into());
+        }
+        let Some(at) = real(path) else {
+            return Err(format!("{shown} could not be read, so it can't be trusted"));
+        };
+        let Some(home) = self.home.as_deref().and_then(real) else {
+            return Err(format!(
+                "Labby can't tell where your home folder is, so {shown} can't be trusted"
+            ));
+        };
+        let system = SYSTEM_FOLDERS
+            .iter()
+            .any(|one| lower(&at) == Path::new(one));
+        if at.parent().is_none() || is_inside(&home, &at) || system {
+            return Err(format!(
+                "{shown} is too wide to trust: pick a project folder inside it"
+            ));
+        }
+        // A project in an agent's own folder for worktrees is a project.
+        // `.git/worktrees` is not one.
+        let names: Vec<String> = at.components().map(name).collect();
+        let settings = names.iter().enumerate().any(|(i, name)| {
+            let project = name != ".git"
+                && names.get(i + 1).is_some_and(|next| next == "worktrees")
+                && names.len() > i + 2;
+            is_settings(name) && !project
+        });
+        if settings {
+            return Err(format!(
+                "{shown} holds settings or keys that run or sign in as you, so it can't be trusted"
+            ));
+        }
+        if self.is_private(&at) {
+            return Err(format!(
+                "{shown} holds Labby's own data, so it can't be trusted"
+            ));
+        }
+        Ok(at)
+    }
+
+    /// Whether `at` is in Labby's own folder, or around it.
+    fn is_private(&self, at: &Path) -> bool {
+        self.private.as_deref().is_some_and(|private| {
+            real(private).is_none_or(|own| is_inside(at, &own) || is_inside(&own, at))
+        })
+    }
+
+    /// Whether trusting `folder` covers the file `path`. The folder is judged
+    /// again: it can be a link now.
+    pub(super) fn covers(&self, folder: &Path, path: &Path) -> bool {
+        // `a/link/..` is not where `a` is to everyone who reads it.
+        if path.components().any(|part| part == Component::ParentDir) {
+            return false;
+        }
+        let (Ok(folder), Some(at)) = (self.trustable(folder), real(path)) else {
+            return false;
+        };
+        let Ok(below) = lower(&at).strip_prefix(lower(&folder)).map(Path::to_owned) else {
+            return false;
+        };
+        !below.components().any(|part| is_settings(&name(part)))
+    }
+
+    /// Whether `word` of a command run in `cwd` names settings, keys or
+    /// something of Labby's.
+    pub(super) fn is_sensitive(&self, cwd: &Path, word: &str) -> bool {
+        let path = match (word.strip_prefix('~'), &self.home) {
+            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                home.join(rest.trim_start_matches('/'))
+            }
+            _ => cwd.join(word),
+        };
+        let named = |path: &Path| path.components().any(|part| is_settings(&name(part)));
+        if named(Path::new(word)) {
+            return true;
+        }
+        let Some(at) = real(&path) else {
+            return path.is_absolute();
+        };
+        // What the chat's own folder is called says nothing about the word.
+        let own = real(cwd).unwrap_or_default();
+        let below = at.strip_prefix(&own).unwrap_or(&at);
+        let labbys = self
+            .private
+            .as_deref()
+            .is_some_and(|private| real(private).is_none_or(|own| is_inside(&at, &own)));
+        // Labby keeps the folders of chats without one in its own.
+        named(below) || (labbys && !(own.parent().is_some() && is_inside(&at, &own)))
+    }
+}
+
+/// Whether a pattern of file names stays in the folder it is used in, and away
+/// from settings.
+pub(super) fn is_tame(pattern: &str) -> bool {
+    let lower = pattern.to_lowercase();
+    let starts = |c: char| matches!(c, '{' | ',' | '!' | '(' | '|');
+    let climbs = lower.contains("..") || lower.contains('\\') || lower.contains('~');
+    let absolute = lower.split(starts).any(|part| part.starts_with('/'));
+    let named = lower
+        .split(|c: char| matches!(c, '/' | '{' | '}' | ',' | '(' | ')' | '|' | '!'))
+        .any(is_settings);
+    // A `.` with a pattern right after it can be any of them.
+    let hidden = [".*", ".?", ".[", ".{", "[.", "}."]
+        .iter()
+        .any(|odd| lower.contains(odd) && lower.split('/').any(|part| part.starts_with(odd)))
+        || lower.contains("[.");
+    !(climbs || absolute || named || hidden)
+}
+
+#[cfg(test)]
+mod tests;

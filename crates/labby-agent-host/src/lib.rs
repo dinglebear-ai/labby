@@ -16,6 +16,7 @@
 //! be built and tested against stand-ins for the others.
 
 pub mod accounts;
+pub mod approvals;
 pub mod host;
 pub mod library;
 pub mod map;

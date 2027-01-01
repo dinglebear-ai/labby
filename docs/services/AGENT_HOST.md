@@ -332,6 +332,11 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | `agent_host.relay.follow_settings` | `follow` (default `true`) | takes this Labby's [shared settings](#share-accounts-with-your-other-machines) from the Labby it joined, or stops that |
 | `agent_host.relay.leave` | none | leaves that Labby (destructive) |
 | `agent_host.relay.retry` | none | tries the connection and every paused account again at once |
+| `agent_host.approvals.list` | none | returns the caller's [approval rules](#approval-rules) (`rules`), the folders this machine trusts (`folders`), the `agents` that rules answer, and in `from` the Labby some of the rules come from |
+| `agent_host.approvals.add` | `tool`, and for `Bash` `match`, or `folder`; `agent` and `made_in` (optional) | saves a rule, or trusts a folder; one that is there is turned on |
+| `agent_host.approvals.set` | `id` of a rule or a `folder`, and `on` | turns it on or off |
+| `agent_host.approvals.remove` | `id` of a rule or a `folder` | takes it off the list |
+| `agent_host.approvals.import` | `rules` and `folders`, each a list, and `made_in` (optional) | takes in what an app kept itself, and names in `skipped` what Labby's checks refuse |
 | `agent_host.usage.report` | any of `since`, `until`, `by`, `only`, `everyone`, `time_zone` and `limit` | returns what agent chats used; see [Token use](#token-use). It and the `agent_host.activity` actions need no `lab:admin`, except for `everyone`, `linked` and `labby` |
 | `agent_host.activity.report` | any of `since`, `until`, `by`, `only`, `tool`, `everyone`, `linked`, `labby` and `time_zone` | returns how turns went; see [Session activity](#session-activity) |
 | `agent_host.activity.sessions` | the same but `by`, and `search`, `sort`, `limit` and `offset` | returns every session with what it did |
@@ -546,8 +551,10 @@ after `leave`.
 
 - **Shared:** `acp_v2` and `idle_stop_minutes` under `[agent_host]`; the limits
   and `trace_params` under `[code_mode]`; `[mcp_apps]`; `auto_reconnect` under
-  `[gateway]`; `upstream_request_timeout_ms` and `upstream_relay_timeout_ms`.
-- **Never shared:** paths, addresses, ports, adapters, servers, sign-ins, tokens,
+  `[gateway]`; `upstream_request_timeout_ms` and `upstream_relay_timeout_ms`;
+  and, outside the file, the [approval rules](#approval-rules) of the person who
+  joined the machine.
+- **Never shared:** trusted folders, paths, addresses, ports, adapters, servers, sign-ins, tokens,
   schedules, how many agents may run, whether Code Mode is on, and everything
   else.
 
@@ -1567,6 +1574,57 @@ first has the agent's, a later one has the agent's behind its number, such as
   no new question. When it offers only a lasting approval, the person is asked.
 - An option of a kind that ACP does not define is not shown and cannot be
   picked. A question without an option that approves can only be denied.
+
+### Approval rules
+
+A person can answer a kind of question for good. Labby keeps the answer, so it
+holds in every app that shows their chats, and with no app connected. Each owner
+has one list, under Settings › Approvals or through the
+[`agent_host.approvals` actions](#account-actions):
+
+- **A rule** allows a command by its program and action, such as `git status` or
+  `cargo test`, or one tool of an MCP server.
+- **A trusted folder** lets Claude read and change the files in it. Folders are
+  this machine's own.
+
+Rules answer Claude. **Codex always asks:** it runs ordinary commands in its
+sandbox without a question, and what it does ask about is leaving the sandbox or
+a risky command, which no rule may answer.
+
+What no rule answers goes to the person, as before:
+
+- a question that a safety check, or an `ask` rule or a hook in the person's own
+  Claude settings, raised. Claude then leaves its own lasting yes out, and a rule
+  answers only where that is offered. It offers one for `WebFetch`, `Skill` and
+  some other tools either way, so they can have no rule;
+- any question in plan mode, in a session that only reads, or about a tool that a
+  client runs;
+- a command that can do more than its name says: one with `&&`, a pipe, a
+  redirect, quotes, a variable or a pattern in it, one that runs another command
+  (`sudo`, `env`, `xargs`, `bash -c`) or runs one later, and one with an option
+  that makes it do so;
+- an MCP tool that runs commands or writes files, and a tool of a server that
+  comes from a repository or a plugin;
+- files outside the trusted folders. The home folder, the root folder, Labby's
+  own folder and what holds them can't be trusted. In a trusted folder, Claude
+  still asks about `.git`, `.claude`, `.codex`, `.vscode` and files that hold keys;
+- everything, while the rules can't be read.
+
+A rule answers one call with the agent's `allow_once`. The agent never gets a
+lasting yes from it, so a rule that is turned off or removed stops at once. The
+call is confirmed as `setting`, with the rule or folder under
+`_meta.labby.approvedBy`, and the log has a line with the rule's id.
+
+Only a person who signed in, or Labby's own token on the machine, changes the
+list. An access credential, an agent session's own token and Code Mode can't. This
+is no wall against an agent that runs as Labby's OS user: it can write Labby's
+files, as it can every file of that user (see [Contract](#contract)).
+
+A machine that [takes its settings](#share-accounts-with-your-other-machines) from
+the main Labby also takes the rules that are on there. They are shown apart and
+are changed on the main Labby. A change reaches the machine with the next sync;
+while the main Labby is away, the machine goes on with those it has. Ending it
+drops them, and the machine's own stay.
 
 ### Old turns in pages
 
@@ -2630,8 +2688,11 @@ with `flowControl`.
   The `reasonMessage` of a denied tool call is shown to people, but ACP has no
   place for it: the agent only learns that the call was denied. The host takes
   it all the same, since nothing should keep a person from saying no.
-- **The host never auto-approves**, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode.
-  See [Tool calls without a client](#tool-calls-without-a-client). All other
+- **The host approves nothing by itself**, with two exceptions, and never in
+  read-only or plan mode: what the person allowed for good in their
+  [approval rules](#approval-rules), and calls to Labby's own tools, in a Codex
+  session whose client asked for it when the session started
+  ([Tool calls without a client](#tool-calls-without-a-client)). All other
   permission requests, and elicitations, go to clients and wait for an answer,
   but for those that [no chat can show](#requests-no-chat-can-show), which the
   host never answers with a yes. A full-access mode, in which an agent does not

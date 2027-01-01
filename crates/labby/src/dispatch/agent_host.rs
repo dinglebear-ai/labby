@@ -37,6 +37,7 @@ use crate::dispatch::helpers::{
 };
 
 pub mod activity;
+pub mod approvals;
 mod artifacts;
 pub mod automations;
 pub mod devices;
@@ -58,6 +59,27 @@ const ACCOUNT_ID: ParamSpec = ParamSpec {
     ty: "string",
     required: true,
     description: "Account id from agent_host.accounts.list",
+};
+
+const APPROVAL_RULE: ParamSpec = ParamSpec {
+    name: "id",
+    ty: "string",
+    required: false,
+    description: "Rule id from agent_host.approvals.list. Give this or folder",
+};
+
+const APPROVED_FOLDER: ParamSpec = ParamSpec {
+    name: "folder",
+    ty: "string",
+    required: false,
+    description: "Path of a trusted folder, as agent_host.approvals.list gives it",
+};
+
+const APPROVED_IN: ParamSpec = ParamSpec {
+    name: "made_in",
+    ty: "string",
+    required: false,
+    description: "The app it is made in, to show beside it",
 };
 
 const SIGN_IN_ID: ParamSpec = ParamSpec {
@@ -494,6 +516,100 @@ pub const ACTIONS: &[ActionSpec] = &[
         output_schema: None,
     },
     ActionSpec {
+        name: "agent_host.approvals.list",
+        description: "List what you allowed for good: rules for commands and MCP tools, and the folders you trust on this machine. They answer Claude's plain questions in every app that shows your chats, and with none open. Codex always asks",
+        destructive: false,
+        requires_admin: true,
+        params: &[],
+        returns: "Approvals",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.approvals.add",
+        description: "Save a rule, or trust a folder of this machine, so that Claude is not asked about it again. Refused for a command that can run more than its name says, and for folders such as your home folder or .git. Needs a person who signed in",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "tool",
+                ty: "string",
+                required: false,
+                description: "`Bash`, or an MCP tool as Claude names it, such as mcp__server__tool. Give this or folder",
+            },
+            ParamSpec {
+                name: "match",
+                ty: "string",
+                required: false,
+                description: "For Bash, the command's program and action, such as `git status`",
+            },
+            ParamSpec {
+                name: "folder",
+                ty: "string",
+                required: false,
+                description: "Whole path of a folder whose files agents may read and change, but for settings such as .git in it. It stays on this machine",
+            },
+            ParamSpec {
+                name: "agent",
+                ty: "string",
+                required: false,
+                description: "The agent the rule answers: claude, the only one so far (default claude)",
+            },
+            APPROVED_IN,
+        ],
+        returns: "ApprovalRule | TrustedFolder",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.approvals.set",
+        description: "Turn a rule or a trusted folder on or off. It counts from the next question on. Needs a person who signed in",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            APPROVAL_RULE,
+            APPROVED_FOLDER,
+            ParamSpec {
+                name: "on",
+                ty: "boolean",
+                required: true,
+                description: "false has Claude ask again",
+            },
+        ],
+        returns: "ApprovalSwitch",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.approvals.remove",
+        description: "Remove a rule or a trusted folder, so that Claude asks again. Needs a person who signed in",
+        destructive: false,
+        requires_admin: true,
+        params: &[APPROVAL_RULE, APPROVED_FOLDER],
+        returns: "ApprovalRemoved",
+        output_schema: None,
+    },
+    ActionSpec {
+        name: "agent_host.approvals.import",
+        description: "Take in rules and trusted folders that another app kept itself. Each is checked as a new one is; those that are refused are named with the reason, and doing it again changes nothing. Needs a person who signed in",
+        destructive: false,
+        requires_admin: true,
+        params: &[
+            ParamSpec {
+                name: "rules",
+                ty: "array",
+                required: false,
+                description: "Up to 500 of {tool, match, on, agent, made}, with made in milliseconds since 1970. One without `on: true` is saved as off",
+            },
+            ParamSpec {
+                name: "folders",
+                ty: "array",
+                required: false,
+                description: "Up to 500 of {path, on, made}",
+            },
+            APPROVED_IN,
+        ],
+        returns: "ApprovalImport",
+        output_schema: None,
+    },
+    ActionSpec {
         name: "agent_host.relay.status",
         description: "Show the machines that joined this Labby with what they have on loan, and the Labby this machine joined with the state of its connection",
         destructive: false,
@@ -586,7 +702,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.relay.follow_settings",
-        description: "Take this Labby's shared settings (offering ACP v2, when idle agents stop, Code Mode limits, MCP Apps, upstream timeouts and reconnecting) from the main Labby this machine joined, now and whenever they change there, or stop that. They replace the ones here and stay after it stops. Paths, ports, sign-ins, servers and schedules are never shared",
+        description: "Take this Labby's shared settings (offering ACP v2, when idle agents stop, Code Mode limits, MCP Apps, upstream timeouts and reconnecting) and your approval rules from the main Labby this machine joined, now and whenever they change there, or stop that. The settings replace the ones here and stay after it stops; the rules are used beside the ones made here and go. Trusted folders, paths, ports, sign-ins, servers and schedules are never shared",
         destructive: false,
         requires_admin: true,
         params: &[ParamSpec {
@@ -944,6 +1060,8 @@ pub struct AgentHostDispatchContext {
     pub caller: usage::UsageCaller,
     /// The machines this Labby installed itself on.
     pub devices: Result<devices::Devices, ToolError>,
+    /// What people here allowed agents for good.
+    pub approvals: Result<labby_agent_host::approvals::Approvals, ToolError>,
     /// The agent host, for the actions that [`needs_host`] names.
     pub host: Option<LabbyHost>,
 }
@@ -1140,6 +1258,9 @@ pub async fn dispatch(
                 .await
                 .map_err(tool_error)?,
         ),
+        rules if rules.starts_with(approvals::PREFIX) => {
+            approvals::dispatch(context, rules, &params).await
+        }
         shared if shared.starts_with("agent_host.relay.") => {
             relay::dispatch(context, shared, &params).await
         }
@@ -1613,7 +1734,8 @@ fn installation_settings() -> Result<shared_settings::SharedSettings, ToolError>
             take_acp_v2(host, runtime);
         }
     };
-    let settings = shared_settings::SharedSettings::new(file, Arc::new(offer));
+    let settings = shared_settings::SharedSettings::new(file, Arc::new(offer))
+        .with_approvals(approvals::installation_approvals()?);
     Ok(settings.with_followed(Arc::new(crate::config::followed::set)))
 }
 
@@ -1961,6 +2083,7 @@ mod tests {
             actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+            approvals: Ok(approvals::at(dir.path())),
             host: None,
         }
     }
@@ -2221,6 +2344,7 @@ mod tests {
             actor: None,
             caller: usage::UsageCaller::default(),
             devices: context.devices.clone(),
+            approvals: context.approvals.clone(),
             host: None,
         };
         let error = dispatch(
@@ -2356,6 +2480,7 @@ mod tests {
             actor: None,
             caller: usage::UsageCaller::default(),
             devices: Ok(devices::Devices::open(dir.path(), "no-ssh-here".into()).unwrap()),
+            approvals: Ok(approvals::at(dir.path())),
             host: None,
         };
         let params = json!({ "provider": "claude", "label": "here", "machine_login": true });
