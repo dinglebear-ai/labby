@@ -11,6 +11,7 @@
 
 use std::time::{Duration, Instant};
 
+use futures::TryFutureExt as _;
 use labby_codemode::{CodeModeInputError, CodeModeInputRequests, RunInput};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
@@ -27,6 +28,7 @@ pub(crate) use super::code_mode_files::FilesCall;
 use super::helpers::estimate_call_tool_response_size;
 use super::logging::UpstreamRequestLog;
 use super::pooled_progress::ProgressRoute;
+use super::resource_links::ResourceLinks;
 use super::tool_call_cancel::call_tool_once_with_options_cancel_aware;
 use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
@@ -244,6 +246,7 @@ pub(super) async fn call_tool_with_input(
     pool: &UpstreamPool,
     upstream_name: &str,
     peer: &Peer<RoleClient>,
+    links: &ResourceLinks,
     mut params: CallToolRequestParams,
     subject: Option<&str>,
     event: UpstreamRequestLog<'_>,
@@ -251,6 +254,7 @@ pub(super) async fn call_tool_with_input(
     files: Option<&FilesCall<'_>>,
     progress: Option<&ProgressRoute>,
 ) -> Result<CallToolResult, InputCallError> {
+    params.arguments = links.arguments(params.arguments);
     let meta = with_files_declaration(
         input.and_then(|(input, _)| request_meta(input)),
         files.map(|files| files.files),
@@ -273,7 +277,8 @@ pub(super) async fn call_tool_with_input(
                 params.clone(),
                 meta.clone(),
                 progress,
-            ),
+            )
+            .map_ok(|response| links.tool_response(response)),
             estimate_call_tool_response_size,
             subject,
             |error| format!("upstream call failed: {error}"),
@@ -659,6 +664,7 @@ mod tests {
             &pool,
             "files-upstream",
             client.peer(),
+            &ResourceLinks::UNCHANGED,
             params,
             None,
             UpstreamRequestLog::tool("files-upstream", "upload.tool", false),

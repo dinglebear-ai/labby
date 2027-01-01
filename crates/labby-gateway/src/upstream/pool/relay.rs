@@ -114,6 +114,7 @@ use super::relay_cancellation::{
     await_relay_send, dispatch_relay_cancellation, spawn_bounded_handle_cancellation,
 };
 use super::relay_input;
+use super::resource_links::ResourceLinks;
 use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
 };
@@ -199,6 +200,9 @@ pub(super) struct RelayRouteState {
     cancellation_notification_notify: Notify,
     task_notification_sequence: AtomicU64,
     task_notification_notify: Notify,
+    /// How resource URIs in this connection's answers are rewritten; set once
+    /// the connection is open.
+    resource_links: std::sync::OnceLock<ResourceLinks>,
     /// `notifications/events/*` for proxied `events/stream` requests.
     pub(super) events: super::events::EventBus,
     #[cfg(test)]
@@ -208,6 +212,12 @@ pub(super) struct RelayRouteState {
 }
 
 impl RelayRouteState {
+    pub(super) fn resource_links(&self) -> &ResourceLinks {
+        self.resource_links
+            .get()
+            .unwrap_or(&ResourceLinks::UNCHANGED)
+    }
+
     async fn register_request(
         &self,
         upstream_request_id: RequestId,
@@ -752,7 +762,8 @@ impl RelayClientHandler {
         })
     }
 
-    pub(super) async fn forward_task_status(&self, params: TaskStatusNotificationParams) {
+    pub(super) async fn forward_task_status(&self, mut params: TaskStatusNotificationParams) {
+        self.routes.resource_links().task(&mut params.task);
         let task_id = params.task.task.task_id.clone();
         let status = params.task.status();
         let downstream = self.downstream().await;
@@ -1002,6 +1013,8 @@ async fn send_relay_request(
     timeout: Duration,
     deadline: tokio::time::Instant,
 ) -> Result<ServerResult, ServiceError> {
+    // An extension's answer is its own, even when it looks like a tool result.
+    let rewrites_links = !matches!(request, ClientRequest::CustomRequest(_));
     let cancellation_token = uuid::Uuid::new_v4().to_string();
     request_meta
         .get_or_insert_with(RequestMetaObject::new)
@@ -1193,7 +1206,11 @@ async fn send_relay_request(
     };
 
     routes.schedule_unregister_request(upstream_request_id);
-    result
+    if rewrites_links {
+        result.map(|result| routes.resource_links().server_result(result))
+    } else {
+        result
+    }
 }
 
 type RelayToolRequestFuture<'a> = BoxFuture<'a, Result<ServerResult, ServiceError>>;
@@ -1205,7 +1222,7 @@ fn send_relay_tool_request_with_header_recovery<'a>(
     downstream: &'a Peer<RoleServer>,
     upstream_name: &'a str,
     cancellation_sender: Option<&'a HttpCancellationSender>,
-    params: CallToolRequestParams,
+    mut params: CallToolRequestParams,
     request_meta: Option<RequestMetaObject>,
     downstream_request_id: RequestId,
     downstream_cancel: CancellationToken,
@@ -1214,6 +1231,7 @@ fn send_relay_tool_request_with_header_recovery<'a>(
 ) -> RelayToolRequestFuture<'a> {
     Box::pin(async move {
         let attempt = Instant::now();
+        params.arguments = routes.resource_links().arguments(params.arguments);
         let retry_params = params.clone();
         let retry_request_meta = request_meta.clone();
         let retry_downstream_request_id = downstream_request_id.clone();
@@ -2138,6 +2156,7 @@ impl UpstreamPool {
                 let upstream_name = config.name.clone();
                 let cancellation_sender = cancellation_sender.clone();
                 let request_deadline = relay_input::bridged_request_deadline(timeout);
+                params.arguments = routes.resource_links().arguments(params.arguments);
                 async move {
                     send_relay_request(
                         &peer,
@@ -3069,6 +3088,9 @@ impl UpstreamPool {
             }
         };
         let peer = conn.peer.clone();
+        routes
+            .resource_links
+            .get_or_init(|| ResourceLinks::for_config(config, &peer));
         let generation = conn.runtime.generation;
         if !self.upstream_config_matches(config) {
             conn.shutdown(&config.name, "relay.config.changed").await;
