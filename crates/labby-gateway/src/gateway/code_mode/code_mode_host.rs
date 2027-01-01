@@ -679,7 +679,26 @@ impl CodeModeHost for GatewayManager {
             );
             outcome.ui = Some(ui);
         }
+        if let Some(artifacts) = ctx.artifacts.as_ref() {
+            self.keep_returned_files(&mut outcome, surface, scope, artifacts)
+                .await;
+        }
         Ok(outcome)
+    }
+
+    async fn keep_artifact(
+        &self,
+        keep: labby_codemode::ArtifactToKeep,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        artifacts: labby_codemode::file_handles::RunArtifacts,
+    ) -> Result<Option<Value>, ToolError> {
+        match super::resources::stash_provider(self, surface, scope).await {
+            Ok((token, provider)) => provider.keep_artifact(token, keep, artifacts).await,
+            // Nobody asked, so a run that cannot use the Stash has lost nothing.
+            Err(_) if keep.choice == labby_codemode::StashChoice::Unsaid => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     async fn list_resources(
@@ -1383,6 +1402,77 @@ impl GatewayManager {
             }),
             ui: None,
         })
+    }
+
+    /// Keep the files a tool returned in the caller's Stash too, where the run
+    /// has one, and say so beside each.
+    async fn keep_returned_files(
+        &self,
+        outcome: &mut ToolCallOutcome,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        artifacts: &labby_codemode::file_handles::RunArtifacts,
+    ) {
+        /// Together, as the tool's own answer waits for them.
+        const LONGEST: Duration = Duration::from_secs(3);
+        let extension = crate::upstream::pool::extensions::FILES_EXTENSION_ID;
+        let Some(saved) = outcome
+            .full_result
+            .as_mut()
+            .and_then(|result| {
+                result
+                    .get_mut("_meta")?
+                    .get_mut(extension)?
+                    .get_mut("saved")?
+                    .as_array_mut()
+            })
+            .filter(|saved| !saved.is_empty())
+        else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + LONGEST;
+        for (at, file) in saved.iter_mut().enumerate() {
+            let text = |key: &str| file.get(key).and_then(Value::as_str).map(str::to_owned);
+            let (Some(artifact_id), Some(name), Some(content_type)) =
+                (text("artifactId"), text("name"), text("mimeType"))
+            else {
+                continue;
+            };
+            // Tools give unrelated files the same name, so each gets its own.
+            let unique = artifact_id.get(artifact_id.len().saturating_sub(8)..);
+            let path = format!("files/{}-{name}", unique.unwrap_or_default());
+            let keep = labby_codemode::ArtifactToKeep {
+                artifact_id,
+                path,
+                content_type,
+                choice: labby_codemode::StashChoice::Unsaid,
+                in_chat: None,
+            };
+            let kept = tokio::time::timeout_at(
+                deadline,
+                self.keep_artifact(keep, surface, scope, artifacts.clone()),
+            )
+            .await;
+            let kept = match kept {
+                Ok(Ok(Some(kept))) => kept,
+                Ok(Ok(None)) => continue,
+                // The file is an artifact all the same.
+                Ok(Err(error)) => serde_json::json!({
+                    "error": {"kind": error.kind(), "message": error.user_message()}
+                }),
+                Err(_) => break,
+            };
+            if let Some(shown) = outcome
+                .value
+                .pointer_mut(&format!("/files/{at}"))
+                .and_then(Value::as_object_mut)
+            {
+                shown.insert("stash".to_owned(), kept.clone());
+            }
+            if let Some(file) = file.as_object_mut() {
+                file.insert("stash".to_owned(), kept);
+            }
+        }
     }
 
     /// Dispatch one of Labby's own services through the host adapter, with the

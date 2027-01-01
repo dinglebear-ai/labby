@@ -116,7 +116,7 @@ async fn scopes_that_share_retention_still_cannot_reach_each_others_artifacts() 
         )
         .await
         .expect("write");
-        enroll(&root, &mut receipt, &caller, scope)
+        enroll(&root, &mut receipt, &caller, scope, Made::Deliberately)
             .await
             .expect("enroll");
         ids.push(receipt.artifact_id.expect("id"));

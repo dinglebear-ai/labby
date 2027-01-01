@@ -1,3 +1,4 @@
+mod places;
 mod public_links;
 mod text;
 pub(super) mod versions;
@@ -99,6 +100,8 @@ pub(crate) struct ListFilter {
     /// A case-folded part of the display name. It is matched in the query, so a
     /// page is full of matches instead of being what is left of one.
     pub(crate) search: Option<String>,
+    /// Only what is in the agents' space, or only what is not.
+    pub(crate) in_agents_space: Option<bool>,
 }
 
 /// A file that is stored, committed, and not past its own expiry. An expired
@@ -131,6 +134,8 @@ pub(crate) enum UploadKind {
     /// The next version of the owner's file of the same name, if there is one
     /// that this reader may save over; otherwise a new file.
     Replace(Reader),
+    /// What an agent made and nobody asked to save: see [`places`].
+    Unasked,
     /// The first or next version of the artifact with this ID.
     Artifact(String),
 }
@@ -195,6 +200,23 @@ pub(crate) fn is_temp_folder(folder: &str) -> bool {
         let part = part.to_lowercase();
         part == "temp" || part.ends_with("-temp")
     })
+}
+
+/// The top folder of the agents' own space: what agents make goes there by
+/// itself, and leaves the rest of the Stash to its owner.
+pub(crate) const AGENTS_FOLDER: &str = "agents";
+
+fn is_agents_folder(folder: &str) -> bool {
+    folder
+        .strip_prefix(AGENTS_FOLDER)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether moving a file this way is how its owner keeps one that would
+/// otherwise run out.
+fn keeps_file(from: &str, to: &str) -> bool {
+    !is_temp_folder(to)
+        && (is_temp_folder(from) || (is_agents_folder(from) && !is_agents_folder(to)))
 }
 
 /// One use of the Stash by whoever holds the link. Consuming it removes it.
@@ -698,15 +720,26 @@ impl FileStashStore {
                 &[],
             )?;
             let declared = i64::try_from(declared_bytes).map_err(|_| FileStashStoreError::QuotaExceeded)?;
+            let unasked = matches!(kind, UploadKind::Unasked);
+            let (display_name, collision_key) = if unasked {
+                places::unasked_name(&tx, &owner, &collision_key, &display_name)?
+            } else {
+                (display_name, collision_key)
+            };
             let replaces = match &kind {
                 UploadKind::Replace(reader) => {
                     versions::replaceable_file(&tx, &owner, &collision_key, reader.clone())?
+                }
+                UploadKind::Unasked => {
+                    versions::replaceable_file(&tx, &owner, &collision_key, Reader::Agent)?
                 }
                 UploadKind::New | UploadKind::Artifact(_) => None,
             };
             // The next version of an artifact or a file makes no other file.
             let adds_file = match &kind {
                 UploadKind::New | UploadKind::Replace(_) => replaces.is_none(),
+                // It can still become another file when it is committed.
+                UploadKind::Unasked => true,
                 UploadKind::Artifact(id) => tx
                     .query_row(
                         "SELECT NOT EXISTS(SELECT 1 FROM artifacts WHERE owner_principal_id=?1 AND artifact_id=?2)",
@@ -748,7 +781,7 @@ impl FileStashStore {
             // The file keeps its name while the upload is under way, so the
             // upload claims one that no name can be.
             let pending_key = if replaces.is_some() {
-                versions::replacing_key(&collision_key, &upload_id)
+                versions::replacing_key(&collision_key, &upload_id, unasked)
             } else {
                 collision_key.clone()
             };
@@ -833,7 +866,7 @@ impl FileStashStore {
             if state.as_deref() != Some("blob_published") { return Err(FileStashStoreError::Integrity); }
             let artifact = NewArtifact::of_upload(&tx, &upload_id)?;
             // Delete pending first so its cross-table name claim is released in this transaction.
-            let (owner,name,key,size,folder,content_type,retain_seconds,saved_by,replaces): (String,String,String,i64,String,String,Option<i64>,Option<String>,Option<String>) = tx.query_row(
+            let (owner,mut name,reserved_key,size,folder,content_type,retain_seconds,saved_by,replaces): (String,String,String,i64,String,String,Option<i64>,Option<String>,Option<String>) = tx.query_row(
                 "DELETE FROM pending_uploads WHERE upload_id=?1 RETURNING owner_principal_id,display_name,collision_key,reserved_bytes,folder,content_type,retain_seconds,saved_by,replaces",
                 [&upload_id],
                 |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)),
@@ -843,7 +876,15 @@ impl FileStashStore {
                 tx.commit().map_err(FileStashStoreError::sqlite)?;
                 return Ok(committed);
             }
-            let key = versions::real_key(&key).to_owned();
+            let mut key = versions::real_key(&reserved_key).to_owned();
+            let mut replaces = replaces;
+            if versions::is_unasked(&reserved_key) {
+                // Somebody can have shared the file or kept it meanwhile.
+                let (free_name, free_key) = places::unasked_name(&tx, &owner, &key, &name)?;
+                if free_key != key {
+                    (name, key, replaces) = (free_name, free_key, None);
+                }
+            }
             if let Some(file_id) = replaces {
                 let content = versions::Content {
                     blob_key: &upload_id,
@@ -918,6 +959,7 @@ impl FileStashStore {
             folder: None,
             artifact_id: None,
             search: None,
+            in_agents_space: None,
         };
         self.list_matching_files(principal, after, limit, filter)
             .await
@@ -944,10 +986,11 @@ impl FileStashStore {
                  AND (?6 IS NULL OR instr(CASE WHEN f.folder='' THEN f.collision_key ELSE substr(f.collision_key,length(f.folder)+2) END,?6)>0) \
                  AND {visible_f} \
                  AND (?8 IS NULL OR (a.artifact_id=?8 AND a.owner_principal_id=?1)) \
-                 ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4",visible_f=visible_to("f.",7)
+                 AND (?9 IS NULL OR (f.owner_principal_id=?1 AND ?9=(f.folder='{AGENTS_FOLDER}' OR substr(f.folder,1,{agents_prefix})='{AGENTS_FOLDER}/'))) \
+                 ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4",visible_f=visible_to("f.",7),agents_prefix=AGENTS_FOLDER.len()+1
             )).map_err(FileStashStoreError::sqlite)?;
             let rows = statement.query_map(
-                params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),filter.folder,filter.search,filter.reader.filter(),filter.artifact_id],
+                params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),filter.folder,filter.search,filter.reader.filter(),filter.artifact_id,filter.in_agents_space],
                 |row| owner_refs.file(&principal, row),
             ).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(FileStashStoreError::sqlite)
@@ -1601,8 +1644,8 @@ fn stage_metadata_mutation(
                 )
                 .optional()
                 .map_err(FileStashStoreError::sqlite)?;
-            // Taking a file out of a temp folder is how to keep it.
-            let keeps = !is_temp_folder(&folder) && from.is_some_and(|from| is_temp_folder(&from));
+            // Taking a file out of a temp folder or the agents' space keeps it.
+            let keeps = from.is_some_and(|from| keeps_file(&from, &folder));
             let changed = c.execute(&format!("UPDATE files SET collision_key=(CASE WHEN ?3='' THEN '' ELSE ?3||'/' END)||(CASE WHEN folder='' THEN collision_key ELSE substr(collision_key,length(folder)+2) END),folder=?3,expires_at=CASE WHEN ?4 THEN NULL ELSE expires_at END,updated_at=unixepoch() WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE}"), params![owner,file_id,folder,keeps]).map_err(map_constraint)?;
             if changed != 1 {
                 return Err(FileStashStoreError::NotFound);

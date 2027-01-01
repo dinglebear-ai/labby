@@ -123,11 +123,36 @@ uploading a name again replaces that file's content and keeps the previous conte
 as an older version. Every other collision returns `conflict`: renames, moves, and
 one-time links never overwrite, and neither does a save with `replace: false`.
 
+## The agents' space
+
+What agents make is kept apart from what a person puts in their Stash, in folders
+below `agents`. It is part of the same Stash: the person sees all of it, and every
+agent of theirs can use it.
+
+- **What goes there by itself.** An artifact that a script writes with
+  `writeArtifact` ([Code Mode](../dev/CODE_MODE.md)) and a file that a tool returns to
+  a script, into `agents/<app>/`, where `<app>` is the name the MCP client gives. What
+  a hosted agent shows in its chat goes to `agents/artifacts`.
+- **How long it stays.** 30 days, and a new version starts them again. Moving a file
+  out of `agents` keeps it, and so does `{ stash: { folder } }` while writing. A file
+  saved there without a lifetime stays as well.
+- **What it may change.** An artifact written to the same path again is the next version
+  of its file. Nobody asked for that save, though, so it never changes a file that is
+  shared, has a public link, is off for agents, or was made to stay. It gets a name of
+  its own then, such as `report (2).html`. A save with a `folder` does change the file
+  that it names, as any save does.
+- **What does not.** Copies that Labby keeps of large tool results, anything from a
+  connection bound to a Team or to a Loadout that lists its files, and a write with
+  `{ stash: false }`.
+- **Listing.** `stash.list` with `space: "agents"` gives only what the owner has there,
+  and `space: "yours"` the owner's other files. The HTTP list takes the same `space`.
+  It does not go with `query`, since a search looks everywhere.
+
 ## Agents' artifacts
 
 What a hosted agent shows in its chat ([Artifacts](./AGENT_HOST.md#artifacts)) is
 saved here by Labby itself, whether or not a client is connected. It goes to the
-Personal Stash of the chat's owner, into the folder `artifacts`.
+Personal Stash of the chat's owner, into the folder `agents/artifacts`.
 
 - **One item per artifact.** Showing the same file in the same session again adds a
   version to its item: file ID, URI, name, folder, grants and agent access stay as
@@ -142,7 +167,8 @@ Personal Stash of the chat's owner, into the folder `artifacts`.
 - **Changed by its owner.** Saving over an artifact in Labby's own pages and apps adds
   a version to its item, as for any file (see [Older versions](#older-versions)). What
   its agent shows next is the version after it, so neither is lost.
-- **Off for agents at first.** See [Agent access](#agent-access).
+- **On for agents.** Its owner can turn it off, and it then stays off through new
+  versions. See [Agent access](#agent-access).
 - **Links.** The owner's file metadata carries `artifact` with `artifact_id`,
   `title`, `agent`, `session`, `chat`, `version` and `saved_at`; `session` and `chat`
   are the agent host's channels. `artifact_id` is the `instanceId` of the artifact's
@@ -169,8 +195,8 @@ MCP caller can
 switch off a file that is on, but cannot find one that is off to switch it on. A
 name that such a file holds still answers `conflict`, and `stash.stats` counts it.
 
-Agents' artifacts start off. Uploads and saved documents start on, and files from
-before schema v5 stay on. This is a filter by surface, not by credential: a program
+Every file starts on, also an agent's artifact. Artifacts that were saved while they
+started off stay as they are.  This is a filter by surface, not by credential: a program
 that calls the HTTP API with the owner's credential reads what the owner can.
 
 A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items).
@@ -262,15 +288,26 @@ of base64 inside a text document. It takes exactly one source:
   host. The bytes never pass through the script or the model. It works only for
   a call made through `labby::stash` inside Code Mode, and opens only artifacts
   the caller owns.
-- `data`: the file as standard base64.
+- `data`: the whole file as base64 with its padding, with or without line breaks and a
+  `data:` prefix. It is for a program that has the bytes. An agent sends a file from a disk
+  with [`stash.upload_link`](#one-time-links) instead.
 
 ```js
-const shot = await writeArtifact("ta.png", pngBase64, { contentType: "image/png", encoding: "base64" });
+const page = await writeArtifact("week.html", html, { contentType: "text/html" });
 await callTool("labby::stash", {
   action: "stash.save_file",
-  params: { artifact: shot.artifact_id, folder: "triage", expires_in_seconds: 86400 },
+  params: { artifact: page.artifact_id, folder: "triage", expires_in_seconds: 86400 },
 });
+// The same in one step:
+await writeArtifact("week.html", html, { contentType: "text/html", stash: { folder: "triage", expires_in_seconds: 86400 } });
 ```
+
+`stash.save_text` is for text. A whole PNG, JPEG, GIF, WebP, PDF, or ZIP file given to
+it as base64 is stored as that file, and the answer has `converted_from: "base64"`. Its
+name gets the ending of its kind; if that makes it the name of another file, the save
+answers `conflict` and changes nothing. `keep_base64: true` stores the text as it is. What
+looks like one part of a file in base64 stays text, since parts cannot be joined
+safely, and the answer's `hint` names the better way.
 
 Both are limited to 8 MiB, the size of the largest artifact, and to 8 MiB
 decoded; a larger file goes through a one-time link or an HTTP upload.
@@ -505,6 +542,8 @@ authority, so treat the address like a password:
   `HEAD` does not use it up;
 - it works for 10 minutes, or `valid_for_seconds` from 60 to 3,600;
 - it reaches the one file or the one filename and folder it was made for;
+- a `.md` or `.txt` file of at most 512 KiB that is UTF-8 is stored as text, so
+  `stash.read_text` can read it;
 - using it checks again that its owner is active. Deleting the file deletes its
   links;
 - one owner can hold 1,000 unused links.
@@ -752,6 +791,16 @@ also offers stash files, after what the agent host offers: a picture, supported
 audio, or a text file goes with the message itself, and any other file, or one too
 large for a message, goes as its `stash://` link.
 
+## Addresses that open a file
+
+Where Labby has a public address, each file's metadata and the answer to an upload carry `open_url`,
+`<address>/stash/?file=<id>`, with `&team=<id>` for a Team's file. It opens the file on
+the Stash page for a person who is signed in and may read it. It grants nothing by
+itself, unlike a [one-time](#one-time-links) or [public](#public-links) link. The page
+shows pictures, text, and HTML. HTML runs in a frame without an origin that can reach
+neither Labby nor the session, and cannot send itself to another site. As behind a public
+link, it may load pictures, fonts, styles, and scripts over https.
+
 ## Operations and metadata
 
 Stash supports upload, text and file save, text read, picture view and compare, one-time links, folder watches, folder enumeration and moves, list/search,
@@ -812,6 +861,10 @@ nothing at `GET` or `POST /v1/stash/approvals/{id}`. A question ends after 15
 minutes, and so does an answer that is not used. At most 8 wait per person. They
 are kept in memory, so a restart ends them. Without `LABBY_PUBLIC_URL` there is no
 address to give, and a client without form elicitation cannot delete or share.
+
+`stash.recipients` with a `query` of at least 3 characters finds the people a file can
+be shared with by name, and answers each `principal_id` and `display_name`. Like the
+search on the Stash page, it is for administrators.
 
 Grants are explicit, read-only, and bind one file to one grantee AccessStore
 `PrincipalId`. Revocation is effective for the next open, including an already

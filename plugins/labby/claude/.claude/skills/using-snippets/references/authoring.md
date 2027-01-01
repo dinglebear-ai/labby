@@ -143,7 +143,7 @@ intentionally shadowing a built-in name.
 - Chain calls when later params depend on earlier results.
 - Wrap each call with timing and error capture.
 - Return stable JSON fields: `snippet`, `input`, `summary`, `results`, `evidence`, `gaps`, `followup_calls`, `timings`.
-- Keep responses compact; large Markdown, tables, screenshots, or manifests should be written with `writeArtifact("relative/path.md", content, { contentType })`.
+- Keep responses compact; large Markdown, tables, screenshots, or manifests should be written with `writeArtifact("relative/path.md", content, { contentType })`. Return its `receipt.stash.open_url`, which opens it for the person. Never return or save a file as base64 text.
 - Include enough ids, URLs, labels, and raw evidence handles for follow-up verification.
 - Code Mode final-result shaping may be enabled by the operator. It can shape the displayed final `result`, but it does not change values the snippet sees from `callTool()`/`codemode.*` during execution.
 - Default `snippets.test` executes offline fixtures and evaluates their assertions, rule consumption and budgets against raw output. A snippet that itself returns `{ ok: false }` for an expected failure can assert `"/ok": false`. Only `live: true` invokes real tools: live tests inspect the pre-shape result, reject failed calls and shaping/truncation changes, and include a display `response`. `snippets.exec` returns the shaped display response when shaping is enabled.

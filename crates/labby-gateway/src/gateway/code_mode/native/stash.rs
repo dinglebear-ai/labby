@@ -106,7 +106,7 @@ async fn a_run_hands_over_stash_files_only_where_it_could_call_stash() {
         "file": {"type": "object", "x-mcp-file": {}},
         "body": {"type": "string"}
     }});
-    let hand_over = async |params: serde_json::Value, scope: ToolScope| {
+    let hand_over = async |params: Value, scope: ToolScope| {
         let stash = RunStash {
             manager: &manager,
             surface: CodeModeSurface::Mcp,

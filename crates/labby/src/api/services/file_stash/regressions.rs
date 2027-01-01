@@ -566,3 +566,70 @@ async fn stash_action_params_must_be_an_object_or_absent() {
     }
     runtime.shutdown().await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn people_are_found_by_an_administrator_only() {
+    use http_body_util::BodyExt as _;
+    let (router, _service, _principal, runtime, _temp) = ready_router_fixture().await;
+    for (scope, query, status) in [
+        (None, "nobody", StatusCode::NOT_FOUND),
+        (Some("lab"), "nobody", StatusCode::NOT_FOUND),
+        (Some("lab:admin"), "nobody", StatusCode::OK),
+        (Some("lab:admin"), "no", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let body = format!(r#"{{"action":"stash.recipients","params":{{"query":"{query}"}}}}"#);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/stash")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        if let Some(scope) = scope {
+            request.extensions_mut().insert(AuthContext {
+                sub: "owner".into(),
+                actor_key: None,
+                scopes: vec![scope.into()],
+                issuer: "https://accounts.google.com".into(),
+                via_session: false,
+                csrf_token: None,
+                email: None,
+            });
+        }
+        let response = router.clone().oneshot(request).await.unwrap();
+        let actual = response.status();
+        let answer = response.into_body().collect().await.unwrap().to_bytes();
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(actual, status, "{scope:?} {query}: {answer}");
+    }
+    runtime.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn listed_and_opened_files_carry_the_address_that_opens_them() {
+    use http_body_util::BodyExt as _;
+    let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+    let saved = service
+        .save_text(&principal, "plan.md", "context", None, None)
+        .await
+        .unwrap();
+    let address = format!("https://labby.example/stash/?file={}", saved.file_id);
+    for (path, pointer) in [
+        ("/v1/stash".to_owned(), "/files/0/open_url"),
+        ("/v1/stash?query=plan".to_owned(), "/files/0/open_url"),
+        (format!("/v1/stash/files/{}", saved.file_id), "/open_url"),
+    ] {
+        let request = Request::builder().uri(&path).body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let answer = response.into_body().collect().await.unwrap().to_bytes();
+        let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(
+            answer.pointer(pointer).and_then(|url| url.as_str()),
+            Some(address.as_str()),
+            "{path}: {answer}"
+        );
+    }
+    runtime.shutdown().await;
+}

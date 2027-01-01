@@ -189,6 +189,25 @@ impl BlobStore {
         .await
     }
 
+    /// Like [`Self::reserve`] for what nobody asked to save: the name can become
+    /// another, and no file changes that somebody decided about.
+    pub(crate) async fn reserve_unasked(
+        &self,
+        owner: &super::PrincipalId,
+        display_name: String,
+        collision_key: String,
+        declared_bytes: u64,
+    ) -> Result<(UploadReservation, UploadAdmission)> {
+        self.reserve_bytes(
+            owner.as_str(),
+            display_name,
+            collision_key,
+            declared_bytes,
+            UploadKind::Unasked,
+        )
+        .await
+    }
+
     async fn reserve_for_owner(
         &self,
         owner: &str,

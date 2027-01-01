@@ -911,6 +911,15 @@
       "personal_no_membership": "deny",
       "platform_admin": "allow"
     },
+    "stash:stash.recipients": {
+      "required_capability": "platform.manage",
+      "team_member": "deny",
+      "team_admin": "deny",
+      "team_owner": "deny",
+      "other_team_member": "deny",
+      "personal_no_membership": "deny",
+      "platform_admin": "allow"
+    },
     "stash:stash.grants.create": {
       "required_capability": "scope.manage",
       "team_member": "deny",

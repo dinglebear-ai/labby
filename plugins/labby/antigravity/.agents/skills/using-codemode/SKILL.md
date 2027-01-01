@@ -1,6 +1,6 @@
 ---
 name: using-codemode
-description: Use when discovering and calling upstream MCP tools, prompts, resources, or skills through Labby Code Mode; batching gateway calls; receiving and acknowledging response notifications; or diagnosing Code Mode scope, schema, and execution errors. For saved reusable workflows, use using-snippets.
+description: Use when discovering and calling upstream MCP tools, prompts, resources, or skills through Labby Code Mode; batching gateway calls; saving, sending, sharing, or linking a file through the Labby Stash; receiving and acknowledging response notifications; or diagnosing Code Mode scope, schema, and execution errors. For saved reusable workflows, use using-snippets.
 ---
 
 # Using Labby Code Mode
@@ -20,7 +20,7 @@ async () => {
 
 From a shell, the same steps are `labby code search "<intent>"`, `labby code describe <tool id>`, and `labby code run --file ./task.js` (or `--code '<async arrow function>'`). There is no `labby code exec`.
 
-Labby's own services (`gateway`, `snippets`, `stash`, `server_logs`, and the rest you may call) are the `labby` upstream: start with `callTool("labby::gateway", { action: "help" })`, then call `{ action, params }`. To hand a file to another agent or a later run, save it with `writeArtifact`, then keep it as it is with `callTool("labby::stash", { action: "stash.save_file", params: { artifact: receipt.artifact_id, folder, expires_in_seconds } })`; the other side reads the returned `stash://` URI with `codemode.readResource(uri)`, or looks at a picture with `callTool("labby::stash", { action: "stash.view", params: { file_id } })`. To attach a stash file to a ticket or message, do not read it: pass `{ stash: file_id }` where the tool takes a file, or `{ stash: file_id, as: "base64" }` (or `as: "text"`) where it takes the contents as a string.
+Labby's own services (`gateway`, `snippets`, `stash`, `server_logs`, and the rest you may call) are the `labby` upstream: start with `callTool("labby::gateway", { action: "help" })`, then call `{ action, params }`. To save a file, never read it and paste it as base64. Made in the script: `writeArtifact(path, content, { contentType })`; its receipt's `stash` has the `file_id`, the `uri` for another agent, and the `open_url` for the person, and `{ stash: { folder } }` keeps it in a folder of theirs for good. On a disk: `callTool("labby::stash", { action: "stash.upload_link", params: { filename, folder } })`, then run the returned `curl` command in your shell. The other side reads the `uri` with `codemode.readResource(uri)`, or looks at a picture with `stash.view`. Read [references/files.md](references/files.md) for the rest: sharing, public links, approvals, and handoffs. To attach a stash file to a ticket or message, do not read it: pass `{ stash: file_id }` where the tool takes a file, or `{ stash: file_id, as: "base64" }` (or `as: "text"`) where it takes the contents as a string.
 
 When an upstream is itself a Labby, search also finds what is behind it under its own names, such as `tracker::find`, or `<upstream>.tracker::find` when `tracker` is taken here. Use the returned id; do not nest a `codemode` call.
 

@@ -1630,11 +1630,10 @@ pub fn artifact_saved(token: &str) -> Option<(SessionId, labby_codemode::Artifac
     let tokens = Arc::clone(tokens.as_ref()?);
     let session = tokens.session_of(token)?;
     let (dispatcher, token) = (host.dispatcher(), token.to_owned());
-    let saved = move |folder: &Path, path: &str, kind: &str| {
+    let saved = move |folder: &Path, path: &str, kind: &str, may_keep: bool| {
         // The agent can have stopped, and its session's id can be another's now.
-        if let Some(session) = tokens.session_of(&token) {
-            dispatcher.show_saved(&session, folder, path, kind);
-        }
+        let session = tokens.session_of(&token)?;
+        dispatcher.show_saved(&session, folder, path, kind, may_keep)
     };
     Some((session, Arc::new(saved)))
 }

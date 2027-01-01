@@ -7,11 +7,14 @@ mod changes;
 mod compare;
 mod confirm;
 mod documents;
+mod encoded;
 mod files;
 mod links;
 mod pictures;
 mod public_links;
+mod recipients;
 mod search;
+mod spaces;
 mod versions;
 mod visiting;
 mod watch;
@@ -25,6 +28,9 @@ pub(crate) use files::{
 pub(crate) use links::TakenLink;
 pub(crate) use pictures::{shows_pictures, take_pictures};
 pub(crate) use search::SearchIn;
+pub(crate) use spaces::in_agents_space;
+#[cfg(feature = "gateway")]
+pub(crate) use spaces::{AGENTS_SECONDS, agents_place};
 pub(crate) use versions::SavedContent;
 pub(crate) use visiting::{PASSED_SECONDS, Passed, USE_SECONDS, Visited};
 
@@ -51,7 +57,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub const META: (&str, &str, &str) = (
     "stash",
-    "Store and share principal-scoped files",
+    "A person's files in Labby, which their agents share with them and with each other: save, find, read, version, and share them, or move one between machines. Most used: stash.upload_link (send a file from a disk; never paste base64), stash.save_text, stash.save_file (from a Code Mode artifact), stash.list, stash.search, stash.read_text, stash.view, stash.public_links.create, stash.recipients (find a person to share with). `help` lists every action by group",
     "bootstrap",
 );
 
@@ -183,28 +189,28 @@ pub(crate) async fn observe_result<T>(
 pub const ACTIONS: &[ActionSpec] = &[
     action(
         "stash.save_text",
-        "Save a private text or Markdown context document in a virtual folder",
+        "Save a text or Markdown document that you wrote; for a file on a disk use stash.upload_link",
         false,
         documents::SAVE_PARAMS,
         "StashFile",
     ),
     action(
         "stash.save_file",
-        "Save a picture or any other file as it is, from a Code Mode artifact or base64",
+        "Save a picture or any other file made in a script, from a Code Mode artifact or base64; for a file on a disk use stash.upload_link",
         false,
         files::SAVE_FILE_PARAMS,
         "StashFile",
     ),
     action(
         "stash.upload_link",
-        "Make a one-time address that stores one uploaded file without signing in",
+        "Send a file from a disk, of any size: makes a one-time address that stores what is sent to it, such as with curl -T",
         false,
         links::UPLOAD_LINK_PARAMS,
         "StashLink",
     ),
     action(
         "stash.download_link",
-        "Make a one-time address that downloads one file without signing in",
+        "Get a file onto a disk: makes a one-time address that downloads it without signing in",
         false,
         links::DOWNLOAD_LINK_PARAMS,
         "StashLink",
@@ -274,7 +280,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     ),
     action(
         "stash.list",
-        "List files available to the caller",
+        "List files you can use, newest first; space=agents shows only what agents made",
         false,
         LIST_PARAMS,
         "FilePage",
@@ -335,9 +341,19 @@ pub const ACTIONS: &[ActionSpec] = &[
         confirm::DELETE_PARAMS,
         "Deleted",
     ),
+    ActionSpec {
+        requires_admin: true,
+        ..action(
+            "stash.recipients",
+            "Find people to share a file with by their name",
+            false,
+            recipients::PARAMS,
+            "StashRecipientList",
+        )
+    },
     action(
         "stash.grants.create",
-        "Grant one principal read access to an owned file",
+        "Share an owned file with one person, by the principal_id that stash.recipients finds",
         false,
         GRANT_CREATE_PARAMS,
         "StashGrant",
@@ -401,6 +417,7 @@ const FILE_PARAM: &[ParamSpec] = &[
 ];
 const LIST_PARAMS: &[ParamSpec] = &[
     documents::FOLDER_PARAM,
+    spaces::SPACE_PARAM,
     artifacts::ARTIFACT_PARAM,
     ParamSpec {
         name: "cursor",
@@ -468,7 +485,7 @@ const GRANT_CREATE_PARAMS: &[ParamSpec] = &[
         name: "grantee_principal_id",
         ty: "string",
         required: true,
-        description: "AccessStore-resolved durable PrincipalId",
+        description: "The person's principal_id, from stash.recipients",
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -519,6 +536,8 @@ pub(crate) struct FileStashService {
     page_limit: usize,
     max_query_bytes: usize,
     reader: Reader,
+    /// Whether what it saves was not asked for.
+    unasked: bool,
     /// Where notices about landed files go, and the caller's own inbox.
     #[cfg(feature = "gateway")]
     notices: watch::Notices,
@@ -545,6 +564,12 @@ pub(crate) struct FileView {
     /// An excerpt around the first match, on a file found by its content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// `base64` when a save got a whole file as base64 text and stored the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub converted_from: Option<&'static str>,
+    /// What the saver could do better next time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
     /// Set only by the save that answers with this file; never shown.
     #[serde(skip)]
     pub(crate) saved_content: Option<SavedContent>,
@@ -604,6 +629,8 @@ impl From<StashFile> for FileView {
             saved_by: file.saved_by,
             version_count: file.version_count,
             snippet: None,
+            converted_from: None,
+            hint: None,
             saved_content: None,
             owned: file.owned,
             owner_ref: file.owner_ref,
@@ -649,6 +676,7 @@ impl FileStashService {
             page_limit: page_limit.clamp(1, 200),
             max_query_bytes: max_query_bytes.clamp(1, 1_024),
             reader: Reader::Person,
+            unasked: false,
             #[cfg(feature = "gateway")]
             notices: watch::Notices::default(),
         }
@@ -656,6 +684,13 @@ impl FileStashService {
     /// The same Stash as agents have it: a file that is off is not there.
     pub(crate) fn for_agents(mut self) -> Self {
         self.reader = Reader::Agent;
+        self
+    }
+    /// The same Stash for a save that nobody asked for, which changes no file
+    /// that others can open or that was made to stay.
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn unasked(mut self) -> Self {
+        self.unasked = true;
         self
     }
     /// The same Stash for an agent whose loadout lists its files: the others
@@ -703,7 +738,7 @@ impl FileStashService {
         cursor: Option<&str>,
         limit: Option<usize>,
     ) -> Result<FilePage, ToolError> {
-        self.list_inner(principal, None, cursor, limit, None, None)
+        self.list_inner(principal, None, cursor, limit, None, None, None)
             .await
     }
     pub(crate) async fn search(
@@ -721,6 +756,7 @@ impl FileStashService {
             Some(search_key(query)),
             cursor,
             limit,
+            None,
             None,
             None,
         )
@@ -746,6 +782,7 @@ impl FileStashService {
             limit,
             folder,
             None,
+            None,
         )
         .await
     }
@@ -757,6 +794,7 @@ impl FileStashService {
         limit: Option<usize>,
         folder: Option<&str>,
         artifact_id: Option<&str>,
+        in_agents_space: Option<bool>,
     ) -> Result<FilePage, ToolError> {
         let limit = validated_limit(limit, self.page_limit)?;
         let cursor = cursor.map(parse_cursor).transpose()?;
@@ -771,6 +809,7 @@ impl FileStashService {
                     folder: folder.map(normalize_folder).transpose()?,
                     artifact_id: artifact_id.map(str::to_owned),
                     search: query,
+                    in_agents_space,
                 },
             )
             .await
@@ -1036,6 +1075,8 @@ pub(crate) fn required_capability(action: &str) -> Option<labby_primitives::acce
         | "stash.public_links.create"
         | "stash.public_links.list"
         | "stash.public_links.revoke" => Capability::ScopeManage,
+        // It tells who uses this Labby, also those who shared nothing.
+        "stash.recipients" => Capability::PlatformManage,
         _ => return None,
     })
 }
@@ -1223,6 +1264,12 @@ async fn dispatch_noting_save(
             .map(|value| value.as_u64().ok_or_else(|| invalid(name)))
             .transpose()
     };
+    let optional_flag = |name: &str| {
+        object
+            .and_then(|value| value.get(name))
+            .map(|value| value.as_bool().ok_or_else(|| invalid(name)))
+            .transpose()
+    };
     let optional_limit = || {
         optional_number("limit")?
             .map(|value| usize::try_from(value).map_err(|_| invalid("limit")))
@@ -1235,10 +1282,7 @@ async fn dispatch_noting_save(
             content_type: String::new(),
             retain_seconds: lifetime(optional_number("expires_in_seconds")?, "expires_in_seconds")?,
             saved_by: saver(optional_string("saved_by")?, None)?,
-            replace: object
-                .and_then(|value| value.get("replace"))
-                .map(|value| value.as_bool().ok_or_else(|| invalid("replace")))
-                .transpose()?
+            replace: optional_flag("replace")?
                 // Saving a name again is how an agent revises a file, and what
                 // the file held stays as an older version, so nothing is lost.
                 .unwrap_or(true),
@@ -1252,11 +1296,12 @@ async fn dispatch_noting_save(
     let value = match action {
         "stash.save_text" => {
             let file = service
-                .save_document(
+                .save_given_text(
                     principal,
                     string("filename")?,
                     string("content")?,
                     optional_string("format")?,
+                    optional_flag("keep_base64")?.unwrap_or(false),
                     filing()?,
                 )
                 .await?;
@@ -1348,6 +1393,7 @@ async fn dispatch_noting_save(
                     optional_limit()?,
                     optional_string("folder")?,
                     optional_string("artifact_id")?,
+                    in_agents_space(optional_string("space")?)?,
                 )
                 .await?,
         ),
@@ -1386,6 +1432,11 @@ async fn dispatch_noting_save(
                 )
                 .await?,
         ),
+        "stash.recipients" => serde_json::to_value(serde_json::json!({
+            "recipients": service
+                .recipients(principal, string("query")?)
+                .await?,
+        })),
         "stash.grants.create" => serde_json::to_value(
             service
                 .create_grant_validated(
@@ -1440,10 +1491,33 @@ async fn check_final_authority<G>(
         .map_err(|_| service_error("busy", "File Stash authority check timed out"))?
 }
 
+/// [`dispatch_checked`], with the address that opens it beside each file.
+pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
+    service: &FileStashService,
+    principal: &PrincipalId,
+    surface: &'static str,
+    action: &str,
+    params: Value,
+    validated_grantee: Option<&PrincipalId>,
+    check: impl Future<Output = Result<G, ToolError>> + Send + 'static,
+) -> Result<Value, ToolError> {
+    dispatch_checked(
+        service,
+        principal,
+        surface,
+        action,
+        params,
+        validated_grantee,
+        check,
+    )
+    .await
+    .map(|answer| service.with_addresses(principal, answer))
+}
+
 /// Keep metadata unpublished until current authority passes its commit gate.
 /// The owned task retains caller/recipient leases and completes rollback or
 /// delete reclamation even after its awaiting transport request disappears.
-pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
+async fn dispatch_checked<G: Send + 'static>(
     service: &FileStashService,
     principal: &PrincipalId,
     surface: &'static str,
@@ -1624,12 +1698,75 @@ pub(crate) async fn dispatch_with_final_check<G: Send + 'static>(
     Ok(response)
 }
 
+/// What each group of actions is for, and the actions in it. Every action is in
+/// one of them.
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Put a file in",
+        &["stash.upload_link", "stash.save_text", "stash.save_file"],
+    ),
+    (
+        "Find files",
+        &[
+            "stash.list",
+            "stash.search",
+            "stash.folders",
+            "stash.metadata",
+            "stash.stats",
+            "stash.watch",
+        ],
+    ),
+    (
+        "Open a file",
+        &[
+            "stash.read_text",
+            "stash.view",
+            "stash.compare",
+            "stash.download_link",
+        ],
+    ),
+    (
+        "Share a file",
+        &[
+            "stash.public_links.create",
+            "stash.public_links.list",
+            "stash.public_links.revoke",
+            "stash.recipients",
+            "stash.grants.create",
+            "stash.grants.list",
+            "stash.grants.revoke",
+        ],
+    ),
+    (
+        "Look after files",
+        &[
+            "stash.move",
+            "stash.rename",
+            "stash.versions",
+            "stash.restore_version",
+            "stash.set_agent_access",
+            "stash.delete",
+        ],
+    ),
+];
+
+/// The actions, with the groups they belong to first.
+fn help() -> Value {
+    let groups: Vec<Value> = GROUPS
+        .iter()
+        .map(|(group, actions)| serde_json::json!({"group": group, "actions": actions}))
+        .collect();
+    let mut help = help_payload("stash", ACTIONS);
+    help["groups"] = groups.into();
+    help
+}
+
 /// Context-free entrypoint used by catalog machinery. Caller-bound actions are
 /// deliberately unavailable here and are routed by the MCP/HTTP adapters only
 /// after they resolve an AccessStore principal.
 pub(crate) async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
     match action {
-        "help" => Ok(help_payload("stash", ACTIONS)),
+        "help" => Ok(help()),
         "schema" => action_schema(ACTIONS, require_str(&params, "action")?),
         _ => require_known_action("stash", ACTIONS, action).and(Err(ToolError::Forbidden {
             message: "File Stash requires a resolved caller identity".to_owned(),

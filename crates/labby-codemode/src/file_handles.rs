@@ -53,6 +53,21 @@ pub struct RunArtifacts {
     root: PathBuf,
     caller: CodeModeCaller,
     scope: ToolScope,
+    written: Option<Written>,
+    unasked: bool,
+}
+
+/// What [`RunArtifacts::open`] opens the artifact by that the run just wrote.
+/// No artifact has such an ID.
+const WRITTEN: &str = "just-written";
+
+/// An artifact that the run just wrote, whether or not its caller can open it
+/// by ID later.
+#[derive(Clone)]
+struct Written {
+    path: PathBuf,
+    content_type: String,
+    sha256_hex: String,
 }
 
 impl std::fmt::Debug for RunArtifacts {
@@ -96,7 +111,38 @@ impl RunArtifacts {
             root,
             caller,
             scope,
+            written: None,
+            unasked: false,
         }
+    }
+
+    /// The same artifacts for a save that the host makes by itself, in a place
+    /// that nobody chose. It must not change a file that somebody decided about.
+    #[must_use]
+    pub fn unasked(mut self) -> Self {
+        self.unasked = true;
+        self
+    }
+
+    /// Whether this is for a save in a place that nobody chose.
+    #[must_use]
+    pub fn is_unasked(&self) -> bool {
+        self.unasked
+    }
+
+    /// Let the host open what the run just wrote at `path`, by the returned name.
+    pub(crate) fn hand_on(
+        &mut self,
+        path: &str,
+        content_type: &str,
+        sha256_hex: &str,
+    ) -> &'static str {
+        self.written = Some(Written {
+            path: self.root.join(path),
+            content_type: content_type.to_owned(),
+            sha256_hex: sha256_hex.to_owned(),
+        });
+        WRITTEN
     }
 
     /// Whether this run may save files: read-only runs write no artifacts,
@@ -120,13 +166,26 @@ impl RunArtifacts {
     ///
     /// `not_found` when the artifact is unavailable to this caller.
     pub async fn open(&self, artifact_id: &str) -> Result<ArtifactFile, ToolError> {
-        let store = self.root.parent().ok_or_else(unavailable)?;
-        let info =
-            crate::artifact_access::opened_file(store, artifact_id, &self.caller, &self.scope)
+        let (path, content_type, sha256_hex) = match &self.written {
+            Some(written) if artifact_id == WRITTEN => {
+                let written = written.clone();
+                (written.path, written.content_type, written.sha256_hex)
+            }
+            _ => {
+                let store = self.root.parent().ok_or_else(unavailable)?;
+                let info = crate::artifact_access::opened_file(
+                    store,
+                    artifact_id,
+                    &self.caller,
+                    &self.scope,
+                )
                 .await?;
+                (info.path, info.content_type, info.sha256_hex)
+            }
+        };
         // Hash the bytes now, so the digest the upstream is told matches the
         // file that will be sent.
-        let mut file = tokio::fs::File::open(&info.path)
+        let mut file = tokio::fs::File::open(&path)
             .await
             .map_err(|_| unavailable())?;
         let mut hasher = Sha256::new();
@@ -141,20 +200,20 @@ impl RunArtifacts {
             hasher.update(&buffer[..read]);
         }
         let digest = hasher.finalize();
-        if total != info.size || hex::encode(digest) != info.sha256_hex {
+        // The digest covers the size too.
+        if hex::encode(digest) != sha256_hex {
             return Err(unavailable());
         }
         use base64::Engine as _;
         Ok(ArtifactFile {
             artifact_id: artifact_id.to_owned(),
-            name: info
-                .path
+            name: path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("file")
                 .to_owned(),
-            path: info.path,
-            content_type: info.content_type,
+            path,
+            content_type,
             size: total,
             sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest),
         })
@@ -203,7 +262,14 @@ impl RunArtifacts {
             &crate::artifact_access::retention_owner(&self.caller, &self.scope, &self.root),
         )
         .await?;
-        crate::artifact_access::enroll(&self.root, &mut receipt, &self.caller, &self.scope).await?;
+        crate::artifact_access::enroll(
+            &self.root,
+            &mut receipt,
+            &self.caller,
+            &self.scope,
+            crate::artifact_access::Made::Deliberately,
+        )
+        .await?;
         Ok(SavedFile {
             artifact_id: receipt.artifact_id.clone(),
             name: base,

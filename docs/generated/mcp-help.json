@@ -4788,7 +4788,7 @@
     },
     {
       "name": "stash",
-      "description": "Store and share principal-scoped files",
+      "description": "A person's files in Labby, which their agents share with them and with each other: save, find, read, version, and share them, or move one between machines. Most used: stash.upload_link (send a file from a disk; never paste base64), stash.save_text, stash.save_file (from a Code Mode artifact), stash.list, stash.search, stash.read_text, stash.view, stash.public_links.create, stash.recipients (find a person to share with). `help` lists every action by group",
       "category": "bootstrap",
       "status": "available",
       "caller_bound": true,
@@ -4796,7 +4796,7 @@
       "actions": [
         {
           "name": "stash.save_text",
-          "description": "Save a private text or Markdown context document in a virtual folder",
+          "description": "Save a text or Markdown document that you wrote; for a file on a disk use stash.upload_link",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -4811,7 +4811,7 @@
               "name": "content",
               "ty": "string",
               "required": true,
-              "description": "Exact UTF-8 document, at most 512 KiB"
+              "description": "The document itself as UTF-8 text, at most 512 KiB. Never base64 and never one part of a file: use stash.upload_link for a file on a disk"
             },
             {
               "name": "format",
@@ -4844,6 +4844,12 @@
               "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
             },
             {
+              "name": "keep_base64",
+              "ty": "boolean",
+              "required": false,
+              "description": "Save base64 as the text it is. By default a whole picture, PDF, or archive in base64 is saved as that file"
+            },
+            {
               "name": "owner_kind",
               "ty": "personal|team",
               "required": false,
@@ -4860,7 +4866,7 @@
         },
         {
           "name": "stash.save_file",
-          "description": "Save a picture or any other file as it is, from a Code Mode artifact or base64",
+          "description": "Save a picture or any other file made in a script, from a Code Mode artifact or base64; for a file on a disk use stash.upload_link",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -4881,7 +4887,7 @@
               "name": "data",
               "ty": "string",
               "required": false,
-              "description": "The file as base64, at most 8 MiB decoded; give this or artifact"
+              "description": "A small file made in a script, as base64, at most 8 MiB decoded; give this or artifact. Use stash.upload_link for a file on a disk"
             },
             {
               "name": "content_type",
@@ -4930,7 +4936,7 @@
         },
         {
           "name": "stash.upload_link",
-          "description": "Make a one-time address that stores one uploaded file without signing in",
+          "description": "Send a file from a disk, of any size: makes a one-time address that stores what is sent to it, such as with curl -T",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -4982,7 +4988,7 @@
         },
         {
           "name": "stash.download_link",
-          "description": "Make a one-time address that downloads one file without signing in",
+          "description": "Get a file onto a disk: makes a one-time address that downloads it without signing in",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -5309,7 +5315,7 @@
               "name": "folder",
               "ty": "string",
               "required": true,
-              "description": "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept"
+              "description": "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder or the agents folder is kept"
             },
             {
               "name": "owner_kind",
@@ -5328,7 +5334,7 @@
         },
         {
           "name": "stash.list",
-          "description": "List files available to the caller",
+          "description": "List files you can use, newest first; space=agents shows only what agents made",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -5338,6 +5344,12 @@
               "ty": "string",
               "required": false,
               "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+            },
+            {
+              "name": "space",
+              "ty": "agents|yours",
+              "required": false,
+              "description": "agents: only the agents folder, where what agents make goes by itself; yours: everything else"
             },
             {
               "name": "artifact_id",
@@ -5645,8 +5657,26 @@
           "returns": "Deleted"
         },
         {
+          "name": "stash.recipients",
+          "description": "Find people to share a file with by their name",
+          "destructive": false,
+          "requires_admin": true,
+          "required_scopes": [
+            "lab:admin"
+          ],
+          "params": [
+            {
+              "name": "query",
+              "ty": "string",
+              "required": true,
+              "description": "Part of the person's name, at least 3 characters"
+            }
+          ],
+          "returns": "StashRecipientList"
+        },
+        {
           "name": "stash.grants.create",
-          "description": "Grant one principal read access to an owned file",
+          "description": "Share an owned file with one person, by the principal_id that stash.recipients finds",
           "destructive": false,
           "requires_admin": false,
           "required_scopes": [],
@@ -5661,7 +5691,7 @@
               "name": "grantee_principal_id",
               "ty": "string",
               "required": true,
-              "description": "AccessStore-resolved durable PrincipalId"
+              "description": "The person's principal_id, from stash.recipients"
             },
             {
               "name": "owner_kind",

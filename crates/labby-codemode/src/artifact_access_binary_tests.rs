@@ -1,5 +1,6 @@
 //! Base64 writes, and paging binary artifacts back.
 
+use crate::artifact_access::Made;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -30,7 +31,7 @@ async fn write(
         &retention_owner(&CALLER, &scope, root),
     )
     .await?;
-    enroll(root, &mut receipt, &CALLER, &scope).await?;
+    enroll(root, &mut receipt, &CALLER, &scope, Made::Deliberately).await?;
     Ok(receipt)
 }
 
