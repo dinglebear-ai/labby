@@ -269,8 +269,9 @@ persist between executions.
 - `codemode.request(upstream, method, params)` calls a method of an MCP
   extension that the named server declares and Labby does not implement, and
   returns the server's result object. It needs execution authority and a run that
-  is not limited by `tools`. It rejects core methods such as `tools/call`; use
-  their helpers. A server cannot ask for input here, and a script cannot receive
+  is not limited by `tools`. It rejects core methods such as `tools/call` and those
+  of extensions Labby implements, such as `skills/list`; use their helpers. It
+  counts as a call and may have effects. A server cannot ask for input here, and a script cannot receive
   an extension's notifications.
 - `codemode.listSkills()` lists caller-visible Agent Skills;
   `codemode.getSkill(uri)` returns authorized metadata and

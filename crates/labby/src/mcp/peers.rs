@@ -509,6 +509,7 @@ impl RegisteredPeer {
     ) -> Self {
         Self {
             registration_id: next_registration_id(),
+            listener_capabilities: Arc::default(),
             target: NotificationTarget::LegacyPeer(LegacyPeerTarget::new(peer)),
             subscription_owner: None,
             contract: crate::mcp::peer_contract::PeerContract {

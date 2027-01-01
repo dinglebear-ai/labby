@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::code_mode_host::{code_mode_capability_error_info, oauth_subject, runtime_owner};
 use crate::gateway::manager::GatewayManager;
-use crate::upstream::pool::extensions::{UPSTREAM_META_KEY, is_core_method};
+use crate::upstream::pool::extensions::{UPSTREAM_META_KEY, is_reserved_method};
 
 fn sdk(kind: &str, message: String) -> ToolError {
     ToolError::Sdk {
@@ -52,10 +52,10 @@ pub(super) async fn send(
             "codemode.request needs execution rights and a run that is not limited to certain tools or to reading".to_string(),
         ));
     }
-    if is_core_method(method) {
+    if is_reserved_method(method) {
         return Err(ToolError::InvalidParam {
             message: format!(
-                "`{method}` is a method of the MCP protocol itself; use the matching codemode helper"
+                "`{method}` is a method of MCP itself or of an extension that Labby implements; use the matching codemode helper"
             ),
             param: "method".to_string(),
         });
@@ -143,6 +143,15 @@ pub(super) async fn send(
     let mut request = CustomRequest::new(method, Some(Value::Object(params)));
     request.get_meta_mut().0.0.extend(meta);
 
+    tracing::debug!(
+        surface = "mcp",
+        service = "code_mode",
+        action = "extension.route",
+        upstream,
+        method,
+        subject_scoped = subject.is_some(),
+        "sending a script's extension request to its upstream"
+    );
     let capabilities = declared.client_capabilities_for(method);
     // The run's own deadline drops this future, which tells the server to stop.
     let cancel = CancellationToken::new();

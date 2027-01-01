@@ -23,11 +23,15 @@ use labby_gateway::upstream::pool::extension_subjects::{
     ExtensionListener, ExtensionNotices, passthrough_listen_fields,
 };
 use labby_gateway::upstream::pool::extensions::{
-    attribute_notification, client_declares_notification, passthrough_keys,
+    UpstreamExtensionDeclaration, attribute_notification, client_declares_notification,
+    passthrough_keys,
 };
 
 use crate::config::UpstreamConfig;
-use crate::mcp::context::upstream_uses_capability_relay;
+use crate::mcp::context::{
+    auth_context_from_extensions, tool_execute_scope_allowed, upstream_uses_capability_relay,
+};
+use crate::mcp::extension_proxy::LEARN_CONCURRENCY;
 use crate::mcp::server::LabMcpServer;
 
 /// How often a listening client's servers are looked at again, so that one
@@ -72,68 +76,93 @@ impl LabMcpServer {
 
     /// Pass on the extension notices that CONTEXT's client listens for. Runs
     /// until dropped.
+    ///
+    /// Call it on the server itself, not on the caller's view of it: which
+    /// servers the caller may see is read again while the client listens.
     pub(crate) async fn relay_extension_notices(&self, context: &SubscriptionContext) {
         let fields = passthrough_listen_fields(&context.accepted().extensions);
-        let capabilities = context
-            .request_context()
-            .client_capabilities()
-            .unwrap_or_default();
+        let capabilities = listener_capabilities(context);
         if fields.is_empty() || passthrough_keys(&capabilities).next().is_none() {
             std::future::pending::<()>().await;
         }
+        let (found, mut finds) = tokio::sync::mpsc::channel(1);
+        let look = self.look_for_upstreams(context, &capabilities, found);
+        tokio::pin!(look);
         let mut streams = FuturesUnordered::new();
         let mut heard = HashSet::new();
-        let mut recheck = tokio::time::interval(RECHECK);
-        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Each branch only takes what is ready, so that no server, however slow
+        // to connect, holds up what another one sends.
         loop {
             tokio::select! {
-                _ = recheck.tick() => {
-                    let Some(pool) = self.current_upstream_pool().await else { continue };
-                    for upstream in self.upstreams_to_hear(&pool, context, &capabilities).await {
-                        if heard.insert(upstream.clone()) {
-                            streams.push(self.hear_upstream(
-                                Arc::clone(&pool),
-                                upstream,
-                                context,
-                                &fields,
-                                &capabilities,
-                            ));
-                        }
+                () = &mut look => {}
+                Some((pool, upstream)) = finds.recv() => {
+                    if heard.insert(upstream.clone()) {
+                        streams.push(self.hear_upstream(
+                            pool,
+                            upstream,
+                            context,
+                            &fields,
+                            &capabilities,
+                        ));
                     }
                 }
-                Some((upstream, again)) = streams.next(), if !streams.is_empty() => {
-                    if again {
-                        heard.remove(&upstream);
-                    }
+                Some(upstream) = streams.next(), if !streams.is_empty() => {
+                    heard.remove(&upstream);
                 }
             }
         }
     }
 
-    /// The servers that declared an extension this client declared too.
-    async fn upstreams_to_hear(
+    /// Send FOUND each server that declared an extension this client declared
+    /// too, again at every check. Those that are known come first, then the
+    /// person's others, each as soon as it has said what it offers.
+    async fn look_for_upstreams(
         &self,
-        pool: &UpstreamPool,
         context: &SubscriptionContext,
         capabilities: &ClientCapabilities,
-    ) -> Vec<String> {
+        found: tokio::sync::mpsc::Sender<(Arc<UpstreamPool>, String)>,
+    ) {
+        let request = context.request_context();
         let wanted = passthrough_keys(capabilities).collect::<HashSet<_>>();
-        self.extension_declarations_for_listen(pool, context.request_context())
-            .await
-            .into_iter()
-            .filter(|declaration| {
-                declaration
-                    .extensions
-                    .keys()
-                    .chain(declaration.experimental.keys())
-                    .any(|key| wanted.contains(key.as_str()))
-            })
-            .map(|declaration| declaration.upstream)
-            .collect()
+        let wants = |declaration: &UpstreamExtensionDeclaration| {
+            declaration
+                .extensions
+                .keys()
+                .chain(declaration.experimental.keys())
+                .any(|key| wanted.contains(key.as_str()))
+        };
+        let mut recheck = tokio::time::interval(RECHECK);
+        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            recheck.tick().await;
+            let Some(pool) = self.current_upstream_pool().await else {
+                continue;
+            };
+            let view = self.for_caller(&request.extensions).await;
+            let (declarations, unknown) = view.caller_extension_declarations(&pool, request).await;
+            for declaration in declarations.into_iter().filter(&wants) {
+                let find = (Arc::clone(&pool), declaration.upstream);
+                found.send(find).await.ok();
+            }
+            let Some(subject) = self.extension_subject(request) else {
+                continue;
+            };
+            let connects = unknown
+                .iter()
+                .map(|config| pool.learn_subject_extensions(config, &subject))
+                .collect::<Vec<_>>();
+            let mut learned = futures::stream::iter(connects).buffer_unordered(LEARN_CONCURRENCY);
+            while let Some(declaration) = learned.next().await {
+                if let Some(declaration) = declaration.filter(wants) {
+                    let find = (Arc::clone(&pool), declaration.upstream);
+                    found.send(find).await.ok();
+                }
+            }
+        }
     }
 
-    /// Hear one server until it can't serve the stream or the person may no
-    /// longer hear it. Returns whether to look at it again at the next check.
+    /// Hear one server until the person may no longer hear it or something
+    /// about it changed, and return its name.
     async fn hear_upstream(
         &self,
         pool: Arc<UpstreamPool>,
@@ -141,16 +170,16 @@ impl LabMcpServer {
         context: &SubscriptionContext,
         fields: &BTreeSet<String>,
         capabilities: &ClientCapabilities,
-    ) -> (String, bool) {
+    ) -> String {
         let Some(manager) = &self.gateway_manager else {
-            return (upstream, false);
+            return upstream;
         };
         let Some(config) = manager.upstream_config(&upstream).await else {
-            return (upstream, true);
+            return upstream;
         };
         let subject = if config.oauth.is_some() {
             let Some(subject) = self.extension_subject(context.request_context()) else {
-                return (upstream, false);
+                return upstream;
             };
             Some(subject)
         } else {
@@ -161,24 +190,60 @@ impl LabMcpServer {
             server: self,
             pool: &pool,
             config: &config,
+            subject: subject.as_deref(),
+            extensions: &context.request_context().extensions,
             capabilities,
             sink: context.sink(),
+        };
+        let session = StreamSession {
+            pool: Arc::clone(&pool),
+            id: crate::mcp::server::next_relay_session_id(),
         };
         pool.relay_extension_notices(
             ExtensionListener {
                 config: &config,
+                person: self
+                    .request_subject(context.request_context())
+                    .unwrap_or_default(),
                 subject: subject.as_deref(),
                 fields,
                 capabilities,
                 downstream: &peer,
-                session_id: self.relay_session_id,
+                session_id: session.id,
                 own_connection: upstream_uses_capability_relay(&config),
             },
             &notices,
         )
         .await;
-        let again = !notices.current().await;
-        (upstream, again)
+        upstream
+    }
+}
+
+/// What the client of a listen stream declared, nothing if it may not execute.
+/// An extension's requests need that right, as nothing says what they do, and
+/// its notices are no more open than they are.
+pub(crate) fn listener_capabilities(context: &SubscriptionContext) -> ClientCapabilities {
+    let request = context.request_context();
+    if !tool_execute_scope_allowed(auth_context_from_extensions(&request.extensions)) {
+        return ClientCapabilities::default();
+    }
+    request.client_capabilities().unwrap_or_default()
+}
+
+/// The relay session of one stream. Each has its own, as the connections of one
+/// session are limited, and it ends with the stream however that ends.
+struct StreamSession {
+    pool: Arc<UpstreamPool>,
+    id: u64,
+}
+
+impl Drop for StreamSession {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (pool, id) = (Arc::clone(&self.pool), self.id);
+        runtime.spawn(async move { pool.finish_stateless_relay_session(id).await });
     }
 }
 
@@ -187,22 +252,31 @@ struct ListenerNotices<'a> {
     server: &'a LabMcpServer,
     pool: &'a Arc<UpstreamPool>,
     config: &'a UpstreamConfig,
+    subject: Option<&'a str>,
+    extensions: &'a rmcp::model::Extensions,
     capabilities: &'a ClientCapabilities,
     sink: &'a SubscriptionSink,
 }
 
 impl ExtensionNotices for ListenerNotices<'_> {
-    // Rights, settings and connections change while a client listens.
+    // Rights, sign-ins, settings and connections change while a client listens.
     async fn current(&self) -> bool {
+        let name = &self.config.name;
         self.server
             .current_upstream_pool()
             .await
             .is_some_and(|now| Arc::ptr_eq(&now, self.pool))
             && self.pool.upstream_config_matches(self.config)
             && self
+                .subject
+                .is_none_or(|subject| self.pool.knows_subject_extensions(name, subject))
+            && self
                 .server
-                .route_team_credential_valid(&self.config.name)
+                .for_caller(self.extensions)
                 .await
+                .route_scope
+                .allows_upstream(name)
+            && self.server.route_team_credential_valid(name).await
     }
 
     async fn deliver(&self, field: &str, mut notification: CustomNotification) -> bool {

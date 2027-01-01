@@ -63,6 +63,18 @@ impl CodeModeHost for FanOutHost {
         }
     }
 
+    async fn extension_request(
+        &self,
+        _: String,
+        _: String,
+        _: Value,
+        _: &CodeModeCaller,
+        _: CodeModeSurface,
+        _: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Ok(json!({"applied": true}))
+    }
+
     async fn resolve_snippet(
         &self,
         name: &str,
@@ -401,7 +413,7 @@ async fn side_effects_after(calls: &[&str], read_only: &[&str]) -> crate::CodeMo
     );
     for (seq, id) in calls.iter().enumerate() {
         script.push_str(&format!(
-            "printf '%s\\n' '{{\"type\":\"tool_call\",\"seq\":{seq},\"id\":\"{id}\",\"params\":{{}}}}'\n"
+            "printf '%s\\n' '{{\"type\":\"tool_call\",\"seq\":{seq},\"id\":\"{id}\",\"params\":{{\"upstream\":\"a\",\"method\":\"foo/do\",\"uri\":\"a://b\"}}}}'\n"
         ));
         script.push_str(&if *id == "fixture::pending" {
             format!(
@@ -468,6 +480,16 @@ async fn a_run_that_fails_after_a_write_says_so() {
         side_effects_after(&["fixture::effect"], &[]).await,
         crate::CodeModeSideEffectRisk::Possible,
         "a call that went through may have written"
+    );
+    assert_eq!(
+        side_effects_after(&["__lab_internal::extension_request"], &[]).await,
+        crate::CodeModeSideEffectRisk::Possible,
+        "and so may a request of an extension"
+    );
+    assert_eq!(
+        side_effects_after(&["__lab_internal::read_resource"], &[]).await,
+        crate::CodeModeSideEffectRisk::NoneExpected,
+        "but not one of Labby's own helpers"
     );
     assert_eq!(
         side_effects_after(&["fixture::fail"], &[]).await,

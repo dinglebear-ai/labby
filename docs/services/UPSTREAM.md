@@ -1030,6 +1030,9 @@ contract. Pool side (`upstream/pool/extensions.rs`):
   and goes with the sign-in or a configuration change.
   `declared_extensions_of(config, subject)` connects if needed and returns one
   upstream's declaration, including extensions that Labby implements.
+  `learn_subject_extensions` does the same for a connect that nobody asked for:
+  only with a stored sign-in, never through a browser, and with a backoff after a
+  failure.
   `relay_extension_notices` holds the stream behind a listening client's
   extension fields.
 - The relay keeps the caller's extension and `experimental` keys in its

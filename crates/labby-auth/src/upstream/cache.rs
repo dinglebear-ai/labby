@@ -185,6 +185,38 @@ impl OauthClientCache {
             .contains_key(&(upstream.to_string(), subject.to_string()))
     }
 
+    /// Whether SUBJECT can connect now without anybody's help: their sign-in is
+    /// stored and, where Labby would open a browser for one that is lost, it
+    /// still works. For connects that no person asked for.
+    pub async fn authorizes_unprompted(&self, config: &UpstreamConfig, subject: &str) -> bool {
+        let Some(manager) = self.managers.get(&config.name).map(|entry| entry.clone()) else {
+            return false;
+        };
+        if manager.is_unattended() {
+            return true;
+        }
+        if !manager.has_credentials(subject).await.unwrap_or(false) {
+            return false;
+        }
+        if self.reauth_handler.is_none() {
+            return true;
+        }
+        let Ok(rejected) = self.refresh_rejection_handler(config, subject).await else {
+            return false;
+        };
+        let lock = self.build_lock(&(config.name.clone(), subject.to_string()));
+        let _guard = lock.lock().await;
+        manager
+            .with_grant_publication_policy(
+                self.invalidation_barrier(),
+                self.lifecycle_epoch_for(&config.name, subject),
+            )
+            .with_refresh_rejection_handler(rejected)
+            .build_auth_client(subject)
+            .await
+            .is_ok()
+    }
+
     /// Shared lifecycle barrier used by gateway pools and credential mutation.
     #[must_use]
     pub fn invalidation_barrier(&self) -> Arc<RwLock<()>> {

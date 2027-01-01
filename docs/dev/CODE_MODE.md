@@ -176,6 +176,10 @@ outside the run's scope. Methods of the protocol itself (`tools/call`,
 `resources/read` and so on) and of extensions Labby implements are refused too;
 those have their own helpers.
 
+The server may change something, so a request counts toward the run's call limit
+and appears in its trace as `__lab_internal::extension_request`, unlike Labby's
+own helpers. A run that fails after one reports that it may have had effects.
+
 A script speaks for itself, so the server is told only that the extension of
 this method is supported, with empty settings, and nothing about the person's
 app. Two things can't work here. The server can't ask a question: a result that

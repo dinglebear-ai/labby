@@ -13,6 +13,7 @@ use rmcp::RoleServer;
 use rmcp::model::{ClientCapabilities, CustomNotification, ServerNotification, SubscriptionFilter};
 use rmcp::service::{Peer, Subscription};
 use serde_json::{Map, Value};
+use tokio::time::Instant;
 
 use labby_runtime::gateway_config::UpstreamConfig;
 
@@ -30,19 +31,33 @@ use super::{SubjectScopedConnection, UpstreamPool};
 
 type SubjectKey = (String, String);
 
-/// What each person's own connection to a server declared, `None` when it
-/// declared nothing. Kept after an idle connection closes, so that the person's
-/// next request finds the server again; dropped with their sign-in.
+enum Known {
+    /// What the server declared, `None` for nothing.
+    Declared(Option<UpstreamExtensionDeclaration>),
+    /// The server could not be connected to find out. Not tried again on
+    /// Labby's own initiative before `retry`.
+    Failed { attempt: u32, retry: Instant },
+}
+
+/// What each person's own connection to a server declared. Kept after an idle
+/// connection closes, so that the person's next request finds the server again;
+/// dropped with their sign-in.
 #[derive(Default)]
-pub(super) struct SubjectExtensions(
-    Mutex<HashMap<SubjectKey, Option<UpstreamExtensionDeclaration>>>,
-);
+pub(super) struct SubjectExtensions(Mutex<HashMap<SubjectKey, Entry>>);
+
+struct Entry {
+    known: Known,
+    /// When it was last of use. The oldest goes first when there are too many.
+    used: Instant,
+}
+
+/// How long after the first failed connect a server is asked again what it
+/// offers. Doubles with each further failure.
+const LEARN_RETRY: Duration = Duration::from_secs(30);
+const LEARN_RETRY_MAX: Duration = Duration::from_secs(600);
 
 impl SubjectExtensions {
-    fn with<T>(
-        &self,
-        act: impl FnOnce(&mut HashMap<SubjectKey, Option<UpstreamExtensionDeclaration>>) -> T,
-    ) -> T {
+    fn with<T>(&self, act: impl FnOnce(&mut HashMap<SubjectKey, Entry>) -> T) -> T {
         act(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -56,12 +71,47 @@ impl SubjectExtensions {
         let declared = connection
             .peer_info()
             .and_then(|info| lasting_declaration(&key.0, &info.capabilities));
-        self.with(|known| {
-            known.insert(key.clone(), declared);
-            if known.len() > SUBJECT_CONN_MAX_ENTRIES {
-                known.retain(|known, _| known == key || cache.contains_key(known));
+        self.insert(key.clone(), Known::Declared(declared), |key| {
+            cache.contains_key(key)
+        });
+    }
+
+    /// Insert one entry. When there are too many, the oldest without a
+    /// connection that is IN_USE goes.
+    fn insert(&self, key: SubjectKey, known: Known, in_use: impl Fn(&SubjectKey) -> bool) {
+        let used = Instant::now();
+        self.with(|entries| {
+            entries.insert(key.clone(), Entry { known, used });
+            if entries.len() > SUBJECT_CONN_MAX_ENTRIES
+                && let Some(oldest) = entries
+                    .iter()
+                    .filter(|(other, _)| **other != key && !in_use(other))
+                    .min_by_key(|(_, entry)| entry.used)
+                    .map(|(other, _)| other.clone())
+            {
+                entries.remove(&oldest);
             }
         });
+    }
+
+    /// Remember that KEY's server could not be connected, unless something is
+    /// known about it already.
+    fn record_failure(&self, key: SubjectKey) {
+        let attempt = self.with(
+            |entries| match entries.get(&key).map(|entry| &entry.known) {
+                Some(Known::Declared(_)) => None,
+                Some(Known::Failed { attempt, .. }) => Some(attempt.saturating_add(1)),
+                None => Some(0),
+            },
+        );
+        let Some(attempt) = attempt else {
+            return;
+        };
+        let wait = LEARN_RETRY
+            .saturating_mul(2_u32.saturating_pow(attempt))
+            .min(LEARN_RETRY_MAX);
+        let retry = Instant::now() + wait;
+        self.insert(key, Known::Failed { attempt, retry }, |_| false);
     }
 
     pub(super) fn forget(&self, upstream: &str, subject: &str) {
@@ -132,6 +182,8 @@ pub fn listen_field_for<'a>(
 /// Who a listening client is toward one connected server.
 pub struct ExtensionListener<'a> {
     pub config: &'a UpstreamConfig,
+    /// Whose client it is, to share connections out fairly.
+    pub person: &'a str,
     /// The person whose sign-in to use, for a server that needs one.
     pub subject: Option<&'a str>,
     pub fields: &'a BTreeSet<String>,
@@ -158,19 +210,73 @@ pub trait ExtensionNotices: Sync {
 
 struct OpenListen {
     subscription: Subscription,
-    // Keeps the relay connection from being swept as idle.
-    _active: Option<Arc<()>>,
+    // Keeps the relay connection from being swept as idle, and counted.
+    _relay: Option<(Arc<()>, ListenerRelay)>,
 }
 
 enum ListenFailure {
-    /// The server can't serve this stream, now or later.
-    Never,
+    /// The server doesn't serve this stream as it is now.
+    Refused,
     Retry,
 }
 
+/// How long a server that refused the stream is left alone. It may have been
+/// updated, or the person may have signed in again.
+const REFUSED_RETRY: Duration = Duration::from_secs(300);
+
+/// How often an open or refused stream looks whether the client may still hear
+/// the server.
+const CHECK: Duration = Duration::from_secs(30);
+
+/// Most connections that listening clients may hold for themselves, in total and
+/// for one person. They share the relay cache with everybody's requests and
+/// never become idle, so they must not fill it. Past this, a client hears a
+/// server on a shared connection.
+const MAX_LISTENER_RELAYS: usize = 64;
+const MAX_LISTENER_RELAYS_EACH: usize = 16;
+
+/// How many connections each person's listening clients hold for themselves.
+#[derive(Default)]
+pub(super) struct ListenerRelays(Mutex<HashMap<String, usize>>);
+
+struct ListenerRelay {
+    all: Arc<ListenerRelays>,
+    person: String,
+}
+
+impl ListenerRelays {
+    fn take(self: &Arc<Self>, person: &str) -> Option<ListenerRelay> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.values().sum::<usize>() >= MAX_LISTENER_RELAYS
+            || held
+                .get(person)
+                .is_some_and(|own| *own >= MAX_LISTENER_RELAYS_EACH)
+        {
+            return None;
+        }
+        *held.entry(person.to_owned()).or_default() += 1;
+        Some(ListenerRelay {
+            all: Arc::clone(self),
+            person: person.to_owned(),
+        })
+    }
+}
+
+impl Drop for ListenerRelay {
+    fn drop(&mut self) {
+        let mut held = self.all.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(own) = held.get_mut(&self.person) {
+            *own -= 1;
+            if *own == 0 {
+                held.remove(&self.person);
+            }
+        }
+    }
+}
+
 impl UpstreamPool {
-    /// What PERSON's own connections to CONFIGS declared, and the servers of
-    /// which that is not known yet.
+    /// What SUBJECT's own connections to CONFIGS declared, and the servers worth
+    /// asking because that is not known yet.
     pub fn subject_extension_declarations<'a>(
         &self,
         configs: &'a [UpstreamConfig],
@@ -180,13 +286,71 @@ impl UpstreamPool {
         let mut unknown = Vec::new();
         self.subject_extensions.with(|known| {
             for config in configs {
-                match known.get(&(config.name.clone(), subject.to_owned())) {
-                    Some(entry) => declared.extend(entry.clone().and_then(passed_through)),
-                    None => unknown.push(config),
+                match known
+                    .get(&(config.name.clone(), subject.to_owned()))
+                    .map(|entry| &entry.known)
+                {
+                    Some(Known::Declared(entry)) => {
+                        declared.extend(entry.clone().and_then(passed_through));
+                    }
+                    Some(Known::Failed { retry, .. }) if *retry > Instant::now() => {}
+                    Some(Known::Failed { .. }) | None => unknown.push(config),
                 }
             }
         });
         (declared, unknown)
+    }
+
+    /// Whether it is known that UPSTREAM declares an extension toward SUBJECT.
+    /// No longer true once their sign-in is gone.
+    pub fn knows_subject_extensions(&self, upstream: &str, subject: &str) -> bool {
+        self.subject_extensions.with(|entries| {
+            entries
+                .get_mut(&(upstream.to_owned(), subject.to_owned()))
+                .is_some_and(|entry| {
+                    entry.used = Instant::now();
+                    matches!(entry.known, Known::Declared(Some(_)))
+                })
+        })
+    }
+
+    /// Connect SUBJECT to CONFIG's server to learn what it offers, which nobody
+    /// asked for: it happens only with a sign-in they already have, never opens
+    /// a browser, and a server that fails is left alone for a while.
+    pub async fn learn_subject_extensions(
+        &self,
+        config: &UpstreamConfig,
+        subject: &str,
+    ) -> Option<UpstreamExtensionDeclaration> {
+        if !self.signed_in(config, subject).await {
+            return None;
+        }
+        let epoch = self.oauth_lifecycle_epoch(&config.name, subject);
+        if self.acquire_subject_peer(config, subject).await.is_err()
+            && epoch.is_none_or(|epoch| epoch.is_current())
+        {
+            self.subject_extensions
+                .record_failure((config.name.clone(), subject.to_owned()));
+        }
+        self.subject_extension_declarations(std::slice::from_ref(config), subject)
+            .0
+            .pop()
+    }
+
+    /// An open stream doesn't count as use of the connection it runs on, which
+    /// would be closed as idle.
+    async fn keep_subject_connection(&self, upstream: &str, subject: &str) {
+        let key = (upstream.to_owned(), subject.to_owned());
+        if let Some(connection) = self.subject_connections.write().await.get_mut(&key) {
+            connection.last_used = std::time::Instant::now();
+        }
+    }
+
+    async fn signed_in(&self, config: &UpstreamConfig, subject: &str) -> bool {
+        match &self.oauth_client_cache {
+            Some(cache) => cache.authorizes_unprompted(config, subject).await,
+            None => false,
+        }
     }
 
     /// The extensions and `experimental` keys that CONFIG's server declares
@@ -254,16 +418,54 @@ impl UpstreamPool {
         })
     }
 
+    /// [`Self::lacks_listen`] for the connection LISTENER's requests use.
+    async fn listener_lacks_listen(&self, listener: &ExtensionListener<'_>) -> bool {
+        let Some(subject) = listener.subject else {
+            return self.lacks_listen(&listener.config.name).await;
+        };
+        self.subject_connections
+            .read()
+            .await
+            .get(&(listener.config.name.clone(), subject.to_owned()))
+            .and_then(|connection| connection.peer.peer_info())
+            .is_some_and(|info| !subscription_listen_supported_protocol(&info.protocol_version))
+    }
+
     async fn open_extension_listen(
         &self,
         listener: &ExtensionListener<'_>,
         attempt: u32,
     ) -> Result<OpenListen, ListenFailure> {
         let config = listener.config;
+        if let Some(subject) = listener.subject
+            && !self.signed_in(config, subject).await
+        {
+            return Err(ListenFailure::Refused);
+        }
+        // Each connect would only find this out again.
+        if self.listener_lacks_listen(listener).await {
+            return Err(ListenFailure::Refused);
+        }
         // A process that only this client uses would not see what others do, so
         // a local server is heard on the connection that everyone shares.
-        let relay = listener.own_connection && config.url.is_some();
-        let (peer, active, key) = if relay {
+        let permit = if listener.own_connection && config.url.is_some() {
+            let permit = self.listener_relays.take(listener.person);
+            if permit.is_none() {
+                tracing::info!(
+                    surface = "dispatch",
+                    service = "upstream.pool",
+                    action = "extension.listen",
+                    upstream = %config.name,
+                    limit = MAX_LISTENER_RELAYS,
+                    limit_each = MAX_LISTENER_RELAYS_EACH,
+                    "too many listening clients have their own connection; using a shared one"
+                );
+            }
+            permit
+        } else {
+            None
+        };
+        let (peer, relay, key) = if let Some(permit) = permit {
             let capabilities = super::pooled_client_capabilities(listener.capabilities.clone());
             let key = (
                 config.name.clone(),
@@ -281,7 +483,7 @@ impl UpstreamPool {
                 )
                 .await
                 .map_err(|_| ListenFailure::Retry)?;
-            (peer, Some(active), Some(key))
+            (peer, Some((active, permit)), Some(key))
         } else {
             let peer = match listener.subject {
                 Some(subject) => self
@@ -316,11 +518,11 @@ impl UpstreamPool {
                     if !subscription.acknowledged().extensions.is_empty() {
                         return Ok(OpenListen {
                             subscription,
-                            _active: active,
+                            _relay: relay,
                         });
                     }
                     drop(subscription.cancel().await);
-                    ListenFailure::Never
+                    ListenFailure::Refused
                 }
                 // The connection is opened again, so a closed one is no reason
                 // to give up.
@@ -328,12 +530,12 @@ impl UpstreamPool {
                     ListenFailure::Retry
                 }
                 Ok(Err(error)) if terminal_subscription_listen_error(&error, attempt) => {
-                    ListenFailure::Never
+                    ListenFailure::Refused
                 }
                 Ok(Err(_)) => ListenFailure::Retry,
             }
         } else {
-            ListenFailure::Never
+            ListenFailure::Refused
         };
         if let Some(key) = key {
             self.evict_relay_connection(&key).await;
@@ -343,8 +545,8 @@ impl UpstreamPool {
 
     /// Hold one stream of extension notices from a connected server open for a
     /// listening client, and give NOTICES each one with an accepted field it
-    /// may be sent under. Returns when the server can't serve the stream, or
-    /// when the client may no longer hear it or is gone.
+    /// may be sent under. Returns when the client may no longer hear it or is
+    /// gone.
     pub async fn relay_extension_notices(
         &self,
         listener: ExtensionListener<'_>,
@@ -355,15 +557,41 @@ impl UpstreamPool {
         while notices.current().await {
             let mut open = match self.open_extension_listen(&listener, attempt).await {
                 Ok(open) => open,
-                Err(ListenFailure::Never) => return,
+                Err(ListenFailure::Refused) => {
+                    let again = Instant::now() + REFUSED_RETRY;
+                    while Instant::now() < again {
+                        tokio::time::sleep(CHECK).await;
+                        if !notices.current().await {
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 Err(ListenFailure::Retry) => {
                     tokio::time::sleep(subscription_retry_delay(upstream, attempt)).await;
                     attempt = attempt.saturating_add(1);
                     continue;
                 }
             };
-            let since = tokio::time::Instant::now();
-            while let Ok(Some(notification)) = open.subscription.next().await {
+            let since = Instant::now();
+            let mut check = tokio::time::interval(CHECK);
+            loop {
+                let notification = tokio::select! {
+                    next = open.subscription.next() => match next {
+                        Ok(Some(notification)) => notification,
+                        _ => break,
+                    },
+                    _ = check.tick() => {
+                        if let Some(subject) = listener.subject {
+                            self.keep_subject_connection(upstream, subject).await;
+                        }
+                        if !notices.current().await {
+                            drop(open.subscription.cancel().await);
+                            return;
+                        }
+                        continue;
+                    }
+                };
                 let ServerNotification::CustomNotification(notification) = notification else {
                     continue;
                 };
