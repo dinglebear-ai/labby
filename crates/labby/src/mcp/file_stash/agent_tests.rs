@@ -25,6 +25,17 @@ async fn fixture() -> Fixture {
 }
 
 async fn fixture_with(route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime>) -> Fixture {
+    build_fixture(route_runtime, None).await
+}
+
+async fn fixture_with_public_url(public_url: &str) -> Fixture {
+    build_fixture(Default::default(), Some(public_url)).await
+}
+
+async fn build_fixture(
+    route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime>,
+    public_url: Option<&str>,
+) -> Fixture {
     use std::os::unix::fs::PermissionsExt as _;
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -53,7 +64,9 @@ async fn fixture_with(route_runtime: Arc<crate::mcp::runtime::McpRouteRuntime>) 
         .await
         .unwrap();
     let runtime = Arc::new(
-        crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash")).await,
+        crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash"))
+            .await
+            .with_public_url(public_url),
     );
     let manager = Arc::new(
         crate::dispatch::gateway::config_store::test_gateway_manager(
@@ -352,6 +365,49 @@ async fn sharing_asks_first_and_names_the_file_and_the_person() {
 
 /// A picture's first bytes are enough to be one.
 const PNG: &str = "iVBORw0KGgo=";
+
+/// Labby asks nobody here, so a client that cannot show a question gets its link.
+#[tokio::test]
+async fn an_agent_makes_a_public_link_in_any_client_but_not_for_a_file_that_is_off() {
+    let fixture = fixture_with_public_url("https://labby.example").await;
+    let id = fixture.save("plan.png", "").await;
+    let params = json!({"file_id":id,"expires_in_seconds":3600});
+    let lasts = |link: &Value| {
+        found(link, "expires_at").as_i64().unwrap() - found(link, "created_at").as_i64().unwrap()
+    };
+    let mut mute = Fixture::request("stash.public_links.create", &params);
+    mute.meta = None;
+    for request in [Fixture::request("stash.public_links.create", &params), mute] {
+        let (failed, link) = complete(fixture.send(request).await);
+        assert!(!failed, "{link}");
+        let url = found(&link, "url").as_str().unwrap();
+        assert!(url.starts_with("https://labby.example/s/"), "{url}");
+        assert_eq!(lasts(&link), 3600);
+    }
+    // One that says nothing about its end still gets one.
+    let (failed, link) = fixture
+        .call("stash.public_links.create", json!({"file_id":id}))
+        .await;
+    assert!(!failed, "{link}");
+    assert_eq!(lasts(&link), 7 * 86_400);
+    let links = async || {
+        let (_, page) = fixture.call("stash.public_links.list", json!({})).await;
+        found(&page, "links").as_array().unwrap().len()
+    };
+    assert_eq!(links().await, 3);
+
+    let (failed, _) = fixture
+        .call(
+            "stash.set_agent_access",
+            json!({"file_id":id,"allowed":false}),
+        )
+        .await;
+    assert!(!failed);
+    let (failed, error) = fixture.call("stash.public_links.create", params).await;
+    assert!(failed);
+    assert_eq!(found(&error, "kind"), "not_found");
+    fixture.close().await;
+}
 
 #[tokio::test]
 async fn a_saved_file_says_who_saved_it() {

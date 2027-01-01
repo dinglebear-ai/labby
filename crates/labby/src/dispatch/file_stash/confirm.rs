@@ -154,26 +154,6 @@ impl FileStashService {
         })
     }
 
-    /// What to ask before `stash.public_links.create`. The text says who could
-    /// open the file and never what the password is.
-    pub(crate) async fn public_link_question(
-        &self,
-        owner: &PrincipalId,
-        params: Value,
-    ) -> Result<Question, ToolError> {
-        let file = self.file_to_share(owner, &params).await?;
-        let wanted = self.wanted_link(owner, &params).await?;
-        let named = params.get("slug").is_some_and(|slug| !slug.is_null());
-        Ok(Question {
-            text: format!(
-                "Make a public link to {}{}",
-                describe(&[file]),
-                self.describe_link(&wanted, named)?
-            ),
-            params,
-        })
-    }
-
     async fn file_to_share(
         &self,
         owner: &PrincipalId,

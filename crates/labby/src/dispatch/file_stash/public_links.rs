@@ -10,6 +10,9 @@ const SLUG_BYTES: std::ops::RangeInclusive<usize> = 3..=64;
 const PASSWORD_BYTES: std::ops::RangeInclusive<usize> = 6..=256;
 const MAX_DOMAINS: usize = 20;
 const MAX_USES: u64 = 1_000_000;
+/// How long a link an agent makes works unless it says: no person is asked
+/// about it, so none that was forgotten stays open for good.
+const AGENT_LIFETIME_SECONDS: u32 = 7 * 86_400;
 
 pub(super) const CREATE_PARAMS: &[ParamSpec] = &[
     ParamSpec {
@@ -28,7 +31,7 @@ pub(super) const CREATE_PARAMS: &[ParamSpec] = &[
         name: "expires_in_seconds",
         ty: "integer",
         required: false,
-        description: "Turn the link off after this long, from 60 seconds to 365 days; it stays on unless given",
+        description: "Turn the link off after this long, from 60 seconds to 365 days; unless given, a link an agent makes ends after 7 days and any other stays on",
     },
     ParamSpec {
         name: "password",
@@ -249,7 +252,8 @@ impl FileStashService {
                 valid_for_seconds: lifetime(
                     number(params, "expires_in_seconds")?,
                     "expires_in_seconds",
-                )?,
+                )?
+                .or_else(|| (self.reader != Reader::Person).then_some(AGENT_LIFETIME_SECONDS)),
             },
             password: password.map(str::to_owned),
         })
@@ -304,51 +308,6 @@ impl FileStashService {
             .into_iter()
             .map(|link| self.public_link_view(link))
             .collect()
-    }
-
-    /// Who could open the link and for how long, for the question before it.
-    pub(super) fn describe_link(&self, wanted: &Wanted, named: bool) -> Result<String, ToolError> {
-        let link = &wanted.link;
-        let mut who = "Anyone who has the link".to_owned();
-        if !link.email_domains.is_empty() {
-            who.push_str(", signs in with an address at ");
-            who.push_str(&link.email_domains.join(" or "));
-        }
-        if wanted.password.is_some() {
-            who.push_str(if link.email_domains.is_empty() {
-                " and its password"
-            } else {
-                ", and knows its password"
-            });
-        }
-        let mut limits = String::new();
-        if let Some(uses) = link.max_uses {
-            limits.push_str(&match uses {
-                1 => " once".to_owned(),
-                uses => format!(" {uses} times in all"),
-            });
-        }
-        limits.push_str(&match link.valid_for_seconds {
-            Some(seconds) => format!(
-                " during the next {}, unless you turn it off",
-                duration_label(seconds)
-            ),
-            None => " until you turn it off".to_owned(),
-        });
-        let locked = wanted.password.is_some() || !link.email_domains.is_empty();
-        let named_first = if link.show_name && locked {
-            " Anyone who has the link can see the file's name."
-        } else {
-            ""
-        };
-        let address = if named {
-            format!(" at {}", self.public_link_url(&link.slug)?)
-        } else {
-            String::new()
-        };
-        Ok(format!(
-            "{address}? {who} can open it{limits}.{named_first}"
-        ))
     }
 }
 
