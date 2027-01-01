@@ -406,9 +406,20 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                             cancellation.cancel();
                             pending_tool_calls.clear();
                             stderr.clear().await;
+                            // The error speaks for the step that failed, and
+                            // the run may have done work before it.
+                            let mut error = *error;
+                            if error.side_effects == crate::CodeModeSideEffectRisk::NoneExpected
+                                && !cfg.capability_filter.is_read_only()
+                                && state
+                                    .calls
+                                    .may_have_had_effects(&error, |id| self.is_read_only_tool(id))
+                            {
+                                error.side_effects = crate::CodeModeSideEffectRisk::Possible;
+                            }
                             return DriveOutcome::ExecutionError(
                                 CodeModeExecutionError::with_trace(
-                                    *error,
+                                    error,
                                     sorted_calls(&state.calls),
                                 ),
                             );

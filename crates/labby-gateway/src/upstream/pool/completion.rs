@@ -237,10 +237,7 @@ impl UpstreamPool {
         // Prompt references only — see `completion_reference_is_exposed`.
         let exposed = match capability {
             UpstreamCapability::Prompts => prompt_exposed(
-                &resolve_request_prompt_exposure_policy(
-                    &config.name,
-                    config.expose_prompts.clone(),
-                ),
+                &resolve_request_prompt_exposure_policy(config),
                 &config.name,
                 &reference,
             ),

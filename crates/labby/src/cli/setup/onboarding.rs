@@ -1569,8 +1569,8 @@ fn accepts_static_token(plan: &SetupPlan) -> bool {
     )
 }
 
-/// Configuration-only setup leaves `LABBY_SERVER_URL` alone, so it must not
-/// give this server's token to a file that connects to another server.
+/// Configuration-only setup leaves a `LABBY_SERVER_URL` of another server alone,
+/// so it must not give this server's token to a file that connects there.
 fn ensure_no_other_connection(path: &Path, plan: &SetupPlan) -> Result<()> {
     let saved = SavedToken::read(path)?;
     if let Some(url) = saved.other_server(&server_address(plan), accepts_static_token(plan)) {
@@ -1663,7 +1663,7 @@ fn configure_server_env(path: &Path, plan: &SetupPlan) -> Result<Option<String>>
         EnvEntry::new("LABBY_MCP_HTTP_HOST", plan.host.clone()).force(),
         EnvEntry::new("LABBY_MCP_HTTP_PORT", plan.port.to_string()).force(),
     ];
-    if takes_over {
+    if takes_over || saved.connects_to_former_address(&server_address(plan)) {
         entries.push(EnvEntry::new("LABBY_SERVER_URL", advertised_url(plan)).force());
     }
     if let Some(public_url) = plan.public_url.as_deref() {

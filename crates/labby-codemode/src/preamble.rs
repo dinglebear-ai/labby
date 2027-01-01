@@ -28,7 +28,7 @@ use crate::host::WithheldTools;
 pub(crate) use discovery::generate_discovery_js;
 pub(crate) use discovery::generate_discovery_js_from_json;
 pub(crate) use providers::{generate_local_provider_js, generate_openapi_provider_js};
-pub(crate) use proxy::generate_js_proxy_from_catalog;
+pub(crate) use proxy::{HelperKeys, generate_js_proxy_from_catalog};
 
 // ────────────────────────────────────────────────────────────────────────────
 // Tool name conversion (snake_case — Cloudflare Code Mode parity)

@@ -390,3 +390,107 @@ async fn caught_fan_out_done_without_settlement_proof_evicts_before_next_caller(
 async fn caught_fan_out_done_with_pending_reply_evicts_before_next_caller() {
     caught_done_ownership(",\"reuse_ready\":false").await;
 }
+
+/// Run `calls` against [`FanOutHost`], then fail the run with a wrong-argument
+/// error, and return the side-effect risk the caller is told.
+async fn side_effects_after(calls: &[&str], read_only: &[&str]) -> crate::CodeModeSideEffectRisk {
+    let dir = tempfile::tempdir().expect("owned side-effect fixture");
+    let started = dir.path().join("pending-started");
+    let mut script = String::from(
+        "IFS= read -r hello\nprintf '%s\\n' '{\"type\":\"protocol_version\",\"version\":2}'\nIFS= read -r start\n",
+    );
+    for (seq, id) in calls.iter().enumerate() {
+        script.push_str(&format!(
+            "printf '%s\\n' '{{\"type\":\"tool_call\",\"seq\":{seq},\"id\":\"{id}\",\"params\":{{}}}}'\n"
+        ));
+        script.push_str(&if *id == "fixture::pending" {
+            format!(
+                "while [ ! -e '{}' ]; do sleep 0.01; done\n",
+                started.display()
+            )
+        } else {
+            "IFS= read -r reply\n".to_string()
+        });
+    }
+    script.push_str("printf '%s\\n' '{\"type\":\"error\",\"kind\":\"invalid_param\",\"message\":\"wrong argument\"}'\n");
+    let pool = RunnerPool::with_test_spawn(
+        PoolConfig {
+            size: 1,
+            recycle_after: 100,
+            max_overflow: 1,
+        },
+        RunnerSpawn {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script],
+        },
+    );
+    let host = FanOutHost {
+        inner: NoopHost::default(),
+        started,
+        pending_dropped: Arc::new(Notify::new()),
+        effects: AtomicUsize::new(0),
+    };
+    let broker = CodeModeBroker::new(Some(&host));
+    let mut render = ToolsRender::empty();
+    render.entries = read_only
+        .iter()
+        .map(|tool| {
+            crate::types::CatalogDescriptor::tool_with_safety(
+                "fixture",
+                tool,
+                "",
+                None,
+                None,
+                Some(crate::types::CodeModeToolSafety {
+                    read_only: Some(true),
+                    destructive: None,
+                }),
+            )
+        })
+        .collect();
+    *broker.discovery_render.lock().expect("catalog snapshot") = Some(render);
+    let error = broker
+        .run_via_pool(
+            &pool,
+            caller_config("owner-A"),
+            tokio::time::Instant::now() + Duration::from_secs(10),
+        )
+        .await
+        .expect_err("the run fails");
+    assert_eq!(error.kind(), "invalid_param");
+    pool.shutdown().await;
+    error.into_call_error().side_effects
+}
+
+#[tokio::test]
+async fn a_run_that_fails_after_a_write_says_so() {
+    assert_eq!(
+        side_effects_after(&["fixture::effect"], &[]).await,
+        crate::CodeModeSideEffectRisk::Possible,
+        "a call that went through may have written"
+    );
+    assert_eq!(
+        side_effects_after(&["fixture::fail"], &[]).await,
+        crate::CodeModeSideEffectRisk::Possible,
+        "so may a call whose tool failed while it ran"
+    );
+    assert_eq!(
+        side_effects_after(&["fixture::pending"], &[]).await,
+        crate::CodeModeSideEffectRisk::Possible,
+        "and one that was still running"
+    );
+    assert_eq!(
+        side_effects_after(&[], &[]).await,
+        crate::CodeModeSideEffectRisk::NoneExpected
+    );
+    assert_eq!(
+        side_effects_after(&["fixture::unknown"], &[]).await,
+        crate::CodeModeSideEffectRisk::NoneExpected,
+        "a call that never reached a tool wrote nothing"
+    );
+    assert_eq!(
+        side_effects_after(&["fixture::effect"], &["effect"]).await,
+        crate::CodeModeSideEffectRisk::NoneExpected,
+        "nor did a read-only tool"
+    );
+}

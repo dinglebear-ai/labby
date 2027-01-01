@@ -261,7 +261,6 @@ impl UpstreamPool {
         // completion order and measures each prompt exactly once.
         super::helpers::bound_merged_catalog(
             &mut upstream_prompts,
-            MAX_UPSTREAM_PROMPTS,
             super::helpers::max_response_bytes(),
             |prompt| {
                 #[cfg(test)]
@@ -270,14 +269,7 @@ impl UpstreamPool {
                 serde_json::to_vec(prompt).map_or(usize::MAX, |body| body.len() + 1)
             },
         );
-        let (mut prompts, owners) = merge_upstream_prompts(builtin_names, upstream_prompts);
-        if prompts.len() > MAX_UPSTREAM_PROMPTS {
-            prompts.truncate(MAX_UPSTREAM_PROMPTS);
-            tracing::warn!(
-                limit = MAX_UPSTREAM_PROMPTS,
-                "upstream prompt catalog exceeds limit — truncating to cap"
-            );
-        }
+        let (prompts, owners) = merge_upstream_prompts(builtin_names, upstream_prompts);
         // Filter *after* the cache write, not before: the cached `prompt_names`
         // snapshot deliberately stays unfiltered because it is what
         // `gateway.discovered_prompts` shows the operator who is editing
@@ -571,7 +563,7 @@ mod tests {
 
         let prompts = pool.list_upstream_prompts(&[]).await;
 
-        assert_eq!(prompts.len(), 3000.min(MAX_UPSTREAM_PROMPTS));
+        assert_eq!(prompts.len(), 3000);
         let measurements = pool.merged_prompt_measurements.load(Ordering::SeqCst);
         assert!(
             measurements <= 3000,

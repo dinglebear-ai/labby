@@ -1,3 +1,4 @@
+use super::markdown::javascript_block;
 use super::*;
 
 pub(super) fn snippet_metadata_fields(
@@ -47,12 +48,12 @@ pub(super) fn validate_snippet_source_structure(
             });
         }
     }
-    let code =
-        if metadata.is_some() || format == SnippetSourceFormat::Markdown && body.contains("```") {
-            extract_javascript_block(body)?
-        } else {
-            body.trim().to_string()
-        };
+    let code = if metadata.is_some() || format == SnippetSourceFormat::Markdown && is_markdown(body)
+    {
+        extract_javascript_block(body)?
+    } else {
+        body.trim().to_string()
+    };
     if code.len() > MAX_SNIPPET_CODE_BYTES {
         return Err(ToolError::InvalidParam {
             message: format!("snippet code exceeds {MAX_SNIPPET_CODE_BYTES} bytes"),
@@ -65,7 +66,7 @@ pub(super) fn validate_snippet_source_structure(
 /// Validate snippet source size, syntax, and frontmatter/name consistency.
 pub fn validate_snippet_body(name: &str, body: &str) -> Result<(), ToolError> {
     validate_snippet_body_structure(name, body)?;
-    let code = if has_frontmatter(body) || body.contains("```") {
+    let code = if has_frontmatter(body) || is_markdown(body) {
         extract_javascript_block(body)?
     } else {
         body.trim().to_string()
@@ -169,22 +170,13 @@ pub fn frontmatter(body: &str) -> Result<Option<SnippetFrontmatter>, ToolError> 
                 param: "body".to_string(),
             });
         };
-        let value = value.trim().trim_matches('"');
+        let value = value.trim();
         match key.trim() {
-            "name" => {
-                name = Some(parse_scalar(
-                    line.split_once(':').expect("delimiter parsed").1.trim(),
-                ))
-            }
-            "description" => {
-                description = Some(parse_scalar(
-                    line.split_once(':').expect("delimiter parsed").1.trim(),
-                ))
-            }
-            "tags" => tags = parse_tags(value)?,
-            _ => {}
+            "name" => (name, i) = parse_text(value, &lines, i + 1),
+            "description" => (description, i) = parse_text(value, &lines, i + 1),
+            "tags" => (tags, i) = parse_tags(value, &lines, i + 1)?,
+            _ => i += 1,
         }
-        i += 1;
     }
     let name = required_frontmatter_field(name, "name")?;
     let description = required_frontmatter_field(description, "description")?;
@@ -222,22 +214,112 @@ fn required_frontmatter_field(value: Option<String>, field: &str) -> Result<Stri
     Ok(value)
 }
 
-fn parse_tags(value: &str) -> Result<Vec<String>, ToolError> {
-    let value = value.trim();
-    if value.is_empty() || value == "[]" {
-        return Ok(Vec::new());
+/// The lines from `start` that belong to the key above them.
+fn indented<'a, 'b>(lines: &'a [&'b str], start: usize) -> &'a [&'b str] {
+    let end = lines[start..]
+        .iter()
+        .position(|line| !line.trim().is_empty() && !line.starts_with("  "))
+        .map_or(lines.len(), |len| start + len);
+    &lines[start..end]
+}
+
+/// Read a text value whose first line is `value`, and which may go on in the
+/// indented lines from `start`: YAML's `>` folds them and `|` keeps them.
+/// Returns the line after it too.
+fn parse_text(value: &str, lines: &[&str], start: usize) -> (Option<String>, usize) {
+    let block = indented(lines, start);
+    let next = start + block.len();
+    let style = value.split('#').next().unwrap_or_default().trim_end();
+    let is_block = style.starts_with(['>', '|'])
+        && style[1..]
+            .chars()
+            .all(|ch| matches!(ch, '+' | '-' | '0'..='9'));
+    if !is_block {
+        let text = fold(std::iter::once(value).chain(block.iter().map(|line| line.trim())));
+        return (Some(parse_scalar(&text)), next);
     }
-    let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) else {
-        return Err(ToolError::InvalidParam {
-            message: "frontmatter `tags` must be an inline array".to_string(),
-            param: "body".to_string(),
-        });
+    let indent = block
+        .iter()
+        .find(|line| !line.trim().is_empty())
+        .map_or(0, |line| line.len() - line.trim_start().len());
+    let block = block
+        .iter()
+        .map(|line| line.get(indent..).unwrap_or_default().trim_end());
+    let text = if style.starts_with('|') {
+        block.collect::<Vec<_>>().join("\n")
+    } else {
+        fold(block)
     };
-    Ok(inner
+    (Some(text.trim().to_string()), next)
+}
+
+/// Join lines as YAML folds them: a line break is a space, and each blank line
+/// is a line break. Lines that are indented further stay on their own.
+fn fold<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    let mut blank = 0;
+    let mut alone = false;
+    for line in lines {
+        if line.is_empty() {
+            blank += 1;
+            continue;
+        }
+        let was_alone = std::mem::replace(&mut alone, line.starts_with(' '));
+        if !text.is_empty() {
+            match blank {
+                0 if alone || was_alone => text.push('\n'),
+                0 => text.push(' '),
+                _ => text.push_str(&"\n".repeat(blank)),
+            }
+        }
+        blank = 0;
+        text.push_str(line);
+    }
+    text
+}
+
+/// Read `tags`: a list in brackets, or one tag on each `- ` line from `start`.
+/// Returns the line after it too.
+fn parse_tags(
+    value: &str,
+    lines: &[&str],
+    start: usize,
+) -> Result<(Vec<String>, usize), ToolError> {
+    let invalid = || ToolError::InvalidParam {
+        message: "frontmatter `tags` must be a list, as in `[one, two]`".to_string(),
+        param: "body".to_string(),
+    };
+    let tag = |text: &str| text.trim().trim_matches('"').to_string();
+    if value.is_empty() || value.starts_with('#') {
+        let mut tags = Vec::new();
+        let mut next = start;
+        for line in &lines[start..] {
+            let item = line.trim();
+            if let Some(item) = item.strip_prefix("- ") {
+                tags.push(tag(item.split(" #").next().unwrap_or_default()));
+            } else if !item.is_empty() && !item.starts_with('#') {
+                if line.starts_with([' ', '\t']) {
+                    return Err(invalid());
+                }
+                break;
+            }
+            next += 1;
+        }
+        tags.retain(|tag| !tag.is_empty());
+        return Ok((tags, next));
+    }
+    let block = indented(lines, start);
+    let value = fold(std::iter::once(value).chain(block.iter().map(|line| line.trim())));
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .ok_or_else(invalid)?;
+    let tags = inner
         .split(',')
-        .map(|tag| tag.trim().trim_matches('"').to_string())
+        .map(tag)
         .filter(|tag| !tag.is_empty())
-        .collect())
+        .collect();
+    Ok((tags, start + block.len()))
 }
 
 pub(super) fn render_user_snippet_body(
@@ -252,14 +334,15 @@ pub(super) fn render_user_snippet_body(
         .filter(|value| !value.trim().is_empty())
         .map(sanitize_frontmatter_scalar)
         .unwrap_or_else(|| "User snippet".to_string());
-    let code = if body.contains("```") {
+    let code = if is_markdown(body) {
         extract_javascript_block(body)?
     } else {
         body.trim().to_string()
     };
     validate_snippet_code(&code)?;
     Ok(format!(
-        "---\nname: {name}\ndescription: {description}\ntags: []\n---\n\n```js\n{code}\n```\n"
+        "---\nname: {name}\ndescription: {description}\ntags: []\n---\n\n{}",
+        javascript_block(&code)
     ))
 }
 

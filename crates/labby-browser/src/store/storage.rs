@@ -21,6 +21,10 @@ impl BrowserStorageLock {
     /// Lock an existing browser directory without opening or changing SQLite.
     /// Returns `None` when the directory does not exist. A missing database is
     /// allowed so restore can hold ownership before publishing its files.
+    ///
+    /// Unlike the live store, it accepts folders above the directory that
+    /// others can write, such as Unraid's `/mnt/user/appdata`. The rest of the
+    /// installation lives there too, and refusing would only stop its backup.
     pub fn acquire_existing(path: impl AsRef<Path>) -> Result<Option<Self>> {
         Ok(acquire(path.as_ref(), false)?.map(|(_, ownership)| Self {
             _ownership: ownership,
@@ -180,8 +184,9 @@ fn private_directory(path: &Path, create: bool) -> Result<Option<Vec<File>>> {
                     "browser directory must be private and belong to the current user",
                 ));
             }
-        } else if (!owned && metadata.uid() != 0)
-            || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+        } else if create
+            && ((!owned && metadata.uid() != 0)
+                || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0))
         {
             return Err(insecure(
                 "browser directory ancestor is writable by another user",

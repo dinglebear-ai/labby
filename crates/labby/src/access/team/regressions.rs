@@ -350,3 +350,46 @@ async fn concurrent_team_status_changes_record_each_real_change_once() {
             .unwrap();
     assert_eq!(last, status);
 }
+
+async fn invite(
+    store: &AccessStore,
+    owner: &VerifiedIdentity,
+    principal_id: &'static str,
+    token: [u8; 32],
+) -> AccessStoreResult<TeamInvitationSnapshot> {
+    let team = "bootstrap-initial-team";
+    let input = CreateTeamInvitationInput::new(
+        owner.clone(),
+        team,
+        principal_id,
+        TeamRole::Member,
+        token,
+        600,
+    )?;
+    store.create_team_invitation(input).await
+}
+
+#[tokio::test]
+async fn a_repeated_invitation_is_a_conflict_not_an_outage() {
+    let (_directory, store, owner) = store().await;
+    let guest = identity("guest");
+    seed_principal(&store, "guest", "guest").await;
+    let kind = |error: AccessStoreError| {
+        crate::dispatch::access_errors::map_store_error("access", error, || panic!("not a denial"))
+            .kind()
+            .to_owned()
+    };
+    let accept = |token| {
+        let guest = guest.clone();
+        store.accept_team_invitation(AcceptTeamInvitationInput::new(guest, token).unwrap())
+    };
+
+    invite(&store, &owner, "guest", [1; 32]).await.unwrap();
+    accept([1; 32]).await.unwrap();
+    let same_token = invite(&store, &owner, "guest", [1; 32]).await.unwrap_err();
+    assert_eq!(kind(same_token), "conflict");
+
+    invite(&store, &owner, "guest", [2; 32]).await.unwrap();
+    let already_member = accept([2; 32]).await.unwrap_err();
+    assert_eq!(kind(already_member), "conflict");
+}

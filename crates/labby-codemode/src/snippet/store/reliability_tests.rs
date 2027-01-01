@@ -139,7 +139,8 @@ fn inline_source_format_preserves_bare_javascript_and_authoritative_frontmatter(
     let inline = resolve_inline_snippet("bare", code, SnippetSourceFormat::JavaScript).unwrap();
     assert_eq!(inline.path, PathBuf::from("bare.js"));
     assert_eq!(code_for_snippet(&inline).unwrap(), code);
-    assert!(resolve_inline_snippet("bare", code, SnippetSourceFormat::Markdown).is_err());
+    let inline = resolve_inline_snippet("bare", code, SnippetSourceFormat::Markdown).unwrap();
+    assert_eq!(code_for_snippet(&inline).unwrap(), code);
     assert!(resolve_inline_snippet("../escape", code, SnippetSourceFormat::JavaScript).is_err());
 
     let declared = body(true).replace("description: Demo", "description: Demo\ntools: []");

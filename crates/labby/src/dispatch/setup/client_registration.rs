@@ -27,6 +27,27 @@ impl ExternalClient {
             Self::ClaudeCode => ".claude.json",
         }
     }
+    /// The variable that moves the client's configuration out of the home
+    /// folder, and the file in the folder that it names.
+    fn folder_variable(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Codex => ("CODEX_HOME", "config.toml"),
+            Self::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude.json"),
+        }
+    }
+    /// The folder that must exist, and the configuration file in or below it.
+    /// The variables are this user's own, so another home does not follow them.
+    fn config_location(self, home: &Path) -> (PathBuf, PathBuf) {
+        let (variable, file) = self.folder_variable();
+        match std::env::var_os(variable).filter(|folder| !folder.is_empty()) {
+            Some(folder) if dirs::home_dir().as_deref() == Some(home) => {
+                let folder = PathBuf::from(folder);
+                let path = folder.join(file);
+                (folder, path)
+            }
+            _ => (home.to_path_buf(), home.join(self.relative_path())),
+        }
+    }
     fn executable(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -70,7 +91,7 @@ pub fn detect(home: &Path) -> Vec<ClientDetection> {
     [ExternalClient::Codex, ExternalClient::ClaudeCode]
         .into_iter()
         .map(|client| {
-            let config_path = home.join(client.relative_path());
+            let (_, config_path) = client.config_location(home);
             let executable_found =
                 std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                     .any(|directory| executable_present(&directory, client.executable()));
@@ -235,9 +256,13 @@ fn target(home: &Path, client: ExternalClient) -> Result<PathBuf> {
     if !home.is_absolute() {
         bail!("Client home must be an absolute directory");
     }
-    let home = home.canonicalize().context("Client home does not exist")?;
-    let path = home.join(client.relative_path());
-    labby_runtime::path_safety::reject_existing_symlink_ancestors(&home, &path)?;
+    let (folder, path) = client.config_location(home);
+    let relative = path.strip_prefix(&folder)?;
+    let folder = folder
+        .canonicalize()
+        .with_context(|| format!("Client folder {} does not exist", folder.display()))?;
+    let path = folder.join(relative);
+    labby_runtime::path_safety::reject_existing_symlink_ancestors(&folder, &path)?;
     Ok(path)
 }
 
@@ -294,10 +319,79 @@ fn plan_connection(
     })
 }
 
+/// Claude Code's own lock on its configuration: a folder that it creates beside
+/// the file and removes again. Labby holds it while it writes, so neither
+/// overwrites a change of the other.
+struct ClaudeCodeLock(PathBuf);
+
+impl ClaudeCodeLock {
+    /// Claude Code renews its lock every few seconds, and itself takes over one
+    /// that is 10 seconds old. This leaves it some more.
+    const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Whether whoever made the lock was stopped before removing it.
+    fn is_abandoned(path: &Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .and_then(|found| found.modified())
+            .is_ok_and(|renewed| {
+                renewed
+                    .elapsed()
+                    .is_ok_and(|age| age > Self::ABANDONED_AFTER)
+            })
+    }
+
+    fn acquire(config_path: &Path) -> Result<Self> {
+        let mut path = config_path.as_os_str().to_owned();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        // An older Labby left an empty file here, which Claude Code cannot lock.
+        if std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_file() && found.len() == 0) {
+            std::fs::remove_file(&path)?;
+        }
+        if Self::is_abandoned(&path) {
+            // Only an empty folder is a lock. Another process may be faster.
+            drop(std::fs::remove_dir(&path));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(error).context("lock the Claude Code configuration");
+                }
+                Err(_) if std::time::Instant::now() >= deadline => bail!(
+                    "Claude Code is writing its configuration; try again. If no Claude Code runs, remove {}",
+                    path.display()
+                ),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+}
+
+impl Drop for ClaudeCodeLock {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir(&self.0));
+    }
+}
+
+/// Labby's lock on a client's configuration, and the client's own if it has one.
+fn lock_configuration(
+    client: ExternalClient,
+    config_path: &Path,
+) -> Result<(HostConfigLock, Option<ClaudeCodeLock>)> {
+    let lock = HostConfigLock::acquire_foreign(config_path)?;
+    let own = match client {
+        ExternalClient::Codex => None,
+        ExternalClient::ClaudeCode => Some(ClaudeCodeLock::acquire(lock.path())?),
+    };
+    Ok((lock, own))
+}
+
 /// Apply a reviewed snapshot. Existing unrelated entries survive and an existing
 /// conflicting `lab` entry requires user reconciliation rather than replacement.
 /// The lock serializes Labby writers; the second snapshot check catches client
-/// edits observed before publication. Clients do not honor Labby's advisory lock.
+/// edits observed before publication. Codex does not honor Labby's advisory lock.
 fn register(
     home: &Path,
     client: ExternalClient,
@@ -316,7 +410,7 @@ fn register_connection(
 ) -> Result<RegistrationResult> {
     let bridge_verified = bridge.is_some();
     let mut plan = plan_connection(home, client, gateway, bridge)?;
-    let lock = HostConfigLock::acquire(&plan.config_path)?;
+    let (lock, _client_lock) = lock_configuration(client, &plan.config_path)?;
     let raw = lock.read_raw()?;
     if version(&raw) != expected_version {
         bail!("Client configuration changed. Review a new registration plan before retrying.");

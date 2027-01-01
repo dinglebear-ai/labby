@@ -27,6 +27,33 @@ fn managed_server_taking_over_a_client_env_gets_its_own_token_and_address() {
     }
 }
 
+/// The saved address is how the CLI on this computer finds the server.
+#[test]
+fn the_saved_address_of_this_server_moves_with_its_port() {
+    for (saved, expected) in [
+        ("http://127.0.0.1:8765", "http://127.0.0.1:9321"),
+        ("http://localhost:8765/", "http://127.0.0.1:9321"),
+        // Not where this server listened.
+        ("http://127.0.0.1:7000", "http://127.0.0.1:7000"),
+        ("https://labby.example.com", "https://labby.example.com"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let env = root.join(".env");
+        let mut plan = server_plan(root);
+        plan.public_url = Some("https://labby.example.com".into());
+        configure_server_env(&env, &plan).unwrap();
+        merge_env(&env, vec![EnvEntry::new("LABBY_SERVER_URL", saved).force()]).unwrap();
+        plan.port = 9321;
+        plan.public_url = None;
+        configure_server_env(&env, &plan).unwrap();
+        assert_eq!(
+            read_env(&env, "LABBY_SERVER_URL").as_deref(),
+            Some(expected)
+        );
+    }
+}
+
 #[test]
 fn a_preserved_oauth_mode_keeps_the_https_rule_for_a_new_public_url() {
     let temp = tempfile::tempdir().unwrap();
