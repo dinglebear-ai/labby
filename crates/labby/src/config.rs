@@ -131,8 +131,11 @@ pub(crate) fn process_code_mode_enabled() -> bool {
 /// Parse a boolean env flag using the standard truthy set
 /// (`1` / `true` / `TRUE` / `yes` / `YES`). Absent or any other value is false.
 pub(crate) fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
+    std::env::var(name).is_ok_and(|value| env_flag_is_on(&value))
+}
+
+pub(crate) fn env_flag_is_on(value: &str) -> bool {
+    matches!(value, "1" | "true" | "TRUE" | "yes" | "YES")
 }
 
 fn parse_bounded_ms(raw: &str, max: u64) -> Option<u64> {
@@ -2916,6 +2919,9 @@ pub struct ConfigPatchOutcome {
     /// A durable commit succeeded, but best-effort backup maintenance did not.
     /// Callers must report this without claiming the requested mutation failed.
     pub maintenance_warning: Option<String>,
+    /// The text of the file before and after, if it was written.
+    #[serde(skip)]
+    pub(crate) replaced: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -3097,16 +3103,18 @@ fn patch_config_scalars_locked(
     cfg.validate()
         .with_context(|| format!("invalid patched config {}", path.display()))?;
 
+    // Settings that do not load now cannot be made worse. An unchanged file is
+    // checked too: `accept` may know of changes elsewhere that go with it.
+    if let Ok(before) = toml::from_str::<LabConfig>(&raw) {
+        accept(&before, &cfg)?;
+    }
     if patched == raw {
         return Ok(ConfigPatchOutcome {
             config: cfg,
             backup_path: None,
             maintenance_warning: None,
+            replaced: None,
         });
-    }
-    // Settings that do not load now cannot be made worse.
-    if let Ok(before) = toml::from_str::<LabConfig>(&raw) {
-        accept(&before, &cfg)?;
     }
 
     let backup_path = if path.exists() {
@@ -3145,6 +3153,7 @@ fn patch_config_scalars_locked(
         config: cfg,
         backup_path,
         maintenance_warning,
+        replaced: Some((raw, patched)),
     })
 }
 
@@ -3230,6 +3239,7 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
         "gateway.extra_stdio_commands" => serde_json::json!(cfg.gateway.extra_stdio_commands),
         "upstream_request_timeout_ms" => serde_json::json!(cfg.upstream_request_timeout_ms),
         "upstream_relay_timeout_ms" => serde_json::json!(cfg.upstream_relay_timeout_ms),
+        "setup.install_android_sdk" => serde_json::json!(cfg.setup.install_android_sdk),
         "web.disable_auth" => serde_json::json!(cfg.web.disable_auth),
         "auth" => serde_json::to_value(&cfg.auth).unwrap_or(serde_json::Value::Null),
         "code_mode.enabled" => serde_json::json!(cfg.code_mode.enabled),
@@ -3296,6 +3306,22 @@ pub fn env_key_set_outside_dotenv(key: &str) -> bool {
         .is_some_and(|keys| labby_runtime::helpers::environment_keys_contain(keys, key))
 }
 
+/// Names of the variables whose inherited value is not the one in `.env`.
+static ENV_KEYS_OVERRIDING_DOTENV: OnceLock<BTreeSet<String>> = OnceLock::new();
+
+/// Whether the process environment, not `.env`, decides `key` also after a
+/// restart.
+///
+/// Unlike [`env_key_set_outside_dotenv`] this is false for a variable that a
+/// service manager read from `.env` itself (systemd `EnvironmentFile=`): an edit
+/// of the file holds once Labby restarts. False until `load_dotenv` has run.
+#[must_use]
+pub fn env_key_overrides_dotenv(key: &str) -> bool {
+    ENV_KEYS_OVERRIDING_DOTENV
+        .get()
+        .is_some_and(|keys| labby_runtime::helpers::environment_keys_contain(keys, key))
+}
+
 /// Let a fresh Labby child reload file-owned settings while preserving external
 /// environment overrides. Does not mutate the parent process environment.
 #[cfg(feature = "gateway")]
@@ -3312,8 +3338,9 @@ pub(crate) fn remove_dotenv_from_child_environment(command: &mut std::process::C
     }
 }
 
-/// Keys the gateway must keep reading from the process environment rather
-/// than the installation `.env`.
+/// Keys that the process environment decides rather than the installation
+/// `.env`. The gateway keeps reading such a credential from the environment, and
+/// Settings does not offer such a setting for editing.
 ///
 /// A service manager can pre-load the same `.env` into the process (systemd
 /// `EnvironmentFile=`). A key whose inherited value equals the value in that
@@ -3321,8 +3348,7 @@ pub(crate) fn remove_dotenv_from_child_environment(command: &mut std::process::C
 /// reconnects the upstream on reload without a restart. A key whose inherited
 /// value differs, or that the file does not hold, is a real external override
 /// and stays authoritative until restart.
-#[cfg(feature = "gateway")]
-fn gateway_external_credential_keys(
+fn keys_overriding_dotenv(
     external_keys: &BTreeSet<String>,
     dotenv_paths: &[PathBuf],
     process_value: impl Fn(&str) -> Option<String>,
@@ -3360,14 +3386,13 @@ pub fn load_dotenv() -> Result<()> {
             .collect()
     });
     let dotenv_paths = paths::dotenv_candidates()?;
+    let overriding = ENV_KEYS_OVERRIDING_DOTENV.get_or_init(|| {
+        keys_overriding_dotenv(external_keys, &dotenv_paths, |key| std::env::var(key).ok())
+    });
     #[cfg(feature = "gateway")]
-    labby_gateway::upstream::auth::register_external_environment_keys(
-        gateway_external_credential_keys(external_keys, &dotenv_paths, |key| {
-            std::env::var(key).ok()
-        }),
-    );
+    labby_gateway::upstream::auth::register_external_environment_keys(overriding.clone());
     #[cfg(not(feature = "gateway"))]
-    let _ = external_keys;
+    let _ = overriding;
     // Candidates are ordered from authoritative installation state to the
     // implicit development fallback. dotenvy preserves values loaded by an
     // earlier candidate. An explicit LABBY_HOME excludes the CWD fallback.
@@ -3769,7 +3794,7 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             "DUP_TOKEN" => Some("second".to_string()),
             _ => None,
         };
-        let kept = gateway_external_credential_keys(&external, &[env_path], process);
+        let kept = keys_overriding_dotenv(&external, &[env_path], process);
         let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
         assert_eq!(kept, ["DUP_TOKEN", "ONLY_IN_PROCESS", "OVERRIDDEN_TOKEN"]);
     }
@@ -6817,7 +6842,7 @@ mod gateway_bearer_reload_tests {
         #[cfg(not(target_os = "macos"))]
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".env");
-        std::fs::write(&path, "LABBY_DOTENV_RELOAD_MANAGED=original-file\nLABBY_DOTENV_RELOAD_EXTERNAL=ignored-file\nLABBY_PUBLIC_URL=https://old.example.ts.net:8443\n").unwrap();
+        std::fs::write(&path, "LABBY_DOTENV_RELOAD_MANAGED=original-file\nLABBY_DOTENV_RELOAD_EXTERNAL=ignored-file\nLABBY_PUBLIC_URL=https://old.example.ts.net:8443\nLABBY_DOTENV_PRELOADED=same\n").unwrap();
         // A subprocess exercises the real startup loader without modifying the
         // environment of ordinary cargo-test threads or other test managers.
         let external_name = if cfg!(windows) {
@@ -6834,6 +6859,7 @@ mod gateway_bearer_reload_tests {
             ])
             .env("LABBY_HOME", dir.path())
             .env(external_name, "external-authority")
+            .env("LABBY_DOTENV_PRELOADED", "same")
             .env_remove("LABBY_DOTENV_RELOAD_MANAGED")
             .env_remove("LABBY_PUBLIC_URL")
             .output()
@@ -6859,6 +6885,12 @@ mod gateway_bearer_reload_tests {
         ));
         assert!(!super::env_key_set_outside_dotenv(
             "LABBY_DOTENV_RELOAD_MANAGED"
+        ));
+        // As with systemd's `EnvironmentFile=`: set before, and to the same.
+        assert!(super::env_key_set_outside_dotenv("LABBY_DOTENV_PRELOADED"));
+        assert!(!super::env_key_overrides_dotenv("LABBY_DOTENV_PRELOADED"));
+        assert!(super::env_key_overrides_dotenv(
+            "LABBY_DOTENV_RELOAD_EXTERNAL"
         ));
         assert_eq!(
             labby_gateway::upstream::auth::configured_bearer_token("LABBY_DOTENV_RELOAD_MANAGED")
