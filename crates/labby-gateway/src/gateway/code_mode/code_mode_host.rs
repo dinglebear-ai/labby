@@ -3022,6 +3022,23 @@ fn contract_changed_call_error(id: &str) -> CodeModeCallError {
 fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCallError {
     match error {
         CheckedToolCallError::Check(error) => *error,
+        // Whatever the inner error says about calls that were refused, this one
+        // was under way.
+        CheckedToolCallError::AfterTask(error) => {
+            let mut error = map_checked_call_error(*error, id);
+            if error.side_effects == CodeModeSideEffectRisk::NoneExpected {
+                error.side_effects = CodeModeSideEffectRisk::Possible;
+                error.recovery = labby_codemode::CodeModeRecoveryAdvice {
+                    action: labby_codemode::CodeModeRecoveryAction::InspectAndEscalate,
+                    same_arguments: labby_codemode::CodeModeSameArgumentsRetry::Discouraged,
+                    guidance: "The server had started a task for this call. Check what it did \
+                               before you call the tool again."
+                        .to_owned(),
+                    retry_after_ms: None,
+                };
+            }
+            error
+        }
         CheckedToolCallError::InputUnsupported => CodeModeCallError::new(
             "input_required_unsupported",
             "The upstream asked for input (for example an approval form), and this Code Mode run cannot show it. Call the tool directly, or use a client that supports MCP 2026-07-28 elicitation or tasks.",
@@ -3090,14 +3107,21 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
         CheckedToolCallError::Capability(error) => {
             let (kind, message) = code_mode_capability_error_info(&error);
             match error {
-                CapabilityCallError::Mcp { .. } => CodeModeCallError::new(
-                    kind,
-                    labby_runtime::agent_error::sanitize_error_text(
-                        &message,
-                        MAX_UPSTREAM_MCP_MESSAGE_CHARS,
-                    ),
-                )
-                .with_tool(id.to_string()),
+                CapabilityCallError::Mcp { data, .. } => {
+                    let error = CodeModeCallError::new(
+                        kind,
+                        labby_runtime::agent_error::sanitize_error_text(
+                            &message,
+                            MAX_UPSTREAM_MCP_MESSAGE_CHARS,
+                        ),
+                    )
+                    .with_tool(id.to_string());
+                    if proves_the_tool_did_not_run(data.code) {
+                        error
+                    } else {
+                        error.answered_by_server()
+                    }
+                }
                 CapabilityCallError::SignInRequired { .. } => sign_in::mark(
                     CodeModeCallError::new(kind, message).with_tool(id.to_string()),
                 ),
@@ -3110,6 +3134,18 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
             }
         }
     }
+}
+
+/// Whether a server answers with `code` only before it starts a tool.
+fn proves_the_tool_did_not_run(code: rmcp::model::ErrorCode) -> bool {
+    use rmcp::model::ErrorCode;
+    [
+        ErrorCode::METHOD_NOT_FOUND,
+        ErrorCode::HEADER_MISMATCH,
+        ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY,
+        ErrorCode::UNSUPPORTED_PROTOCOL_VERSION,
+    ]
+    .contains(&code)
 }
 
 /// Map a Code Mode caller + surface onto an `UpstreamRuntimeOwner`. Lifted out
@@ -3419,6 +3455,16 @@ mod tests {
                 },
                 "timeout",
                 "none_expected",
+            ),
+            (
+                CheckedToolCallError::InputUnsupported,
+                "input_required_unsupported",
+                "none_expected",
+            ),
+            (
+                CheckedToolCallError::AfterTask(Box::new(CheckedToolCallError::InputUnsupported)),
+                "input_required_unsupported",
+                "possible",
             ),
         ] {
             let json = serde_json::to_value(map_checked_call_error(error, "demo::item")).unwrap();

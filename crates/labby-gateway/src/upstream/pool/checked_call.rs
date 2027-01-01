@@ -10,6 +10,7 @@ use super::super::types::UpstreamTool;
 use super::UpstreamPool;
 use super::capability_call::CapabilityCallError;
 use super::catalog_pagination;
+use super::checked_call_input::InputCallError;
 use super::entries::resolve_request_exposure_policy;
 use super::helpers::{DISCOVERY_TIMEOUT, cached_upstream_tool};
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
@@ -32,6 +33,8 @@ pub(crate) enum CheckedToolCallError {
     InputUnsupported,
     /// The sign-in lapsed between two rounds of the call.
     SignInLapsed(CapabilityCallError),
+    /// The server had taken the call as a task before this happened.
+    AfterTask(Box<CheckedToolCallError>),
     SubjectRequired,
     Connect(anyhow::Error),
     AuthorityChangedAfterDispatch,
@@ -41,6 +44,18 @@ pub(crate) enum CheckedToolCallError {
     },
     MissingTool,
     Unavailable,
+}
+
+impl From<InputCallError> for CheckedToolCallError {
+    fn from(error: InputCallError) -> Self {
+        match error {
+            InputCallError::Capability(error) => Self::Capability(error),
+            InputCallError::Input(error) => Self::Input(error),
+            InputCallError::InputUnsupported => Self::InputUnsupported,
+            InputCallError::SignInLapsed(error) => Self::SignInLapsed(error),
+            InputCallError::AfterTask(error) => Self::AfterTask(Box::new(Self::from(*error))),
+        }
+    }
 }
 
 impl UpstreamPool {
@@ -216,20 +231,7 @@ impl UpstreamPool {
             route.as_ref(),
         )
         .await
-        .map_err(|error| match error {
-            super::checked_call_input::InputCallError::Capability(error) => {
-                CheckedToolCallError::Capability(error)
-            }
-            super::checked_call_input::InputCallError::Input(error) => {
-                CheckedToolCallError::Input(error)
-            }
-            super::checked_call_input::InputCallError::InputUnsupported => {
-                CheckedToolCallError::InputUnsupported
-            }
-            super::checked_call_input::InputCallError::SignInLapsed(error) => {
-                CheckedToolCallError::SignInLapsed(error)
-            }
-        })?;
+        .map_err(CheckedToolCallError::from)?;
         self.oauth_publication_guard(oauth_epoch.as_ref())
             .await
             .map_err(|_| CheckedToolCallError::AuthorityChangedAfterDispatch)?;

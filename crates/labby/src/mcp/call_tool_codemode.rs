@@ -863,6 +863,13 @@ impl LabMcpServer {
         if let Some(page) = self.run_approval_page(context).await {
             broker = broker.with_approval_page(page);
         }
+        if let Some(crate::mcp::codemode_record::CodeModeRecordHandle(record)) =
+            context.extensions.get()
+        {
+            record.describe(&execution_id, capability_filter.is_read_only());
+            let record = Arc::clone(record);
+            broker = broker.with_recorder(record);
+        }
         // What a hosted agent saves shows beside its chat.
         let hosted = crate::mcp::context::access_token_id_from_extensions(&context.extensions)
             .and_then(crate::dispatch::agent_host::artifact_saved);

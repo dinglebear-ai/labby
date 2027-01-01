@@ -3022,6 +3022,26 @@ async fn build_gateway_runtime(
     } else {
         None
     };
+    let code_mode_runs = if crate::config::codemode_journal_enabled() {
+        match labby_gateway::codemode_runs::RunStore::open(crate::config::codemode_runs_db_path()?)
+            .await
+        {
+            Ok(store) => Some(store),
+            Err(error) => {
+                health.record_degraded(
+                    crate::runtime_health::CODEMODE_RUNS_UNAVAILABLE,
+                    format!("A restart loses what running Code Mode tasks did: {error}"),
+                );
+                tracing::warn!(
+                    error = %error,
+                    "failed to open the Code Mode run store; running tasks will not survive a restart"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut pool_builder = crate::dispatch::upstream::pool::UpstreamPool::new()
         .with_request_timeout(config.upstream_request_timeout())
         .with_relay_timeout(config.upstream_relay_timeout())
@@ -3183,6 +3203,9 @@ async fn build_gateway_runtime(
     }
     if let Some(store) = step_journal.clone() {
         gateway_manager = gateway_manager.with_step_journal(store);
+    }
+    if let Some(store) = code_mode_runs {
+        gateway_manager = gateway_manager.with_code_mode_runs(store);
     }
 
     gateway_manager.set_notifier(CatalogChangeNotifier::new(notify_tx));

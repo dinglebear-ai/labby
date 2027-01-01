@@ -153,7 +153,7 @@ unroutable.
 | Cache hints | Merged lists carry the shortest `ttlMs` of the connected servers behind them (at most 30 seconds, 0 when one gives none); passed-on reads keep the server's `ttlMs`; other Labby lists and reads emit `ttlMs: 0`; always private scope; immutable embedded contracts use 60 seconds, private scope | tool, prompt, resource, and server serialization tests |
 | MRTR | Tool, prompt, and resource intermediate results remain first-class; legacy sessions get them as legacy server-to-client requests, gated on declared capabilities | relay tests, multi-hop driver, and `mcp/legacy_input_tests.rs` |
 | Legacy upstream client requests | A legacy upstream's `elicitation/create`, `sampling/createMessage` and `roots/list` during a relayed request become MRTR `input_required` rounds (single-use, caller-bound, expiring `requestState`) for 2026-07-28 clients and are forwarded to live legacy sessions; only servable capabilities are advertised, the rest get `method_not_found` (`-32602` for sampling with tools); pooled connections advertise and serve none | `labby-gateway` `pool/relay_input_tests.rs`, `pool/legacy_pooled_events_tests.rs` |
-| Tasks | Upstream tasks use durable handles; Code Mode tool tasks (`labby:tooltask:`) are a second, process-scoped, non-durable kind; current owner/route authorization on get/cancel; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
+| Tasks | Upstream tasks use durable handles; Code Mode tool tasks (`labby:tooltask:`) are a second kind, whose run ends with its process and whose record does not; Code Mode waits for tasks of the servers it calls; current owner/route authorization on get/cancel; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
 | Subscriptions | Labby consumes upstream listen streams, and a legacy upstream's notifications and `resources/subscribe` on its pooled connection, and forwards subscribed list/resource notifications, to modern listeners and to persistent legacy sessions | upstream subscription, peer fanout, legacy session and `pool/legacy_pooled_events_tests.rs` tests |
 | Resource subscriptions | Labby acknowledges only exact URIs an upstream accepted, its own live documents such as `lab://gateway/status`, and well-formed File Stash addresses over HTTP; a Stash listener hears only of files it can read, or could until the change | subscription filter tests, `mcp/file_stash/changes_tests.rs` |
 | Progress and cancellation | Request IDs and progress tokens are translated per relay connection; a Code Mode call on a shared pooled connection hears only its own progress (see [Progress during a run](../dev/CODE_MODE.md#progress-during-a-run)); cancellation targets the actual upstream request | relay connector/route tests plus the multi-hop driver |
@@ -192,14 +192,15 @@ elicitation form. The client resubmits normal MCP input responses; Labby does
 not replace this with a private confirmation protocol. Proxied upstream tools
 get no Labby confirmation; see [MCP.md](./MCP.md#destructive-actions).
 
-Code Mode tool tasks are the one exception to durable handles. A
+Code Mode tool tasks are of a second kind. A
 tasks-negotiated `codemode` run that outlives `code_mode.task_after_ms` is
 moved into rmcp's in-process `TaskManager` and returned as a
 `labby:tooltask:<uuid>` handle bound to the creating credential and route.
-These handles are not persisted: a restart, deploy, or crash drops them and
-cancels their runs, after which `tasks/get` returns the ordinary not-found
-error. They advertise a 10-minute TTL; see
-[Code Mode](../dev/CODE_MODE.md#long-runs-as-mcp-tasks). When an upstream
+The run cannot outlive the process, but its record is written before the handle
+is returned: after a restart, deploy, or crash, `tasks/get` returns the finished
+result, or a `run_interrupted` tool error that tells finished calls from
+uncertain ones. Nothing is sent again. They advertise a 10-minute TTL; see
+[Code Mode](../dev/CODE_MODE.md#after-a-restart). When an upstream
 tool inside the run returns `input_required`, the prompt is forwarded to the
 caller: as task `input_required` answered with `tasks/update` for
 tasks-capable clients, or as an inline `input_required` result with an opaque

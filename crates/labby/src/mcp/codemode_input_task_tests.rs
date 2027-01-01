@@ -69,6 +69,7 @@ async fn asking_run_is_promoted_and_answered_through_tasks_update() {
         wait: Duration::from_secs(60),
         progress: Default::default(),
         outside: std::sync::Arc::default(),
+        record: None,
     };
     // The promotion window is long: the ask alone must promote the run.
     let response = running
@@ -79,6 +80,7 @@ async fn asking_run_is_promoted_and_answered_through_tasks_update() {
             Duration::from_secs(600),
             run,
             Some(input),
+            None,
         )
         .await
         .unwrap();

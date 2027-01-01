@@ -190,6 +190,9 @@ Supported code may emit additional stable kinds, including:
   started with; effects may already have happened, so confirm current authority
   and check partial work before starting a fresh run. A call that merely runs
   long, or runs while others change policy, returns its own result or error);
+- execution: `run_interrupted` (the process that ran a Code Mode script ended
+  first; `run` lists what finished and what is uncertain, and `side_effects`
+  follows from those calls);
 - concurrency/state: `rate_limited`, `queue_saturated`, `busy` (no capacity
   permit was free, so nothing was committed; `origin: budget`,
   `side_effects: none_expected`, `recovery.action: retry_later`),

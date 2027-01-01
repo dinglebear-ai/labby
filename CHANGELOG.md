@@ -70,6 +70,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   is refused when the file changed since it was read. It also passes through to
   connected servers that offer it. See
   [Filesystems extension](docs/surfaces/MCP.md#filesystems-extension-experimental).
+- **code mode:** a task from before a restart still answers. A finished run
+  returns its result; a run that was cut off says which calls finished, which
+  are uncertain and which question nobody answered. Labby never repeats a call.
+  See [After a restart](docs/dev/CODE_MODE.md#after-a-restart).
+- **code mode:** scripts can call tools that a connected server runs as MCP
+  tasks, questions included.
+- **code mode:** one person may have 16 long runs or 16 waiting questions at
+  once, up from 4 and 2.
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

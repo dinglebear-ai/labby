@@ -51,6 +51,7 @@ mod pool;
 mod preamble;
 mod progress;
 mod protocol;
+pub mod recorder;
 mod runner;
 mod runner_backend;
 mod runner_drive;

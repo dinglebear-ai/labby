@@ -1,4 +1,5 @@
 use super::*;
+use crate::recorder::{CodeModeRunRecorder, StartedCall};
 
 /// Bind receipt metadata to the bounded, redacted trace representation.
 fn trace_argument_digest(redacted: &Value) -> String {
@@ -39,6 +40,31 @@ async fn prepare_outcome(
         serialized_len,
         receipt,
     })
+}
+
+/// What the run's recorder is told of a call before it is sent.
+fn started_call<H: CodeModeHost>(
+    broker: &CodeModeBroker<'_, H>,
+    seq: u64,
+    id: &str,
+    params: &Value,
+) -> StartedCall {
+    StartedCall {
+        seq,
+        tool: id.to_owned(),
+        params: crate::recorder::recorded_text(params, crate::recorder::RECORDED_PARAMS_BYTES),
+        read_only: broker.is_read_only_tool(id),
+    }
+}
+
+fn record_end(
+    recorder: Option<&Arc<dyn CodeModeRunRecorder>>,
+    seq: u64,
+    result: &Result<PreparedOutcome, CodeModeCallError>,
+) {
+    if let Some(recorder) = recorder {
+        recorder.call_ended(seq, crate::recorder::call_end(result));
+    }
 }
 
 /// Enqueue a `ToolCall` request from the runner into `pending_tool_calls`.
@@ -109,19 +135,28 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             )),
             labels: broker.labels.clone(),
         };
-        let result = broker
-            .call_tool_id_on_clock(
-                &id,
-                params,
-                &clock,
-                result_ack_reserve,
-                caller.clone(),
-                surface,
-                &capability_filter,
-                ctx,
-                &cancellation,
-            )
-            .await;
+        let recorder = broker.recorder_for(protocol_boundary::is_internal_tool_id(&id));
+        let started = recorder
+            .as_ref()
+            .map(|_| started_call(broker, seq, &id, &params));
+        let call = broker.call_tool_id_on_clock(
+            &id,
+            params,
+            &clock,
+            result_ack_reserve,
+            caller.clone(),
+            surface,
+            &capability_filter,
+            ctx,
+            &cancellation,
+        );
+        let result = match recorder.as_ref().zip(started) {
+            // Boxed: this is one of the deepest futures of a run.
+            Some((recorder, started)) => {
+                Box::pin(crate::recorder::start(Arc::clone(recorder), started, call)).await
+            }
+            None => call.await,
+        };
         let result = result.map(|mut outcome| {
             if full_result {
                 // Hosts without a native MCP envelope expose an explicit host-value
@@ -144,6 +179,7 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             &capability_filter,
         )
         .await;
+        record_end(recorder.as_ref(), seq, &result);
         (
             seq,
             call_id,
@@ -201,6 +237,8 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
+        let recorder = broker.recorder_for(false);
+        let started = recorder.as_ref().map(|_| started_call(broker, seq, &id, &params));
         let active = run_progress.call_started(seq, &id);
         let input = input.map(|input| input.with_progress(active.handle()));
         let ctx = ExecCtx {
@@ -256,6 +294,13 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
             if let Some(outcome) = decided? {
                 return Ok(outcome);
             }
+            // After the question, so the record never names a call as sent that
+            // still waited for a person.
+            if let (Some(recorder), Some(started)) = (&recorder, started)
+                && !recorder.call_started(started).await
+            {
+                return Err(crate::recorder::not_recorded(&id));
+            }
         let dispatch = async {
             let dispatched = if matches!(local.provider, LocalProviderName::Openapi) {
                 // No workspace lock — openapi has no shared mutable local state,
@@ -303,6 +348,7 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
         };
         let elapsed_ms = call_start.elapsed().as_millis();
         let result = prepare_outcome(result, seq, &id, &artifact_root, &caller, &capability_filter).await;
+        record_end(recorder.as_ref(), seq, &result);
         (
             seq,
             id,

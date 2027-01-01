@@ -1,7 +1,7 @@
 //! Retained host trace admission, including rejected and artifact call rows.
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 
 pub(crate) const MAX_HOST_TRACE_ROWS: usize = 4096;
@@ -13,6 +13,8 @@ pub(super) struct HostTrace {
     bytes: usize,
     reservations: HashMap<u64, (usize, CodeModeExecutedCall)>,
     reserved_bytes: usize,
+    /// Failed calls that may have changed something, whatever their kind says.
+    had_effects: HashSet<u64>,
 }
 
 impl Deref for HostTrace {
@@ -96,6 +98,14 @@ impl HostTrace {
         Ok(())
     }
 
+    /// Keep what the error of call `seq` says about effects: its row holds only
+    /// the kind, which the server may have picked.
+    pub(super) fn note_failure(&mut self, seq: u64, error: &CodeModeCallError) {
+        if error.side_effects != crate::CodeModeSideEffectRisk::NoneExpected {
+            self.had_effects.insert(seq);
+        }
+    }
+
     /// Whether a call of this run may have changed something before `failure`
     /// ended it. Calls that are still outstanding count.
     pub(super) fn may_have_had_effects(
@@ -105,16 +115,17 @@ impl HostTrace {
     ) -> bool {
         self.calls
             .iter()
-            .map(|(_, call)| call)
-            .chain(self.reservations.values().map(|(_, call)| call))
-            .any(|call| {
+            .map(|(seq, call)| (seq, call))
+            .chain(self.reservations.iter().map(|(seq, (_, call))| (seq, call)))
+            .any(|(seq, call)| {
                 let kind = call.error_kind.as_deref();
                 let is_failure = kind == Some(failure.kind())
                     && failure.tool.as_deref() == Some(call.id.as_str());
-                let ran = kind.is_none_or(|kind| {
-                    labby_runtime::agent_error::side_effects_for_kind(kind)
-                        != crate::CodeModeSideEffectRisk::NoneExpected
-                });
+                let ran = self.had_effects.contains(seq)
+                    || kind.is_none_or(|kind| {
+                        labby_runtime::agent_error::side_effects_for_kind(kind)
+                            != crate::CodeModeSideEffectRisk::NoneExpected
+                    });
                 ran && !is_failure && !is_read_only(&call.id)
             })
     }
@@ -190,6 +201,26 @@ mod tests {
             trace.calls.len() + trace.reservations.len(),
             MAX_HOST_TRACE_ROWS
         );
+    }
+
+    #[test]
+    fn what_a_call_said_about_effects_outweighs_its_kind() {
+        let later = CodeModeCallError::new("invalid_param", "later").with_tool("a::later");
+        for (error, expected) in [
+            (CodeModeCallError::new("input_timeout", "refused"), false),
+            (
+                CodeModeCallError::new("input_timeout", "asked halfway")
+                    .with_side_effects(crate::CodeModeSideEffectRisk::Possible),
+                true,
+            ),
+        ] {
+            let mut trace = HostTrace::default();
+            trace.note_failure(1, &error);
+            let mut row = rejected("a::deploy".into());
+            row.error_kind = Some("input_timeout".into());
+            trace.try_push((1, row)).expect("failure row");
+            assert_eq!(trace.may_have_had_effects(&later, |_| false), expected);
+        }
     }
 
     #[test]
