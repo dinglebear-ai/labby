@@ -1449,7 +1449,7 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | a synthetic `plan` tool call | `plan`, and `plan_update` item lists and `plan_removed` (markdown plans pass through) |
 | `chat/responsePart` `systemNotification`, the update under `_meta.acp.compaction` | `compaction_update`, once per status change |
 | `chat/usage` `_meta.context`, `_meta.cost`, `_meta.cumulativeUsage` | `usage_update`; between turns it passes through |
-| `session/metaChanged` `_meta.acpContext` | `{"used", "size"}` of a `usage_update` with no turn open, as the agents send just after a replay; one that runs only to read a history out is given up to a second for it before it is closed. Newer than any turn's `_meta.context`; it goes when a turn reports its own |
+| `session/metaChanged` `_meta.acpContext` | `{"used", "size"}` of a `usage_update` with no turn open, as the agents send just after a replay; one that runs only to read a history out is given up to a second for it before it is closed. Newer than any turn's `_meta.context`; it goes when a turn reports its own or the chat is cut back |
 | `chat/usage` token counts and `model` | `token_usage` (the host advertises `session.tokenUsage`), added up over the turn, in a subagent's chat for its own calls. `_meta.tokenUsage` lists every count by model. A resumed turn goes on from what it had. The prompt answer's `usage` then adds nothing. Without `token_usage` the counts come with the turn's end, from every model in the answer's `_meta.quota.model_usage`, or from its `usage` when it lists none. When no `token_usage` names its model, as with codex-acp, the model comes with the turn's end, from the answer's `_meta.quota.model_usage` if that lists one model. A turn that a client cancelled, and the parts of a turn before a steering message, have no model then. An agent that reads its history out after a restart leaves out what each turn used, so those turns get it from the [record of token use](#token-use), with the turn's own cost as `_meta.turnCost` (`amount`, `currency`). A turn that the record does not have, or not all of, comes without |
 | `session/metaChanged` `_meta.acpCursors` | `cursor_update` (the host advertises `session.cursors`): the last 64 positions some method takes (of up to 1,024 that the host keeps), each with its `cursorId`, `chat`, `capabilities` and `anchor`, and the `turnId` that holds the anchored message or tool call when the host knows it. A replay replaces them, and one the agent cleared makes room first. One whose `capabilities` have `fork` can start a [fork](#starting-a-session); one with `truncate` can cut the chat |
 | `chat/truncated` from a client | `session/rewind`, `session/fork` or `session/new`: see [Going back](#going-back) |
@@ -1482,7 +1482,49 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, or of `_session/read` for a chat that does not open, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
+| `session/metaChanged` `_meta.labby` | nothing: the host's own. The [notices and usage](#notices-and-usage) of the session, ready to show |
 | `session/metaChanged` `_meta.acp` | everything else, including any agent request that [no chat can show](#requests-no-chat-can-show), and the answer the host gave it |
+
+### Notices and usage
+
+Agents report what a person should know, and what a chat used, in several
+places and count differently. The session's `_meta.labby` has both worked out,
+so that every app shows the same. What the agent said stays where it was.
+
+```json
+{"notices": [{"id": "…", "level": "warning", "text": "…", "at": "2027-01-01T10:00:00Z", "turn": "…"}],
+ "usage": {"input": 130, "cached": 100, "output": 5,
+   "context": {"used": 135, "size": 200000},
+   "cost": {"amount": 0.25, "currency": "USD"},
+   "limits": [{"window": "PT5H", "used_percent": 12.5, "resets_at": "2027-01-01T15:00:00Z"}]}}
+```
+
+`notices` has the last 16, oldest first, with secrets taken out and each text
+cut at 2,000 characters. `level` is `info`, `warning` or `error`, and `turn` is
+the turn that ran, if one did. Bookkeeping that tells a person nothing is not
+there, and neither is what the chat shows itself, such as an agent's own
+`notice`. One that is repeated in the same turn is listed once. One repeated
+with no turn running takes the place of the one before. That the agent is signed
+out goes away once it is signed in or its login is not known any more, and that
+the earlier messages could not be read goes away when they are read again or show. A
+history that is read out again brings no notices.
+
+`usage` is of the session's own chat. A subagent's chat is not in it, except for
+what the agent itself counts in the turn.
+
+- `input`, `cached` and `output` are the tokens of all turns whose use is known.
+  `input` always includes cached input, both read and written, also for an agent
+  that counts it apart. `cached` is the part that was read from the cache.
+- `context` is the running turn's, else what the agent said between turns, else
+  the last turn's that has one.
+- `cost` is the session's so far, as the newest turn that has it says. Turns that
+  are taken out of the chat take theirs with them.
+- `limits` has the five-hour (`PT5H`) and weekly (`P7D`) windows of the agent's
+  own plan.
+
+A number that is not known is missing, and is never 0. `usage` and `notices`
+are missing when there is nothing to say. Both start empty after Labby
+restarts; the tokens come back once the history has been read.
 
 ### Requests no chat can show
 

@@ -50,6 +50,7 @@ use super::replay::{DedupeWindow, ReplayRing};
 use super::terminal::Login;
 use super::window::{Incoming, Out, Windows};
 use super::{Chore, GoBack, Job, Limits, Reopen, Rewind, Unset};
+use crate::summary::notices;
 use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
@@ -66,6 +67,7 @@ mod past_use;
 pub(super) mod plugins;
 mod replies;
 mod sign_in;
+mod summary;
 mod tcp;
 mod telemetry;
 mod waiting;
@@ -1455,9 +1457,13 @@ impl Core {
             return;
         };
         let state = &self.sessions[&uri].state;
-        let marked = |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD);
+        let marked =
+            |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD) || notices::unread(meta);
         if state.default_chat.as_deref() == Some(chat) && state.meta.as_ref().is_some_and(marked) {
-            let told = self.update_meta(&uri, |meta| drop(meta.remove(HISTORY_UNREAD)));
+            let told = self.update_meta(&uri, |meta| {
+                meta.remove(HISTORY_UNREAD);
+                notices::reading(meta);
+            });
             if let Err(error) = told {
                 tracing::debug!(surface = "agent_host", error, "session metadata skipped");
             }
@@ -3305,6 +3311,7 @@ impl Core {
             self.keep_waiting(channel, action, source);
             self.record_turn(channel, action);
             self.record_step(channel, action);
+            self.count_usage(channel, action);
         }
         let notify_mapper = source == Source::Client
             || (source == Source::Host
@@ -4230,15 +4237,10 @@ impl Core {
         uri: &str,
         change: impl FnOnce(&mut Map<String, Value>),
     ) -> Result<u64, String> {
-        let mut meta = self
-            .sessions
-            .get(uri)
-            .ok_or("unknown channel")?
-            .state
-            .meta
-            .clone()
-            .unwrap_or_default();
+        let before = &self.sessions.get(uri).ok_or("unknown channel")?.state.meta;
+        let mut meta = before.clone().unwrap_or_default();
         change(&mut meta);
+        self.summarize(uri, before.as_ref(), &mut meta);
         self.dispatch_server(
             uri,
             StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {
