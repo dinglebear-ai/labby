@@ -2412,6 +2412,7 @@ dependencies = [
  "jiff 0.2.24",
  "jsonschema",
  "jsonwebtoken 10.3.0",
+ "labby-access",
  "labby-agent-host",
  "labby-auth",
  "labby-browser",
@@ -2462,7 +2463,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-appender",
- "tracing-core",
  "tracing-subscriber",
  "ulid",
  "unicode-casefold",
@@ -2473,6 +2473,35 @@ dependencies = [
  "verify-core",
  "wiremock",
  "zeroize",
+]
+
+[[package]]
+name = "labby-access"
+version = "2.11.0"
+dependencies = [
+ "base64 0.23.0",
+ "futures",
+ "hex",
+ "labby-auth",
+ "labby-primitives",
+ "labby-runtime",
+ "labby-winjob",
+ "nix 0.31.3",
+ "rusqlite",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "ulid",
+ "url",
+ "uuid",
 ]
 
 [[package]]

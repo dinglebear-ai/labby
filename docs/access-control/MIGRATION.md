@@ -12,7 +12,7 @@ status: "implemented-runbook"
 The current binary targets schema v9 (`labby-access-v9-20260918`). The approved offline
 v8-to-v9 migration preserves existing state and adds the six local Artifact
 distribution tables listed in [DATA_MODEL.md](./DATA_MODEL.md#schema-v9-current).
-Source authority is `crates/labby/src/access/migrations.rs`; its
+Source authority is `crates/labby-access/src/migrations.rs`; its
 `v8_migration_preserves_existing_state_and_adds_empty_artifact_distribution_tables`
 test covers that transition. Older stores cross the intermediate versions under
 the same approval for the final target. Normal daemon startup does not migrate.
@@ -202,7 +202,7 @@ logical digests are canonical encodings ordered by primary key.
 manifest for stores the operator supplies, and CI runs only its unit tests
 against synthetic databases. It does not itself execute a migration. The
 executable migration evidence CI does run is the Rust
-`access::migrations` test module in full: production-shaped v4 and v5 fixtures
+`labby-access` `migrations` test module in full: production-shaped v4 and v5 fixtures
 are migrated, reopened twice, and restored from their checkpoints; every
 legacy version is proven to refuse without evidence; and the approval gate is
 exercised end to end on a WAL-diverged v5 file, including the checkpoint

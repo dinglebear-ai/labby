@@ -7,7 +7,7 @@
 
 pub(crate) mod identity;
 pub(crate) mod readiness;
-pub(crate) mod secure_file;
+pub(crate) use labby_access::secure_file;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, Write as _};

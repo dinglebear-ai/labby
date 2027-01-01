@@ -79,5 +79,7 @@ impl NoticeStore {
     }
 }
 
+#[cfg(all(test, feature = "gateway"))]
+mod access_tests;
 #[cfg(test)]
 mod tests;
