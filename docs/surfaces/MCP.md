@@ -45,6 +45,20 @@ follow their own schemas.
 Every service also supports shared `help` and `schema` discovery. Generated
 MCP help lives in [../generated/mcp-help.md](../generated/mcp-help.md).
 
+## Server instructions
+
+`crates/labby/src/mcp/instructions.rs` builds the `instructions` sent with
+`initialize` and `server/discover`. Clients cut long instructions off: Claude
+Code at 4,096 characters, and at 2,048 before 2.1.296. OpenAI asks for a first
+512 characters that stand alone. Tests keep the text within 2,048 characters,
+with finding tools, Stash and the safety
+rules in the first 512. A Claude channel
+appends its notice rules after that.
+
+The text describes only what the route serves: no Code Mode when it is disabled
+or the route hides it, and no Skills when the route hides them. Leave out what a
+tool description or a skill already says.
+
 ## Code Mode advisory notices
 
 Write-capable Code Mode calls can register a durable inbox with

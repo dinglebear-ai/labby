@@ -5089,7 +5089,7 @@ async fn read_scope_lists_and_routes_only_codemode_read() {
         .instructions
         .expect("instructions");
     assert!(
-        instructions.contains("Use codemode_read for inspection"),
+        instructions.contains("read-only `codemode_read`"),
         "codemode_read is on by default and the instructions say so"
     );
 

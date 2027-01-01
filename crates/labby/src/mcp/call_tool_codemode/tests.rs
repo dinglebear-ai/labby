@@ -479,7 +479,7 @@ fn code_mode_rules_example_and_first_upstream_fit_in_the_visible_prefix() {
             "codemode.callToolResult",
             "codemode.batch",
             "24 KB",
-            "30 s",
+            "5 min",
             "recovery.guidance",
             "Never guess",
             "Example",

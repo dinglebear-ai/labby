@@ -782,42 +782,9 @@ impl ServerHandler for LabMcpServer {
             .with_description(super::native_metadata::LABBY_DESCRIPTION)
             .with_website_url(super::native_metadata::LABBY_REPOSITORY_URL)
             .with_icons(vec![super::native_metadata::server_icon()]);
-        // A pointer, not skill content. It reaches clients that never parse the
-        // capability map, which is the population most likely to miss an
-        // extension entirely.
-        #[cfg(feature = "skills")]
-        {
-            info.instructions = Some(
-                "Labby exposes caller-visible Agent Skills through the MCP Skills extension (io.modelcontextprotocol/skills). Call `skills/list` to discover skills, `skills/get` with a `skill://` URI to inspect a skill, and `resources/read` with a manifest resource URI to read its content. Start with `skill://labby/using-labby/SKILL.md` for Labby usage guidance. If your MCP client cannot call Skills extension methods but can use Labby's `codemode` tool, use `codemode.listSkills()`, `codemode.getSkill(uri)`, and `codemode.readSkill(uri)` instead. The extension contract is at `lab://contracts/skills-extension`."
-                    .to_string(),
-            );
-        }
-        #[cfg(feature = "gateway")]
-        if let Some(manager) = &self.gateway_manager {
-            let instructions = info.instructions.get_or_insert_with(String::new);
-            let snapshot = manager.code_mode_config_snapshot();
-            let read_tool_enabled = snapshot
-                .as_ref()
-                .is_none_or(|config| config.read_tool_enabled);
-            let (read_hint, read_artifact_note) = if read_tool_enabled {
-                (
-                    "Use codemode_read for inspection and codemode for authorized changes.",
-                    " writeArtifact is unavailable on codemode_read.",
-                )
-            } else {
-                (
-                    "Use codemode for both inspection and authorized changes.",
-                    "",
-                )
-            };
-            instructions.push_str(&format!("\n\nCode Mode is a gateway to connected tools, skills, resources, prompts, subagents, and reusable snippets. Search by intent before assuming a capability is unavailable. Load using-codemode and using-snippets when relevant. Use returned IDs, helpers, and schemas; never guess parameters. Discovery, description, and execution can share one run when the script can construct valid arguments from discovered metadata.\n\nBatch independent calls with codemode.batch(), with bounded concurrency; await dependencies in order. {read_hint} Process large intermediate data inside the sandbox and return only useful summaries, coverage, pagination, and errors. JavaScript state does not persist between executions.\n\nDiscover upstream resources with codemode.listResources(upstream), then codemode.readResource(uri), preserving returned URIs. Parse, filter, and aggregate resources inside the sandbox. Unscoped admin/trusted-local callers can discover Labby operator resources with codemode.listResources('labby'): gateway servers, status, limits, and capability overview.\n\nPersist large string outputs with writeArtifact(relativePath, content, {{contentType}}). Keep its receipt. Authenticated writes return artifact_id; use codemode.readArtifact(id), codemode.artifactInfo(id), and codemode.listArtifacts({{limit, cursor}}) in later runs. Artifacts belong to their creating caller and scope and are subject to retention; anonymous writes are not enrolled for retrieval. Pass an artifact_id or a File Stash file ID where a tool takes a file ({{artifact: id}} or {{stash: id}}); where it takes the contents as a string, add as: \"base64\" or \"text\". Files a tool returns come back saved as artifacts.{read_artifact_note}\n\nAvailability does not grant permission. Follow the user's scope. Inspect recovery guidance and side_effects before retrying; a timeout does not undo writes. Verify uncertain outcomes before repeating mutations. Keep secrets out of logs, outputs, and artifacts."));
-            if let Some(config) = &snapshot {
-                let storage = labby_codemode::effective_storage_limits();
-                instructions.push_str(&format!("\n\nCurrent Code Mode limits: {} milliseconds per run, {} upstream calls, {} response bytes and approximately {} response tokens for the complete envelope. Limits are ceilings, not targets. Individual tool results, snippets, and artifacts have separate budgets. Unscoped admin/trusted-local callers can read lab://gateway/limits for current effective settings.", config.timeout_ms, storage["max_calls_per_run"], config.max_response_bytes, config.max_response_tokens));
-            } else {
-                instructions.push_str("\n\nCurrent limits are available to unscoped admin/trusted-local callers at lab://gateway/limits; the configuration is being updated, so no numeric snapshot is advertised.");
-            }
-        }
+        info.instructions = Some(super::instructions::server_instructions(
+            &self.instructions_context(),
+        ));
         #[cfg(feature = "gateway")]
         if channel {
             super::claude_channel::ChannelSession::add_instructions(
@@ -2597,13 +2564,16 @@ mod tests {
 
     #[cfg(feature = "skills")]
     #[test]
-    fn server_instructions_advertise_skills_and_code_mode_paths() {
+    fn server_instructions_without_a_gateway_advertise_skills_only() {
         let server = stateless_test_server(Default::default());
         let instructions = server.get_info().instructions.unwrap();
         assert!(instructions.contains("skills/list"));
         assert!(instructions.contains("resources/read"));
-        assert!(instructions.contains("codemode.listSkills()"));
         assert!(instructions.contains("skill://labby/using-labby/SKILL.md"));
+        assert!(
+            !instructions.contains("codemode.search()"),
+            "{instructions}"
+        );
     }
 
     #[cfg(feature = "gateway")]
@@ -2623,10 +2593,33 @@ mod tests {
         let mut server = stateless_test_server(Default::default());
         server.gateway_manager = Some(std::sync::Arc::new(manager));
         let instructions = server.get_info().instructions.expect("instructions");
-        assert!(instructions.contains("180000 milliseconds"));
-        assert!(instructions.contains("65536 response bytes"));
+        assert!(instructions.contains("180000 ms"));
+        assert!(instructions.contains("65536 bytes"));
         assert!(instructions.contains("codemode.readArtifact(id)"));
-        assert!(instructions.contains("codemode.listResources('labby')"));
+        assert!(instructions.contains("codemode.listResources(server)"));
+        assert!(instructions.contains("codemode.listSkills()"));
+
+        // A route without Code Mode or Skills must not be told to use them.
+        server.route_scope = crate::mcp::route_scope::McpRouteScope::protected_subset(
+            "ops",
+            ["unifi"],
+            ["gateway"],
+            false,
+        );
+        let instructions = server.get_info().instructions.expect("instructions");
+        assert!(!instructions.contains("codemode"), "{instructions}");
+
+        // Nor must a gateway that has Code Mode switched off.
+        server.route_scope = crate::mcp::route_scope::McpRouteScope::Root;
+        config.code_mode.enabled = false;
+        server
+            .gateway_manager
+            .as_ref()
+            .expect("manager")
+            .seed_config_unchecked_for_tests(config.to_gateway_config())
+            .await;
+        let instructions = server.get_info().instructions.expect("instructions");
+        assert!(!instructions.contains("codemode"), "{instructions}");
     }
 
     #[test]

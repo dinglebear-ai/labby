@@ -194,6 +194,48 @@ impl LabMcpServer {
         std::borrow::Cow::Borrowed(self)
     }
 
+    /// What `instructions` may describe on this route. A configuration that is
+    /// being updated right now counts as Code Mode on with unknown limits.
+    pub(super) fn instructions_context(&self) -> super::instructions::InstructionsContext {
+        #[cfg(feature = "gateway")]
+        let code_mode = self
+            .gateway_manager
+            .as_ref()
+            .filter(|_| self.route_scope.exposes_code_mode())
+            .and_then(|manager| {
+                let config = manager.code_mode_config_snapshot();
+                if config.as_ref().is_some_and(|config| !config.enabled) {
+                    return None;
+                }
+                Some(super::instructions::CodeModeInstructions {
+                    native_services: self.route_scope.is_root(),
+                    read_tool: config
+                        .as_ref()
+                        .is_none_or(|config| config.read_tool_enabled),
+                    limits: config.map(|config| super::instructions::CodeModeLimits {
+                        timeout_ms: config.timeout_ms,
+                        max_calls: labby_codemode::effective_storage_limits()["max_calls_per_run"]
+                            .as_u64()
+                            .unwrap_or_default(),
+                        max_response_bytes: config.max_response_bytes,
+                        max_response_tokens: config.max_response_tokens,
+                    }),
+                })
+            });
+        #[cfg(not(feature = "gateway"))]
+        let code_mode = None;
+        let skills = cfg!(feature = "skills") && self.route_scope.exposes_skills();
+        super::instructions::InstructionsContext {
+            skills,
+            own_skills: skills && self.route_scope.only_skills().is_none(),
+            stash: self.registry.service("stash").is_some()
+                && self.route_scope.exposes_tools()
+                && self.route_scope.allows_service("stash")
+                && self.route_scope.only_files().is_none(),
+            code_mode,
+        }
+    }
+
     pub(crate) fn request_usage_attribution(
         &self,
         context: &RequestContext<RoleServer>,
