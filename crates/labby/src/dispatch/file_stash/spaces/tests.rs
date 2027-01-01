@@ -104,10 +104,18 @@ async fn the_agents_space_is_listed_apart_and_moving_out_of_it_keeps_a_file() {
     let soon = desk.save("soon.md", "agents/claude", Some(3600)).await;
     desk.save("soon (2).md", "agents/claude", None).await;
     let name_for = async |folder: &str, name: &str| {
+        let filing = crate::file_stash::UploadMetadata {
+            folder: folder.to_owned(),
+            retain_seconds: Some(3600),
+            ..Default::default()
+        };
         desk.agents
-            .unasked_name(&owner, folder, name)
+            .clone()
+            .unasked()
+            .save_document(&owner, name, "new", None, filing)
             .await
             .unwrap()
+            .display_name
     };
     for (folder, name, given) in [
         ("agents", "TOP.md", "TOP (2).md"),

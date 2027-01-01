@@ -8,30 +8,9 @@ use serde_json::{Map, Value};
 
 use crate::dispatch::error::ToolError;
 use crate::dispatch::file_stash::{AGENTS_SECONDS, agents_place};
-use crate::mcp::context::verified_identity_from_extensions;
 use crate::mcp::server::LabMcpServer;
 
 impl LabMcpServer {
-    /// Whose Stash a `stash.save_file` that names no owner saves in.
-    async fn saving_principal(
-        &self,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<crate::access::FileStashOwnerAuthorization, ToolError> {
-        let identity = verified_identity_from_extensions(&context.extensions)
-            .cloned()
-            .ok_or_else(super::forbidden)?;
-        let (kind, id) = self.route_stash_owner(None, None)?;
-        crate::dispatch::file_stash::authorize_owner(
-            &self.access_runtime,
-            identity,
-            self.authority_ceiling(context)?,
-            kind,
-            id,
-            "stash.save_file",
-        )
-        .await
-    }
-
     /// The file that holds what a hosted chat kept as artifact `id`. The chat
     /// saves beside the run, so this waits a moment for a new one.
     pub(crate) async fn chat_artifact(
@@ -54,13 +33,13 @@ impl LabMcpServer {
 
     /// The `stash.save_file` parameters that keep this artifact, or `None` when
     /// it has no place and nobody asked for one.
-    pub(crate) async fn artifact_place(
+    pub(crate) fn artifact_place(
         &self,
         keep: &ArtifactToKeep,
         context: &RequestContext<RoleServer>,
-    ) -> Result<Option<Value>, ToolError> {
+    ) -> Option<Value> {
         let (folder, expires) = match &keep.choice {
-            StashChoice::No => return Ok(None),
+            StashChoice::No => return None,
             // A Team's Stash is for all of its members, so nothing goes there
             // that nobody meant to share. A loadout that lists its files cannot
             // hold a new one.
@@ -68,7 +47,7 @@ impl LabMcpServer {
                 if self.route_scope.bound_team_id().is_some()
                     || self.route_scope.only_files().is_some() =>
             {
-                return Ok(None);
+                return None;
             }
             StashChoice::Unsaid => (None, None),
             StashChoice::Yes {
@@ -91,11 +70,6 @@ impl LabMcpServer {
                     .filter(|app| *app != Implementation::default())
                     .map(|app| app.name);
                 let (folder, name) = agents_place(app.as_deref(), &keep.path);
-                let owner = self.saving_principal(context).await?;
-                let name = self
-                    .file_stash_service()
-                    .unasked_name(&owner, &folder, &name)
-                    .await?;
                 (folder, name, Some(expires.unwrap_or(AGENTS_SECONDS)))
             }
         };
@@ -104,7 +78,7 @@ impl LabMcpServer {
         if let Some(seconds) = expires {
             params.insert("expires_in_seconds".to_owned(), seconds.into());
         }
-        Ok(Some(Value::Object(params)))
+        Some(Value::Object(params))
     }
 }
 

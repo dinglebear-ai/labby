@@ -54,6 +54,7 @@ pub struct RunArtifacts {
     caller: CodeModeCaller,
     scope: ToolScope,
     written: Option<Written>,
+    unasked: bool,
 }
 
 /// What [`RunArtifacts::open`] opens the artifact by that the run just wrote.
@@ -111,7 +112,22 @@ impl RunArtifacts {
             caller,
             scope,
             written: None,
+            unasked: false,
         }
+    }
+
+    /// The same artifacts for a save that the host makes by itself, in a place
+    /// that nobody chose. It must not change a file that somebody decided about.
+    #[must_use]
+    pub fn unasked(mut self) -> Self {
+        self.unasked = true;
+        self
+    }
+
+    /// Whether this is for a save in a place that nobody chose.
+    #[must_use]
+    pub fn is_unasked(&self) -> bool {
+        self.unasked
     }
 
     /// Let the host open what the run just wrote at `path`, by the returned name.

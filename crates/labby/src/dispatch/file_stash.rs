@@ -534,6 +534,8 @@ pub(crate) struct FileStashService {
     page_limit: usize,
     max_query_bytes: usize,
     reader: Reader,
+    /// Whether what it saves was not asked for.
+    unasked: bool,
     /// Where notices about landed files go, and the caller's own inbox.
     #[cfg(feature = "gateway")]
     notices: watch::Notices,
@@ -672,6 +674,7 @@ impl FileStashService {
             page_limit: page_limit.clamp(1, 200),
             max_query_bytes: max_query_bytes.clamp(1, 1_024),
             reader: Reader::Person,
+            unasked: false,
             #[cfg(feature = "gateway")]
             notices: watch::Notices::default(),
         }
@@ -679,6 +682,13 @@ impl FileStashService {
     /// The same Stash as agents have it: a file that is off is not there.
     pub(crate) fn for_agents(mut self) -> Self {
         self.reader = Reader::Agent;
+        self
+    }
+    /// The same Stash for a save that nobody asked for, which changes no file
+    /// that others can open or that was made to stay.
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn unasked(mut self) -> Self {
+        self.unasked = true;
         self
     }
     /// The same Stash for an agent whose loadout lists its files: the others

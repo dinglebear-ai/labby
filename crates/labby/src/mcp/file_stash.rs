@@ -234,6 +234,16 @@ impl LabMcpServer {
                 if action == "stash.save_file" {
                     params = with_run_artifact(params, context).await?;
                 }
+                #[cfg(feature = "gateway")]
+                let service = if context
+                    .extensions
+                    .get::<labby_codemode::file_handles::RunArtifacts>()
+                    .is_some_and(labby_codemode::file_handles::RunArtifacts::is_unasked)
+                {
+                    service.unasked()
+                } else {
+                    service
+                };
                 if crate::dispatch::file_stash::saves_a_file(action)
                     || action == "stash.upload_link"
                 {

@@ -155,7 +155,9 @@ impl FileStashService {
             format!("{}/{key}", metadata.folder)
         };
         let (store, blobs) = self.stores().await?;
-        let reserved = if metadata.replace {
+        let reserved = if self.unasked {
+            blobs.reserve_unasked(principal, name, key, bytes).await
+        } else if metadata.replace {
             blobs
                 .reserve_replacing(principal, name, key, bytes, self.reader.clone())
                 .await

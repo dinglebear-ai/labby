@@ -73,24 +73,6 @@ impl FileStashService {
         .await
     }
 
-    /// The name to keep an agent's output by when nobody asked to save it, so
-    /// that it changes no file that others can open or that was made to stay.
-    #[cfg(feature = "gateway")]
-    pub(crate) async fn unasked_name(
-        &self,
-        principal: &PrincipalId,
-        folder: &str,
-        name: &str,
-    ) -> Result<String, ToolError> {
-        let folder = normalize_folder(folder)?;
-        let (name, _) = normalize_name(name)?;
-        let (store, _) = self.stores().await?;
-        store
-            .unasked_name(principal.as_str().to_owned(), folder, name)
-            .await
-            .map_err(map_error)
-    }
-
     /// Give each file in `answer` the address that opens it in Labby, for a
     /// person who may see it and signs in.
     pub(crate) fn with_addresses(&self, principal: &PrincipalId, mut answer: Value) -> Value {

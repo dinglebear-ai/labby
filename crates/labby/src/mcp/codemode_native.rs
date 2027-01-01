@@ -355,7 +355,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 if let Some(id) = &keep.in_chat {
                     return native.server.chat_artifact(id, &native.context).await;
                 }
-                let place = native.server.artifact_place(&keep, &native.context).await?;
+                let place = native.server.artifact_place(&keep, &native.context);
                 let Some(params) = place else {
                     return Ok(None);
                 };
@@ -365,6 +365,18 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                         ("params".to_owned(), params),
                     ]),
                 );
+                let chosen = matches!(
+                    &keep.choice,
+                    labby_codemode::StashChoice::Yes {
+                        folder: Some(_),
+                        ..
+                    }
+                );
+                let artifacts = if chosen {
+                    artifacts
+                } else {
+                    artifacts.unasked()
+                };
                 let answer = self.call(token, call, false, Some(artifacts)).await?;
                 crate::mcp::file_stash::kept_answer(answer).map(Some)
             };
