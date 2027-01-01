@@ -109,7 +109,7 @@ impl LabMcpServer {
         action: &str,
         params: &serde_json::Value,
         context: &RequestContext<RoleServer>,
-    ) -> Result<Option<Question>, ToolError> {
+    ) -> Result<Option<(Question, PrincipalId)>, ToolError> {
         // A public link runs on the caller's own authority: its owner can list it
         // and turn it off, and a file that is off for agents cannot get one.
         if !matches!(action, "stash.delete" | "stash.grants.create") {
@@ -131,12 +131,17 @@ impl LabMcpServer {
             action,
         )
         .await?;
+        let person = self
+            .access_runtime
+            .resolve_file_stash_principal(identity.clone())
+            .await
+            .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
         let service = self.file_stash_service();
         if action == "stash.delete" {
             return service
                 .delete_question(&owner, params.clone())
                 .await
-                .map(Some);
+                .map(|question| Some((question, person)));
         }
         let (_, recipient, _lease) = self
             .access_runtime
@@ -155,7 +160,7 @@ impl LabMcpServer {
                 name.as_deref().unwrap_or(recipient.as_str()),
             )
             .await
-            .map(Some)
+            .map(|question| Some((question, person)))
     }
 
     pub(crate) async fn dispatch_caller_bound_service(

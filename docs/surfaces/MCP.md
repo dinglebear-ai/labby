@@ -329,6 +329,11 @@ single-use, and server-bound to the canonical action, normalized params,
 authenticated caller, transport/session, route, and catalog security metadata;
 mismatched, expired, or replayed confirmations fail closed.
 
+A Stash delete or grant that the client cannot ask about, or whose question it
+closes with `cancel`, returns `confirmation_required` with an `approval_url` where
+the person signs in and answers. See
+[Operations and metadata](../services/STASH.md#operations-and-metadata).
+
 When the client does **not** support form elicitation, destructive dispatch
 fails closed before the action or any upstream transport runs. An action-specific field such as `gateway.oauth.google_revoke`’s `confirm=true` remains required by shared dispatch and cannot satisfy MCP elicitation. The caller must use an elicitation-capable MCP
 client or an operator surface with its own explicit confirmation contract.

@@ -40,6 +40,12 @@ threads-required = 'num-test-threads'
 filter = 'package(labby) & (test(/^dispatch::agent_events::/) | test(=dispatch::agent_messages::tests::concurrent_retry_has_one_receipt_across_independent_connections))'
 threads-required = 'num-test-threads'
 
+# These two also open one on-disk notice store from several handles. On a slow
+# runner their retries all ended in Deadline while other tests used the disk.
+[[profile.ci.overrides]]
+filter = 'package(labby) & (test(=mcp::claude_channel::tests::opted_in_stdio_pushes_notice_only_to_its_own_connection) | test(=mcp::claude_channel::tests::claude_channel_delivers_reference_to_its_peer))'
+threads-required = 'num-test-threads'
+
 # Shared lifecycle harness tests are compiled into many integration binaries.
 # They launch real daemons, process groups, listeners, and cleanup guardians.
 # Windows first exposed concurrent copies exhausting readiness budgets; hosted
