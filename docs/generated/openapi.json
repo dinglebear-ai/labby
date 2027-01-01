@@ -9202,6 +9202,9 @@
           "password": {
             "type": "string"
           },
+          "show_name": {
+            "type": "boolean"
+          },
           "slug": {
             "type": "string"
           }

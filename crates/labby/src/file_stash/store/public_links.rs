@@ -13,8 +13,8 @@ use sha2::Sha256;
 pub(super) const MAX_PUBLIC_LINKS: i64 = 500;
 
 /// Rows of links that have not run out, with the file each one opens.
-const LINK_ROWS: &str = "public_links l JOIN (SELECT file_id,display_name,agent_access FROM files WHERE ready=1 AND (expires_at IS NULL OR expires_at>unixepoch())) f ON f.file_id=l.file_id WHERE (l.expires_at IS NULL OR l.expires_at>unixepoch())";
-const LINK_COLUMNS: &str = "l.link_id,l.slug,l.file_id,l.owner_principal_id,l.password_hash,l.email_domains,l.max_uses,l.uses,l.expires_at,l.created_at,f.display_name";
+const LINK_ROWS: &str = "public_links l JOIN (SELECT file_id,display_name,content_type,size_bytes,expires_at AS file_expires_at,agent_access FROM files WHERE ready=1 AND (expires_at IS NULL OR expires_at>unixepoch())) f ON f.file_id=l.file_id WHERE (l.expires_at IS NULL OR l.expires_at>unixepoch())";
+const LINK_COLUMNS: &str = "l.link_id,l.slug,l.file_id,l.owner_principal_id,l.password_hash,l.email_domains,l.max_uses,l.uses,l.expires_at,l.created_at,l.show_name,f.display_name,f.content_type,f.size_bytes,f.file_expires_at";
 
 #[derive(Clone, Debug)]
 pub(crate) struct NewPublicLink {
@@ -23,6 +23,8 @@ pub(crate) struct NewPublicLink {
     /// Lowercase domains, one of which a visitor must hold an address at.
     pub(crate) email_domains: Vec<String>,
     pub(crate) max_uses: Option<u32>,
+    /// Name the file before a visitor gave the password or signed in.
+    pub(crate) show_name: bool,
     pub(crate) valid_for_seconds: Option<u32>,
 }
 
@@ -38,7 +40,13 @@ pub(crate) struct PublicLink {
     pub(crate) uses: u32,
     pub(crate) expires_at: Option<i64>,
     pub(crate) created_at: i64,
+    pub(crate) show_name: bool,
+    /// The file it opens, as it is now.
     pub(crate) display_name: String,
+    pub(crate) content_type: String,
+    pub(crate) size_bytes: u64,
+    /// When the file goes, and the link with it.
+    pub(crate) file_expires_at: Option<i64>,
 }
 
 /// What a visitor's browser proves to have done for one link.
@@ -197,7 +205,7 @@ pub(super) fn create(
     let domains =
         serde_json::to_string(&link.email_domains).map_err(|_| FileStashStoreError::Integrity)?;
     c.execute(
-        "INSERT INTO public_links(link_id,slug,file_id,owner_principal_id,password_hash,email_domains,max_uses,expires_at,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT INTO public_links(link_id,slug,file_id,owner_principal_id,password_hash,email_domains,max_uses,show_name,expires_at,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             link_id,
             link.slug,
@@ -206,6 +214,7 @@ pub(super) fn create(
             link.password_hash,
             domains,
             link.max_uses,
+            link.show_name,
             link.valid_for_seconds.map(|seconds| now + i64::from(seconds)),
             now
         ],
@@ -262,6 +271,10 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PublicLink> {
         uses: row.get(7)?,
         expires_at: row.get(8)?,
         created_at: row.get(9)?,
-        display_name: row.get(10)?,
+        show_name: row.get(10)?,
+        display_name: row.get(11)?,
+        content_type: row.get(12)?,
+        size_bytes: row.get::<_, i64>(13)?.unsigned_abs(),
+        file_expires_at: row.get(14)?,
     })
 }

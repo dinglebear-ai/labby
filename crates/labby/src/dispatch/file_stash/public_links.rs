@@ -48,6 +48,12 @@ pub(super) const CREATE_PARAMS: &[ParamSpec] = &[
         required: false,
         description: "How many times the link can be opened, from 1 to 1000000",
     },
+    ParamSpec {
+        name: "show_name",
+        ty: "boolean",
+        required: false,
+        description: "Name the file on the page that asks for the password or sign-in; without it that page says only what kind of file it is, its size, and when the link ends",
+    },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -95,6 +101,8 @@ pub(crate) struct PublicLinkView {
     /// Counted only for a link with `max_uses`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uses: Option<u32>,
+    /// The page before the password or sign-in names the file.
+    pub show_name: bool,
 }
 
 /// What a caller asked for, checked but not yet stored.
@@ -224,8 +232,13 @@ impl FileStashService {
                     })
             })
             .transpose()?;
+        let show_name = given(params, "show_name")
+            .map(|value| value.as_bool().ok_or_else(|| invalid("show_name")))
+            .transpose()?
+            .unwrap_or_default();
         Ok(Wanted {
             link: NewPublicLink {
+                show_name,
                 slug: match text(params, "slug")? {
                     Some(slug) => normalize_slug(slug)?,
                     None => random_slug()?,
@@ -267,6 +280,7 @@ impl FileStashService {
             email_domains: link.email_domains,
             uses: link.max_uses.map(|_| link.uses),
             max_uses: link.max_uses,
+            show_name: link.show_name,
         })
     }
 
@@ -321,16 +335,24 @@ impl FileStashService {
             ),
             None => " until you turn it off".to_owned(),
         });
+        let locked = wanted.password.is_some() || !link.email_domains.is_empty();
+        let named_first = if link.show_name && locked {
+            " Anyone who has the link can see the file's name."
+        } else {
+            ""
+        };
         let address = if named {
             format!(" at {}", self.public_link_url(&link.slug)?)
         } else {
             String::new()
         };
-        Ok(format!("{address}? {who} can open it{limits}."))
+        Ok(format!(
+            "{address}? {who} can open it{limits}.{named_first}"
+        ))
     }
 }
 
-fn duration_label(seconds: u32) -> String {
+pub(super) fn duration_label(seconds: u32) -> String {
     let (count, unit) = match seconds {
         86_400.. => (seconds / 86_400, "day"),
         3_600.. => (seconds / 3_600, "hour"),

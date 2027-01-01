@@ -1468,7 +1468,7 @@ pub(super) fn inject_cancel_failure(upload_id: String, times: u32) {
         .insert(upload_id, times.max(1));
 }
 
-pub(super) fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

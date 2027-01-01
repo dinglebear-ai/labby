@@ -10,6 +10,7 @@ fn link(slug: &str) -> NewPublicLink {
         password_hash: None,
         email_domains: Vec::new(),
         max_uses: None,
+        show_name: false,
         valid_for_seconds: None,
     }
 }

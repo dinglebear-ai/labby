@@ -4,12 +4,14 @@
 
 use super::*;
 use crate::{
-    dispatch::file_stash::{PASSED_SECONDS, Passed, StillNeeds, USE_SECONDS, Visited},
+    dispatch::file_stash::{PASSED_SECONDS, Passed, USE_SECONDS, Visited},
     file_stash::PendingVisit,
 };
 use axum::{extract::Form, response::Redirect};
 use labby_auth::{
-    pages::{SharedFileGate, SharedFileNotice, shared_file_gate, shared_file_notice},
+    pages::{
+        SharedFileAbout, SharedFileGate, SharedFileNotice, shared_file_gate, shared_file_notice,
+    },
     session::{append_set_cookie, read_cookie},
 };
 
@@ -144,8 +146,14 @@ fn back_to(address: &str, download: bool) -> String {
 
 /// The page for the visitor's next step. Its form goes back to the address the
 /// visitor is on, `download` included.
-fn gate(address: &str, needs: StillNeeds, problem: Option<&str>, download: bool) -> Response {
+fn gate(address: &str, visited: &Visited, problem: Option<&str>, download: bool) -> Response {
+    let needs = visited.needs;
     let sign_in = back_to(&format!("{address}/sign-in"), download);
+    let times = match visited.uses_left() {
+        Some(1) => "This link can be opened one more time.".to_owned(),
+        Some(left) => format!("This link can be opened {left} more times."),
+        None => String::new(),
+    };
     let (message, gate) = if needs.sign_in {
         (
             "Sign in with your work account to open this file.",
@@ -157,12 +165,16 @@ fn gate(address: &str, needs: StillNeeds, problem: Option<&str>, download: bool)
             SharedFileGate::Open { password: true },
         )
     } else {
-        (
-            "This link can be opened a limited number of times.",
-            SharedFileGate::Open { password: false },
-        )
+        (&*times, SharedFileGate::Open { password: false })
     };
-    shared_file_gate(StatusCode::FORBIDDEN, message, problem, gate)
+    let time_left = visited.time_left();
+    let about = SharedFileAbout {
+        name: visited.name(),
+        content_type: &visited.link.content_type,
+        size: &visited.size(),
+        time_left: time_left.as_deref(),
+    };
+    shared_file_gate(StatusCode::FORBIDDEN, &about, message, problem, gate)
 }
 
 async fn open(
@@ -183,12 +195,7 @@ async fn open(
             let address = stash.public_link_url(&visited.link.slug)?;
             let problem = (visited.needs.sign_in && query.refused.is_some())
                 .then_some("That account can’t open this file. Try another one.");
-            return Ok(gate(
-                &address,
-                visited.needs,
-                problem,
-                query.download.is_some(),
-            ));
+            return Ok(gate(&address, &visited, problem, query.download.is_some()));
         }
         send(
             &stash,
@@ -319,12 +326,12 @@ async fn unlock(
         );
         let address = stash.public_link_url(&visited.link.slug)?;
         if visited.needs.sign_in {
-            return Ok(gate(&address, visited.needs, None, download));
+            return Ok(gate(&address, &visited, None, download));
         }
         let Some(unlocked) = stash.unlock(&visited, form.password.as_deref()).await? else {
             return Ok(gate(
                 &address,
-                visited.needs,
+                &visited,
                 Some("That password isn’t right."),
                 download,
             ));

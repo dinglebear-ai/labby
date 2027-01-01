@@ -7,9 +7,18 @@ async fn html(response: Response) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+const KNOWN: SharedFileAbout<'_> = SharedFileAbout {
+    name: Some("<script>plan</script>.pdf"),
+    content_type: "application/pdf",
+    size: "2.4 MB",
+    time_left: Some("6 days"),
+};
+
 /// Every page a visitor can land on, by the name of its state.
 async fn pages() -> Vec<(&'static str, String)> {
-    let gate = |problem, gate| shared_file_gate(StatusCode::FORBIDDEN, "A <b> word", problem, gate);
+    let gate = |problem, gate| {
+        shared_file_gate(StatusCode::FORBIDDEN, &KNOWN, "A <b> word", problem, gate)
+    };
     let sign_in = SharedFileGate::SignIn {
         href: "https://labby.example/s/a/sign-in?a=1&b=\"",
     };
@@ -58,5 +67,35 @@ async fn a_wrong_password_is_tied_to_its_field() {
         assert_eq!(tied, name == "wrong", "{name}");
         let said = page.contains(r#"id="problem" role="alert""#);
         assert_eq!(said, matches!(name, "wrong" | "refused"), "{name}");
+    }
+}
+
+#[test]
+fn a_file_without_a_name_says_only_what_it_is() {
+    let said = |about: SharedFileAbout<'_>| {
+        let mut html = String::new();
+        describe(&about, &mut html);
+        html
+    };
+    let named = said(KNOWN);
+    assert!(named.contains("&lt;script&gt;plan"));
+    assert!(named.contains("PDF document · 2.4 MB · link ends in 6 days"));
+    let plain = said(SharedFileAbout {
+        name: None,
+        time_left: None,
+        ..KNOWN
+    });
+    assert!(plain.contains("<bdi>PDF document</bdi>"));
+    assert!(plain.contains(r#"<p class="facts">2.4 MB</p>"#));
+    for (content_type, word) in [
+        ("IMAGE/PNG; x=y", "Picture"),
+        ("text/x-rust", "Text"),
+        (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Spreadsheet",
+        ),
+        ("", "File"),
+    ] {
+        assert_eq!(kind(content_type).0, word);
     }
 }

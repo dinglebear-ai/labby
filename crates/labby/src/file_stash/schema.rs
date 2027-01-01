@@ -242,7 +242,7 @@ ALTER TABLE stash_metadata RENAME TO stash_metadata_v6;
 CREATE TABLE stash_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL CHECK(schema_version IN(1,2,3,4,5,6,7)),schema_fingerprint TEXT NOT NULL,snapshot_id TEXT NOT NULL CHECK(length(snapshot_id)>0),updated_at INTEGER NOT NULL) STRICT;
 INSERT INTO stash_metadata SELECT * FROM stash_metadata_v6;
 DROP TABLE stash_metadata_v6;
-CREATE TABLE public_links(link_id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE CHECK(length(slug)>0),file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),password_hash TEXT,email_domains TEXT NOT NULL DEFAULT '[]',max_uses INTEGER CHECK(max_uses>0),uses INTEGER NOT NULL DEFAULT 0 CHECK(uses>=0),expires_at INTEGER,created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE public_links(link_id TEXT PRIMARY KEY,slug TEXT NOT NULL UNIQUE CHECK(length(slug)>0),file_id TEXT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,owner_principal_id TEXT NOT NULL CHECK(length(trim(owner_principal_id))>0),password_hash TEXT,email_domains TEXT NOT NULL DEFAULT '[]',max_uses INTEGER CHECK(max_uses>0),uses INTEGER NOT NULL DEFAULT 0 CHECK(uses>=0),show_name INTEGER NOT NULL DEFAULT 0 CHECK(show_name IN(0,1)),expires_at INTEGER,created_at INTEGER NOT NULL) STRICT;
 CREATE INDEX stash_public_links_owner ON public_links(owner_principal_id,created_at); CREATE INDEX stash_public_links_file ON public_links(file_id); CREATE INDEX stash_public_links_expiry ON public_links(expires_at) WHERE expires_at IS NOT NULL;
 ";
 

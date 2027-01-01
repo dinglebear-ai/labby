@@ -194,6 +194,24 @@ async fn a_password_is_asked_for_and_guesses_run_out() {
     let asked = text(asked).await;
     assert!(asked.contains("type=\"password\""));
     assert!(!asked.contains(CONTENT) && !asked.contains("a.html"));
+    // What it is, but not its name.
+    assert!(
+        asked.contains("Web page") && asked.contains(" bytes"),
+        "{asked}"
+    );
+    let named = serde_json::json!({
+        "password": "open sesame", "show_name": true, "expires_in_seconds": 604_800,
+    });
+    let named = world.link("named.html", named).await;
+    assert_eq!(named["show_name"], true);
+    let asked = text(world.send("GET", &self::path(&named), "", "").await).await;
+    assert!(asked.contains("named.html"));
+    assert!(asked.contains("link ends in 7 days"));
+    // Nothing is left to keep from someone who only has to press a button.
+    let limited = serde_json::json!({"max_uses": 2});
+    let limited = world.link("limited.html", limited).await;
+    let asked = text(world.send("GET", &self::path(&limited), "", "").await).await;
+    assert!(asked.contains("limited.html") && asked.contains("2 more times"));
 
     let right = world.send("POST", &path, "", "password=open+sesame").await;
     assert_eq!(right.status(), StatusCode::SEE_OTHER);

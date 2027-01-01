@@ -49,6 +49,44 @@ pub(crate) struct Unlocked {
     pub(crate) used: Option<String>,
 }
 
+impl Visited {
+    /// The file's name, for a visitor who may know it: after the password and
+    /// the sign-in, or before them when the owner said so.
+    pub(crate) fn name(&self) -> Option<&str> {
+        let known = self.link.show_name || !(self.needs.sign_in || self.needs.password);
+        known.then_some(self.link.display_name.as_str())
+    }
+
+    pub(crate) fn size(&self) -> String {
+        confirm::size_label(self.link.size_bytes)
+    }
+
+    /// How long the link still works, such as "6 days", if it ends.
+    pub(crate) fn time_left(&self) -> Option<String> {
+        let (link, file) = (self.link.expires_at, self.link.file_expires_at);
+        let ends = link.into_iter().chain(file).min()?;
+        Some(time_left(ends - crate::file_stash::unix_now()))
+    }
+
+    /// How often the link can still be opened, if that is limited.
+    pub(crate) fn uses_left(&self) -> Option<u32> {
+        let most = self.link.max_uses?;
+        Some(most.saturating_sub(self.link.uses))
+    }
+}
+
+/// Rounded, so that a link made a moment ago for a week has 7 days.
+fn time_left(seconds: i64) -> String {
+    let seconds = u32::try_from(seconds.max(60)).unwrap_or(u32::MAX);
+    let unit = match seconds {
+        84_600.. => 86_400,
+        3_570.. => 3_600,
+        _ => 60,
+    };
+    let rounded = seconds.saturating_add(unit / 2) / unit * unit;
+    public_links::duration_label(rounded)
+}
+
 impl FileStashService {
     /// Find the link at `slug` and what this visitor still has to do. A link
     /// that is used up is gone for everyone but those who are using it.
@@ -190,3 +228,7 @@ impl FileStashService {
             .then(|| store.sign_visit(Visit::Domain, &link.link_id, "", PASSED_SECONDS)))
     }
 }
+
+#[cfg(test)]
+#[path = "visiting_tests.rs"]
+mod tests;

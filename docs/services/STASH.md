@@ -514,8 +514,13 @@ are not reachable. Pictures, PDFs, text, and web pages open in the browser, and 
 file is downloaded, as is any file with `?download=1`. Web pages and SVG files run in a
 sandbox on an origin of their own: a page can run scripts and load libraries, pictures, and
 styles over HTTPS, but cannot read Labby's cookies or call Labby, and forms and script
-requests are blocked. A page before the file never names the file or its owner, and an address that ended
+requests are blocked. A page before the file never names its owner, and an address that ended
 answers exactly like one that never existed. Search engines are told not to index any of it.
+
+**What it says about the file.** The page that asks for a password, a sign-in, or a press
+of "Open file" says what kind of file it is, its size, and how long the link still works.
+The file's name appears only once nothing but "Open file" is left, because a name can give
+away what a password protects. `show_name: true` shows it from the start.
 
 **Who can make one.** The owner, in a Personal Stash, for their own file; a file shared with
 the caller cannot be passed on. An agent over MCP needs a person's yes first, to a question

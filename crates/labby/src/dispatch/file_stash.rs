@@ -24,7 +24,7 @@ pub(crate) use links::TakenLink;
 pub(crate) use pictures::{shows_pictures, take_pictures};
 pub(crate) use search::SearchIn;
 pub(crate) use versions::SavedContent;
-pub(crate) use visiting::{PASSED_SECONDS, Passed, StillNeeds, USE_SECONDS, Visited};
+pub(crate) use visiting::{PASSED_SECONDS, Passed, USE_SECONDS, Visited};
 
 use crate::dispatch::helpers::{action_schema, help_payload, require_known_action, require_str};
 use crate::{

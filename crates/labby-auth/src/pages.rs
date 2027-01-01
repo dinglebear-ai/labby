@@ -7,7 +7,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
 mod shared_file;
-pub use shared_file::{SharedFileGate, SharedFileNotice, shared_file_gate, shared_file_notice};
+pub use shared_file::{
+    SharedFileAbout, SharedFileGate, SharedFileNotice, shared_file_gate, shared_file_notice,
+};
 
 const CSS: &str = include_str!("pages/aurora/oauth.css");
 
