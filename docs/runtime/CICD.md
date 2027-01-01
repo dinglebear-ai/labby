@@ -480,7 +480,8 @@ requirements remain unreviewed or uncovered. See
 The advisory `MCP upstream drift` workflow checks every Monday whether a
 specification Labby follows has changed since Labby was last checked against it:
 the dated MCP specification, later releases and candidates, rmcp, each extension, and the
-proposals that are still open pull requests. Only the specification text, a
+proposals that are still open pull requests. The official conformance package and
+the scenarios kept beside an extension are followed too. Only the specification text, a
 release or a proposal's status counts; other commits in those repositories do
 not. `scripts/ci/mcp_upstream_drift.py` reads the pins from three places:
 

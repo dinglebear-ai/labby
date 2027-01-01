@@ -26,9 +26,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 API = "https://api.github.com/repos"
 REGISTRY = "crates/labby-runtime/src/mcp_extensions.rs"
-# Where a repository that holds one extension keeps its text. The rest of such
-# a repository is SDKs, examples and project files.
-SPEC_DIRECTORIES = ("specification/", "schema/", "schemes/", "docs/")
+# Where a repository that holds one extension keeps its text and the scenarios
+# that test it. The rest of such a repository is SDKs, examples and project files.
+SPEC_DIRECTORIES = ("specification/", "schema/", "schemes/", "docs/", "conformance/")
 SPEC_RELEASE = re.compile(r"(\d{4}-\d{2}-\d{2})([\w.-]*)")
 RMCP_REPOSITORY = "modelcontextprotocol/rust-sdk"
 RMCP_RELEASE = re.compile(r"rmcp-v(\d+)\.(\d+)\.(\d+)")
@@ -243,6 +243,25 @@ def inspect_rmcp(version: str, token: str | None) -> Item:
     return item
 
 
+def inspect_suite(pin: dict[str, Any], _token: str | None) -> Item:
+    """Follow the official conformance package, which gains scenarios over time."""
+    package = pin["npm_package"]
+    # Not GitHub, so the token stays out of this request.
+    latest = api_json(f"https://registry.npmjs.org/{package}/{pin['npm_dist_tag']}", None)["version"]
+    item = Item(
+        id=pin["id"],
+        name=pin["name"],
+        pinned=pin["version"],
+        current=latest,
+        link=f"https://www.npmjs.com/package/{package}",
+        code=("scripts/ci/mcp-conformance.sh", "tools/verification/conformance/"),
+    )
+    if latest != pin["version"]:
+        item.changes.append(f"new release `{printable(latest)}`")
+        item.fingerprint = latest
+    return item
+
+
 def inspect_all(
     baseline: dict[str, Any], registry: str, manifest: str, token: str | None
 ) -> list[Item]:
@@ -255,6 +274,7 @@ def inspect_all(
         "code": ["crates/labby/src/mcp/", "docs/surfaces/MCP_CONFORMANCE.md"],
     }
     rmcp = tomllib.loads(manifest)["workspace"]["dependencies"]["rmcp"]["version"].lstrip("=")
+    suite = {**baseline["conformance"], "id": "conformance", "name": "Conformance test suite"}
     work = [
         (inspect_core, core),
         *(
@@ -273,6 +293,7 @@ def inspect_all(
     items = []
     for inspect, pin, name, pinned in [
         (inspect_rmcp, rmcp, "Rust SDK (rmcp)", rmcp),
+        (inspect_suite, suite, suite["name"], suite["version"]),
         *((inspect, pin, pin["name"], pin["commit"][:12]) for inspect, pin in work),
     ]:
         try:

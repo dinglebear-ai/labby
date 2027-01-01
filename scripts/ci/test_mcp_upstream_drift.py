@@ -194,6 +194,16 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(MODULE.inspect_rmcp("3.9.0", None).changes, expected)
 
 
+    def test_a_new_conformance_release_counts_and_npm_gets_no_token(self):
+        pin = {"id": "conformance", "name": "Suite", "npm_package": "@o/c", "npm_dist_tag": "latest", "version": "0.2.0"}
+        for version, expected in [("0.2.0", []), ("0.3.0", ["new release `0.3.0`"])]:
+            with self.subTest(version=version), patch.object(
+                MODULE, "api_json", return_value={"version": version}
+            ) as request:
+                self.assertEqual(MODULE.inspect_suite(pin, "secret").changes, expected)
+                request.assert_called_once_with("https://registry.npmjs.org/@o/c/latest", None)
+
+
 class RegistryTest(unittest.TestCase):
     SHIPPED = (ROOT / MODULE.REGISTRY).read_text(encoding="utf-8")
 
@@ -269,7 +279,7 @@ class ReportTest(unittest.TestCase):
             items = MODULE.inspect_all(baseline, RegistryTest.SHIPPED, manifest, None)
         self.assertEqual(
             len(items),
-            3 + len(baseline["extensions"]) + len(baseline["proposals"])
+            4 + len(baseline["extensions"]) + len(baseline["proposals"])
             + len(MODULE.registry_extensions(RegistryTest.SHIPPED)),
         )
         self.assertEqual(len(items), len({item.id for item in items}))
