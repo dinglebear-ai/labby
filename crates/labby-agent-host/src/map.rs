@@ -883,6 +883,7 @@ impl AcpMapper {
     {
         let chats = attached_chats(context.dispatcher, chat, message);
         let mut blocks = prompt::to_acp_prompt(message, &annotations(context, message), &chats);
+        let open = context.dispatcher.has_open(chat, turn_id);
         if let Ok(blocks) = &mut blocks {
             let (dispatcher, session) = (context.dispatcher, context.session);
             let remembered = dispatcher.remembered(session, chat, turn_id, message);
@@ -891,6 +892,10 @@ impl AcpMapper {
                     .await
                     .map(|it| json!({"type": "text", "text": it})),
             );
+        }
+        if open && !context.dispatcher.has_open(chat, turn_id) {
+            // The person stopped it while Labby looked up what to remember.
+            return;
         }
         let result = agent_result(context.dispatcher, context.session);
         let asked = models::settings(&result, message);
@@ -1415,11 +1420,11 @@ impl AcpMapper {
             Ok(mut blocks) => {
                 let (dispatcher, session) = (context.dispatcher, context.session);
                 let recalled = self.with(session, |live| {
-                    let found = |(of, text, _): &mut (String, Value, Vec<String>)| {
-                        of == id && text == message
-                    };
-                    let recalled = live.steer_facts.take_if(found);
-                    recalled.map(|(_, _, facts)| facts).unwrap_or_default()
+                    let found = live.steer_facts.as_ref();
+                    found
+                        .filter(|(of, text, _)| of == id && text == message)
+                        .map(|(_, _, facts)| facts.clone())
+                        .unwrap_or_default()
                 });
                 let remembered = dispatcher.remembered_into_turn(session, chat, id, recalled);
                 blocks.extend(remembered.map(|it| json!({"type": "text", "text": it})));
@@ -1448,8 +1453,9 @@ impl AcpMapper {
     }
 
     /// Look up the facts that go along with a steering message. Returns whether
-    /// it is still to be sent: the person can stop, edit it or take it back in
-    /// the meantime.
+    /// it still goes: not when the person stopped, edited it or took it back in
+    /// the meantime, nor when the agent has it by now. One that another message
+    /// took the place of goes, as both do.
     async fn recall_steer<P>(
         &self,
         context: &MapContext<'_, P>,
@@ -1457,23 +1463,23 @@ impl AcpMapper {
         id: &str,
         message: &Value,
     ) -> bool {
-        let waits = || {
-            context
-                .dispatcher
-                .waiting_steer(chat)
-                .is_some_and(|(it, _)| {
-                    it.id == id && serde_json::to_value(&it.message).is_ok_and(|it| it == *message)
-                })
+        // Whether the chat waits to send it, as it reads here.
+        let waiting = || {
+            let (steer, taken) = context.dispatcher.waiting_steer(chat)?;
+            let same = serde_json::to_value(&steer.message).is_ok_and(|it| it == *message);
+            Some((steer.id == id, same && !taken))
         };
-        let waited = waits();
-        let (dispatcher, session) = (context.dispatcher, context.session);
-        let Some(facts) = dispatcher.recalled(session, message).await else {
-            return !waited || waits();
-        };
-        self.with(session, |live| {
-            live.steer_facts = Some((id.to_owned(), message.clone(), facts));
-        });
-        !waited || waits()
+        let before = waiting();
+        if before == Some((true, false)) {
+            return false;
+        }
+        if let Some(facts) = context.dispatcher.recalled(context.session, message).await {
+            self.with(context.session, |live| {
+                live.steer_facts = Some((id.to_owned(), message.clone(), facts));
+            });
+        }
+        before != Some((true, true))
+            || waiting().is_some_and(|(this, as_it_was)| !this || as_it_was)
     }
 
     /// Send a steering message left pending while a turn was starting.

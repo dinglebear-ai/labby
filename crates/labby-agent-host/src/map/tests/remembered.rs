@@ -165,3 +165,28 @@ async fn a_message_edited_while_memory_looks_is_not_sent_as_it_was() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["prompt"][0]["text"], "new");
 }
+
+#[tokio::test]
+async fn a_message_stopped_while_memory_looks_is_not_sent() {
+    let (mut f, memory) = remembering(&["Lane 2 is slow"]).await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    let held = Arc::new(tokio::sync::Notify::new());
+    *memory.held.lock().unwrap() = Some(Arc::clone(&held));
+    f.dispatch(json!({
+        "type": "chat/turnStarted", "turnId": "t1", "startedAt": "2026-12-19T00:00:00Z",
+        "message": {"text": "which lane?", "origin": {"kind": "user"}},
+    }))
+    .await;
+    f.eventually(|_| memory.asked.lock().unwrap().len() == 1)
+        .await;
+    *memory.held.lock().unwrap() = None;
+    f.dispatch(json!({"type": "chat/turnCancelled", "turnId": "t1", "duration": 1}))
+        .await;
+    held.notify_one();
+    // The next one goes, with the fact that the agent did not get.
+    f.start_turn("t2").await;
+    let sent = prompt(&f, 0);
+    assert_eq!(sent[0], "hi");
+    assert!(sent[1].contains("- Lane 2 is slow"), "{sent:?}");
+}

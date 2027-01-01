@@ -283,9 +283,20 @@ impl Dispatcher {
                 return crate::remembered::block(facts);
             }
         }
+        let open = self.has_open(chat, turn);
         let facts = self.recalled(session, message).await?;
+        if open && !self.has_open(chat, turn) {
+            // Stopped in the meantime: the agent gets none of it.
+            return None;
+        }
         let facts = self.lock().told(&uri, chat, turn, None, facts);
         crate::remembered::block(&facts)
+    }
+
+    /// Whether `turn` of `chat` is the one that runs or waits for its agent.
+    pub(crate) fn has_open(&self, chat: &str, turn: &str) -> bool {
+        let active = self.chat_state(chat).and_then(|state| state.active_turn);
+        active.is_some_and(|active| active.id == turn)
     }
 
     /// Every fact that fits the person's `message`. The chat can change
