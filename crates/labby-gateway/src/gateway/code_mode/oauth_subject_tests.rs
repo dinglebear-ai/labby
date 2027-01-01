@@ -35,31 +35,6 @@ fn scoped_callers(sub: Option<&str>, is_admin: bool) -> Vec<CodeModeCaller> {
             },
 
             capabilities,
-            sub: sub.clone(),
-        },
-        CodeModeCaller::Scoped {
-            host_context: labby_codemode::CodeModeHostContext {
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "test-provider".into(),
-                    request_id: "test-request".into(),
-                }),
-                ..Default::default()
-            },
-
-            capabilities,
-            sub: sub.clone(),
-        },
-        CodeModeCaller::Scoped {
-            host_context: labby_codemode::CodeModeHostContext {
-                skill_context_token: Some("test-skills".into()),
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "test-provider".into(),
-                    request_id: "test-request".into(),
-                }),
-                ..Default::default()
-            },
-
-            capabilities,
             sub,
         },
     ];

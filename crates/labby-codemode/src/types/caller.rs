@@ -29,7 +29,6 @@ pub enum CodeModeCaller {
 pub struct CodeModeHostContext {
     pub upstream_private_token: Option<String>,
     pub skill_context_token: Option<String>,
-    pub provider: Option<CodeModeProviderContext>,
     /// The subject is shared by several people (a Team-bound route's
     /// credential subject), so it identifies no one caller: such a caller
     /// owns no retrievable artifacts.
@@ -39,21 +38,6 @@ pub struct CodeModeHostContext {
     pub installation_sign_ins: bool,
     /// The client's executions go before the others' (`client_goes_first`).
     pub goes_first: bool,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct CodeModeProviderContext {
-    pub token: String,
-    pub request_id: String,
-}
-
-impl fmt::Debug for CodeModeProviderContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CodeModeProviderContext")
-            .field("token", &"[REDACTED]")
-            .field("request_id", &self.request_id)
-            .finish()
-    }
 }
 
 impl fmt::Debug for CodeModeHostContext {
@@ -67,7 +51,6 @@ impl fmt::Debug for CodeModeHostContext {
                 "skill_context_token",
                 &self.skill_context_token.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("provider", &self.provider)
             .field("shared_subject", &self.shared_subject)
             .field("installation_sign_ins", &self.installation_sign_ins)
             .field("goes_first", &self.goes_first)
@@ -232,21 +215,5 @@ impl CodeModeCaller {
     #[must_use]
     pub fn goes_first(&self) -> bool {
         self.host_context().is_some_and(|host| host.goes_first)
-    }
-
-    #[must_use]
-    pub fn host_provider_token(&self) -> Option<&str> {
-        self.host_context()?
-            .provider
-            .as_ref()
-            .map(|p| p.token.as_str())
-    }
-
-    #[must_use]
-    pub fn host_provider_request_id(&self) -> Option<&str> {
-        self.host_context()?
-            .provider
-            .as_ref()
-            .map(|p| p.request_id.as_str())
     }
 }

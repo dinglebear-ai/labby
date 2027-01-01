@@ -213,7 +213,7 @@ fn route_scoped_ambiguity_only_lists_visible_names() {
 #[test]
 fn route_scoped_filter_rejects_builtin_namespaces_outside_the_route() {
     let mut args = serde_json::Map::new();
-    args.insert("upstreams".to_string(), json!(["unraid"]));
+    args.insert("upstreams".to_string(), json!(["openapi"]));
     let allowed = std::collections::BTreeSet::from(["alpha".to_string()]);
     let available = allowed.clone();
 
@@ -381,11 +381,11 @@ fn capability_filter_unknown_upstream_suggestions_stay_inside_route_scope() {
 
 #[test]
 fn capability_filter_keeps_builtin_provider_namespaces() {
-    let args = upstreams_args(json!(["unraid"]));
+    let args = upstreams_args(json!(["openapi"]));
     let filter = route_scoped_capability_filter(&args, None, &available(&["alpha"]))
         .expect("built-in provider namespace is not a configured upstream but is valid");
 
-    assert!(filter.allows("unraid", "anything"));
+    assert!(filter.allows("openapi", "anything"));
 }
 
 #[test]
@@ -902,34 +902,14 @@ async fn an_abandoned_code_mode_run_passes_its_turn_to_a_follower() {
     );
 }
 
-fn provider_caller(request_id: &str, skills: Option<&str>) -> labby_codemode::CodeModeCaller {
-    let capabilities = labby_codemode::CodeModeCallerCapabilities::default();
-    match skills {
-        None => labby_codemode::CodeModeCaller::Scoped {
-            host_context: labby_codemode::CodeModeHostContext {
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "token".to_string(),
-                    request_id: request_id.to_string(),
-                }),
-                ..Default::default()
-            },
-
-            capabilities,
-            sub: Some("sub".to_string()),
+fn skills_caller(skills: &str) -> labby_codemode::CodeModeCaller {
+    labby_codemode::CodeModeCaller::Scoped {
+        host_context: labby_codemode::CodeModeHostContext {
+            skill_context_token: Some(skills.to_string()),
+            ..Default::default()
         },
-        Some(skill) => labby_codemode::CodeModeCaller::Scoped {
-            host_context: labby_codemode::CodeModeHostContext {
-                skill_context_token: Some(skill.to_string()),
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "token".to_string(),
-                    request_id: request_id.to_string(),
-                }),
-                ..Default::default()
-            },
-
-            capabilities,
-            sub: Some("sub".to_string()),
-        },
+        capabilities: labby_codemode::CodeModeCallerCapabilities::default(),
+        sub: Some("sub".to_string()),
     }
 }
 
@@ -940,19 +920,15 @@ fn dedup_key_separates_runs_with_different_request_contexts() {
     };
 
     assert_ne!(
-        key(&provider_caller("req-1", None)),
-        key(&provider_caller("req-2", None))
-    );
-    assert_ne!(
-        key(&provider_caller("req-1", Some("skill-a"))),
-        key(&provider_caller("req-1", Some("skill-b")))
+        key(&skills_caller("skill-a")),
+        key(&skills_caller("skill-b"))
     );
     assert_eq!(
-        key(&provider_caller("req-1", None)),
-        key(&provider_caller("req-1", None))
+        key(&skills_caller("skill-a")),
+        key(&skills_caller("skill-a"))
     );
     assert!(
-        !key(&provider_caller("req-1", None)).contains("token"),
+        !key(&skills_caller("skill-a")).contains("skill-a"),
         "credentials are hashed"
     );
 
@@ -966,7 +942,7 @@ fn dedup_key_separates_runs_with_different_request_contexts() {
         key(&plain()),
         "separately built plain callers still share identical runs"
     );
-    assert_ne!(key(&plain()), key(&provider_caller("req-1", None)));
+    assert_ne!(key(&plain()), key(&skills_caller("skill-a")));
 
     let private = |token: &str| labby_codemode::CodeModeCaller::Scoped {
         host_context: labby_codemode::CodeModeHostContext {
@@ -1008,18 +984,10 @@ fn authority_wrapped_runs_preserve_request_context_isolation() {
     let key = |caller: &labby_codemode::CodeModeCaller| {
         code_mode_dedup_key("root", "codemode", "actor", "filter", "code", caller)
     };
-    let first = wrapped(provider_caller("request-a", Some("skills-a")));
-    let second = wrapped(provider_caller("request-b", Some("skills-a")));
-    assert_ne!(key(&first), key(&second));
-    assert_ne!(
-        key(&first),
-        key(&wrapped(provider_caller("request-a", Some("skills-b"))))
-    );
-    assert_ne!(
-        key(&first),
-        key(&provider_caller("request-a", Some("skills-a")))
-    );
-    assert!(!key(&first).contains("token"));
+    let first = wrapped(skills_caller("skills-a"));
+    assert_ne!(key(&first), key(&wrapped(skills_caller("skills-b"))));
+    assert_ne!(key(&first), key(&skills_caller("skills-a")));
+    assert!(!key(&first).contains("skills-a"));
     assert!(!key(&first).contains("authority"));
     let private = |token: &str| labby_codemode::CodeModeCaller::Scoped {
         host_context: labby_codemode::CodeModeHostContext {
