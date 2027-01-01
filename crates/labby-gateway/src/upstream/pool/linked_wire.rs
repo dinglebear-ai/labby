@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use labby_codemode::snippet::store::SnippetInputSpec;
-use rmcp::model::{RequestMetaObject, Tool};
+use rmcp::model::{MetaObject, RequestMetaObject, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -34,7 +34,10 @@ pub const MAX_LINKED_NAME_BYTES: usize = 256;
 /// Settings under [`LINKED_EXTENSION_KEY`] in the server's capabilities.
 #[must_use]
 pub fn linked_extension_settings() -> serde_json::Map<String, Value> {
-    serde_json::Map::from_iter([("list".to_owned(), Value::Bool(true))])
+    serde_json::Map::from_iter([
+        ("list".to_owned(), Value::Bool(true)),
+        ("instance".to_owned(), Value::from(instance_id())),
+    ])
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,6 +160,57 @@ pub fn mark(meta: &mut Option<RequestMetaObject>, hops: u64, read_only: bool) {
         .0
         .0
         .insert(LINKED_EXTENSION_KEY.to_owned(), marker);
+}
+
+/// Mark META as a request for a list of prompts, resources or templates that
+/// this Labby makes for the ones in VIA and for itself.
+pub(super) fn mark_list(meta: &mut Option<RequestMetaObject>, via: &[String]) {
+    mark(meta, via.len() as u64 + 1, false);
+    if let Some(marker) = (meta.as_mut()).and_then(|meta| meta.0.0.get_mut(LINKED_EXTENSION_KEY)) {
+        let via = via.iter().map(String::as_str).chain([instance_id()]);
+        marker["via"] = via.collect();
+    }
+}
+
+/// The Labbys a marked list is for. Empty when no Labby asks.
+#[must_use]
+pub fn marked_via(meta: Option<&RequestMetaObject>) -> Vec<String> {
+    ids(
+        meta.and_then(|meta| meta.0.0.get(LINKED_EXTENSION_KEY)),
+        "via",
+    )
+}
+
+fn ids(marker: Option<&Value>, field: &str) -> Vec<String> {
+    marker
+        .and_then(|marker| marker.get(field)?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Note on a listed row that it is behind the Labby INSTANCE.
+pub(super) fn set_behind(meta: &mut Option<MetaObject>, instance: &str) {
+    let meta = &mut meta.get_or_insert_with(MetaObject::default).0;
+    let mut path = vec![instance.to_owned()];
+    path.extend(ids(meta.get(LINKED_EXTENSION_KEY), "path"));
+    meta.insert(LINKED_EXTENSION_KEY.to_owned(), json!({ "path": path }));
+}
+
+/// Whether a listed row goes into an answer for the Labbys in VIA: not when it
+/// leads back to one of them, or further than a call may go. Others do not see
+/// which Labbys it is behind.
+pub fn pass_on(meta: &mut Option<MetaObject>, via: &[String]) -> bool {
+    let Some(fields) = meta else { return true };
+    if via.is_empty() {
+        if fields.0.remove(LINKED_EXTENSION_KEY).is_some() && fields.0.is_empty() {
+            *meta = None;
+        }
+        return true;
+    }
+    let path = ids(fields.0.get(LINKED_EXTENSION_KEY), "path");
+    path.len() < MAX_LINK_HOPS as usize && !path.iter().any(|id| via.contains(id))
 }
 
 /// Whether TOOL is a descriptor from behind a linked Labby.

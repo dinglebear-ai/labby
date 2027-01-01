@@ -32,7 +32,7 @@ use tokio::sync::Mutex;
 use super::super::types::UpstreamTool;
 use super::UpstreamPool;
 use super::helpers::DISCOVERY_TIMEOUT;
-use super::linked_wire::{LINKED_EXTENSION_KEY, NOT_LISTED_REVISION};
+use super::linked_wire::{LINKED_EXTENSION_KEY, MAX_LINK_HOPS, NOT_LISTED_REVISION};
 
 mod fetch;
 use fetch::Fetched;
@@ -342,15 +342,51 @@ fn names_after(
 
 /// Whether the server at PEER is a Labby that lists what is behind it.
 fn declares_linked(peer: &Peer<RoleClient>) -> bool {
-    peer.peer_info().is_some_and(|info| {
-        info.capabilities
-            .extensions
-            .as_ref()
-            .is_some_and(|extensions| extensions.contains_key(LINKED_EXTENSION_KEY))
-    })
+    linked_instance(peer).is_some()
+}
+
+/// Instance id of the linked Labby at PEER, or `None` for any other server.
+pub(super) fn linked_instance(peer: &Peer<RoleClient>) -> Option<String> {
+    let info = peer.peer_info()?;
+    let settings = (info.capabilities.extensions.as_ref()?).get(LINKED_EXTENSION_KEY)?;
+    let instance = settings.get("instance").and_then(|id| id.as_str());
+    Some(instance.unwrap_or_default().to_owned())
+}
+
+/// Whether a list for the Labbys in VIA may ask PEER: not if it is one of them.
+pub(super) fn may_ask(peer: &Peer<RoleClient>, via: &[String]) -> bool {
+    via.is_empty()
+        || linked_instance(peer)
+            .is_none_or(|id| via.len() < MAX_LINK_HOPS as usize && !via.contains(&id))
 }
 
 impl UpstreamPool {
+    /// The upstreams in ALLOWED for a list that the Labbys in VIA wait for: the
+    /// ones here, and the links, without those to a Labby in VIA. An answer may
+    /// wait for the first, but not for the others: they may be waiting for it.
+    pub async fn split_links(
+        &self,
+        allowed: Option<&BTreeSet<String>>,
+        via: &[String],
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut links = BTreeMap::new();
+        for (name, connection) in self.connections.read().await.iter() {
+            links.extend(linked_instance(&connection.peer).map(|id| (name.clone(), id)));
+        }
+        for ((name, _), connection) in self.subject_connections.read().await.iter() {
+            links.extend(linked_instance(&connection.peer).map(|id| (name.clone(), id)));
+        }
+        let catalog = self.catalog.read().await;
+        let names = (catalog.keys().chain(links.keys()))
+            .filter(|name| allowed.is_none_or(|allowed| allowed.contains(*name)));
+        let (linked, here): (BTreeSet<_>, _) =
+            names.cloned().partition(|name| links.contains_key(name));
+        let linked = linked
+            .into_iter()
+            .filter(|name| !via.contains(&links[name]));
+        (here, linked.collect())
+    }
+
     /// What is behind the linked Labby CONFIG for SUBJECT. Empty for an
     /// upstream that is not a Labby, or one too old to say.
     pub(crate) async fn linked_catalog(
@@ -524,3 +560,7 @@ pub(crate) const CODE_MODE_READ_TOOL: &str = "codemode_read";
 #[cfg(test)]
 #[path = "linked_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "linked_list_tests.rs"]
+mod list_tests;

@@ -22,7 +22,8 @@ The first Labby is the *near* one, where the agent is. The second is the
 ## Capability
 
 A Labby that answers this contract declares the extension
-`ai.dinglebear.labby/linked` with `{ "list": true }` in its server capabilities.
+`ai.dinglebear.labby/linked` with `{ "list": true, "instance": id }` in its server
+capabilities. `instance` is the random id of the process.
 Without it, the link works as an ordinary upstream.
 
 ## `ai.dinglebear.labby/linked/list`
@@ -123,6 +124,24 @@ when there is one, and `codemode.run("main.parts")` the one on `main`.
 - A Labby that answers another one waits 3 seconds at most for its own
   upstreams, and under a second for its links. It then answers with what it has
   and sets `partial`.
+
+## Prompts, resources and skills
+
+These use the ordinary list methods. A Labby marks `prompts/list`,
+`resources/list`, `resources/templates/list` and `skills/list` to a linked Labby
+with `_meta["ai.dinglebear.labby/linked"] = { "hops": n, "via": [ids] }`, where `via`
+holds the Labbys that wait for the answer. The one that answers
+
+- asks no Labby in `via`, and leaves out what is behind one
+- takes the prompts and resources of its other links from its cache. One that it
+  never listed is waited for a quarter of a second
+- asks its other links for templates, and for prompts and resources that it has
+  no cache for because the link signs in with OAuth, with its own id added to `via`
+- waits at most 3 seconds for its upstreams to connect before it lists prompts
+
+A row from behind a link carries `_meta["ai.dinglebear.labby/linked"] = { "path": [ids] }`,
+the Labbys it is behind, nearest first, in an answer to a Labby. Agents do not see
+it. Nothing asks an upstream with `proxy_prompts = false` for prompts.
 
 ## Waiting
 

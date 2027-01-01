@@ -92,6 +92,25 @@ impl LabMcpServer {
             .await;
     }
 
+    /// The same for an answer to the linked Labbys in VIA.
+    pub(crate) async fn ensure_resource_upstreams_ready_for(
+        &self,
+        pool: &Arc<UpstreamPool>,
+        via: &[String],
+    ) {
+        if via.is_empty() {
+            return self.ensure_resource_upstreams_ready(pool).await;
+        }
+        let allowed = self.route_scope.allowed_upstreams();
+        let (here, links) = pool.split_links(allowed, via).await;
+        if let Some(manager) = &self.gateway_manager {
+            manager
+                .ensure_resource_upstreams_ready(pool, Some(&here))
+                .await;
+        }
+        pool.ensure_resource_snapshots_allowed(Some(&links)).await;
+    }
+
     /// Gateway-synthetic resource branch (`lab://gateway/...`). Returns
     /// unconditionally; the caller invokes this only when the URI prefix
     /// matches.
