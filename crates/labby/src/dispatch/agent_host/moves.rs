@@ -427,6 +427,7 @@ pub(super) async fn move_session(
     let here = Ends::from(host.connector()(
         context.owner.clone(),
         context.actor.clone(),
+        labby_agent_host::host::Rights::Once,
     ));
     // On a task of its own: a client that hangs up must not stop the move
     // halfway.

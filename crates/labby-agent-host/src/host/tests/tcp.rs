@@ -255,7 +255,11 @@ async fn the_log_names_the_person_and_port_of_each_forward() {
     let log = TestLog::start();
     let (host, ..) = host(Limits::default());
     let mut alice = Client::new(&host, "alice@example.com");
-    alice.conn = host.connector()(OwnerId::new("alice@example.com"), Some("key-7".into()));
+    alice.conn = host.connector()(
+        OwnerId::new("alice@example.com"),
+        Some("key-7".into()),
+        crate::host::Rights::Once,
+    );
     alice.initialize("c1").await;
     let mut destination = forwarded(&mut alice, T1, ROOM).await;
     let port = destination.local_addr().unwrap().port();

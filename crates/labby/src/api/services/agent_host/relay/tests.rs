@@ -1487,8 +1487,10 @@ async fn settings_never_go_in_a_circle_and_a_broken_file_keeps_no_account_away()
 /// they follow it. The folders they trust are each machine's own.
 #[tokio::test]
 async fn approval_rules_go_where_the_settings_do_and_folders_stay() {
-    let (folder, main, _server, laptop, _work) = two().await;
-    let app = folder.path().join("app");
+    let (_folder, main, _server, laptop, _work) = two().await;
+    // Not in the folder with Labby's own data, which nobody can trust.
+    let other = tempfile::tempdir().unwrap();
+    let app = other.path().join("app");
     std::fs::create_dir(&app).unwrap();
     let rule = |action: &str| json!({"tool": "Bash", "match": action, "made_in": "made-up app"});
     main.ask("approvals.add", rule("git status")).await;

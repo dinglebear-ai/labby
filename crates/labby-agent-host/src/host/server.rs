@@ -66,7 +66,17 @@ pub struct Connection {
 
 /// Opens connections for an owner without naming the host's types. The second
 /// argument is the person's `actor_key`, which stands for them in the log.
-pub type Connector = Arc<dyn Fn(OwnerId, Option<Arc<str>>) -> Connection + Send + Sync>;
+pub type Connector = Arc<dyn Fn(OwnerId, Option<Arc<str>>, Rights) -> Connection + Send + Sync>;
+
+/// What a connection may do beside what its owner may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rights {
+    /// Answer an agent's question for this time.
+    Once,
+    /// Also for good, as only a person who signed in may: that makes an
+    /// [approval rule](crate::approvals).
+    ForGood,
+}
 
 /// Dispatches server actions and reads state. Cheap to clone.
 #[derive(Clone)]
@@ -148,6 +158,31 @@ impl Dispatcher {
             return false;
         };
         entry.own_server.as_deref() == Some(server) && approves_own(&entry.extras)
+    }
+
+    /// What people allowed agents for good.
+    pub(crate) fn approvals(&self) -> Option<crate::approvals::Approvals> {
+        self.lock().approvals.clone()
+    }
+
+    /// Whose session a question came from, and how it runs. `None` for one
+    /// whose agent has no folder.
+    pub(crate) fn asker(&self, session: &SessionId) -> Option<crate::map::Asker> {
+        let uri = self.session_uri(session);
+        let core = self.lock();
+        let entry = core.sessions.get(&uri)?;
+        Some(crate::map::Asker {
+            owner: entry.owner.clone(),
+            provider: entry.provider,
+            read_only: entry.extras.read_only,
+            folder: entry.agent_folder.clone()?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_read_only(&self, session: &SessionId) {
+        let uri = self.session_uri(session);
+        self.lock().sessions.get_mut(&uri).unwrap().extras.read_only = true;
     }
 
     /// What a session's agent knows Labby's own MCP server as.
@@ -707,6 +742,11 @@ where
         drop(self.inner.private.set(folder));
     }
 
+    /// Look at `approvals` before a person is asked, from now on.
+    pub fn set_approvals(&self, approvals: crate::approvals::Approvals) {
+        self.inner.dispatcher.lock().approvals = Some(approvals);
+    }
+
     /// Record what every turn from now on uses in `usage`.
     pub fn set_usage(&self, usage: Usage) {
         self.inner.dispatcher.lock().usage = Some(usage);
@@ -720,10 +760,10 @@ where
 
     /// Open a connection for `owner`. Must be called inside a Tokio runtime.
     pub fn connect(&self, owner: OwnerId) -> Connection {
-        self.connect_as(owner, None)
+        self.connect_as(owner, None, Rights::Once)
     }
 
-    fn connect_as(&self, owner: OwnerId, actor: Option<Arc<str>>) -> Connection {
+    fn connect_as(&self, owner: OwnerId, actor: Option<Arc<str>>, rights: Rights) -> Connection {
         let (inbound, inbound_rx) = mpsc::channel(64);
         let dropped = Arc::<OnceLock<String>>::default();
         let (outbound_tx, outbound) = mpsc::channel(self.inner.limits.outbound_queue);
@@ -735,6 +775,9 @@ where
             Arc::clone(&dropped),
         );
         self.inner.dispatcher.lock().name_actor(conn, actor);
+        if rights == Rights::ForGood {
+            self.inner.dispatcher.lock().let_keep_rules(conn);
+        }
         upkeep::start(&self.inner);
         self.inner.look_soon.notify_one();
         tokio::spawn(run_connection(Arc::clone(&self.inner), conn, inbound_rx));
@@ -750,7 +793,7 @@ where
     #[must_use]
     pub fn connector(&self) -> Connector {
         let host = self.clone();
-        Arc::new(move |owner, actor| host.connect_as(owner, actor))
+        Arc::new(move |owner, actor, rights| host.connect_as(owner, actor, rights))
     }
 
     /// Read the events the provider runtime writes until the runtime drops

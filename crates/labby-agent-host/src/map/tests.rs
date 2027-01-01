@@ -4277,6 +4277,7 @@ mod exits;
 /// What a question about a call shows of the change it is for.
 mod proposed;
 mod reports;
+mod rules;
 mod summary;
 mod unshown;
 mod usage;

@@ -36,8 +36,8 @@ use serde_json::{Value, json};
 
 use crate::{AgentHostError, OwnerId, Result};
 use folder::Machine;
-pub(crate) use question::Question;
 use question::Subject;
+pub(crate) use question::{LASTING, Question};
 use store::{Kept, Store};
 
 /// Most rules, and most folders, one owner can have.
@@ -112,6 +112,17 @@ pub struct NewRule {
     pub made_in: Option<String>,
 }
 
+impl NewRule {
+    /// How the rule is shown to the person who can make it.
+    pub(crate) fn label(&self) -> String {
+        let tool = self.tool.strip_prefix("mcp__");
+        match tool.and_then(|tool| tool.split_once("__")) {
+            Some((server, tool)) => format!("{tool} from {server}"),
+            None => self.matches.clone(),
+        }
+    }
+}
+
 /// What an import did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Imported {
@@ -144,6 +155,14 @@ pub(crate) enum By {
 }
 
 impl By {
+    /// The rule's id, for the log. A folder's path says what somebody works on.
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Rule { id, .. } => id,
+            Self::Folder(_) => "a trusted folder",
+        }
+    }
+
     /// What the chat shows of it.
     pub(crate) fn shown(&self) -> Value {
         match self {

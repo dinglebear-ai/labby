@@ -318,6 +318,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
 /// State a client action is checked against.
 pub(super) struct Env<'a> {
     pub(super) client_id: &'a str,
+    /// The client may allow a kind of call for good.
+    pub(super) keeps_rules: bool,
     /// What runs the channel. For a chat beside its session's first this is not
     /// the `session` clients see.
     pub(super) agent: Option<&'a SessionState>,
@@ -790,6 +792,9 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                             "an approval of this call has to name the option it picks in selectedOptionId".to_owned()
                         });
                     };
+                    if confirm.approved && !env.keeps_rules && crate::map::makes_rule(call, picked) {
+                        return Some("only a person who signed in to this Labby allows something for good; allow it for this time".to_owned());
+                    }
                     let mut offered = call.options.iter().flatten();
                     (!offered.any(|option| option.id == *picked && option.kind == wanted))
                         .then(|| format!("the agent offers no such answer {picked:?}"))
@@ -1192,6 +1197,7 @@ mod tests {
         };
         let env = Env {
             client_id: "c",
+            keeps_rules: false,
             root: &root,
             session: None,
             agent: None,
@@ -1241,6 +1247,7 @@ mod tests {
         .unwrap();
         let env = Env {
             client_id: "c",
+            keeps_rules: false,
             root: &root,
             session: None,
             agent: None,
@@ -1295,6 +1302,7 @@ mod tests {
         .unwrap();
         let env = Env {
             client_id: "c",
+            keeps_rules: false,
             root: &root,
             session: None,
             agent: None,

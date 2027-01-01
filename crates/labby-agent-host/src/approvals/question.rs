@@ -20,7 +20,7 @@ use crate::ProviderKind;
 /// Claude's modes in which it changes things and asks the person.
 const MODES: &[&str] = &["default", "acceptEdits"];
 /// The id of the yes that Claude leaves out where a rule must not answer.
-const LASTING: &str = "allow-with-updates";
+pub(crate) const LASTING: &str = "allow-with-updates";
 /// Who set up an MCP server: the person or Labby, and not what is in a
 /// repository or a plugin, which can give its server any name.
 const SOURCES: &[&str] = &[

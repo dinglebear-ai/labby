@@ -34,7 +34,7 @@ use futures::stream::SplitSink;
 use futures::{SinkExt as _, StreamExt as _};
 use labby_agent_host::OwnerId;
 use labby_agent_host::accounts::MadeBy;
-use labby_agent_host::host::Connection;
+use labby_agent_host::host::{Connection, Rights};
 
 use labby_auth::auth_context::VerifiedOAuthGrant;
 use labby_auth::middleware::{ProjectSessionRevalidationError, ProjectSessionRevalidator as _};
@@ -288,10 +288,7 @@ async fn handle_action(
     let identity = identity.map(|Extension(identity)| identity);
     // A relay key outlasts the request, so it is tied to who made it; a
     // credential that can be withdrawn by itself leaves nothing to tie it to.
-    let withdrawable = identity
-        .as_ref()
-        .is_some_and(|identity| identity.authenticator() == Authenticator::ProductCredential)
-        || (auth.via_session && made_by(identity.as_ref()).is_none());
+    let withdrawable = is_withdrawable(&auth, identity.as_ref());
     let makes_key = match request.action.as_str() {
         "agent_host.relay.invite" => true,
         "agent_host.devices.share" => request.params["shared"] != false,
@@ -355,6 +352,13 @@ async fn handle_action(
         },
     )
     .await
+}
+
+/// Whether the caller came with an access credential, or with a browser's
+/// session that was made from one. An agent can have been given it.
+fn is_withdrawable(auth: &AuthContext, identity: Option<&VerifiedIdentity>) -> bool {
+    identity.is_some_and(|identity| identity.authenticator() == Authenticator::ProductCredential)
+        || (auth.via_session && made_by(identity).is_none())
 }
 
 /// Whether a browser `Origin`, when sent, names the host the request came to.
@@ -597,6 +601,11 @@ async fn upgrade(
         }));
     }
     let identity = identity.map(|Extension(identity)| identity);
+    let rights = if is_withdrawable(&auth, identity.as_ref()) {
+        Rights::Once
+    } else {
+        Rights::ForGood
+    };
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     signed_in.admit().await?;
     let (host, tokens) = host(&state).await.map_err(ApiError::new)?;
@@ -605,7 +614,7 @@ async fn upgrade(
         // for; the agent's own token never gets here, having no `lab:admin`.
         tokens.connected(&owner, &auth.sub, client.is_some(), &auth.scopes);
     }
-    let connection = host.connector()(owner, auth.actor_key.clone());
+    let connection = host.connector()(owner, auth.actor_key.clone(), rights);
     Ok(upgrade
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)

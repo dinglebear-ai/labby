@@ -1667,6 +1667,11 @@ pub async fn installation_host(
                 }));
             }
         }
+        match approvals::installation_approvals() {
+            Ok(approvals) => host.set_approvals(approvals),
+            // Without them every question goes to the person.
+            Err(error) => tracing::error!(service = SERVICE, kind = error.kind(), %error, "approval rules do not answer, because their place is not known"),
+        }
         // Agents get Labby's tools only where it can give them a token.
         if let Some(tokens) = &tokens {
             host.set_mcp_tokens(tokens.clone());

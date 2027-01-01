@@ -18,7 +18,7 @@ use futures::future::BoxFuture;
 use labby_agent_host::accounts::{
     Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, Purpose, UsageWindow,
 };
-use labby_agent_host::host::Connection;
+use labby_agent_host::host::{Connection, Rights};
 use labby_agent_host::usage::{Usage, UsageRow};
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, SecretValue};
 use serde::{Deserialize, Serialize};
@@ -282,7 +282,8 @@ pub fn start(
                     let (host, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;
-                    Ok(host.connector()(owner, None))
+                    // A chat on the other machine can use its key too.
+                    Ok(host.connector()(owner, None, Rights::Once))
                 })
             });
             let open_usage: OpenUsage = Arc::new(move || {
