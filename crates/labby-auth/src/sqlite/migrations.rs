@@ -475,16 +475,27 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
             .map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
     }
-    if current < 24 {
-        // v24: the client keys that sign-ins and refresh tokens are tied to,
-        // and the clients that always use one (DPoP). The columns of v23 are
-        // repeated for a database that an early build took from v22 to v24.
+    if current < 23 {
+        // v23: a pending upstream sign-in keeps the token endpoint and the
+        // redirect URI it started with. rmcp finishes it only there, so one
+        // started before this migration has to be started again.
         let transaction =
             rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
                 .map_err(sqlite_error)?;
         for column in ["token_endpoint", "redirect_uri"] {
             add_column_if_missing(&transaction, "upstream_oauth_state", column, "TEXT")?;
         }
+        transaction
+            .execute_batch("PRAGMA user_version = 23;")
+            .map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+    }
+    if current < 24 {
+        // v24: the client keys that sign-ins and refresh tokens are tied to,
+        // and the clients that always use one (DPoP).
+        let transaction =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(sqlite_error)?;
         add_column_if_missing(&transaction, "refresh_tokens", "dpop_jkt", "TEXT")?;
         add_column_if_missing(
             &transaction,
