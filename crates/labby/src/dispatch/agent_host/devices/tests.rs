@@ -629,6 +629,7 @@ async fn chats_go_both_ways_and_end_with_the_device() {
             let (stream, _) = listener.accept().await.unwrap();
             // The first connection asks for /health and is closed.
             let once = Arc::clone(&seen);
+            #[allow(clippy::result_large_err, reason = "tungstenite asks for this type")]
             let look = move |asked: &Request, answer| {
                 let lowered = asked.headers().contains_key(ONCE);
                 once.lock().unwrap().push(lowered);

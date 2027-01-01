@@ -83,14 +83,14 @@ fn a_command_that_deletes_or_stops_something_has_no_name() {
         "kill 1",
         "pkill a",
         "reboot",
-        "mkfs.ext4 x",
-        "dropdb x",
-        "zfs destroy x",
-        "aws s3 rm x",
+        "mkfs.ext4 disk",
+        "dropdb made-up",
+        "zfs destroy made-up",
+        "aws s3 rm made-up",
         "gh repo delete x --yes",
         "gh release delete v1 --yes",
         "gh cache delete --all",
-        "cargo remove x",
+        "cargo remove made-up",
     ]);
 }
 
@@ -105,7 +105,7 @@ fn a_program_that_a_wrapper_this_list_does_not_know_runs_is_still_refused() {
         "npm -w web run build",
         "yarn workspace web exec tsc",
         "mix do run x",
-        "noglob x",
+        "noglob made-up",
         "run-parts d",
     ]);
 }
