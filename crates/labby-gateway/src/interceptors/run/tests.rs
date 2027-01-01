@@ -77,7 +77,10 @@ impl Setup {
         self.interceptors
             .push(match ActiveInterceptor::resolve(&entry, &descriptor) {
                 Ok(active) => ListedInterceptor::Active(Box::new(active)),
-                Err(reason) => ListedInterceptor::Unusable { entry, reason },
+                Err(reason) => ListedInterceptor::Unusable {
+                    entry: Box::new(entry),
+                    reason,
+                },
             });
         self.link.answers.insert(name.to_owned(), Box::new(answer));
         self
@@ -316,7 +319,7 @@ async fn an_interceptor_that_cannot_be_used_stops_what_it_might_cover() {
             )
             .plan(EVENT_TOOLS_CALL);
         assert_eq!(send(&plan).await.is_ok(), goes_on, "{settings}");
-        assert!(names(&link).is_empty());
+        assert_eq!(names(&link), Vec::<String>::new());
     }
     // Without hooks of its own it might cover anything. Recorders have no audit
     // mode, but the operator's word that it may not block stands.
@@ -331,13 +334,32 @@ async fn slow_recorders_take_only_their_share_of_a_server() {
     let (link, plan) = setup()
         .with("slow", "sink", json!({}), json!({}), pass)
         .plan(EVENT_TOOLS_CALL);
-    for _ in 0..20 {
+    for _ in 0..100 {
         send(&plan).await.expect("goes on").recordings.send();
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(names(&link).len(), MAX_RECORDINGS_PER_SERVER);
-    tokio::time::sleep(Duration::from_secs(300)).await;
-    assert_eq!(names(&link).len(), 20, "the others waited their turn");
+
+    // Another server's recorder is not held up by the stuck one.
+    let (_, mut other) = setup()
+        .with(
+            "log",
+            "sink",
+            json!({}),
+            json!({ "server": "other" }),
+            |params| Ok(json!({ "type": "sink", "phase": params["phase"], "recorded": true })),
+        )
+        .plan(EVENT_TOOLS_CALL);
+    other.slots = Arc::clone(&plan.slots);
+    send(&other).await.expect("goes on").recordings.send();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let told = |plan: &CallPlan, server: &str, name: &str| plan.tally.get(server, name);
+    assert_eq!(told(&other, "other", "log").runs, 1);
+    assert_eq!(told(&other, "other", "log").failed, 0);
+
+    // Nothing waits behind the stuck one for long.
+    tokio::time::sleep(Duration::from_mins(2)).await;
+    assert_eq!(told(&plan, "guard", "slow").failed, 100);
 }
 
 #[tokio::test]

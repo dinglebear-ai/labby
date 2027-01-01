@@ -36,6 +36,9 @@ use crate::gateway::manager::GatewayManager;
 
 /// How long a server's list of interceptors is believed.
 const LIST_FRESH: Duration = Duration::from_secs(60);
+/// How long after it was read an older list may still serve while a newer one is
+/// fetched. Past that a call waits: the server may have been replaced.
+const LIST_USABLE: Duration = Duration::from_mins(5);
 /// How long a failure to list them is believed.
 const LIST_RETRY: Duration = Duration::from_secs(5);
 /// Longest wait for that list, connecting included.
@@ -90,7 +93,10 @@ type Listing = Result<BTreeMap<String, Value>, String>;
 /// One server's interceptors as last listed, and the request for a newer list.
 #[derive(Default)]
 struct CachedListing {
+    /// Of the server's configuration when it was asked.
+    fingerprint: String,
     until: Option<Instant>,
+    read_at: Option<Instant>,
     listing: Option<Listing>,
     flight: Option<Shared<BoxFuture<'static, Listing>>>,
 }
@@ -360,15 +366,10 @@ impl GatewayManager {
         join_all(entries.iter().map(|entry| async move {
             let own = entry.timeout_ms.unwrap_or(DEFAULT_INTERCEPTOR_TIMEOUT_MS);
             let until = deadline.min(Instant::now() + Duration::from_millis(own));
-            let found = tokio::time::timeout_at(until, self.find_interceptor(entry))
-                .await
-                .unwrap_or_else(|_| {
-                    Err("its server did not list its interceptors in time".to_owned())
-                });
-            match found {
+            match self.find_interceptor(entry, until).await {
                 Ok(active) => ListedInterceptor::Active(Box::new(active)),
                 Err(reason) => ListedInterceptor::Unusable {
-                    entry: (*entry).clone(),
+                    entry: Box::new((*entry).clone()),
                     reason,
                 },
             }
@@ -376,9 +377,13 @@ impl GatewayManager {
         .await
     }
 
-    async fn find_interceptor(&self, entry: &InterceptorUse) -> Result<ActiveInterceptor, String> {
+    async fn find_interceptor(
+        &self,
+        entry: &InterceptorUse,
+        until: Instant,
+    ) -> Result<ActiveInterceptor, String> {
         let declared = self
-            .server_interceptor(&entry.server, &entry.name)
+            .server_interceptor(&entry.server, &entry.name, until)
             .await?
             .ok_or_else(|| {
                 format!(
@@ -392,10 +397,24 @@ impl GatewayManager {
     }
 
     /// The description of interceptor NAME on SERVER. A list older than
-    /// [`LIST_FRESH`] is used once more while a newer one is fetched, so only
-    /// the first call waits. Calls that arrive together share one request, which
-    /// none of them can cut short.
-    async fn server_interceptor(&self, server: &str, name: &str) -> Result<Option<Value>, String> {
+    /// [`LIST_FRESH`] is still used while a newer one is fetched, up to
+    /// [`LIST_USABLE`]; after that the call waits, at most UNTIL. Calls that
+    /// arrive together share one request, which none of them can cut short.
+    ///
+    /// A server that cannot be asked keeps its last known list, however old, so
+    /// that its recorders do not start to stop calls. Its checks still do,
+    /// because they cannot be reached either.
+    async fn server_interceptor(
+        &self,
+        server: &str,
+        name: &str,
+        until: Instant,
+    ) -> Result<Option<Value>, String> {
+        let fingerprint = self
+            .upstream_config(server)
+            .await
+            .map(|config| crate::gateway::code_mode::catalog_cache::fingerprint(&config))
+            .unwrap_or_default();
         let (known, flight) = {
             let mut lists = self
                 .interceptors
@@ -403,30 +422,44 @@ impl GatewayManager {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let cached = lists.entry(server.to_owned()).or_default();
-            if cached.until.is_none_or(|until| until <= Instant::now()) && cached.flight.is_none() {
-                cached.flight = Some(self.refresh_interceptors(server.to_owned()));
+            if cached.fingerprint != fingerprint {
+                *cached = CachedListing {
+                    fingerprint: fingerprint.clone(),
+                    ..CachedListing::default()
+                };
             }
-            let usable = match &cached.listing {
-                // An earlier failure is only believed until it is asked again.
-                Some(Err(_)) => cached.flight.is_none(),
-                other => other.is_some(),
-            };
+            let now = Instant::now();
+            if cached.until.is_none_or(|until| until <= now) && cached.flight.is_none() {
+                cached.flight = Some(self.refresh_interceptors(server.to_owned(), fingerprint));
+            }
+            let usable = cached.read_at.is_some_and(|at| now < at + LIST_USABLE);
             (
-                cached.listing.clone().filter(|_| usable),
-                cached.flight.clone(),
+                cached.listing.clone(),
+                cached.flight.clone().filter(|_| !usable),
             )
         };
         let listing = match (known, flight) {
-            (Some(known), _) => known,
-            (None, Some(flight)) => flight.await,
+            (Some(known), None) => known,
+            (known, Some(flight)) => match tokio::time::timeout_at(until, flight).await {
+                Ok(Ok(listed)) => Ok(listed),
+                Ok(Err(reason)) => known.and_then(Result::ok).ok_or(reason),
+                Err(_) => known
+                    .and_then(Result::ok)
+                    .ok_or_else(|| "its server did not list its interceptors in time".to_owned()),
+            },
             (None, None) => Err("its server was not asked for its interceptors".to_owned()),
         };
         listing.map(|listed| listed.get(name).cloned())
     }
 
     /// Ask SERVER for its interceptors in a task of its own and keep the
-    /// answer. A failure leaves the last known list in place.
-    fn refresh_interceptors(&self, server: String) -> Shared<BoxFuture<'static, Listing>> {
+    /// answer, unless the server's configuration changed since. A failure leaves
+    /// the last known list in place.
+    fn refresh_interceptors(
+        &self,
+        server: String,
+        fingerprint: String,
+    ) -> Shared<BoxFuture<'static, Listing>> {
         let manager = self.clone();
         let task = tokio::spawn(async move {
             let listed =
@@ -440,25 +473,32 @@ impl GatewayManager {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let cached = lists.entry(server.clone()).or_default();
+            if cached.fingerprint != fingerprint {
+                return listed;
+            }
+            let now = Instant::now();
             cached.flight = None;
-            cached.until = Some(
-                Instant::now()
-                    + if listed.is_ok() {
-                        LIST_FRESH
-                    } else {
-                        LIST_RETRY
-                    },
-            );
             match (&listed, &cached.listing) {
-                (Err(reason), Some(Ok(_))) => tracing::warn!(
-                    surface = "dispatch",
-                    service = "interceptors",
-                    action = "interceptor.list",
-                    interceptor_server = server,
-                    reason = %reason,
-                    "could not refresh a server's interceptors; the last known ones stand"
-                ),
-                _ => cached.listing = Some(listed.clone()),
+                (Ok(_), _) => {
+                    cached.until = Some(now + LIST_FRESH);
+                    cached.read_at = Some(now);
+                    cached.listing = Some(listed.clone());
+                }
+                (Err(reason), Some(Ok(_))) => {
+                    cached.until = Some(now + LIST_RETRY);
+                    tracing::warn!(
+                        surface = "dispatch",
+                        service = "interceptors",
+                        action = "interceptor.list",
+                        interceptor_server = server,
+                        reason = %reason,
+                        "could not refresh a server's interceptors; the last known ones stand"
+                    );
+                }
+                (Err(_), _) => {
+                    cached.until = Some(now + LIST_RETRY);
+                    cached.listing = Some(listed.clone());
+                }
             }
             listed
         });
@@ -566,7 +606,7 @@ impl GatewayManager {
                 .entries
                 .iter()
                 .map(|entry| ListedInterceptor::Unusable {
-                    entry: entry.clone(),
+                    entry: Box::new(entry.clone()),
                     reason: "interceptors are switched off".to_owned(),
                 })
                 .collect()
@@ -669,3 +709,6 @@ impl InterceptorLink for ManagerLink {
         Box::pin(self.0.interceptor_request(server, request))
     }
 }
+
+#[cfg(test)]
+mod tests;

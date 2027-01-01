@@ -6,7 +6,7 @@
 //! name; checkers run together. Either the whole phase applies or none of it.
 
 use std::cmp::Reverse;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
@@ -26,26 +26,32 @@ use super::wire::{InterceptorKind, InvokeContext, InvokeParams, InvokeResult, Se
 const MAX_MESSAGE_CHARS: usize = 512;
 /// Most validation messages that reach the caller.
 const MAX_MESSAGES: usize = 20;
-/// Recordings sent or waiting at once. Further ones are dropped and counted.
-const MAX_WAITING_RECORDINGS: usize = 512;
-static WAITING_RECORDINGS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAX_WAITING_RECORDINGS)));
-/// Recordings one server gets at once. Fewer than the calls Labby sends a
-/// server at once, so slow recorders leave room for its checks and tools.
+/// Recordings one server has sent or waiting at once. Further ones are dropped
+/// and counted.
+const MAX_WAITING_RECORDINGS: usize = 64;
+/// Most recordings one server gets at once.
 const MAX_RECORDINGS_PER_SERVER: usize = 3;
 
-/// The recording slots of each server.
+/// The recording slots of each server, so that a stuck one costs no other.
 #[derive(Debug, Default)]
-pub struct RecorderSlots(dashmap::DashMap<String, Arc<Semaphore>>);
+pub struct RecorderSlots(dashmap::DashMap<String, Arc<ServerSlots>>);
+
+#[derive(Debug)]
+struct ServerSlots {
+    sending: Semaphore,
+    waiting: Semaphore,
+}
 
 impl RecorderSlots {
-    fn of(&self, server: &str) -> Arc<Semaphore> {
-        Arc::clone(
-            &self
-                .0
-                .entry(server.to_owned())
-                .or_insert_with(|| Arc::new(Semaphore::new(MAX_RECORDINGS_PER_SERVER))),
-        )
+    fn of(&self, server: &str) -> Arc<ServerSlots> {
+        Arc::clone(&self.0.entry(server.to_owned()).or_insert_with(|| {
+            // Leave room for the server's checks and tools.
+            let room = crate::upstream::pool::upstream_call_concurrency().saturating_sub(1);
+            Arc::new(ServerSlots {
+                sending: Semaphore::new(room.clamp(1, MAX_RECORDINGS_PER_SERVER)),
+                waiting: Semaphore::new(MAX_WAITING_RECORDINGS),
+            })
+        }))
     }
 }
 
@@ -202,7 +208,7 @@ struct Recording {
     target: Option<String>,
     phase: InterceptorPhase,
     timeout: Duration,
-    slots: Arc<Semaphore>,
+    slots: Arc<ServerSlots>,
     link: Arc<dyn InterceptorLink>,
     tally: Arc<InterceptorTally>,
 }
@@ -217,25 +223,33 @@ impl Recordings {
 }
 
 impl Recording {
-    async fn send(self) {
-        let waiting = Arc::clone(&WAITING_RECORDINGS).try_acquire_owned();
-        let result = if waiting.is_err() {
-            Err("too many recordings are still on their way".to_owned())
-        } else {
-            let _slot = self.slots.acquire().await;
-            let sent = self
-                .link
-                .invoke(&self.server, self.params, self.target.as_deref());
-            match tokio::time::timeout(self.timeout, sent).await {
-                Err(_) => Err(unanswered(self.timeout)),
-                Ok(answer) => answer
-                    .and_then(|answer| read_answer(answer, InterceptorKind::Sink, self.phase))
-                    .and_then(|result| match result {
-                        InvokeResult::Sink { recorded: true } => Ok(()),
-                        _ => Err("it did not record the call".to_owned()),
-                    }),
-            }
-        };
+    /// It waits for its turn at most as long as it may take, so a stuck recorder
+    /// does not pile up payloads.
+    async fn deliver(&mut self) -> Result<(), String> {
+        let _waiting = self
+            .slots
+            .waiting
+            .try_acquire()
+            .map_err(|_| "too many recordings are still on their way".to_owned())?;
+        let _sending = tokio::time::timeout(self.timeout, self.slots.sending.acquire())
+            .await
+            .map_err(|_| "earlier recordings took too long".to_owned())?;
+        let sent = self.link.invoke(
+            &self.server,
+            std::mem::take(&mut self.params),
+            self.target.as_deref(),
+        );
+        let answer = tokio::time::timeout(self.timeout, sent)
+            .await
+            .map_err(|_| unanswered(self.timeout))??;
+        match read_answer(answer, InterceptorKind::Sink, self.phase)? {
+            InvokeResult::Sink { recorded: true } => Ok(()),
+            _ => Err("it did not record the call".to_owned()),
+        }
+    }
+
+    async fn send(mut self) {
+        let result = self.deliver().await;
         let Err(reason) = result else {
             self.tally
                 .finished(&self.server, &self.name, Outcome::Passed);

@@ -102,7 +102,12 @@ set. If
 Labby has never reached its server it does not know its events, so it stops all
 of them unless `hooks` names some. Recorders never stop a call once Labby
 knows that they are recorders; set `fail_open` on them to cover that first time
-too.
+too. A server that takes longer than `timeout_ms` to start stops the calls until
+it is up, so give a slow one more.
+
+Labby reads a server's list of interceptors again about every minute, and at once
+when the server's settings change. A change on the server itself can take
+that long to apply, or up to five minutes if nothing used it meanwhile.
 
 When an answer is held back, the tool has already run. The error says so
 (`side_effects: possible`), because calling again can repeat its effects.
@@ -116,9 +121,10 @@ task is still covered.
 
 Recorders receive full arguments and results, which can hold secrets. Choose
 what they cover with `only_servers` and `hooks`, and see to it that their server
-deletes what it stores. A server gets three recordings at once; up to 512 wait
-in all. Past that, and when a recorder fails or Labby stops, a recording is lost
-and the call goes on, so do not take recorders for a complete audit log.
+deletes what it stores. A server gets at most three recordings at once and 64
+wait, each no longer than the recorder's `timeout_ms`. Past that, and when a
+recorder fails or Labby stops, a recording is lost and the call goes on, so do not
+take recorders for a complete audit log.
 
 Labby itself stores none of it: it logs which
 interceptor ran and what it decided, and keeps counters until it restarts.

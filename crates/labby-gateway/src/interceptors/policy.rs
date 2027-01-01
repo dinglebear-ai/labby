@@ -28,7 +28,7 @@ pub struct ActiveInterceptor {
 pub enum ListedInterceptor {
     Active(Box<ActiveInterceptor>),
     Unusable {
-        entry: InterceptorUse,
+        entry: Box<InterceptorUse>,
         reason: String,
     },
 }

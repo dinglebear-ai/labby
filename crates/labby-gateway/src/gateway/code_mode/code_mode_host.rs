@@ -405,6 +405,7 @@ impl GatewayManager {
 
     /// Put a call that the host serves without an MCP connection before its
     /// interceptors. Arguments that are no object go on to be refused.
+    #[allow(clippy::result_large_err)] // The host contract's own error.
     async fn intercept_host_call(
         &self,
         target: InterceptTarget<'_>,
@@ -2428,6 +2429,7 @@ fn interceptor_call_error(refusal: &InterceptorRefusal, id: &str) -> CodeModeCal
 
 /// The answer side of [`GatewayManager::intercept_host_call`]: interceptors see
 /// the value as a tool result's structured content.
+#[allow(clippy::result_large_err)] // The host contract's own error.
 async fn intercept_host_outcome(
     call: Option<InterceptedCall>,
     id: &str,
