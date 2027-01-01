@@ -2,13 +2,17 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use labby_runtime::agent_error::{AgentErrorContext, AgentSideEffectRisk};
-use rmcp::model::{ErrorCode, ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
+use rmcp::model::{
+    Annotations, ErrorCode, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use tokio::io::AsyncReadExt;
 
 use crate::dispatch::error::ToolError;
-use crate::dispatch::file_stash::{FileStashService, FileView, Question, parse_stash_uri};
+use crate::dispatch::file_stash::{
+    FileStashService, FileView, Question, ResourceOpError, ResourceTarget, parse_stash_uri,
+};
 use crate::file_stash::PrincipalId;
 use crate::mcp::agent_error::protocol_error_data;
 use crate::mcp::context::{
@@ -18,7 +22,7 @@ use crate::mcp::context::{
 use crate::mcp::server::LabMcpServer;
 
 mod changes;
-pub(crate) use changes::tell_stash_changes;
+pub(crate) use changes::{handed_over, tell_stash_changes};
 #[cfg(feature = "gateway")]
 mod keeping;
 #[cfg(feature = "gateway")]
@@ -277,6 +281,7 @@ impl LabMcpServer {
                 }
                 checked_stash_action(&service, principal, action, params, validated_grantee).await
             }
+            "memory" => self.dispatch_memory(action, params, context).await,
             _ => Err(ToolError::Sdk {
                 sdk_kind: "service_unavailable".to_owned(),
                 message: "caller-bound service adapter is unavailable".to_owned(),
@@ -343,6 +348,17 @@ impl LabMcpServer {
         context: &RequestContext<RoleServer>,
         meta: Option<&rmcp::model::RequestMetaObject>,
     ) -> Result<crate::access::FileStashOwnerAuthorization, ToolError> {
+        self.file_stash_owner(context, meta, "stash.resources.read")
+            .await
+    }
+
+    /// Whose Stash the request is for, if its caller may do `action` there.
+    pub(crate) async fn file_stash_owner(
+        &self,
+        context: &RequestContext<RoleServer>,
+        meta: Option<&rmcp::model::RequestMetaObject>,
+        action: &str,
+    ) -> Result<crate::access::FileStashOwnerAuthorization, ToolError> {
         let caller = resolve_caller_authorization(
             auth_context_from_extensions(&context.extensions),
             self.absent_auth_trust(),
@@ -360,7 +376,7 @@ impl LabMcpServer {
                 self.authority_ceiling(context)?,
                 kind,
                 id,
-                "stash.resources.read",
+                action,
             )
             .await;
         }
@@ -421,12 +437,17 @@ impl LabMcpServer {
                 if principal.validate_before_commit().await.is_err() {
                     return Ok(Vec::new());
                 }
-                collect_file_stash_resources(
+                let mut resources = collect_file_stash_resources(
                     &self.file_stash_service(),
                     &principal,
                     self.file_stash_runtime.page_limit(),
+                    self.stash_changes_served(),
                 )
-                .await
+                .await?;
+                if super::resource_operations::is_enabled() {
+                    resources.insert(0, super::resource_operations::root_resource());
+                }
+                Ok(resources)
             },
         )
         .await
@@ -580,6 +601,29 @@ impl LabMcpServer {
         .await
     }
 
+    /// The file at an address, which may be a path in the caller's folders.
+    async fn file_stash_id_at(
+        &self,
+        uri: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<String, ToolError> {
+        let missing = || ToolError::Sdk {
+            sdk_kind: "not_found".to_owned(),
+            message: "File Stash operation failed".to_owned(),
+        };
+        let target = ResourceTarget::parse(uri).map_err(|_| missing())?;
+        let principal = self
+            .file_stash_principal(context, Some(&context.meta))
+            .await?;
+        self.file_stash_service()
+            .resource_file_id(&principal, &target)
+            .await
+            .map_err(|error| match error {
+                ResourceOpError::Failed(error) => error,
+                _ => missing(),
+            })
+    }
+
     pub(crate) async fn read_file_stash_resource(
         &self,
         uri: &str,
@@ -594,8 +638,14 @@ impl LabMcpServer {
             None,
             false,
             async {
-                let file_id = parse_stash_uri(uri)?;
+                let paths = super::resource_operations::is_enabled();
+                let file_id = if paths {
+                    self.file_stash_id_at(uri, context).await?
+                } else {
+                    parse_stash_uri(uri)?
+                };
                 let (metadata, mut blob) = self.open_file_stash_read(&file_id, context).await?;
+                let revision = paths.then(|| FileStashService::resource_revision(&metadata));
                 let capacity = usize::try_from(blob.size).map_err(|_| ToolError::Sdk {
                     sdk_kind: "quota_exceeded".to_owned(),
                     message: "File Stash operation failed".to_owned(),
@@ -621,10 +671,14 @@ impl LabMcpServer {
                     None,
                     Some(u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
                 );
-                let contents = if matches!(
+                // By its path a file reads as it can be written: text as text.
+                let mut contents = if matches!(
                     metadata.content_type.as_str(),
                     "text/markdown" | "text/plain"
-                ) {
+                ) || (uri.starts_with("stash://me/tree/")
+                    && super::resource_operations::is_text_type(&metadata.content_type)
+                    && std::str::from_utf8(&bytes).is_ok())
+                {
                     let text = String::from_utf8(bytes).map_err(|_| ToolError::Sdk {
                         sdk_kind: "integrity_error".into(),
                         message: "Context document is not UTF-8".into(),
@@ -638,6 +692,13 @@ impl LabMcpServer {
                     )
                     .with_mime_type(metadata.content_type)
                 };
+                if let Some(revision) = revision {
+                    let meta = rmcp::model::MetaObject(serde_json::Map::from_iter([(
+                        super::resource_operations::REVISION_META.to_owned(),
+                        revision.into(),
+                    )]));
+                    contents = contents.with_meta(meta);
+                }
                 Ok(ReadResourceResult::new(vec![contents]).into())
             },
         )
@@ -753,7 +814,7 @@ async fn checked_stash_action(
 
 /// Parse the optional `_meta` owner selection into `(owner_kind, owner_id)`
 /// strings. Malformed selections are rejected before any authority lookup.
-fn selected_stash_owner(
+pub(super) fn selected_stash_owner(
     meta: Option<&rmcp::model::RequestMetaObject>,
 ) -> Result<(Option<String>, Option<String>), ToolError> {
     let Some(value) = meta.and_then(|meta| meta.get(OWNER_META_KEY)) else {
@@ -842,6 +903,7 @@ async fn collect_file_stash_resources(
     service: &FileStashService,
     principal: &PrincipalId,
     page_limit: usize,
+    subscribable: bool,
 ) -> Result<Vec<Resource>, ToolError> {
     let mut cursor = None;
     let mut files = Vec::new();
@@ -861,16 +923,25 @@ async fn collect_file_stash_resources(
         }
         cursor = Some(next);
     }
-    Ok(files.into_iter().map(resource_for_file).collect())
+    Ok(files
+        .into_iter()
+        .map(|file| resource_for_file(file, subscribable))
+        .collect())
 }
 
-pub(super) fn resource_for_file(file: FileView) -> Resource {
+pub(super) fn resource_for_file(file: FileView, subscribable: bool) -> Resource {
+    let mut annotations = Annotations::default()
+        .with_audience(vec![Role::User, Role::Assistant])
+        .with_priority(0.5);
+    annotations.last_modified = jiff::Timestamp::from_second(file.updated_at)
+        .ok()
+        .map(|changed| changed.to_string());
     let name = if file.folder.is_empty() {
         file.display_name
     } else {
         format!("{}/{}", file.folder, file.display_name)
     };
-    super::native_metadata::native_resource(
+    let mut resource = super::native_metadata::native_resource(
         Resource::new(file.uri, name)
             .with_description(if file.owned {
                 "File Stash file owned by the caller"
@@ -878,8 +949,11 @@ pub(super) fn resource_for_file(file: FileView) -> Resource {
                 "File Stash file shared with the caller"
             })
             .with_mime_type(file.content_type)
-            .with_size(file.size_bytes),
-    )
+            .with_size(file.size_bytes)
+            .with_annotations(annotations),
+    );
+    super::native_metadata::mark_subscribable(&mut resource, subscribable);
+    resource
 }
 
 pub(crate) fn template() -> ResourceTemplate {
@@ -971,6 +1045,7 @@ mod tests {
             transport_label: "http",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         };
         let (transport, _client) = tokio::io::duplex(64);
@@ -1045,7 +1120,7 @@ mod tests {
         assert_eq!(json["contents"][0]["mimeType"], "text/markdown");
         assert!(json["contents"][0].get("blob").is_none());
         let service = running.service().file_stash_service();
-        let resources = collect_file_stash_resources(&service, &principal, 50)
+        let resources = collect_file_stash_resources(&service, &principal, 50, true)
             .await
             .unwrap();
         let descriptor = serde_json::to_value(&resources[0]).unwrap();
@@ -1309,7 +1384,7 @@ mod tests {
             64,
         );
         let principal = PrincipalId::for_test("principal-1");
-        let resources = collect_file_stash_resources(&service, &principal, 2)
+        let resources = collect_file_stash_resources(&service, &principal, 2, true)
             .await
             .expect("resources");
         assert_eq!(resources.len(), 3, "must not freeze the first service page");

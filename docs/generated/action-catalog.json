@@ -1,5 +1,195 @@
 [
   {
+    "service": "a2ui",
+    "action": "a2ui.catalog",
+    "description": "Read one catalog: how to use it and what each component and function is for. Name some in `components` or `functions` for their full schemas",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "catalog",
+        "ty": "string",
+        "required": true,
+        "description": "The `id` of a catalog from `a2ui.catalogs`"
+      },
+      {
+        "name": "components",
+        "ty": "string[]",
+        "required": false,
+        "description": "Return the schemas of these components, and the definitions they use"
+      },
+      {
+        "name": "functions",
+        "ty": "string[]",
+        "required": false,
+        "description": "Return the schemas of these functions, and the definitions they use"
+      },
+      {
+        "name": "whole",
+        "ty": "boolean",
+        "required": false,
+        "description": "Return the whole catalog file. For programs: it can be hundreds of kilobytes"
+      }
+    ],
+    "returns": "A2uiCatalog",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "a2ui",
+    "action": "a2ui.catalogs",
+    "description": "List the component catalogs: the official ones of A2UI, and each file that an app put in `a2ui/catalogs` in Labby's home. Names the files that could not be used and why",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "A2uiCatalogs",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "a2ui",
+    "action": "a2ui.check",
+    "description": "Check a surface without showing it. Names each problem with the place and the component, and what draws but may not be meant",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "messages",
+        "ty": "json",
+        "required": true,
+        "description": "The A2UI 1.0 messages in order, as a list or as its JSON text: `createSurface` with its `catalogId` and `components`, and `updateDataModel` for the data"
+      }
+    ],
+    "returns": "A2uiReport",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "a2ui",
+    "action": "a2ui.show",
+    "description": "Show a surface to the person, in a client that draws its catalogs. `drawn` says whether this one does; if not, the person sees only `text`. A surface with a problem is refused. In Code Mode the last surface of a run is shown",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "messages",
+        "ty": "json",
+        "required": true,
+        "description": "The A2UI 1.0 messages in order, as a list or as its JSON text: `createSurface` with its `catalogId` and `components`, and `updateDataModel` for the data"
+      },
+      {
+        "name": "text",
+        "ty": "string",
+        "required": true,
+        "description": "What the surface says, in words, for a client that does not draw it"
+      }
+    ],
+    "returns": "A2uiShown",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "a2ui",
+    "action": "help",
+    "description": "Show this action catalog",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Catalog",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "a2ui",
+    "action": "schema",
+    "description": "Return the parameter schema for a named action",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "action",
+        "ty": "string",
+        "required": true,
+        "description": "Action name to describe"
+      }
+    ],
+    "returns": "Schema",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
     "service": "access",
     "action": "access.gateway_credential.bind",
     "description": "Bind a host-custodied credential to a Team upstream",
@@ -5500,6 +5690,341 @@
     "builtin": false
   },
   {
+    "service": "memory",
+    "action": "help",
+    "description": "Show this action catalog",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Catalog",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.edit",
+    "description": "Change the text of a fact",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.manage",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "id",
+        "ty": "string",
+        "required": true,
+        "description": "The `id` of a fact from `memory.list` or `memory.search`"
+      },
+      {
+        "name": "text",
+        "ty": "string",
+        "required": true,
+        "description": "The fact, in 1 to 1000 characters, so that it makes sense by itself. Passwords, tokens and keys are refused"
+      },
+      {
+        "name": "previous_text",
+        "ty": "string",
+        "required": true,
+        "description": "The whole text of the fact as you read it, so that a newer text is not lost"
+      }
+    ],
+    "returns": "MemoryEdited",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.forget",
+    "description": "Forget a fact for good. Says whether it was there",
+    "destructive": true,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.delete",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "id",
+        "ty": "string",
+        "required": true,
+        "description": "The `id` of a fact from `memory.list` or `memory.search`"
+      },
+      {
+        "name": "previous_text",
+        "ty": "string",
+        "required": true,
+        "description": "The whole text of the fact as you read it, so that a newer text is not lost"
+      }
+    ],
+    "returns": "MemoryForgotten",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.import",
+    "description": "Save up to 500 facts at once, for a person who moves their facts to Labby. Agents cannot use it. Repeating it adds nothing twice",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.create",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "facts",
+        "ty": "object[]",
+        "required": true,
+        "description": "The facts from the oldest to the newest, each with its `text` and, if known, `at`, the time it was saved (RFC 3339)"
+      }
+    ],
+    "returns": "MemoryImported",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.list",
+    "description": "List the person's facts, the newest first, 100 at a time",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "before",
+        "ty": "string",
+        "required": false,
+        "description": "The `next_before` of the page before; omit for the newest"
+      }
+    ],
+    "returns": "MemoryPage",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.recall",
+    "description": "Get the few facts that clearly fit a message, as a quote to put into a chat. Returns none when nothing fits or memory is off. For apps that run chats; to look something up, use `memory.search`",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "message",
+        "ty": "string",
+        "required": true,
+        "description": "What the person wrote. The first 500 characters are read"
+      },
+      {
+        "name": "about",
+        "ty": "string",
+        "required": false,
+        "description": "What the chat is about, such as an issue's key. It decides between facts that fit equally well"
+      },
+      {
+        "name": "max_facts",
+        "ty": "integer",
+        "required": false,
+        "description": "The most facts to return, 1 to 10 (default: 3)"
+      },
+      {
+        "name": "max_chars",
+        "ty": "integer",
+        "required": false,
+        "description": "The most characters that the facts have together, 1 to 4000 (default: 900)"
+      }
+    ],
+    "returns": "MemoryRecalled",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.save",
+    "description": "Remember one lasting fact for the person, such as a preference, a rule or a decision. Says whether it was there already",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.create",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "text",
+        "ty": "string",
+        "required": true,
+        "description": "The fact, in 1 to 1000 characters, so that it makes sense by itself. Passwords, tokens and keys are refused"
+      }
+    ],
+    "returns": "MemorySaved",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.search",
+    "description": "Find the person's facts by words and by meaning, the best first",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "query",
+        "ty": "string",
+        "required": true,
+        "description": "A question or words. The first 500 characters are read"
+      },
+      {
+        "name": "limit",
+        "ty": "integer",
+        "required": false,
+        "description": "How many facts to return, 1 to 10 (default: 5)"
+      }
+    ],
+    "returns": "MemoryFacts",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "memory.settings",
+    "description": "Show whether memory is on and how many facts it holds, or turn it on or off. Only the person can turn it. While it is off, facts are kept but not used",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "scope.read",
+    "resource_family": "memory",
+    "params": [
+      {
+        "name": "on",
+        "ty": "boolean",
+        "required": false,
+        "description": "`true` or `false` to turn memory on or off; omit to only look"
+      }
+    ],
+    "returns": "MemorySettings",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "memory",
+    "action": "schema",
+    "description": "Return the parameter schema for a named action",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "action",
+        "ty": "string",
+        "required": true,
+        "description": "Action name to describe"
+      }
+    ],
+    "returns": "Schema",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
     "service": "oauth_relay",
     "action": "help",
     "description": "Show this action catalog",
@@ -8061,6 +8586,12 @@
         "ty": "string",
         "required": false,
         "description": "Delete every file you own in exactly this folder, not in folders below it"
+      },
+      {
+        "name": "if_revision",
+        "ty": "string",
+        "required": false,
+        "description": "With one file: delete it only while it is at this revision, as the filesystems extension gives it"
       },
       {
         "name": "owner_kind",

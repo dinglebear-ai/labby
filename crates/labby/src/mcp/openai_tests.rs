@@ -102,6 +102,7 @@ async fn server(
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
     let server = LabMcpServer {
+        noted_caller: Default::default(),
         installation_id: None,
         registry: Arc::new(ToolRegistry::new()),
         access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
@@ -448,7 +449,7 @@ async fn labby_announces_its_own_search_and_leaves_other_routes_to_the_server() 
         let mut capabilities = running.service().get_info().capabilities;
         running
             .service()
-            .merge_upstream_extensions(&mut capabilities)
+            .merge_upstream_extensions(&mut capabilities, &caller(&running, &["lab"]))
             .await;
         capabilities
             .extensions?

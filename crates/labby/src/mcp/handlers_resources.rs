@@ -71,10 +71,14 @@ use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::pagination::{
     CatalogSnapshotCollector, PageCollector, error_kind as pagination_error_kind, invalid_cursor,
 };
-use crate::mcp::runtime::catalog_snapshot_audience;
 #[cfg(any(feature = "gateway", test))]
-use crate::mcp::runtime::{ResourceProvenance, ResourceTemplateProvenance};
+use crate::mcp::runtime::ResourceProvenance;
+#[cfg(feature = "gateway")]
+use crate::mcp::runtime::ResourceTemplateProvenance;
+use crate::mcp::runtime::catalog_snapshot_audience;
 use crate::mcp::server::LabMcpServer;
+#[cfg(feature = "gateway")]
+use labby_gateway::upstream::pool::is_native_ui_uri;
 
 /// Bind resource pages to the caller and current Skills catalog visibility.
 /// Templates and prompts keep their separate, caller-only snapshot audiences.
@@ -237,13 +241,13 @@ fn classify_regular_upstream_resource_templates(
     })
 }
 
-#[cfg(any(feature = "gateway", test))]
+#[cfg(feature = "gateway")]
 fn classify_regular_upstream_resource_templates_with(
     provenance: &[ResourceTemplateProvenance],
     mut allows: impl FnMut(&str, &str) -> Option<bool>,
 ) -> (usize, usize) {
     provenance.iter().fold((0, 0), |(checked, denied), row| {
-        if is_ui_resource_uri(&row.native_uri_template) {
+        if is_native_ui_uri(&row.native_uri_template) {
             return (checked, denied);
         }
         match allows(&row.upstream, &row.native_uri_template) {
@@ -253,14 +257,8 @@ fn classify_regular_upstream_resource_templates_with(
     })
 }
 
-#[cfg(any(feature = "gateway", test))]
-fn is_ui_resource_uri(uri: &str) -> bool {
-    uri.get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ui://"))
-}
-
-/// True for `ui://` URIs reserved for Labby's own apps. Upstreams can never
-/// list, bind, or serve these, including lookalike spellings of the host.
+/// True for `ui://` and `a2ui://` URIs reserved for Labby's own apps. Upstreams
+/// can never list, bind, or serve these, including lookalike spellings of the host.
 #[cfg(feature = "gateway")]
 pub(super) fn is_lab_owned_ui_resource_uri(uri: &str) -> bool {
     labby_gateway::upstream::pool::is_reserved_labby_ui_uri(uri)
@@ -549,10 +547,12 @@ impl OwnedAppRegistration {
     /// Build the MCP resource metadata for one registered runtime variant.
     fn resource(self, descriptor: &AppResourceDescriptor) -> Resource {
         let uri = self.versioned_uri(descriptor.uri);
-        native_resource(Resource::new(uri.clone(), descriptor.name.to_string()))
-            .with_description(descriptor.resource_description)
-            .with_mime_type(descriptor.runtime.mime())
-            .with_meta(app_resource_meta_for_descriptor(&uri, descriptor))
+        native_resource(
+            Resource::new(uri.clone(), descriptor.name.to_string())
+                .with_description(descriptor.resource_description)
+                .with_mime_type(descriptor.runtime.mime())
+                .with_meta(app_resource_meta_for_descriptor(&uri, descriptor)),
+        )
     }
 
     /// Build the resource-list entries hosts are expected to discover.
@@ -694,6 +694,16 @@ impl LabMcpServer {
                 kind: kind.to_owned().into(),
             },
         );
+    }
+
+    /// What a route shows can change with its settings, which carry no date.
+    fn without_date_on_narrowed_route(&self, mut resource: Resource) -> Resource {
+        if !self.route_scope.is_root()
+            && let Some(hints) = resource.annotations.as_mut()
+        {
+            hints.last_modified = None;
+        }
+        resource
     }
 
     pub(crate) async fn list_resources_impl(
@@ -907,8 +917,14 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(
+                    crate::mcp::cache_hints::UpstreamListing::Resources,
+                    &context,
+                )
+                .await;
             let mut result = ListResourcesResult::with_all_items(resources)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -932,14 +948,14 @@ impl LabMcpServer {
             && self.route_scope.is_root()
             && admin_app_resources_visible(auth)
         {
-            for (uri, name) in [
-                ("lab://gateway/status", "Gateway status"),
-                ("lab://gateway/limits", "Code Mode limits"),
-                ("lab://capabilities", "Capability overview"),
+            use labby_gateway::gateway::operator_resources as documents;
+            for uri in [
+                documents::STATUS_URI,
+                documents::LIMITS_URI,
+                documents::CAPABILITIES_URI,
             ] {
-                resources.accept(
-                    native_resource(Resource::new(uri, name)).with_mime_type("application/json"),
-                );
+                let changed = self.own_document_changed(uri, &context).await;
+                resources.accept(native_resource(documents::listed(uri, changed)));
                 if resources.finished() {
                     break;
                 }
@@ -959,9 +975,11 @@ impl LabMcpServer {
 
         if !resources.finished() {
             resources.accept(
-                native_resource(Resource::new("lab://catalog", "catalog"))
-                    .with_description("Full discovery document for all services")
-                    .with_mime_type("application/json"),
+                self.without_date_on_narrowed_route(
+                    native_resource(Resource::new("lab://catalog", "catalog"))
+                        .with_description("Full discovery document for all services")
+                        .with_mime_type("application/json"),
+                ),
             );
         }
 
@@ -1151,6 +1169,7 @@ impl LabMcpServer {
                 .gateway_synthetic_resources_allowed(self.route_scope.allowed_upstreams())
                 .await
             {
+                let resource = self.with_own_document_date(resource, &context).await;
                 resources.accept(resource);
                 if resources.finished() {
                     break;
@@ -1168,7 +1187,7 @@ impl LabMcpServer {
                     {
                         continue;
                     }
-                    if !is_ui_resource_uri(&listed.native_uri) {
+                    if !is_native_ui_uri(&listed.native_uri) {
                         regular_resource_provenance.push(ResourceProvenance {
                             upstream: listed.upstream_name.clone(),
                             native_uri: listed.native_uri.clone(),
@@ -1340,8 +1359,14 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(
+                crate::mcp::cache_hints::UpstreamListing::Resources,
+                &context,
+            )
+            .await;
         let mut result = ListResourcesResult::with_all_items(resources)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)
@@ -1441,8 +1466,14 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(
+                    crate::mcp::cache_hints::UpstreamListing::ResourceTemplates,
+                    &context,
+                )
+                .await;
             let mut result = ListResourceTemplatesResult::with_all_items(templates)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -1475,7 +1506,12 @@ impl LabMcpServer {
                 Err(error) => Err(error),
             };
             match authority {
-                Ok(()) => templates.accept(crate::mcp::file_stash::template()),
+                Ok(()) => {
+                    templates.accept(crate::mcp::file_stash::template());
+                    if crate::mcp::resource_operations::is_enabled() {
+                        templates.accept(crate::mcp::resource_operations::tree_template());
+                    }
+                }
                 Err(error) if error.kind() == "not_found" => {}
                 Err(error) => {
                     return Err(crate::mcp::file_stash::list_error(&error)).inspect_err(failure);
@@ -1573,8 +1609,14 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(
+                crate::mcp::cache_hints::UpstreamListing::ResourceTemplates,
+                &context,
+            )
+            .await;
         let mut result = ListResourceTemplatesResult::with_all_items(templates)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)
@@ -1938,13 +1980,14 @@ impl LabMcpServer {
             return Ok(result.into());
         }
         // Any other `ui://` is an upstream MCP Apps (mcp-ui) widget resource
-        // (referenced by a tool result's `_meta.ui.resourceUri`): reverse-look-up
+        // (referenced by a tool result's `_meta.ui.resourceUri`), and `a2ui://`
+        // is an upstream's A2UI layout: reverse-look-up
         // the owning upstream peer via the pool and forward the read under the
         // native `ui://` URI. These widgets are surfaced through the Code Mode
         // synthetic surface, so gate them behind the same read scope as Lab's own
         // Code Mode app resources rather than leaving them ungated.
         #[cfg(feature = "gateway")]
-        if is_ui_resource_uri(&uri) {
+        if is_native_ui_uri(&uri) {
             if is_lab_owned_ui_resource_uri(&uri) {
                 return Err(unknown_resource_error(&uri, true));
             }
@@ -1958,7 +2001,7 @@ impl LabMcpServer {
             }
             if let Some(pool) = self.current_upstream_pool().await {
                 return self
-                    .read_upstream_ui_resource_impl(&pool, request, &subject, start, &context)
+                    .read_upstream_ui_resource_impl(&pool, request, None, &subject, start, &context)
                     .await;
             }
             return Err(unknown_resource_error(&uri, true));
@@ -3845,6 +3888,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gateway")]
     #[test]
     fn regular_template_shadow_uses_exact_provenance_and_skips_ui() {
         let candidates = [
@@ -3893,9 +3937,6 @@ mod tests {
             }
         });
         assert_eq!(classified, (2, 1));
-        assert!(is_ui_resource_uri("ui://widget/app"));
-        assert!(is_ui_resource_uri("UI://widget/app"));
-        assert!(!is_ui_resource_uri("file:///widget"));
         #[cfg(feature = "gateway")]
         for (uri, reserved) in [
             ("ui://lab/server-logs/viewer", true),
@@ -4219,6 +4260,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             transport_label: "test",
             route_scope,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -4347,6 +4389,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -4422,6 +4465,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -6652,7 +6696,7 @@ for (const value of [
                 .service()
                 .complete(
                     CompleteRequestParams::new(
-                        Reference::for_prompt("service-discover"),
+                        Reference::for_prompt("run-action"),
                         ArgumentInfo::new("service", ""),
                     ),
                     scoped_context(running.peer().clone(), &["lab:read"]),

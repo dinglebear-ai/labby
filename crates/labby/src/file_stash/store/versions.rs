@@ -28,10 +28,22 @@ pub(super) struct Content<'a> {
 
 /// The name a replacing upload reserves while the file keeps `collision_key`.
 /// An `unasked` one says so, as the file may no longer be one to change when
-/// the upload is complete.
-pub(super) fn replacing_key(collision_key: &str, upload_id: &str, unasked: bool) -> String {
+/// the upload is complete. `expected` is the blob the file must still hold when
+/// the upload is stored. It is kept in the reservation, so finishing the upload
+/// after a restart checks it too.
+pub(super) fn replacing_key(
+    collision_key: &str,
+    upload_id: &str,
+    unasked: bool,
+    expected: Option<&str>,
+) -> String {
     let how = if unasked { UNASKED } else { "replace:" };
-    format!("{collision_key}{REPLACE_MARK}{how}{upload_id}")
+    let mut key = format!("{collision_key}{REPLACE_MARK}{how}{upload_id}");
+    if let Some(expected) = expected {
+        key.push(':');
+        key.push_str(expected);
+    }
+    key
 }
 
 /// Whether nobody asked for the upload that reserved this name.
@@ -39,6 +51,24 @@ pub(super) fn is_unasked(reserved: &str) -> bool {
     reserved
         .split_once(REPLACE_MARK)
         .is_some_and(|(_, how)| how.starts_with(UNASKED))
+}
+
+/// The blob that the file this upload replaces must still hold, if it named one.
+pub(super) fn expected_blob(reserved: &str) -> Option<&str> {
+    let (_, mark) = reserved.split_once(REPLACE_MARK)?;
+    mark.strip_prefix("replace:")?
+        .split_once(':')
+        .map(|(_, blob)| blob)
+}
+
+/// Whether the file holds exactly this blob now.
+pub(super) fn holds(c: &Connection, file_id: &str, blob_key: &str) -> Result<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE file_id=?1 AND blob_key=?2)",
+        params![file_id, blob_key],
+        |row| row.get(0),
+    )
+    .map_err(FileStashStoreError::sqlite)
 }
 
 /// The name an upload is for, whatever name it reserved.

@@ -10,8 +10,6 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use serde_json::Value;
 
-use crate::catalog::Catalog;
-
 /// JSON Schema for every service tool's input: `action` (required) + `params` (optional object).
 #[allow(clippy::expect_used)]
 pub(crate) fn action_schema() -> serde_json::Map<String, Value> {
@@ -43,33 +41,6 @@ pub(crate) fn completion_info(values: Vec<String>) -> CompletionInfo {
         .collect();
     CompletionInfo::with_pagination(values, Some(total), has_more)
         .expect("completion values are capped at rmcp's maximum")
-}
-
-pub(crate) fn complete_prompt_arg(
-    catalog: &Catalog,
-    prompt_name: &str,
-    argument_name: &str,
-    prefix: &str,
-) -> CompletionInfo {
-    let mut names: Vec<String> = match (prompt_name, argument_name) {
-        ("run-action", "action") => catalog
-            .services
-            .iter()
-            .flat_map(|service| &service.actions)
-            .filter(|action| action.name.starts_with(prefix))
-            .map(|action| action.name.clone())
-            .collect(),
-        ("run-action" | "service-discover", "service") => catalog
-            .services
-            .iter()
-            .filter(|service| service.name.starts_with(prefix))
-            .map(|service| service.name.clone())
-            .collect(),
-        _ => Vec::new(),
-    };
-    names.sort_unstable();
-    names.dedup();
-    completion_info(names)
 }
 
 #[cfg(feature = "gateway")]
@@ -231,16 +202,41 @@ impl LabMcpServer {
                 };
             }
         }
-        let local_prompt = prompt_name
-            .as_deref()
-            .is_some_and(|name| matches!(name, "run-action" | "service-discover"));
-        if local_prompt {
-            let completion = complete_prompt_arg(
-                &self.visible_catalog(),
-                prompt_name.as_deref().expect("known local prompt"),
-                &request.argument.name,
-                &request.argument.value,
-            );
+        // A connected server's prompt is always `server/name`.
+        let completion = if let Some(name) =
+            prompt_name.as_deref().filter(|name| !name.contains('/'))
+        {
+            let chosen = request
+                .context
+                .as_ref()
+                .and_then(|context| context.arguments.clone())
+                .unwrap_or_default();
+            Some(
+                Box::pin(self.complete_labby_prompt(
+                    name,
+                    &request.argument.name,
+                    &request.argument.value,
+                    &chosen,
+                    &context,
+                ))
+                .await,
+            )
+        } else if request
+            .r#ref
+            .as_resource_uri()
+            .is_some_and(crate::mcp::prompts::is_file_template)
+        {
+            Some(
+                if request.argument.name == crate::mcp::prompts::FILE_ID_ARGUMENT {
+                    Box::pin(self.complete_file_template(&request.argument.value, &context)).await
+                } else {
+                    completion_info(Vec::new())
+                },
+            )
+        } else {
+            None
+        };
+        if let Some(completion) = completion {
             let elapsed_ms = start.elapsed().as_millis();
             self.trace_dispatch_outcome(
                 &context,

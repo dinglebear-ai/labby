@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use rmcp::model::{Resource, ResourceTemplate};
+use rmcp::model::{Annotations, Resource, ResourceTemplate, Role};
 use serde_json::Value;
 
 use labby_runtime::error::ToolError;
@@ -36,8 +36,9 @@ use super::capability_call::{
     CapabilityCallError, bounded_service_error_text, timed_capability_call,
     timed_capability_call_with_timeout,
 };
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
-use super::catalog_publication::{ResourceSnapshotColdSet, is_ui_resource_uri};
+use super::catalog_publication::ResourceSnapshotColdSet;
 use super::entries::{
     health_str, log_exposure_filter, resolve_exposure_policy,
     resolve_request_resource_exposure_policy, resource_exposed,
@@ -52,6 +53,7 @@ use super::logging::{
     UpstreamRequestLog, is_capability_unsupported, log_upstream_capability_skipped,
     log_upstream_request_error, log_upstream_request_finish, log_upstream_request_start,
 };
+use super::native_ui::is_native_ui_uri;
 use super::tools::MAX_UPSTREAM_RESOURCES;
 
 /// Wall-clock cap for one upstream's catalog listing on the connect path.
@@ -96,9 +98,9 @@ pub(super) fn catalog_listing_timeout(request_timeout: Duration) -> Duration {
     request_timeout.min(CATALOG_LISTING_TIMEOUT)
 }
 
-fn rewrite_resource_template(template: &mut ResourceTemplate, upstream_name: &str) {
+pub(super) fn rewrite_resource_template(template: &mut ResourceTemplate, upstream_name: &str) {
     template.name = format!("{upstream_name}/{}", template.name);
-    if !template.uri_template.starts_with("ui://") {
+    if !is_native_ui_uri(&template.uri_template) {
         template.uri_template = format!("lab://upstream/{upstream_name}/{}", template.uri_template);
     }
 }
@@ -184,7 +186,10 @@ impl UpstreamPool {
             // The rejection is durable in the retained source state (see
             // `apply_observed_resource_template_success`); it must not go into
             // the shared capability error slot, which the next listing clears.
-            let _ = catalog.set_resource_source(name, observed.incarnation(), resources);
+            let rejected = catalog.set_resource_source(name, observed.incarnation(), resources);
+            if rejected.is_some() {
+                self.forget_list_freshness(name, None, UpstreamListing::Resources);
+            }
             catalog.publish_resources_if_changed();
             (policy, changed)
         })
@@ -372,11 +377,10 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<Resource> {
-        let mut out = vec![
-            Resource::new("lab://gateway/servers", "gateway/servers")
-                .with_description("Index of upstream MCP servers registered with the gateway")
-                .with_mime_type("application/json"),
-        ];
+        use crate::gateway::operator_resources::{SERVERS_URI, listed, mark_subscribable};
+        let mut servers = listed(SERVERS_URI, None);
+        servers.name = "gateway/servers".to_owned();
+        let mut out = vec![servers];
         let catalog = self.catalog.read().await;
         let mut names: Vec<&String> = catalog.keys().collect();
         if let Some(allowed) = allowed {
@@ -384,14 +388,19 @@ impl UpstreamPool {
         }
         names.sort();
         for name in names {
-            out.push(
-                Resource::new(
-                    format!("lab://gateway/{name}/schema"),
-                    format!("gateway/{name}/schema"),
-                )
-                .with_description(format!("Tool schemas for upstream `{name}`"))
-                .with_mime_type("application/json"),
+            let mut schema = Resource::new(
+                format!("lab://gateway/{name}/schema"),
+                format!("gateway/{name}/schema"),
+            )
+            .with_description(format!("Tool schemas for upstream `{name}`"))
+            .with_mime_type("application/json")
+            .with_annotations(
+                Annotations::default()
+                    .with_audience(vec![Role::Assistant])
+                    .with_priority(0.4),
             );
+            mark_subscribable(&mut schema, false);
+            out.push(schema);
         }
         out
     }
@@ -430,7 +439,7 @@ impl UpstreamPool {
         let mut listed = Vec::new();
         for (upstream_name, mut resource) in self.cached_upstream_resources_allowed(allowed).await {
             let native_uri = resource.uri.clone();
-            if !is_ui_resource_uri(&resource.uri) {
+            if !is_native_ui_uri(&resource.uri) {
                 rewrite_resource_uri(&mut resource, &upstream_name);
             }
             listed.push(ListedUpstreamResource {
@@ -596,6 +605,8 @@ impl UpstreamPool {
                 let name = observed.upstream().to_string();
                 let peer = observed.peer.clone();
                 let request_timeout = catalog_listing_timeout(self.request_timeout);
+                // Until this listing has succeeded, its rows may be missing.
+                self.forget_list_freshness(&name, None, UpstreamListing::Resources);
                 async move {
                     let _permit = match self.acquire_catalog_fanout_permit().await {
                         Ok(permit) => permit,
@@ -603,20 +614,30 @@ impl UpstreamPool {
                     };
                     let event = UpstreamRequestLog::resources_list(&name, false);
                     let result = if !peer_declares_resources(&peer) {
+                        self.record_list_absent(&name, None, &peer, UpstreamListing::Resources);
                         log_upstream_capability_skipped(event);
                         Ok(Vec::new())
                     } else {
                         let started = Instant::now();
                         log_upstream_request_start(event);
-                        match catalog_pagination::list_resources(
+                        let freshness = PageFreshness::default();
+                        match catalog_pagination::list_resources_noting(
                             &peer,
                             request_timeout,
                             MAX_UPSTREAM_RESOURCES,
                             &[],
+                            &freshness,
                         )
                         .await
                         {
                             Ok(resources) => {
+                                self.record_list_freshness(
+                                    &name,
+                                    None,
+                                    &peer,
+                                    UpstreamListing::Resources,
+                                    &freshness,
+                                );
                                 let response_bytes = serde_json::to_vec(&resources)
                                     .map_or(usize::MAX, |body| body.len());
                                 log_upstream_request_finish(
@@ -637,6 +658,12 @@ impl UpstreamPool {
                                 tracing::debug!(
                                     upstream = %name,
                                     "upstream does not implement resources/list — capability absent"
+                                );
+                                self.record_list_absent(
+                                    &name,
+                                    None,
+                                    &peer,
+                                    UpstreamListing::Resources,
                                 );
                                 Ok(Vec::new())
                             }
@@ -695,7 +722,7 @@ impl UpstreamPool {
                     let mut exposed_count = 0usize;
                     for mut resource in upstream_resources {
                         if !resource_exposed(&policy, bare_upstream_resource_uri(&resource.uri))
-                            || (!proxy_apps && is_ui_resource_uri(&resource.uri))
+                            || (!proxy_apps && is_native_ui_uri(&resource.uri))
                         {
                             hidden_count += 1;
                             continue;
@@ -707,7 +734,7 @@ impl UpstreamPool {
                         // Rewriting to the `lab://upstream/{name}/…` gateway form
                         // would break that reference, so skip the rewrite here.
                         let native_uri = resource.uri.clone();
-                        if !is_ui_resource_uri(&resource.uri) {
+                        if !is_native_ui_uri(&resource.uri) {
                             rewrite_resource_uri(&mut resource, &name);
                         }
                         resources.push(ListedUpstreamResource {
@@ -790,6 +817,11 @@ impl UpstreamPool {
         let deadline = tokio::time::Instant::now() + catalog_listing_timeout(self.request_timeout);
         let mut futures = futures::stream::iter(observed_peers).map(|observed| {
             let budget = &budget;
+            self.forget_list_freshness(
+                observed.upstream(),
+                None,
+                UpstreamListing::ResourceTemplates,
+            );
             async move {
                 let Ok(Ok(_permit)) = tokio::time::timeout_at(deadline, self.acquire_catalog_fanout_permit()).await else {
                     tracing::warn!(upstream = %observed.upstream(), "template listing could not enter the catalog queue within its deadline");
@@ -800,15 +832,33 @@ impl UpstreamPool {
                     return None;
                 }
                 let result = if peer_declares_resources(&observed.peer) {
-                    catalog_pagination::list_resource_templates_with_budget(
+                    let freshness = PageFreshness::default();
+                    let result = catalog_pagination::list_resource_templates_with_budget(
                         &observed.peer,
                         remaining,
                         MAX_UPSTREAM_RESOURCES,
                         via,
                         budget,
+                        &freshness,
                     )
-                    .await
+                    .await;
+                    if result.is_ok() {
+                        self.record_list_freshness(
+                            observed.upstream(),
+                            None,
+                            &observed.peer,
+                            UpstreamListing::ResourceTemplates,
+                            &freshness,
+                        );
+                    }
+                    result
                 } else {
+                    self.record_list_absent(
+                        observed.upstream(),
+                        None,
+                        &observed.peer,
+                        UpstreamListing::ResourceTemplates,
+                    );
                     tracing::debug!(
                         upstream = %observed.upstream(),
                         "initialize did not advertise resources; skipping resources/templates/list"
@@ -863,6 +913,12 @@ impl UpstreamPool {
                         tracing::debug!(upstream = %name, "discarding stale resources/templates/list unsupported result");
                         continue;
                     }
+                    self.record_list_absent(
+                        &name,
+                        None,
+                        &observed.peer,
+                        UpstreamListing::ResourceTemplates,
+                    );
                     tracing::debug!(
                         upstream = %name,
                         error = %bounded_service_error_text(&error),
@@ -1101,6 +1157,12 @@ impl UpstreamPool {
                     );
                     return (config.name, policy, Ok(resources.to_vec()));
                 }
+                // Until the listing below has succeeded, its rows may be missing.
+                pool.forget_list_freshness(
+                    &config.name,
+                    Some(&subject),
+                    UpstreamListing::Resources,
+                );
                 // Subject-scoped resources are discovered over a per-(upstream,
                 // subject) connection and never land in `self.catalog`, so
                 // there is no `UpstreamEntry::resource_exposure_policy` to
@@ -1171,6 +1233,12 @@ impl UpstreamPool {
                     return (config.name, policy, Ok(resources.to_vec()));
                 }
                 if !peer_declares_resources(&peer) {
+                    pool.record_list_absent(
+                        &config.name,
+                        Some(&subject),
+                        &peer,
+                        UpstreamListing::Resources,
+                    );
                     pool.record_subject_optional_catalog(
                         &config.name,
                         &subject,
@@ -1208,21 +1276,38 @@ impl UpstreamPool {
                     event,
                     started,
                     async {
-                        match catalog_pagination::list_resources(
+                        let freshness = PageFreshness::default();
+                        match catalog_pagination::list_resources_noting(
                             &peer,
                             request_timeout,
                             MAX_UPSTREAM_RESOURCES,
                             via,
+                            &freshness,
                         )
                         .await
                         {
-                            Ok(resources) => Ok(resources),
+                            Ok(resources) => {
+                                pool.record_list_freshness(
+                                    &config.name,
+                                    Some(&subject),
+                                    &peer,
+                                    UpstreamListing::Resources,
+                                    &freshness,
+                                );
+                                Ok(resources)
+                            }
                             Err(catalog_pagination::CatalogPaginationError::Service(error))
                                 if is_capability_unsupported(&error) =>
                             {
                                 tracing::debug!(
                                     upstream = %config.name,
                                     "subject-scoped upstream does not implement resources/list — capability absent"
+                                );
+                                pool.record_list_absent(
+                                    &config.name,
+                                    Some(&subject),
+                                    &peer,
+                                    UpstreamListing::Resources,
                                 );
                                 Ok(Vec::new())
                             }
@@ -1264,7 +1349,7 @@ impl UpstreamPool {
                 // MCP App widgets downstream.
                 let result = result.map(|mut resources| {
                     if !config.proxy_apps {
-                        resources.retain(|resource| !is_ui_resource_uri(&resource.uri));
+                        resources.retain(|resource| !is_native_ui_uri(&resource.uri));
                     }
                     resources
                 });
@@ -1312,7 +1397,7 @@ fn aggregate_subject_resources(
                         );
                         break;
                     }
-                    if !is_ui_resource_uri(&resource.uri) {
+                    if !is_native_ui_uri(&resource.uri) {
                         rewrite_resource_uri(&mut resource, &name);
                     }
                     let resource_bytes =

@@ -31,12 +31,17 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     /// Surface-installed broker that forwards upstream input requests
     /// (elicitation) to a person. `None` keeps input requests unsupported.
     pub(crate) input: Option<std::sync::Arc<dyn crate::input::CodeModeInputBroker>>,
+    /// The client's A2UI settings (`org.a2ui/ui`), which the host names to each
+    /// server it calls. `None` for a client that draws no A2UI.
+    pub(crate) a2ui_client: Option<serde_json::Value>,
     /// What this run is doing, for the surface to report.
     pub(crate) progress: crate::progress::RunProgress,
     /// Told of each artifact that the run saves with `writeArtifact`.
     pub(crate) artifact_saved: Option<ArtifactSaved>,
     /// Labels this execution touched.
     pub(crate) labels: crate::labels::RunLabels,
+    /// Told of each tool call before it is sent and when it ends.
+    pub(crate) recorder: Option<std::sync::Arc<dyn crate::recorder::CodeModeRunRecorder>>,
 }
 
 /// Takes the folder of the run, the artifact's path in it, its media type, and
@@ -55,10 +60,19 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             discovery_render: std::sync::Arc::new(std::sync::Mutex::new(None)),
             ui_capture: std::sync::Arc::new(std::sync::Mutex::new(None)),
             input: None,
+            a2ui_client: None,
             progress: crate::progress::RunProgress::default(),
             artifact_saved: None,
             labels: crate::labels::RunLabels::default(),
+            recorder: None,
         }
+    }
+
+    /// Name the client's A2UI settings to each server that this run calls.
+    #[must_use]
+    pub fn with_a2ui_client(mut self, settings: Option<serde_json::Value>) -> Self {
+        self.a2ui_client = settings;
+        self
     }
 
     /// Labels this execution has touched so far, also after it failed. The
@@ -66,6 +80,24 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
     #[must_use]
     pub fn labels(&self) -> crate::labels::RunLabels {
         self.labels.clone()
+    }
+
+    /// Tell `recorder` of each tool call before it is sent and when it ends.
+    #[must_use]
+    pub fn with_recorder(
+        mut self,
+        recorder: std::sync::Arc<dyn crate::recorder::CodeModeRunRecorder>,
+    ) -> Self {
+        self.recorder = Some(recorder);
+        self
+    }
+
+    /// The recorder for a call, unless it is one of discovery's own.
+    pub(crate) fn recorder_for(
+        &self,
+        internal: bool,
+    ) -> Option<std::sync::Arc<dyn crate::recorder::CodeModeRunRecorder>> {
+        self.recorder.clone().filter(|_| !internal)
     }
 
     /// Call `saved` for each artifact that this execution saves.

@@ -1326,6 +1326,7 @@ pub(crate) fn is_recreated(relative: &Path) -> bool {
         || relative == Path::new(SKILL_SOURCES)
         || relative == Path::new(DISCOVER)
         || relative == Path::new(AGENT_LIBRARY)
+        || relative == Path::new(crate::memory::model::FOLDER)
         || relative == Path::new(LOGS)
         || relative == Path::new(UPDATE_COPY)
         // Each Codex account's home has a `tmp` with links to helper programs,

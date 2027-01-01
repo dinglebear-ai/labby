@@ -195,6 +195,21 @@ Unscoped admin/trusted-local callers can discover Labby-owned JSON resources wit
 Read these with `codemode.readResource(uri)` and parse `contents[].text` inside
 the sandbox. Namespace/tool-scoped runs cannot access these operator views.
 
+Where the operator turned on the experimental filesystems extension, a Stash is also
+a folder tree: `codemode.listDirectory("stash://me/tree")`,
+`codemode.searchResources("stash://me/tree", { glob: "**/*.md", query: "words" })`,
+`codemode.statResource(uri)`, and `codemode.readResource(uri)` on the returned URIs.
+Pass a returned `nextCursor` as `{ cursor }` until there is none: a search page can
+be empty and still have more after it.
+To change a file, keep the `revision` from `statResource` and pass it:
+`codemode.writeResource(uri, text, { ifMatch: revision })`, or
+`{ ifNoneMatch: "*" }` for a new file. A `conflict` error means the file changed:
+read it again, merge, and write with the new revision. Never retry with the new
+revision and the old text. `codemode.deleteResource(uri, { ifMatch: revision })` asks the
+person first. If it fails with `confirmation_required` and an address, give them the
+address, and run the same delete again once they say they approved. A `not_found`
+error that names `mcp.extensions.filesystems` means it is off; use `labby::stash`.
+
 `writeArtifact(relativePath, stringContent, { contentType })` writes on the gateway
 host under `$LABBY_HOME/code-mode-artifacts/<run>/<relativePath>`. Writes by
 trusted-local or authenticated callers return an opaque `artifact_id` in the
@@ -266,6 +281,17 @@ persist between executions.
 - `codemode.listResources(upstream)` returns `{ resources: [...] }` for one
   visible upstream. Pass a returned `resources[].uri` unchanged to
   `codemode.readResource(uri)`; resource URIs are not tool IDs.
+- `codemode.listResourceTemplates(upstream)` returns `{ resourceTemplates: [...] }`.
+  Fill in the `{variables}` of a `uriTemplate` and pass the result to `readResource`.
+- `codemode.complete(target, { argument, value, arguments })` asks the server for
+  suggested values, as `{ values, hasMore }`. `target` is a listed `uriTemplate` or a
+  Prompt ID, `value` what is known so far, and `arguments` the others already filled in.
+- `codemode.listEvents(upstream?)` returns `{ events: [...] }`, and
+  `codemode.pollEvents(name, { cursor, waitMs })` returns
+  `{ events, cursor, truncated, hasMore }`. Without `cursor` it starts from now; pass
+  the returned one to go on. `waitMs` waits for the first event, and an event whose
+  `delivery` has no `poll` needs it. Events need an MCP caller on the main route with
+  the `lab` scope; the CLI and narrowed routes have none.
 - `codemode.run(name, input)` executes a discovered saved snippet within the
   enclosing run scope; frontmatter tool declarations are not reapplied on this
   nested path. This helper, and finding saved snippets with `codemode.search()`,
@@ -275,6 +301,13 @@ persist between executions.
   `callTool("labby::snippets", { action: "snippets.exec", params: { name, params } })`.
 - `codemode.getPrompt(id, args)` resolves a discovered Prompt using its exact
   `prompt::<upstream>::<name>` ID.
+- `codemode.request(upstream, method, params)` calls a method of an MCP
+  extension that the named server declares and Labby does not implement, and
+  returns the server's result object. It needs execution authority and a run that
+  is not limited by `tools`. It rejects core methods such as `tools/call` and those
+  of extensions Labby implements, such as `skills/list`; use their helpers. It
+  counts as a call and may have effects. A server cannot ask for input here, and a script cannot receive
+  an extension's notifications.
 - `codemode.listSkills()` lists caller-visible Agent Skills;
   `codemode.getSkill(uri)` returns authorized metadata, with the files of the
   skill under `skill.resources`, and `codemode.readSkill(uri)` reads one file as
@@ -431,6 +464,7 @@ Common error kinds:
 | `queue_saturated` | Labby's local per-upstream concurrency gate is saturated — not an upstream rate limit. Retry after a short delay or reduce parallel `callTool` fan-out. |
 | `response_too_large` | The gateway capped an oversized upstream response; narrow the query or paginate. Distinct from `result_too_large`/`artifact_too_large`, which cap Code Mode's own result/artifact output. |
 | `timeout` | Split work into smaller executions. |
+| `run_interrupted` | Labby restarted during a long run. calls in `run.finished_calls` ended (see `ok` and `changed_nothing`); check each of `run.uncertain_calls` at its server, then run a script that does only what is missing. Run the whole script again only when `recovery.same_arguments` is `safe`. |
 | `network_error` / `server_error` / `decode_error` / `upstream_error` | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. An error that starts with `Error: out of memory` means the script or its result did not fit in the 80 MiB JavaScript heap: do less work per run. It is usually a `server_error`; when another error ended the run, the message names both and the error keeps its own kind. `catch` and `finally` blocks around it do not run. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
 | `rate_limited` | Wait, then retry with less at once. |
 | `input_required_unsupported` / `input_timeout` | The upstream asked the person something that could not be shown or was not answered. See [Destructive Tools](#destructive-tools). |

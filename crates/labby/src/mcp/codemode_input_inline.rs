@@ -13,7 +13,8 @@
 //!
 //! Parked runs live in process memory, bound to the creating owner, route and
 //! exact call arguments, capped per owner and in total, and expire after the
-//! input wait ceiling. A restart drops them.
+//! input wait ceiling. A restart ends the run; its record then answers the
+//! retry (see `codemode_record.rs`).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -30,13 +31,17 @@ use rmcp::model::{CallToolResponse, CallToolResult, InputRequiredResult};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use labby_gateway::codemode_runs::RunRecorder;
+
 use crate::mcp::codemode_input::{InputAsk, Outside, parse_requests};
+use crate::mcp::codemode_record::run_outcome;
 use crate::mcp::sign_in::WAIT as SIGN_IN_ROUND;
 
 /// Prefix of every inline Code Mode `requestState`.
 pub(crate) const STATE_PREFIX: &str = "cmin.";
-/// Runs one owner may have parked at once.
-const MAX_PARKED_PER_OWNER: usize = 2;
+/// Runs one owner may have parked at once; one more is cancelled. As many as an
+/// owner may have as tasks, for the same reason.
+const MAX_PARKED_PER_OWNER: usize = crate::mcp::tool_tasks::MAX_TOOL_TASKS_PER_OWNER;
 /// Runs parked across the process.
 const MAX_PARKED: usize = 64;
 /// The same for runs that rest during a sign-in. Their clients call again at
@@ -77,6 +82,7 @@ struct ParkedRun {
     /// it asked nothing, so there is no answer to hand on.
     rests: u8,
     resting: bool,
+    record: Option<Arc<RunRecorder>>,
 }
 
 fn parked() -> &'static Mutex<HashMap<String, ParkedRun>> {
@@ -161,6 +167,18 @@ async fn gather(
     }
 }
 
+/// Keep the run's end, then hand it over.
+async fn done(
+    events: &mpsc::Sender<InlineEvent>,
+    record: Option<&Arc<RunRecorder>>,
+    result: Result<CallToolResult, ErrorData>,
+) {
+    if let Some(record) = record {
+        record.finish(run_outcome(&result)).await;
+    }
+    drop(events.send(InlineEvent::Done(result)).await);
+}
+
 /// Background driver: keeps polling the run, surfaces prompts as events, and
 /// routes the client's answers back to the waiting tool calls.
 async fn drive(
@@ -171,11 +189,13 @@ async fn drive(
     mut answers: mpsc::Receiver<CodeModeInputResponses>,
     cancel: CancellationToken,
     wait: Duration,
+    record: Option<Arc<RunRecorder>>,
 ) {
+    let record = record.as_ref();
     let mut outstanding = Outstanding::default();
     outstanding.push(first);
     if let Some(result) = gather(&mut run, &mut asks, &mut outstanding).await {
-        drop(events.send(InlineEvent::Done(result)).await);
+        done(&events, record, result).await;
         return;
     }
     let mut awaiting_answers = false;
@@ -200,7 +220,7 @@ async fn drive(
         }
         tokio::select! {
             result = &mut run => {
-                drop(events.send(InlineEvent::Done(result)).await);
+                done(&events, record, result).await;
                 return;
             }
             ask = asks.recv(), if asks_open => match ask {
@@ -209,7 +229,7 @@ async fn drive(
                     if !awaiting_answers
                         && let Some(result) = gather(&mut run, &mut asks, &mut outstanding).await
                     {
-                        drop(events.send(InlineEvent::Done(result)).await);
+                        done(&events, record, result).await;
                         return;
                     }
                 }
@@ -226,7 +246,7 @@ async fn drive(
                 for (ask, _) in std::mem::take(&mut outstanding.groups) {
                     drop(ask.reply.send(Err(CodeModeInputError::TimedOut)));
                 }
-                drop(events.send(InlineEvent::Done(run.await)).await);
+                done(&events, record, run.await).await;
                 return;
             }
             delivered = answers.recv() => match delivered {
@@ -241,7 +261,7 @@ async fn drive(
                     for (ask, _) in std::mem::take(&mut outstanding.groups) {
                         drop(ask.reply.send(Err(CodeModeInputError::Cancelled)));
                     }
-                    drop(events.send(InlineEvent::Done(run.await)).await);
+                    done(&events, record, run.await).await;
                     return;
                 }
             },
@@ -249,7 +269,7 @@ async fn drive(
     }
 }
 
-fn expired_error() -> ErrorData {
+pub(crate) fn expired_error() -> ErrorData {
     ErrorData::invalid_params(
         "the Code Mode run waiting for this answer has expired or already finished. Calls it had made may have taken effect, so check before you run the script again",
         None,
@@ -283,6 +303,9 @@ async fn next_response(
                     run.rests += 1;
                     run.resting = true;
                     run.expires = Instant::now() + REST_TTL;
+                    if let Some(record) = &run.record {
+                        record.keep(&state, &run.binding, REST_TTL).await;
+                    }
                     park(state.clone(), run)?;
                     tokio::spawn(stop_if_abandoned(state.clone()));
                     return Ok(InputRequiredResult::from_request_state(state).into());
@@ -311,6 +334,10 @@ async fn next_response(
             };
             run.expires = Instant::now() + run.ttl;
             run.resting = false;
+            if let Some(record) = &run.record {
+                // On disk before the caller can hold the state.
+                record.keep(&state, &run.binding, run.ttl).await;
+            }
             park(state.clone(), run)?;
             tracing::info!(
                 surface = "mcp",
@@ -385,6 +412,8 @@ pub(crate) struct InlineInput {
     pub(crate) progress: RunProgress,
     /// See [`labby_codemode::CodeModeInputBroker::finishing_outside`].
     pub(crate) outside: Arc<Outside>,
+    /// Outlives this process, so a later one can say what the run did.
+    pub(crate) record: Option<Arc<RunRecorder>>,
 }
 
 /// Poll `run` inline; if it asks for input, park it and return
@@ -405,6 +434,7 @@ pub(crate) async fn run_with_inline_input(
         wait,
         progress,
         outside,
+        record,
     } = input;
     let first = match first {
         Some(first) => first,
@@ -431,6 +461,7 @@ pub(crate) async fn run_with_inline_input(
         answers_rx,
         cancel.clone(),
         wait,
+        record.clone(),
     ));
     let parked = ParkedRun {
         owner,
@@ -444,13 +475,14 @@ pub(crate) async fn run_with_inline_input(
         outside,
         rests: 0,
         resting: false,
+        record,
     };
     next_response(parked, request_cancel).await
 }
 
 /// Consume `state` and deliver `answers` to the parked run, then return its
-/// next prompt or final result. `progress` is the retry's own, and reports the
-/// parked run from here on.
+/// next prompt or final result. `None` when no such run is parked here.
+/// `progress` is the retry's own, and reports the parked run from here on.
 pub(crate) async fn resume(
     request_cancel: &CancellationToken,
     state: &str,
@@ -458,19 +490,16 @@ pub(crate) async fn resume(
     owner: &str,
     binding: &str,
     progress: &RunProgress,
-) -> Result<CallToolResponse, ErrorData> {
-    let entry = parked()
+) -> Option<Result<CallToolResponse, ErrorData>> {
+    let run = parked()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(state);
-    let Some(run) = entry else {
-        return Err(expired_error());
-    };
+        .remove(state)?;
     if run.expires <= Instant::now() || run.owner != owner || run.binding != binding {
         // Fail closed: a state presented by another owner or for other code
         // never reaches the run, and the run does not survive the attempt.
         run.cancel.cancel();
-        return Err(expired_error());
+        return Some(Err(expired_error()));
     }
     // The run may have finished while parked (for example its own timeout
     // fired); its final result is still waiting on the event channel, so
@@ -479,7 +508,7 @@ pub(crate) async fn resume(
     if !run.resting {
         drop(run.answers.send(answers).await);
     }
-    next_response(run, request_cancel).await
+    Some(next_response(run, request_cancel).await)
 }
 
 #[cfg(test)]

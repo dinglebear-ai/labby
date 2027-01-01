@@ -138,6 +138,7 @@ impl UpstreamPool {
             .await
             .remove(&(upstream.to_owned(), subject.to_owned()));
         self.forget_relay_failure(upstream, subject);
+        self.subject_extensions.forget(upstream, subject);
         let generic_connection = {
             let matches = self
                 .generic_oauth_subjects
@@ -235,6 +236,9 @@ impl UpstreamPool {
                 cache.advance_upstream_epoch(upstream);
                 cache.evict_upstream(upstream);
             }
+        }
+        for upstream in &upstreams {
+            self.subject_extensions.forget_upstream(upstream);
         }
         let subject_connections = {
             let mut cache = self.subject_connections.write().await;

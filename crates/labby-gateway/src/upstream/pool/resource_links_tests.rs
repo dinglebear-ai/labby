@@ -189,6 +189,7 @@ fn arguments() -> JsonObject {
         "other": "lab://upstream/notes-2/demo://item/1",
         "listed": "lab://upstream/notes/https://example.com/a",
         "never prefixed": "lab://upstream/notes/ui://notes/board.html",
+        "nor this": "lab://upstream/notes/a2ui://notes/board",
         "count": 1,
     });
     serde_json::from_value(arguments).unwrap()
@@ -318,6 +319,7 @@ async fn links_in_subject_scoped_answers_can_be_read_back() {
 async fn native_and_web_uris_stay_as_sent() {
     let native = [
         "ui://notes/board.html",
+        "a2ui://notes/board",
         "https://example.com/a",
         "HTTP://example.com/b",
         "data:text/plain,hi",
@@ -479,6 +481,7 @@ async fn an_upstream_gets_its_own_uris_back_in_arguments() {
         "other": "lab://upstream/notes-2/demo://item/1",
         "listed": "https://example.com/a",
         "never prefixed": "lab://upstream/notes/ui://notes/board.html",
+        "nor this": "lab://upstream/notes/a2ui://notes/board",
         "count": 1,
     });
     let pool = pool(server.clone()).await;

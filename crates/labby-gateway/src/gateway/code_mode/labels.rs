@@ -3,6 +3,7 @@
 
 use labby_codemode::labels::{BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSubject, RunLabels};
 use labby_codemode::{CodeModeCallError, ExecCtx, RunInput};
+use labby_runtime::error::ToolError;
 use rmcp::model::{CallToolResult, Tool};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -106,6 +107,53 @@ pub(super) fn note_sensitive(run: &RunLabels, rules: &LabelRules, called: &Calle
     }
 }
 
+/// The same for METHOD of SERVER, which a script calls without a tool. INNER is
+/// the server behind a linked Labby that it goes to, if it does.
+pub(super) async fn before_method(
+    ctx: &ExecCtx,
+    server: &str,
+    inner: Option<&str>,
+    method: &str,
+    arguments: &Map<String, Value>,
+) -> Result<(), ToolError> {
+    let Some(rules) = LabelRules::current() else {
+        return Ok(());
+    };
+    let tool = inner.map_or_else(|| method.to_owned(), |inner| format!("{inner}::{method}"));
+    let called = CalledTool::new(server, &format!("{server}::{tool}"), &tool);
+    before_rule(ctx, &rules, &called, arguments)
+        .await
+        .map_err(|error| error.into_contract_tool_error())
+}
+
+/// The same for a write to the Stash that is no call of its tool.
+pub(super) async fn before_stash_write(
+    ctx: &ExecCtx,
+    arguments: &Map<String, Value>,
+) -> Result<(), ToolError> {
+    let namespace = super::native::NATIVE_NAMESPACE;
+    before_method(ctx, namespace, None, "stash", arguments).await
+}
+
+/// Ask by what the settings alone say of CALLED.
+async fn before_rule(
+    ctx: &ExecCtx,
+    rules: &LabelRules,
+    called: &CalledTool,
+    arguments: &Map<String, Value>,
+) -> Result<(), Box<CodeModeCallError>> {
+    let prefix = format!("cm{}", ctx.seq);
+    before_call(
+        &ctx.labels,
+        rules,
+        called,
+        rules.undo(called).as_ref(),
+        arguments,
+        ctx.input.as_ref().map(|input| (input, prefix.as_str())),
+    )
+    .await
+}
+
 /// The same for a call of `state`, `git` or `openapi`, which no
 /// server defines: only the settings label those.
 pub(super) async fn before_local_call(
@@ -126,16 +174,7 @@ pub(super) async fn before_local_call(
         Value::Object(arguments) => arguments.clone(),
         other => Map::from_iter([("params".to_owned(), other.clone())]),
     };
-    let prefix = format!("cm{}", ctx.seq);
-    before_call(
-        &ctx.labels,
-        &rules,
-        &called,
-        rules.undo(&called).as_ref(),
-        &arguments,
-        ctx.input.as_ref().map(|input| (input, prefix.as_str())),
-    )
-    .await
+    before_rule(ctx, &rules, &called, &arguments).await
 }
 
 /// Note the labels on a connected server's ANSWER as it arrived, also when it

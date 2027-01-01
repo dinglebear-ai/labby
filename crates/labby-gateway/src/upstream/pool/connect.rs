@@ -36,6 +36,7 @@ use super::super::transport::websocket::{
     WebSocketTransportConfig, connect as connect_websocket_transport, parse_ws_url,
 };
 use super::super::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
+use super::catalog_freshness::PageFreshness;
 use super::catalog_pagination;
 use super::connect_stdio::connect_stdio_upstream;
 use super::helpers::{
@@ -542,9 +543,15 @@ async fn connect_websocket_upstream_once<H: ClientHandler>(
         ),
     };
     let peer = service.peer().clone();
-    let tools = catalog_pagination::list_tools(&peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
+    let freshness = PageFreshness::default();
+    let tools = catalog_pagination::list_tools_noting(
+        &peer,
+        DISCOVERY_TIMEOUT,
+        MAX_UPSTREAM_TOOLS,
+        &freshness,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
     tracing::info!(
         surface = "dispatch", service = "upstream.pool",
         upstream = %config.name, transport = "websocket",
@@ -557,7 +564,8 @@ async fn connect_websocket_upstream_once<H: ClientHandler>(
             None,
             peer,
             UpstreamRuntimeMetadata::default(),
-        ),
+        )
+        .with_tools_freshness(&freshness),
         tools,
     ))
 }
@@ -808,16 +816,23 @@ async fn connect_http_upstream_once<H: ClientHandler>(
             ),
         };
         let peer = service.peer().clone();
-        let tools = catalog_pagination::list_tools(&peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-            .await
-            .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
+        let freshness = PageFreshness::default();
+        let tools = catalog_pagination::list_tools_noting(
+            &peer,
+            DISCOVERY_TIMEOUT,
+            MAX_UPSTREAM_TOOLS,
+            &freshness,
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
         return Ok((
             UpstreamConnection::new_with_client_service(
                 service,
                 None,
                 peer,
                 UpstreamRuntimeMetadata::default(),
-            ),
+            )
+            .with_tools_freshness(&freshness),
             tools,
         ));
     }
@@ -856,9 +871,15 @@ async fn connect_http_upstream_once<H: ClientHandler>(
             ),
         };
     let peer = service.peer().clone();
-    let tools = catalog_pagination::list_tools(&peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
+    let freshness = PageFreshness::default();
+    let tools = catalog_pagination::list_tools_noting(
+        &peer,
+        DISCOVERY_TIMEOUT,
+        MAX_UPSTREAM_TOOLS,
+        &freshness,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.bounded_text()))?;
     tracing::info!(
         surface = "dispatch", service = "upstream.pool",
         upstream = %config.name, transport = upstream_transport(config),
@@ -872,7 +893,8 @@ async fn connect_http_upstream_once<H: ClientHandler>(
             None,
             peer,
             UpstreamRuntimeMetadata::default(),
-        ),
+        )
+        .with_tools_freshness(&freshness),
         tools,
     ))
 }

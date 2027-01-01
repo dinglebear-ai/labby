@@ -1800,3 +1800,39 @@ async fn an_exposure_edit_announces_the_lists_it_changes() {
         assert_eq!(told, Ok(expected), "{edit}");
     }
 }
+
+#[tokio::test]
+async fn a_new_prompt_menu_is_announced_and_an_unchanged_one_is_not() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let write = |menu: &str| {
+        std::fs::write(&path, format!("[gateway]\nprompt_menu = [{menu}]\n")).expect("config");
+    };
+    write("");
+    let mut manager = GatewayManager::new(path.clone(), GatewayRuntimeHandle::default());
+    manager
+        .reload_with_origin(None, None)
+        .await
+        .expect("first load");
+    let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.set_notifier(crate::gateway::types::CatalogChangeNotifier::new(notify_tx));
+    let pool = manager.current_pool().await.expect("pool");
+
+    for (menu, announced) in [
+        ("\"skill:review-pr\"", true),
+        ("\"skill:review-pr\"", false),
+        ("", true),
+    ] {
+        write(menu);
+        manager
+            .reload_with_origin(None, None)
+            .await
+            .expect("reload");
+        let told = notify_rx
+            .try_recv()
+            .is_ok_and(|event| event.diff.prompts_changed);
+        assert_eq!(told, announced, "{menu:?}");
+        let now = manager.current_pool().await.expect("pool");
+        assert!(Arc::ptr_eq(&pool, &now), "connections stay: {menu:?}");
+    }
+}

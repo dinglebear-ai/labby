@@ -25,6 +25,7 @@ mod linked_names;
 pub mod manager;
 pub mod oauth;
 mod oauth_lifecycle;
+pub mod operator_resources;
 pub mod palette;
 mod params;
 pub(crate) mod projection;

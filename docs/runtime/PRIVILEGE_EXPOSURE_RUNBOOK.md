@@ -43,7 +43,7 @@ Before changing anything:
 3. Copy `$LABBY_HOME/.env`, `$LABBY_HOME/config.toml`, and every
    `.env.bak.*` and `config.toml.bak.*` file, preserving mode `0600`.
 4. Export the service journal for the window. Preserve SQLite-consistent
-   copies of `codemode_journal.db` and `usage.db` if present, plus
+   copies of `codemode_journal.db`, `code-mode-runs.db` and `usage.db` if present, plus
    `code-mode-workspaces/` and `code-mode-artifacts/` under `LABBY_HOME`.
 
 Treat these copies as credential material.

@@ -3,11 +3,11 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-pub(crate) const EXPECTED_ACTIONS: usize = 247;
+pub(crate) const EXPECTED_ACTIONS: usize = 263;
 pub(crate) const EXPECTED_CLI_ACTIONS: usize = 75;
-pub(crate) const EXPECTED_MCP_ACTIONS: usize = 241;
-pub(crate) const EXPECTED_API_ACTIONS: usize = 244;
-pub(crate) const EXPECTED_WEB_ACTIONS: usize = 85;
+pub(crate) const EXPECTED_MCP_ACTIONS: usize = 257;
+pub(crate) const EXPECTED_API_ACTIONS: usize = 260;
+pub(crate) const EXPECTED_WEB_ACTIONS: usize = 91;
 pub(crate) const EXPECTED_SHARED_CLI_MCP_API_ACTIONS: usize = 75;
 
 const INTENT_JSON: &str = include_str!("../fixtures/action_cases.json");
@@ -397,13 +397,15 @@ fn approved_fixture(name: &str) -> bool {
     };
     matches!(
         service,
-        "artifacts"
+        "a2ui"
+            | "artifacts"
             | "access"
             | "browser"
             | "discover"
             | "doctor"
             | "gateway"
             | "lab_admin"
+            | "memory"
             | "oauth_relay"
             | "server_logs"
             | "setup"

@@ -76,7 +76,7 @@ fn service_labels(service: &str, action: &str) -> Option<Value> {
         return None;
     }
     match service {
-        "access" | "artifacts" | "stash" => Some(json!({"sensitive": true})),
+        "access" | "artifacts" | "memory" | "stash" => Some(json!({"sensitive": true})),
         // Log lines and messages can also hold text that someone else wrote.
         "server_logs" | "messages" => Some(json!({"sensitive": true, "untrusted": true})),
         // Found on public registries.
@@ -91,6 +91,16 @@ pub(crate) fn label_own_answer(service: &str, action: &str, meta_of: &mut Option
         && let Some(labels) = service_labels(service, action)
     {
         let schemes = json!({ BASIC_SCHEME: labels });
+        meta(meta_of).insert(DATA_LABELS_KEY.to_owned(), json!({ "schemes": schemes }));
+    }
+}
+
+/// Label the report of a run that was cut off. The labels of what it touched
+/// went with it, so the report asks for all the care that they could have.
+#[cfg(feature = "gateway")]
+pub(crate) fn label_kept_report(meta_of: &mut Option<MetaObject>) {
+    if enabled(McpExtension::Labels) {
+        let schemes = json!({ BASIC_SCHEME: {"sensitive": true, "untrusted": true} });
         meta(meta_of).insert(DATA_LABELS_KEY.to_owned(), json!({ "schemes": schemes }));
     }
 }

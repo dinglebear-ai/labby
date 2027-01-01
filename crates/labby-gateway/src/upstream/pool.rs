@@ -28,6 +28,8 @@ use crate::registry::InProcessService;
 
 use super::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
 
+pub mod a2ui;
+mod a2ui_catalogs;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
 #[allow(clippy::panic)]
@@ -39,11 +41,13 @@ mod bounded_connect;
 mod cache_repair;
 mod capability;
 mod capability_call;
+pub mod catalog_freshness;
 mod catalog_pagination;
 mod catalog_publication;
 mod checked_call;
 mod checked_call_input;
 mod code_mode_files;
+mod code_mode_tasks;
 mod completion;
 mod connect;
 pub use connect::configured_custom_headers;
@@ -61,6 +65,8 @@ mod connection;
 mod discover;
 mod ensure;
 pub mod entries;
+pub mod extension_listen;
+pub mod extension_subjects;
 pub mod extensions;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
@@ -86,8 +92,10 @@ mod list_changed_refresh_tests;
 #[cfg(test)]
 mod listing_timeout_tests;
 mod logging;
+mod native_ui;
 #[cfg(any(test, feature = "testkit"))]
 pub mod notification_testkit;
+pub use native_ui::{is_native_ui_uri, is_reserved_labby_ui_uri};
 mod notifications;
 #[cfg(test)]
 mod notifications_tests;
@@ -134,6 +142,7 @@ mod relay_cancellation;
 #[cfg(test)]
 mod relay_cancellation_tests;
 mod resource_links;
+mod resource_templates;
 #[cfg(test)]
 mod resources_exposure_tests;
 mod resources_list;
@@ -214,6 +223,7 @@ pub(crate) use checked_call_input::{
     MAX_CODE_MODE_INPUT_ROUNDS, STATE_ONLY_BACKOFF,
     namespaced_requests as namespaced_input_requests, restore_keys as restore_input_keys,
 };
+pub use code_mode_tasks::LeftTask;
 pub use completion::CompletionCatalogGeneration;
 pub(crate) use connect_stdio::connect_direct_stdio;
 pub(crate) use health::CatalogKnowledge;
@@ -248,7 +258,7 @@ pub use task_route_store::TaskRouteStore;
 #[cfg(test)]
 pub(crate) use tools::MAX_UPSTREAM_RESOURCES;
 pub use tools::{
-    MAX_UPSTREAM_TOOLS, is_reserved_labby_ui_uri, tool_is_mcp_app_host_visible_for_config,
+    MAX_UPSTREAM_TOOLS, tool_is_mcp_app_host_visible_for_config,
     upstream_has_mcp_app_ui_owner_for_config,
 };
 pub(crate) use tools_call_exact::ExactToolCallError;
@@ -451,6 +461,8 @@ pub struct UpstreamPool {
     /// OAuth subject provenance for entries in the generic connection map.
     /// Absence means the generic peer was connected without upstream OAuth.
     generic_oauth_subjects: Arc<RwLock<HashMap<String, String>>>,
+    /// How long each server said its lists stay fresh.
+    catalog_freshness: Arc<catalog_freshness::CatalogFreshness>,
     /// Names of upstreams that have `proxy_resources=true`.
     resource_upstreams: Arc<RwLock<Vec<String>>>,
     /// Normalized notification events produced by upstream subscription streams.
@@ -552,6 +564,10 @@ pub struct UpstreamPool {
     /// Outlives `subject_connections`, so a bare tool name still finds the
     /// upstream its caller has to sign in to again.
     known_subject_tools: Arc<sign_in_required::KnownSubjectTools>,
+    /// What each person's own connection declared. See `extension_subjects.rs`.
+    subject_extensions: Arc<extension_subjects::SubjectExtensions>,
+    /// Relay connections that listening clients hold.
+    listener_relays: Arc<extension_listen::ListenerRelays>,
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
@@ -743,6 +759,9 @@ where
     incarnation: Option<incarnation::ConnectionIncarnation>,
     /// Who hears the progress this server reports on a shared connection.
     pub(super) progress: pooled_progress::PooledProgress,
+    /// Until when the tools listed while connecting stay fresh, if the server
+    /// said so. Publishing the connection records it with those tools.
+    tools_fresh_until: Option<Instant>,
 }
 
 impl UpstreamConnection<()> {
@@ -806,6 +825,7 @@ where
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         }
     }
 }
@@ -874,6 +894,7 @@ impl UpstreamPool {
             connections: Arc::new(RwLock::new(HashMap::new())),
             connection_catalog_binding: Arc::new(RwLock::new(())),
             generic_oauth_subjects: Arc::new(RwLock::new(HashMap::new())),
+            catalog_freshness: Arc::default(),
             resource_upstreams: Arc::new(RwLock::new(Vec::new())),
             notification_tx,
             subscription_tasks: Arc::new(RwLock::new(HashMap::new())),
@@ -915,6 +936,8 @@ impl UpstreamPool {
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
             known_subject_tools: Arc::default(),
+            subject_extensions: Arc::default(),
+            listener_relays: Arc::default(),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
             shared_checks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             relay_failures: Arc::new(std::sync::Mutex::new(HashMap::new())),

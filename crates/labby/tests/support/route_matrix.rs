@@ -142,7 +142,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // team MCP OAuth callback GET /auth/mcp-team/callback,
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
 // and the admin-only POST /v1/discover dispatch for Discover,
+// and the POST /v1/a2ui dispatch for A2UI,
 // and the admin-only POST /v1/oauth_relay dispatch for OAuth relay machines,
+// and the caller-authenticated POST /v1/memory dispatch for the caller's own facts,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby or a device (GET /v1/agent-host/peers/{name}), its
 // POST account-action dispatch, here and on a device
@@ -155,9 +157,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // GET /s/{slug}/sign-in and GET /s/{slug}/signed-in,
 // and the signed-in GET /auth/upstream/sign-in/{id} that opens an upstream's
 // sign-in for a run that waits for it.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 139;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 141;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "af311bb4e752a3b4c56b33c66af41f915100d281c626df5416afd70db8abaf8f";
+    "8085b4fa84be8e9685d7b9e3bfa9a147cac9e3afaf73ea49b75fcc12439c7890";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

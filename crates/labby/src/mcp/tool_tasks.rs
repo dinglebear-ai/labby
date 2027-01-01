@@ -2,9 +2,9 @@
 //!
 //! A tasks-negotiated `codemode` call that outlives the `code_mode.task_after_ms` setting (2 s by default) is
 //! returned as a `CreateTaskResult`; the run keeps going in this process and
-//! its result is read with `tasks/get`. Handles are process-scoped and not
-//! durable: a restart drops them. They are owned by the creating credential
-//! and route, and expire after [`TOOL_TASK_TTL_MS`].
+//! its result is read with `tasks/get`. The run ends with this process, its
+//! record does not (see `codemode_record.rs`). Handles are owned by the
+//! creating credential and route, and expire after [`TOOL_TASK_TTL_MS`].
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -16,7 +16,11 @@ use rmcp::model::{DetailedTask, GetTaskResult, TaskStatus};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 
+#[cfg(feature = "gateway")]
+use crate::mcp::codemode_record::Recovered;
 use crate::mcp::server::LabMcpServer;
+#[cfg(feature = "gateway")]
+use labby_gateway::codemode_runs::StoredRunState;
 
 pub(crate) const TOOL_TASK_PREFIX: &str = "labby:tooltask:";
 /// Default inline window (`code_mode.task_after_ms`); configured per gateway.
@@ -31,11 +35,17 @@ pub(crate) const CODEMODE_TASK_AFTER: std::time::Duration = std::time::Duration:
 #[cfg(feature = "gateway")]
 pub(crate) const TOOL_TASK_TTL_MS: u64 = 10 * 60 * 1000;
 /// Promoted runs one owner may have in flight; further slow runs stay inline,
-/// so the request itself keeps bounding that caller's concurrency.
+/// so the request itself keeps bounding that caller's concurrency. All agents
+/// of one person share a credential, hence an owner, and a run that waits for
+/// an answer holds its place for up to half an hour. Runners are limited and
+/// shared fairly on their own; this keeps one owner to a quarter of them.
 #[cfg(feature = "gateway")]
-pub(crate) const MAX_TOOL_TASKS_PER_OWNER: usize = 4;
+pub(crate) const MAX_TOOL_TASKS_PER_OWNER: usize = 16;
 #[cfg(feature = "gateway")]
 pub(crate) const POLL_INTERVAL_MS: u64 = 1000;
+/// A task id needs nothing beside it to lead to its run.
+#[cfg(feature = "gateway")]
+const TASK_BINDING: &str = "";
 
 /// Whether this request's client negotiated the MCP Tasks extension.
 #[cfg(feature = "gateway")]
@@ -116,12 +126,16 @@ mod promote {
     use tokio_util::sync::CancellationToken;
     use tracing::Instrument as _;
 
+    use labby_gateway::codemode_runs::{RunOutcome, RunRecorder};
+
     use super::{
-        MAX_TOOL_TASKS_PER_OWNER, POLL_INTERVAL_MS, TOOL_TASK_PREFIX, TOOL_TASK_TTL_MS, lock,
+        MAX_TOOL_TASKS_PER_OWNER, POLL_INTERVAL_MS, TASK_BINDING, TOOL_TASK_PREFIX,
+        TOOL_TASK_TTL_MS, lock,
     };
     use crate::mcp::codemode_input::{InputAsk, serve_ask_on_task};
     use crate::mcp::codemode_input_inline::{InlineInput, RunFuture, run_with_inline_input};
     use crate::mcp::codemode_progress;
+    use crate::mcp::codemode_record::run_outcome;
     use crate::mcp::runtime::McpRouteRuntime;
     use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
 
@@ -203,7 +217,10 @@ mod promote {
 
     impl LabMcpServer {
         /// The existing request-path authority checks, evaluated again now.
-        async fn authority_still_current(&self, context: &RequestContext<RoleServer>) -> bool {
+        pub(crate) async fn authority_still_current(
+            &self,
+            context: &RequestContext<RoleServer>,
+        ) -> bool {
             self.route_team_credentials_current().await
                 && !matches!(
                     crate::mcp::bound_access::project_execution_binding(
@@ -222,6 +239,9 @@ mod promote {
         /// once and each ask is surfaced through `tasks/get` as
         /// `input_required`; if no task slot is free the run falls back to
         /// inline `input_required` results instead.
+        ///
+        /// `record` is on disk before the handle is returned, and holds the
+        /// final result before the task shows it.
         pub(crate) async fn complete_or_promote_to_task<F>(
             &self,
             context: &RequestContext<RoleServer>,
@@ -229,6 +249,7 @@ mod promote {
             after: Duration,
             run: F,
             mut input: Option<InlineInput>,
+            record: Option<Arc<RunRecorder>>,
         ) -> Result<CallToolResponse, ErrorData>
         where
             F: Future<Output = Outcome> + Send + 'static,
@@ -324,6 +345,9 @@ mod promote {
             let mut shown = progress.status();
             let options = options.with_status_message(shown.clone());
             let span = tracing::Span::current();
+            let kept = record.clone();
+            // Stops the run when its caller is gone before it got the handle.
+            let unclaimed = cancel.clone().drop_guard();
             let mut task = registry.manager.spawn(options, move |task| {
                 let task_id = format!("{TOOL_TASK_PREFIX}{}", task.task_id());
                 Box::pin(
@@ -343,6 +367,9 @@ mod promote {
                                 () = task.cancelled() => {
                                     cancel.cancel();
                                     drop(std::panic::AssertUnwindSafe(run).catch_unwind().await);
+                                    if let Some(record) = &record {
+                                        record.finish(RunOutcome::Cancelled).await;
+                                    }
                                     tracing::info!(surface = "mcp", service = "codemode",
                                         action = "tool_task.cancelled", task_id,
                                         elapsed_ms = started.elapsed().as_millis(), "tool task cancelled");
@@ -390,6 +417,9 @@ mod promote {
                             )
                             .await;
                         }
+                        if let Some(record) = &record {
+                            record.finish(run_outcome(&result)).await;
+                        }
                         // Last, so that no poll sees a working task say so. A
                         // script that threw or timed out completes the task,
                         // with an error as its result.
@@ -407,6 +437,16 @@ mod promote {
                 owners.insert(task.task_id.clone(), (owner.clone(), now + retain));
             }
             task.task_id = format!("{TOOL_TASK_PREFIX}{}", task.task_id);
+            if let Some(record) = kept {
+                let ttl = Duration::from_millis(ttl_ms);
+                tokio::select! {
+                    () = record.keep(&task.task_id, TASK_BINDING, ttl) => {}
+                    () = context.ct.cancelled() => {
+                        return Err(ErrorData::internal_error("Code Mode request cancelled", None));
+                    }
+                }
+            }
+            drop(unclaimed.disarm());
             tracing::info!(
                 surface = "mcp",
                 service = "codemode",
@@ -450,30 +490,106 @@ impl LabMcpServer {
         String::new()
     }
 
-    pub(crate) fn get_tool_task(
+    /// The run of a task this process does not have: it ended with an earlier
+    /// one, belongs to another live one, or was dropped here.
+    #[cfg(feature = "gateway")]
+    async fn recovered_task(
+        &self,
+        task_id: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Recovered, ErrorData> {
+        self.recovered_run(task_id, TASK_BINDING, context)
+            .await?
+            .ok_or_else(not_found)
+    }
+
+    pub(crate) async fn get_tool_task(
         &self,
         task_id: &str,
         context: &RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, ErrorData> {
-        let detailed = self
+        let here = self
             .route_runtime
             .tool_tasks
-            .detailed(task_id, &self.tool_task_owner(context))?;
+            .detailed(task_id, &self.tool_task_owner(context));
+        #[cfg(feature = "gateway")]
+        if let Some(recovered) = self.record_instead_of(&here, task_id, context).await? {
+            let max_bytes = self.code_mode_response_bytes().await;
+            return Ok(GetTaskResult::new(recovered.into_task(task_id, max_bytes)));
+        }
+        let detailed = here?;
+        // The run asks what the app that started it can answer; another app of
+        // the same owner may be the one that looks.
+        if let rmcp::model::TaskPayload::InputRequired { input_requests } = &detailed.payload {
+            crate::mcp::legacy_input::refuse_undeclared_questions(
+                context,
+                "tasks/get",
+                input_requests,
+            )?;
+        }
         Ok(GetTaskResult::new(detailed))
     }
 
-    pub(crate) fn cancel_tool_task(
+    /// The record of a run that this process does not hold, or whose time was
+    /// up: rmcp then fails the task, and only the record knows what it did.
+    #[cfg(feature = "gateway")]
+    async fn record_instead_of(
+        &self,
+        here: &Result<DetailedTask, ErrorData>,
+        task_id: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Option<Recovered>, ErrorData> {
+        match here {
+            Err(_) => self.recovered_task(task_id, context).await.map(Some),
+            Ok(task) if task.task.status == TaskStatus::Failed => {
+                let recovered = self.recovered_task(task_id, context).await.ok();
+                // The run may take a moment to stop. Until then it is not over.
+                Ok(recovered.filter(|recovered| {
+                    !matches!(
+                        recovered.state(),
+                        StoredRunState::Finished(_) | StoredRunState::Failed(_)
+                    )
+                }))
+            }
+            Ok(_) => Ok(None),
+        }
+    }
+
+    /// Response budget of a Code Mode result.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn code_mode_response_bytes(&self) -> usize {
+        match &self.gateway_manager {
+            Some(manager) => manager.code_mode_config().await,
+            None => labby_runtime::CodeModeConfig::default(),
+        }
+        .response_envelope_max_bytes()
+    }
+
+    pub(crate) async fn cancel_tool_task(
         &self,
         task_id: &str,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
+        let terminal = || ErrorData::invalid_params("task already terminal", None);
         let registry = &self.route_runtime.tool_tasks;
-        let detailed = registry.detailed(task_id, &self.tool_task_owner(context))?;
+        let here = registry.detailed(task_id, &self.tool_task_owner(context));
+        #[cfg(feature = "gateway")]
+        if let Some(recovered) = self.record_instead_of(&here, task_id, context).await? {
+            if self.cancel_left_tasks(&recovered, context).await? {
+                return Ok(());
+            }
+            return match recovered.state() {
+                StoredRunState::Working { elsewhere: true } => Err(runs_elsewhere()),
+                // Its time was up, and it is being stopped already.
+                StoredRunState::Working { elsewhere: false } => Ok(()),
+                _ => Err(terminal()),
+            };
+        }
         if !matches!(
-            detailed.task.status,
+            here?.task.status,
             TaskStatus::Working | TaskStatus::InputRequired
         ) {
-            return Err(ErrorData::invalid_params("task already terminal", None));
+            return Err(terminal());
         }
         let id = &task_id[TOOL_TASK_PREFIX.len()..];
         registry.manager.cancel_task(id).map_err(|_| not_found())
@@ -481,20 +597,37 @@ impl LabMcpServer {
 
     /// Deliver the caller's answers to input requests a Code Mode tool task
     /// forwarded from an upstream server. Unknown or already answered keys
-    /// are ignored, as the Tasks extension requires.
-    pub(crate) fn update_tool_task(
+    /// are ignored, as the Tasks extension requires; so is an answer for a run
+    /// that was stopped, which `tasks/get` then says.
+    pub(crate) async fn update_tool_task(
         &self,
         task_id: &str,
         input_responses: rmcp::model::InputResponses,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
         let registry = &self.route_runtime.tool_tasks;
-        let id = registry.owned(task_id, &self.tool_task_owner(context))?;
+        let here = registry.owned(task_id, &self.tool_task_owner(context));
+        #[cfg(feature = "gateway")]
+        if here.is_err() {
+            return match self.recovered_task(task_id, context).await?.state() {
+                StoredRunState::Working { .. } => Err(runs_elsewhere()),
+                _ => Ok(()),
+            };
+        }
         registry
             .manager
-            .update_task(&id, input_responses)
+            .update_task(&here?, input_responses)
             .map_err(|_| not_found())
     }
+}
+
+#[cfg(feature = "gateway")]
+fn runs_elsewhere() -> ErrorData {
+    ErrorData::invalid_request(
+        "this task runs in another Labby process, which is still live; only its status can be \
+         read here",
+        None,
+    )
 }
 
 #[cfg(all(test, feature = "gateway"))]

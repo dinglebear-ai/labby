@@ -22,6 +22,8 @@
 
 //! Core Labby runtime, command, API, gateway, setup, and operator surfaces.
 
+#[cfg(feature = "gateway")]
+pub(crate) mod a2ui;
 #[allow(dead_code)]
 mod access;
 #[allow(unreachable_pub)]
@@ -59,6 +61,7 @@ pub mod live_gateway;
 pub mod log_fmt;
 #[allow(unreachable_pub)]
 pub mod mcp;
+pub(crate) mod memory;
 pub mod net;
 pub(crate) mod notifications;
 #[allow(unreachable_pub)]

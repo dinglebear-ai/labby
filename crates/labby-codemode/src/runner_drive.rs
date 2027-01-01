@@ -183,10 +183,10 @@ impl Drop for CancelExecutionOnDrop {
     }
 }
 
-struct PreparedOutcome {
-    outcome: ToolCallOutcome,
+pub(crate) struct PreparedOutcome {
+    pub(crate) outcome: ToolCallOutcome,
     serialized_len: usize,
-    receipt: Option<CodeModeArtifactReceipt>,
+    pub(crate) receipt: Option<CodeModeArtifactReceipt>,
 }
 
 // Concrete future type for pending tool calls.

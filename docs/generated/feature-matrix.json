@@ -47,6 +47,7 @@
         "dep:labby-codemode",
         "dep:notify",
         "dep:labby-gateway",
+        "dep:jsonschema",
         "dep:labby-openapi",
         "labby-openapi?/mcp-schema",
         "web-ui",

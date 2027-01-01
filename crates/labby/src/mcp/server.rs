@@ -416,6 +416,10 @@ pub struct LabMcpServer {
     /// reused for a later interactive relay. The historical field name is kept
     /// to avoid a noisy mechanical rename.
     pub(crate) relay_session_id: u64,
+    /// What this handler's caller may follow, where it is known before a
+    /// subscription is acknowledged.
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))]
+    pub(crate) noted_caller: crate::mcp::own_resources::NotedCaller,
     #[cfg(test)]
     pub(crate) code_mode_widget_callbacks_enabled_for_test: bool,
 }
@@ -535,6 +539,99 @@ fn connected_client_from_discovery(
             trust_forwarded_headers,
         ),
         user_agent: crate::mcp::context::user_agent_from_extensions(extensions),
+    }
+}
+
+impl LabMcpServer {
+    /// What this server announces. `get_info` is what the SDK checks requests
+    /// against, which is wider: see `resource_operations::open_directory_read`.
+    #[allow(deprecated)]
+    fn server_info(&self) -> ServerConfig {
+        #[cfg(feature = "gateway")]
+        let gateway_manager_configured = self.gateway_manager.is_some();
+        #[cfg(not(feature = "gateway"))]
+        let gateway_manager_configured = false;
+        // Every MCP session initialize asks for this, so it is DEBUG: a
+        // dashboard polling over fresh sessions logged it hundreds of times
+        // an hour.
+        tracing::debug!(
+            surface = "mcp",
+            service = "labby",
+            action = "server.info",
+            subsystem = "mcp_server",
+            phase = "server.info",
+            builtin_service_count = self.registry.services().len(),
+            gateway_manager_configured,
+            "advertising MCP server capabilities"
+        );
+        let builder = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .enable_resources()
+            .enable_resources_list_changed()
+            .enable_prompts()
+            .enable_prompts_list_changed()
+            .enable_completions();
+        let builder = builder
+            .enable_extensions_with(mcp_extensions({
+                #[cfg(feature = "skills")]
+                {
+                    self.supports_skill_directories()
+                }
+                #[cfg(not(feature = "skills"))]
+                {
+                    false
+                }
+            }))
+            .enable_tasks();
+        let builder = if gateway_manager_configured || self.stash_changes_served() {
+            builder.enable_resources_subscribe()
+        } else {
+            builder
+        };
+        #[cfg(feature = "gateway")]
+        let mut capabilities = builder.build();
+        #[cfg(feature = "gateway")]
+        if self.events_visible() {
+            // SEP-3415 advertises Events as an extension. The bare `events`
+            // key predates the extension and stays for existing clients.
+            capabilities
+                .extensions
+                .get_or_insert_with(Default::default)
+                .insert(
+                    super::agent_events::EVENTS_EXTENSION.to_owned(),
+                    // Upstream event types come and go with their upstreams,
+                    // so Labby announces `notifications/events/list_changed`.
+                    serde_json::Map::from_iter([(
+                        "listChanged".to_owned(),
+                        serde_json::Value::Bool(true),
+                    )]),
+                );
+            capabilities.extra.insert(
+                "events".to_owned(),
+                serde_json::Value::Object(Default::default()),
+            );
+        }
+        #[cfg(not(feature = "gateway"))]
+        let mut capabilities = builder.build();
+        self.announce_extensions(&mut capabilities);
+        #[cfg(feature = "gateway")]
+        let channel = self.channel_enabled();
+        #[cfg(feature = "gateway")]
+        if channel {
+            super::claude_channel::ChannelSession::advertise(&mut capabilities);
+        }
+        let mut info = ServerConfig::new(capabilities);
+        // Title, description and website match Labby's Server Card, so a client
+        // comparing the card with `server/discover` finds no contradiction.
+        info.server_info = rmcp::model::Implementation::new("labby", env!("CARGO_PKG_VERSION"))
+            .with_title(super::native_metadata::LABBY_TITLE)
+            .with_description(super::native_metadata::LABBY_DESCRIPTION)
+            .with_website_url(super::native_metadata::LABBY_REPOSITORY_URL)
+            .with_icons(super::native_metadata::server_icons());
+        // `instructions` depend on the caller, so `initialize` and `discover`
+        // add them with `caller_instructions`.
+        info
     }
 }
 
@@ -677,13 +774,13 @@ impl ServerHandler for LabMcpServer {
         context.peer.set_peer_info(request.clone());
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
-        let mut info = self.get_info();
+        let mut info = self.server_info();
         info.instructions = caller_view.caller_instructions(&context).await;
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
         #[cfg(feature = "gateway")]
         caller_view
-            .merge_upstream_extensions(&mut info.capabilities)
+            .merge_upstream_extensions(&mut info.capabilities, &context)
             .await;
         // RMCP adapts subsequent request validation and wire behavior from the
         // negotiated peer version. Echo the requested version because every
@@ -699,92 +796,9 @@ impl ServerHandler for LabMcpServer {
         Ok(info)
     }
 
-    #[allow(deprecated)]
     fn get_info(&self) -> ServerConfig {
-        #[cfg(feature = "gateway")]
-        let gateway_manager_configured = self.gateway_manager.is_some();
-        #[cfg(not(feature = "gateway"))]
-        let gateway_manager_configured = false;
-        // Every MCP session initialize asks for this, so it is DEBUG: a
-        // dashboard polling over fresh sessions logged it hundreds of times
-        // an hour.
-        tracing::debug!(
-            surface = "mcp",
-            service = "labby",
-            action = "server.info",
-            subsystem = "mcp_server",
-            phase = "server.info",
-            builtin_service_count = self.registry.services().len(),
-            gateway_manager_configured,
-            "advertising MCP server capabilities"
-        );
-        let builder = ServerCapabilities::builder()
-            .enable_tools()
-            .enable_tool_list_changed()
-            .enable_resources()
-            .enable_resources_list_changed()
-            .enable_prompts()
-            .enable_prompts_list_changed()
-            .enable_completions();
-        let builder = builder
-            .enable_extensions_with(mcp_extensions({
-                #[cfg(feature = "skills")]
-                {
-                    self.supports_skill_directories_snapshot()
-                }
-                #[cfg(not(feature = "skills"))]
-                {
-                    false
-                }
-            }))
-            .enable_tasks();
-        let builder = if gateway_manager_configured || self.stash_changes_served() {
-            builder.enable_resources_subscribe()
-        } else {
-            builder
-        };
-        #[cfg(feature = "gateway")]
-        let mut capabilities = builder.build();
-        #[cfg(feature = "gateway")]
-        if self.events_visible() {
-            // SEP-3415 advertises Events as an extension. The bare `events`
-            // key predates the extension and stays for existing clients.
-            capabilities
-                .extensions
-                .get_or_insert_with(Default::default)
-                .insert(
-                    super::agent_events::EVENTS_EXTENSION.to_owned(),
-                    // Upstream event types come and go with their upstreams,
-                    // so Labby announces `notifications/events/list_changed`.
-                    serde_json::Map::from_iter([(
-                        "listChanged".to_owned(),
-                        serde_json::Value::Bool(true),
-                    )]),
-                );
-            capabilities.extra.insert(
-                "events".to_owned(),
-                serde_json::Value::Object(Default::default()),
-            );
-        }
-        #[cfg(not(feature = "gateway"))]
-        let mut capabilities = builder.build();
-        self.announce_extensions(&mut capabilities);
-        #[cfg(feature = "gateway")]
-        let channel = self.channel_enabled();
-        #[cfg(feature = "gateway")]
-        if channel {
-            super::claude_channel::ChannelSession::advertise(&mut capabilities);
-        }
-        let mut info = ServerConfig::new(capabilities);
-        // Title, description and website match Labby's Server Card, so a client
-        // comparing the card with `server/discover` finds no contradiction.
-        info.server_info = rmcp::model::Implementation::new("labby", env!("CARGO_PKG_VERSION"))
-            .with_title(super::native_metadata::LABBY_TITLE)
-            .with_description(super::native_metadata::LABBY_DESCRIPTION)
-            .with_website_url(super::native_metadata::LABBY_REPOSITORY_URL)
-            .with_icons(super::native_metadata::server_icons());
-        // `instructions` depend on the caller, so `initialize` and `discover`
-        // add them with `caller_instructions`.
+        let mut info = self.server_info();
+        super::resource_operations::open_directory_read(&mut info.capabilities);
         info
     }
 
@@ -877,6 +891,9 @@ impl ServerHandler for LabMcpServer {
             let caller_view = self.for_caller(&context.extensions).await;
             let params = serde_json::to_value(request)
                 .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+            if let Some(listed) = caller_view.list_resource_directory(&params, &context).await {
+                return super::skills::native_skills_result(listed?);
+            }
             let result = caller_view
                 .handle_skill_directory_request(
                     &CustomRequest::new(
@@ -917,6 +934,12 @@ impl ServerHandler for LabMcpServer {
 
             #[cfg(feature = "skills")]
             if request.method == labby_runtime::skills::wire::RESOURCES_DIRECTORY_READ_METHOD {
+                if let Some(params) = &request.params
+                    && let Some(listed) =
+                        caller_view.list_resource_directory(params, &context).await
+                {
+                    return listed;
+                }
                 return caller_view
                     .handle_skill_directory_request(&request, &context)
                     .await;
@@ -985,7 +1008,7 @@ impl ServerHandler for LabMcpServer {
         self.observe_client(&context).await;
 
         #[allow(unused_mut)]
-        let mut info = self.get_info();
+        let mut info = self.server_info();
         info.instructions = caller_view.caller_instructions(&context).await;
         #[cfg(feature = "gateway")]
         self.add_inbox_binding(&context, &mut info);
@@ -1002,13 +1025,11 @@ impl ServerHandler for LabMcpServer {
                 .capabilities
                 .extensions
                 .get_or_insert_with(ExtensionCapabilities::new)
-                .extend(mcp_extensions(
-                    caller_view.supports_skill_directories().await,
-                ));
+                .extend(mcp_extensions(caller_view.supports_skill_directories()));
         }
         #[cfg(feature = "gateway")]
         caller_view
-            .merge_upstream_extensions(&mut result.capabilities)
+            .merge_upstream_extensions(&mut result.capabilities, &context)
             .await;
         Ok(result)
     }
@@ -1018,14 +1039,16 @@ impl ServerHandler for LabMcpServer {
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
         let mut accepted = requested.clone();
-        // The only extension field Labby honors is SEP-3415's
-        // `eventsListChanged`, and only where it advertises Events.
+        // Labby itself honors SEP-3415's `eventsListChanged`, where it
+        // advertises Events. Fields it doesn't know go to connected servers.
         #[cfg(feature = "gateway")]
         {
             let events = self.events_visible();
-            accepted
-                .extensions
-                .retain(|key, _| events && key == super::agent_events::EVENTS_LIST_CHANGED_FILTER);
+            let passed_on = self.accepted_extension_fields(requested);
+            accepted.extensions.retain(|key, _| {
+                (events && key == super::agent_events::EVENTS_LIST_CHANGED_FILTER)
+                    || passed_on.contains(key)
+            });
         }
         #[cfg(not(feature = "gateway"))]
         accepted.extensions.clear();
@@ -1044,7 +1067,9 @@ impl ServerHandler for LabMcpServer {
                 uris.iter()
                     .filter(|uri| {
                         #[cfg(feature = "gateway")]
-                        if self.resource_uri_deliverable(uri, &deliverable) {
+                        if self.resource_uri_deliverable(uri, &deliverable)
+                            || self.may_follow_own(uri, self.noted_caller.documents)
+                        {
                             return true;
                         }
                         self.take_stash_uri(uri, &mut stash_files)
@@ -1058,6 +1083,24 @@ impl ServerHandler for LabMcpServer {
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
         let caller_view = self.for_caller(&context.request_context().extensions).await;
+        // The acknowledgment is out by now and names what Labby took on. Where
+        // that is nothing, an open stream would be a silent one: end it and say
+        // why. So too where it is more than this caller may read, which only a
+        // connection without a request of its own can come to.
+        self.refuse_silent_subscription(
+            context.requested(),
+            context.accepted(),
+            context.request_context(),
+        )?;
+        #[cfg(feature = "gateway")]
+        caller_view.check_own_resources(
+            context
+                .accepted()
+                .resource_subscriptions
+                .as_deref()
+                .unwrap_or_default(),
+            context.request_context(),
+        )?;
         // Seed from the contract this session actually completed through
         // `tools/list`, never from a fresh live-state sample. Re-sampling here
         // loses the list(A) -> mutate(B) -> subscribe race by treating B as if
@@ -1113,6 +1156,13 @@ impl ServerHandler for LabMcpServer {
             contract,
             last_contract,
         );
+        #[cfg(feature = "gateway")]
+        let registered = crate::mcp::peers::RegisteredPeer {
+            listener_capabilities: Arc::new(super::extension_notices::listener_capabilities(
+                &context,
+            )),
+            ..registered
+        };
         let registration_id = registered.registration_id;
         peers.push(registered.clone());
         tracing::info!(
@@ -1152,11 +1202,21 @@ impl ServerHandler for LabMcpServer {
             work.only_listens();
         }
         let stopping = &self.peers.stopping;
-        tokio::select! {
-            () = context.cancelled() => {}
-            () = stopping.cancelled() => {}
-            () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => {}
-        }
+        #[cfg(feature = "gateway")]
+        let own = self.follow_own_resources(context.request_context(), &registered.target);
+        #[cfg(not(feature = "gateway"))]
+        let own = std::future::pending();
+        #[cfg(feature = "gateway")]
+        let notices = Box::pin(self.relay_extension_notices(&context));
+        #[cfg(not(feature = "gateway"))]
+        let notices = std::future::pending();
+        let ended = tokio::select! {
+            () = context.cancelled() => Ok(()),
+            () = stopping.cancelled() => Ok(()),
+            () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => Ok(()),
+            ended = own => ended,
+            ended = notices => ended,
+        };
 
         let mut peers = self.peers.write().await;
         peers.retain(|registered| registered.registration_id != registration_id);
@@ -1170,7 +1230,7 @@ impl ServerHandler for LabMcpServer {
             route_scope = route_scope_label,
             "mcp notification subscription disconnected"
         );
-        Ok(())
+        ended
     }
 
     #[allow(deprecated)]
@@ -1184,12 +1244,20 @@ impl ServerHandler for LabMcpServer {
             .legacy_peer_target()
             .await
             .ok_or_else(ErrorData::method_not_found::<rmcp::model::SubscribeRequestMethod>)?;
+        #[cfg(feature = "gateway")]
+        if caller_view.own_resource_subscribable(&request.uri) {
+            caller_view.check_own_resources(std::slice::from_ref(&request.uri), &context)?;
+            target.subscribe_resource(&request.uri);
+            self.follow_own_resources_for_session(&context, target);
+            return Ok(());
+        }
         if !caller_view.resource_uri_subscribable(&request.uri) {
             return Err(super::agent_error::invalid_params(
                 "invalid_param",
                 format!(
-                    "Resource `{}` cannot be subscribed on this route: no upstream visible here delivers updates for it.",
-                    request.uri
+                    "`{}` cannot be followed: {}.",
+                    request.uri,
+                    super::own_resources::why_not_subscribable(&request.uri)
                 ),
                 None,
                 &labby_runtime::agent_error::AgentErrorContext::for_service_action(
@@ -1327,9 +1395,13 @@ impl ServerHandler for LabMcpServer {
         let caller_view = self.for_caller(&context.extensions).await;
         #[cfg(feature = "gateway")]
         self.observe_client(&context).await;
-        Ok(provenance::stamp_list_resources_result(
-            Box::pin(caller_view.list_resources_impl(request, context)).await?,
-        ))
+        #[cfg(feature = "gateway")]
+        let asked_by = context.clone();
+        #[cfg_attr(not(feature = "gateway"), allow(unused_mut))]
+        let mut listed = Box::pin(caller_view.list_resources_impl(request, context)).await?;
+        #[cfg(feature = "gateway")]
+        caller_view.say_what_can_be_followed(&mut listed.resources, &asked_by);
+        Ok(provenance::stamp_list_resources_result(listed))
     }
 
     async fn list_resource_templates(
@@ -1411,10 +1483,7 @@ impl ServerHandler for LabMcpServer {
                     let result =
                         super::interceptors::respond_result(intercepted.as_ref(), result, &context)
                             .await?;
-                    result
-                        .with_ttl_ms(ttl_ms)
-                        .with_cache_scope(CacheScope::Private)
-                        .into()
+                    super::cache_hints::with_read_hints(result, &request, ttl_ms).into()
                 }
                 incomplete => incomplete,
             };
@@ -1525,8 +1594,9 @@ impl ServerHandler for LabMcpServer {
     ) -> Result<GetTaskResult, ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
-            return self
+            return caller_view
                 .get_tool_task(&request.task_id, &context)
+                .await
                 .map(provenance::stamp_get_task_result);
         }
         #[cfg(feature = "gateway")]
@@ -1548,6 +1618,18 @@ impl ServerHandler for LabMcpServer {
             .await
             .map_err(labby_gateway::upstream::pool::task_route_protocol_error)?;
             super::labels::drop_forged_task_account(&mut result);
+            if let rmcp::model::TaskPayload::InputRequired { input_requests } =
+                &mut result.task.payload
+            {
+                input_requests
+                    .values_mut()
+                    .for_each(labby_gateway::upstream::pool::drop_approval_mark);
+                super::legacy_input::refuse_undeclared_questions(
+                    &context,
+                    "tasks/get",
+                    input_requests,
+                )?;
+            }
             return Ok(provenance::stamp_get_task_result(result));
         }
         Err(ErrorData::invalid_params("task not found", None))
@@ -1560,11 +1642,9 @@ impl ServerHandler for LabMcpServer {
     ) -> Result<(), ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
-            return self.update_tool_task(
-                &request.task_id,
-                request.input_responses.clone(),
-                &context,
-            );
+            return caller_view
+                .update_tool_task(&request.task_id, request.input_responses.clone(), &context)
+                .await;
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]
@@ -1597,7 +1677,9 @@ impl ServerHandler for LabMcpServer {
     ) -> Result<(), ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
-            return self.cancel_tool_task(&request.task_id, &context);
+            return caller_view
+                .cancel_tool_task(&request.task_id, &context)
+                .await;
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]
@@ -1811,16 +1893,21 @@ impl LabMcpServer {
     /// Whether `uri` is an exact resource URI some upstream visible on this
     /// route has acknowledged for update delivery.
     #[cfg(feature = "gateway")]
-    fn resource_uri_deliverable(
+    pub(crate) fn resource_uri_deliverable(
         &self,
         uri: &str,
         deliverable: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     ) -> bool {
-        self.route_scope.exposes_resources()
+        // `for_caller` narrows every other request like this.
+        let route_scope = match (&self.route_scope, &self.noted_caller.member) {
+            (McpRouteScope::Root, Some(member)) => member,
+            (route_scope, _) => route_scope,
+        };
+        route_scope.exposes_resources()
             && deliverable.get(uri).is_some_and(|owners| {
                 owners
                     .iter()
-                    .any(|owner| self.route_scope.allows_upstream(owner))
+                    .any(|owner| route_scope.allows_upstream(owner))
             })
     }
 
@@ -1922,6 +2009,7 @@ mod tests {
             transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -1975,7 +2063,7 @@ mod tests {
 
     #[cfg(all(feature = "skills", feature = "gateway", feature = "proxy-testkit"))]
     #[tokio::test]
-    async fn directory_request_rechecks_config_after_discovery_without_hiding_skills() {
+    async fn directories_stay_open_when_a_connected_servers_skills_are_passed_on() {
         use labby_gateway::gateway::manager::{GatewayManager, GatewayRuntimeHandle};
         use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
         use labby_runtime::skills::wire::{
@@ -2059,35 +2147,30 @@ mod tests {
                 ..Default::default()
             })
             .await;
-        let denied = running
+        // The server above is down. Labby's own folders stay open all the same.
+        let own = running
             .service()
             .on_custom_request(directory_request, context())
             .await
-            .unwrap_err();
-        assert_eq!(denied.code, rmcp::model::ErrorCode::INVALID_PARAMS);
-        let denied_dispatch = rmcp::Service::handle_request(
-            running.service(),
-            rmcp::model::ClientRequest::ReadResourceDirectoryRequest(
-                rmcp::model::ReadResourceDirectoryRequest::new(
-                    rmcp::model::ReadResourceDirectoryRequestParams::new(
-                        "skill://labby/using-labby",
-                    ),
-                ),
-            ),
-            context(),
-        )
-        .await
-        .expect_err("revoked directory capability blocks native dispatch");
-        assert_eq!(
-            denied_dispatch.code,
-            rmcp::model::ErrorCode::METHOD_NOT_FOUND
-        );
-
+            .unwrap();
+        assert_eq!(own.0["resources"], result.0["resources"]);
         let changed = running.service().discover(context()).await.unwrap();
-        assert!(
-            !changed.capabilities.extensions.as_ref().unwrap()[SKILLS_EXTENSION_KEY]
-                .contains_key("directoryRead")
+        assert_eq!(
+            changed.capabilities.extensions.as_ref().unwrap()[SKILLS_EXTENSION_KEY]
+                .get("directoryRead"),
+            Some(&serde_json::Value::Bool(true))
         );
+        running
+            .service()
+            .on_custom_request(
+                CustomRequest::new(
+                    RESOURCES_DIRECTORY_READ_METHOD,
+                    Some(serde_json::json!({"uri":"skill://remote/skill/any"})),
+                ),
+                context(),
+            )
+            .await
+            .expect_err("a folder of a server that is down has no answer");
         let skills = running
             .service()
             .on_custom_request(

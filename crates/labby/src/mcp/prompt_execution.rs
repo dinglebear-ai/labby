@@ -590,6 +590,7 @@ mod tests {
             transport_label: "test",
             route_scope: McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -700,7 +701,7 @@ mod tests {
         );
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
 
-        for name in ["service-discover", "alpha/missing"] {
+        for name in ["run-action", "alpha/missing"] {
             let bound = transport_binding(&fixture, usize::MAX, now).await;
             let error = running
                 .service()
@@ -1022,7 +1023,7 @@ mod tests {
         let error = running
             .service()
             .get_prompt_impl(
-                GetPromptRequestParams::new("service-discover"),
+                GetPromptRequestParams::new("run-action"),
                 handler_context(
                     running.peer().clone(),
                     Some(fixture.identity),

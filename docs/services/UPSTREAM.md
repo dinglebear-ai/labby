@@ -206,7 +206,7 @@ with `SIGKILL` cannot do this.
 | `proxy_resources` | bool | no | Whether to proxy resources from this upstream. Default: `true`. Also gates direct `lab://upstream/<name>/...` reads; a tools-only upstream's resources read as unknown. |
 | `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. When `false`, its prompts are neither listed nor readable, on the root endpoint and on protected routes. |
 | `proxy_skills` | bool | no | Whether to aggregate this upstream's Agent Skills (SEP-2640). Default: **`false`**, unlike the other `proxy_*` flags — see below. |
-| `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
+| `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) and A2UI surfaces (`a2ui://` layouts) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
 | `share_with_members` | bool | no | Whether people who are not administrators may use an upstream that runs with the installation's own access. Default: `false`. Refused on an upstream where each person signs in on their own. See [Who may use an upstream](#who-may-use-an-upstream). |
 | `expose_tools` | string[] | no | Optional allowlist of tool names/patterns to expose from this upstream. Supports exact names and `*` wildcards. An empty list exposes nothing; omit the key to expose all. |
 | `expose_resources` | string[] | no | Optional allowlist of bare upstream resource URIs/patterns to expose. Same matching rules as `expose_tools`. An empty list exposes nothing; omit the key to expose all. |
@@ -1077,7 +1077,8 @@ sent it when:
 
 - No caller could read it back, because `proxy_resources` is off,
   `expose_resources` hides the URI, or the upstream declares no resources.
-- The client opens it without Labby: `ui://`, `https://`, `http://` and `data:`.
+- It is a UI address, which Labby serves as it is: `ui://` and `a2ui://`.
+- The client opens it without Labby: `https://`, `http://` and `data:`.
 
 The prefix grants nothing: each read still checks the caller's route, loadout
 and grants, so a route without resources refuses these URIs too.
@@ -1117,6 +1118,16 @@ contract. Pool side (`upstream/pool/extensions.rs`):
   connections. In-process services and OAuth subject-scoped upstreams are left
   out, so one caller's identity never shapes another caller's advertisement or
   routing. Lazy upstreams appear once connected.
+- `extension_subjects.rs` keeps what each person's own connection to an OAuth
+  upstream declared, per `(upstream, subject)`. It outlives an idle connection
+  and goes with the sign-in or a configuration change.
+  `declared_extensions_of(config, subject)` connects if needed and returns one
+  upstream's declaration, including extensions that Labby implements.
+  `learn_subject_extensions` does the same for a connect that nobody asked for:
+  only with a stored sign-in, never through a browser, and with a backoff after a
+  failure.
+  `relay_extension_notices` holds the stream behind a listening client's
+  extension fields.
 - The relay keeps the caller's extension and `experimental` keys in its
   capability projection. Relay connections are keyed by a SHA-256 fingerprint
   of the canonical (sorted) projection, so the key is bounded and independent
@@ -1125,6 +1136,7 @@ contract. Pool side (`upstream/pool/extensions.rs`):
   capability-call path as other proxied requests: one deadline for the permit
   wait and the call, cancellation, the response-size cap, breaker and usage
   records, the [429 hold](#rate-limits-http-429) and error passthrough.
+  `subject_scoped_custom_request` is the same on one person's own connection.
   `custom_request_relayed` has the timeout, cancellation, response-size cap and
   error passthrough, but records no breaker result and no hold.
 - A relay connection forwards an upstream's extension notification only when
