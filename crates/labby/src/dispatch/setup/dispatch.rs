@@ -403,12 +403,6 @@ fn settings_config_update_action(caller: SetupCaller, params: &Value) -> Result<
     let patches = super::settings::config_patches_from_entries(&entries)?;
     let expected = super::settings::expected_config_scalars(&entries)?;
     let outcome = write_settings(&path, (&env, seen), &patches, &expected, &mut in_env)?;
-    if patches
-        .iter()
-        .any(|patch| patch.path == "services.built_in_upstream_apis_enabled")
-    {
-        refresh_built_in_upstream_registry(outcome.config.services.built_in_upstream_apis_enabled);
-    }
     to_json(super::settings::SettingsMutationOutcome {
         state: super::settings::state_response(
             &outcome.config,
@@ -1662,14 +1656,6 @@ mod tests {
         assert!(persisted.contains("# keep me"));
         assert!(persisted.contains("[plugin_owned]"));
         assert!(persisted.contains("built_in_upstream_apis_enabled = false"));
-
-        let state = dispatch("settings.state", json!({"section": "features"}))
-            .await
-            .expect("settings state");
-        assert_eq!(
-            state["values"]["services.built_in_upstream_apis_enabled"],
-            false
-        );
 
         crate::registry::set_runtime_built_in_upstream_apis_enabled(previous_runtime);
         crate::config::set_test_config_toml_path(None);

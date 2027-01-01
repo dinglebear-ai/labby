@@ -36,9 +36,9 @@
 # ── Output ───────────────────────────────────────────────────────────────────
 
 [output]
-# Default output format for CLI commands: "human" or "json".
-# Override per-command with --json.
-# format = "human"                       # default: "human"
+# Symbols in CLI output: "unicode" or "ascii".
+# Override with LABBY_SYMBOLS env var.
+# symbols = "unicode"                     # default: "unicode"
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 
@@ -144,24 +144,6 @@
 # Skip the allowlist entirely. Operator takes full responsibility for
 # any command that appears in the gateway config.
 # disable_spawn_guard = false                             # default: false
-
-# ── Local Log Store ───────────────────────────────────────────────────────────
-
-[local_logs]
-# Override with LABBY_LOCAL_LOGS_STORE_PATH env var.
-# store_path = "~/.labby/logs.db"
-
-# Override with LABBY_LOCAL_LOGS_RETENTION_DAYS env var.
-# retention_days = 7                     # default: 7
-
-# Override with LABBY_LOCAL_LOGS_MAX_BYTES env var.
-# max_bytes = 268435456                  # default: 256 MiB
-
-# Override with LABBY_LOCAL_LOGS_QUEUE_CAPACITY env var.
-# queue_capacity = 1024                  # default: 1024
-
-# Override with LABBY_LOCAL_LOGS_SUBSCRIBER_CAPACITY env var.
-# subscriber_capacity = 256              # default: 256
 
 # ── Gateway Code Mode ──────────────────────────────────────────────────────
 
@@ -343,14 +325,6 @@
 # Enable the lab_admin MCP tool (onboarding audit).
 # Override with LABBY_ADMIN_ENABLED=1 env var.
 # enabled = false                         # default: false
-
-# ── Per-Service Preferences ──────────────────────────────────────────────────
-
-[services]
-# Runtime exposure switch for compiled built-in upstream API integrations.
-# Currently retained for compatibility; this checkout does not ship the older
-# first-party upstream integration features.
-# built_in_upstream_apis_enabled = true    # default: true
 
 # ── Setup / Provision Preferences ────────────────────────────────────────────
 
