@@ -767,7 +767,8 @@ impl ServerHandler for LabMcpServer {
             );
         }
         #[cfg(not(feature = "gateway"))]
-        let capabilities = builder.build();
+        let mut capabilities = builder.build();
+        self.announce_extensions(&mut capabilities);
         #[cfg(feature = "gateway")]
         let channel = self.channel_enabled();
         #[cfg(feature = "gateway")]
@@ -970,6 +971,13 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             if request.method == labby_gateway::upstream::pool::linked_wire::LINKED_LIST_METHOD {
                 return caller_view.handle_linked_list(&request, &context).await;
+            }
+
+            if let Some(own) = caller_view
+                .handle_extension_request(&request, &context)
+                .await
+            {
+                return own;
             }
 
             if request.method != MCP_RELAY_CANCELLATION_REQUEST_METHOD {
