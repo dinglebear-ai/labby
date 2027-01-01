@@ -78,9 +78,17 @@ pub const MAX_PASSTHROUGH_SETTINGS_BYTES: usize = 4096;
 /// Longest key kept.
 const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
 
-/// Whether Labby implements `key` itself.
+/// Whether Labby implements `key` itself: always, or through an optional
+/// extension that is on.
 pub fn is_labby_owned_extension(key: &str) -> bool {
+    LABBY_OWNED_EXTENSIONS.contains(&key) || labby_runtime::mcp_extensions::owns_server_key(key)
+}
+
+/// Whether a client's declaration of `key` stops at Labby instead of reaching
+/// connected servers.
+pub fn withholds_client_extension(key: &str) -> bool {
     LABBY_OWNED_EXTENSIONS.contains(&key)
+        || labby_runtime::mcp_extensions::withholds_client_key(key)
 }
 
 /// Method namespaces an extension or experimental key owns: the full key and
@@ -118,6 +126,8 @@ pub fn is_core_method(method: &str) -> bool {
 }
 
 /// Extension and experimental keys a client declared, Labby-owned ones aside.
+/// This decides on notifications and methods, which are Labby's for every key it
+/// owns, also for one that [`withholds_client_extension`] lets through.
 pub fn passthrough_keys(capabilities: &ClientCapabilities) -> impl Iterator<Item = &str> {
     capabilities
         .extensions
@@ -244,26 +254,51 @@ impl UpstreamExtensionDeclaration {
 }
 
 /// Build a declaration from an upstream's server capabilities, or `None` when
-/// it declares nothing Labby passes through.
+/// it declares nothing Labby passes through now.
 pub fn declaration_from_capabilities(
     upstream: &str,
     capabilities: &rmcp::model::ServerCapabilities,
 ) -> Option<UpstreamExtensionDeclaration> {
-    let extensions = bounded_passthrough_map(capabilities.extensions.clone().map(|mut map| {
-        map.retain(|key, _| !is_labby_owned_extension(key));
-        map
-    }))
-    .unwrap_or_default();
-    let experimental = bounded_passthrough_map(capabilities.experimental.clone().map(|mut map| {
-        map.retain(|key, _| !is_labby_owned_extension(key));
-        map
-    }))
-    .unwrap_or_default();
+    lasting_declaration(upstream, capabilities).and_then(passed_through)
+}
+
+/// Like [`declaration_from_capabilities`], but keeps the keys of optional
+/// extensions, whose switches can change while the upstream is away. They don't
+/// count toward [`MAX_PASSTHROUGH_ENTRIES`], so that one that is dropped later
+/// takes no other key's place. Readers apply [`passed_through`].
+pub(super) fn lasting_declaration(
+    upstream: &str,
+    capabilities: &rmcp::model::ServerCapabilities,
+) -> Option<UpstreamExtensionDeclaration> {
+    let keep = |map: &Option<BTreeMap<String, JsonObject>>| {
+        let (optional, other) = map
+            .iter()
+            .flatten()
+            .filter(|(key, _)| !LABBY_OWNED_EXTENSIONS.contains(&key.as_str()))
+            .map(|(key, settings)| (key.clone(), settings.clone()))
+            .partition(|(key, _)| labby_runtime::mcp_extensions::is_server_key(key));
+        let mut kept = bounded_passthrough_map(Some(other)).unwrap_or_default();
+        kept.extend(bounded_passthrough_map(Some(optional)).unwrap_or_default());
+        kept
+    };
+    let extensions = keep(&capabilities.extensions);
+    let experimental = keep(&capabilities.experimental);
     (!extensions.is_empty() || !experimental.is_empty()).then(|| UpstreamExtensionDeclaration {
         upstream: upstream.to_owned(),
         extensions,
         experimental,
     })
+}
+
+/// Drop the keys Labby owns now. `None` when nothing is left.
+fn passed_through(
+    mut declaration: UpstreamExtensionDeclaration,
+) -> Option<UpstreamExtensionDeclaration> {
+    for map in [&mut declaration.extensions, &mut declaration.experimental] {
+        map.retain(|key, _| !is_labby_owned_extension(key));
+    }
+    (!declaration.extensions.is_empty() || !declaration.experimental.is_empty())
+        .then_some(declaration)
 }
 
 /// The extension and experimental entries Labby advertises for one caller.
@@ -420,7 +455,7 @@ impl UpstreamPool {
                             .get(name.as_str())
                             .is_some_and(|config| config.enabled && config.oauth.is_none())
                 })
-                .filter_map(|(_, entry)| entry.extensions.clone()),
+                .filter_map(|(_, entry)| entry.extensions.clone().and_then(passed_through)),
         );
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
         declarations
