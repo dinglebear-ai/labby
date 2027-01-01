@@ -13,15 +13,6 @@ fn scope(edit: impl FnOnce(&mut GatewayLoadoutConfig)) -> McpRouteScope {
 }
 
 #[test]
-fn a_listed_skill_brings_its_server_along_for_skills_alone() {
-    let all = scope(|_| {});
-    assert!(all.allows_skills_of("github") && !all.allows_skills_of("linear"));
-    let one = scope(|it| it.skills = Some(vec!["skill://linear/triage/SKILL.md".into()]));
-    assert!(one.allows_skills_of("linear") && !one.allows_upstream("linear"));
-    assert!(!one.allows_skills_of("github") && one.allows_upstream("github"));
-}
-
-#[test]
 fn listed_files_need_no_service_selection() {
     let files = |files: Option<Vec<String>>| scope(|it| it.files = files);
     assert!(files(Some(vec!["a".into()])).allows_service("stash"));

@@ -14,6 +14,7 @@ mod agent_events;
 pub(crate) mod bound_access;
 #[cfg(feature = "gateway")]
 pub mod bridge;
+pub(crate) mod cache_hints;
 pub mod call_tool;
 #[cfg(feature = "gateway")]
 pub mod call_tool_codemode;
@@ -36,6 +37,8 @@ pub mod context;
 pub mod elicitation;
 pub mod envelope;
 pub mod error;
+#[cfg(feature = "gateway")]
+pub(crate) mod extension_notices;
 #[cfg(feature = "gateway")]
 pub(crate) mod extension_proxy;
 pub(crate) mod extensions;
@@ -62,6 +65,8 @@ pub(crate) mod native_metadata;
 mod notice_identity;
 pub(crate) mod origin_guard;
 pub(crate) mod pagination;
+#[cfg(all(test, feature = "gateway"))]
+mod passed_on_limits_tests;
 pub(crate) mod peer_contract;
 pub mod peers;
 pub(crate) mod permanent_tools;

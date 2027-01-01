@@ -257,6 +257,49 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 host.get_prompt(prompt.to_string(), arguments, caller, surface, scope)
                     .await
             }
+            "extension_request" => {
+                let text = |param: &str| {
+                    params
+                        .get(param)
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| ToolError::MissingParam {
+                            message: format!("extension_request requires a non-empty `{param}`"),
+                            param: param.to_string(),
+                        })
+                        .and_then(|value| {
+                            if value.len() > MAX_CAPABILITY_IDENTIFIER_BYTES {
+                                return Err(ToolError::InvalidParam {
+                                    message: format!(
+                                        "`{param}` exceeds max length {MAX_CAPABILITY_IDENTIFIER_BYTES} bytes"
+                                    ),
+                                    param: param.to_string(),
+                                });
+                            }
+                            Ok(value.to_string())
+                        })
+                };
+                let request = params
+                    .get("params")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Default::default()));
+                if !request.is_object() {
+                    return Err(ToolError::InvalidParam {
+                        message: "extension_request `params` must be an object".to_string(),
+                        param: "params".to_string(),
+                    });
+                }
+                // Boxed: this future sits under every tool call's own.
+                Box::pin(host.extension_request(
+                    text("upstream")?,
+                    text("method")?,
+                    request,
+                    caller,
+                    surface,
+                    scope,
+                ))
+                .await
+            }
             "list_skills" => host.list_skills(caller, surface, scope).await,
             "get_skill" => {
                 let uri = params

@@ -311,6 +311,7 @@ where
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
             healthy_in_process_entry(Arc::clone(&upstream_name_arc), HashMap::new()),
         )
@@ -409,6 +410,7 @@ pub(super) async fn slow_response_pool(upstream_name: &str) -> Arc<UpstreamPool>
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            tools_fresh_until: None,
         },
     );
     pool.resource_upstreams
@@ -563,6 +565,7 @@ impl UpstreamPool {
                     runtime: UpstreamRuntimeMetadata::default(),
                     header_refresh: Default::default(),
                     incarnation: None,
+                    tools_fresh_until: None,
                 },
                 healthy_in_process_entry(Arc::from(upstream_name), HashMap::new()),
             )
@@ -628,6 +631,7 @@ impl UpstreamPool {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
             |_| {},
         )
@@ -684,6 +688,7 @@ impl UpstreamPool {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
             |_| {},
         )
@@ -762,6 +767,7 @@ impl UpstreamPool {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
             |_| {},
         )

@@ -557,11 +557,14 @@ impl UpstreamPool {
             let evicted = self
                 .with_current_subject_gate(&key, &connect_lock, |cache| {
                     let evicted = evict_lru_over_cap(cache, SUBJECT_CONN_MAX_ENTRIES - 1, &key);
+                    let connection = conn.take().expect("connection published once");
+                    self.record_connected_tools(&config.name, Some(subject), &connection);
+                    self.subject_extensions.record(&key, &peer, cache);
                     cache.insert(
                         key.clone(),
                         SubjectScopedConnection {
                             optional_catalogs: Default::default(),
-                            _connection: conn.take().expect("connection published once"),
+                            _connection: connection,
                             peer: peer.clone(),
                             tools: cached_tools,
                             last_used: Instant::now(),
@@ -655,6 +658,7 @@ impl UpstreamPool {
                 .filter_map(|key| cache.remove(&key).map(|entry| (key.0, entry._connection)))
                 .collect::<Vec<_>>();
             gates.retain(|(name, _), _| name != upstream_name);
+            self.subject_extensions.forget_upstream(upstream_name);
             drained
         };
         self.subject_connect_errors
@@ -695,6 +699,7 @@ impl UpstreamPool {
     /// before the pool is swapped out.
     pub(super) async fn evict_all_subject_connections(&self) {
         self.subject_connections.write().await.clear();
+        self.subject_extensions.clear();
         self.subject_connect_errors.write().await.clear();
     }
 

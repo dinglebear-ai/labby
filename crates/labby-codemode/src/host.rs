@@ -336,6 +336,27 @@ pub trait CodeModeHost: Send + Sync {
         }
     }
 
+    /// Send METHOD, which belongs to an MCP extension the host does not
+    /// implement itself, to UPSTREAM with the caller's own sign-in. The host
+    /// must require execution authority, apply the scope, and refuse every
+    /// method of the core protocol and of extensions it implements.
+    fn extension_request(
+        &self,
+        _upstream: String,
+        _method: String,
+        _params: Value,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode extension requests are not available".to_string(),
+            })
+        }
+    }
+
     /// List caller-visible Agent Skills through the product host's canonical
     /// Skills registry. The returned value is a compact metadata envelope.
     fn list_skills(

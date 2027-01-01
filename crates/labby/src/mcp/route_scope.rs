@@ -343,18 +343,6 @@ impl McpRouteScope {
         self.items()?.files.as_ref()
     }
 
-    /// Whether skills of this MCP server can be reached. A listed skill brings
-    /// its server along for skills alone, so tools ask [`Self::allows_upstream`].
-    pub(crate) fn allows_skills_of(&self, upstream: &str) -> bool {
-        match self.only_skills() {
-            Some(skills) => skills.iter().any(|uri| {
-                labby_runtime::skills::parse_skill_uri(uri)
-                    .is_ok_and(|uri| uri.origin() == upstream)
-            }),
-            None => self.allows_upstream(upstream),
-        }
-    }
-
     pub(crate) fn exposes_tools(&self) -> bool {
         match self {
             Self::Root | Self::MemberRoot { .. } => true,

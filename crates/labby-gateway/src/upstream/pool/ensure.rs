@@ -19,6 +19,7 @@ use super::super::types::{UpstreamCapability, UpstreamRuntimeOwner};
 use super::TestUpstreamConnector;
 use super::UpstreamPool;
 use super::bounded_connect::BoundedConnectError;
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::entries::{lazy_upstream_entry, resolve_upstream_exposure_policies};
 use super::helpers::{cached_upstream_tool, upstream_discovery_timeout, upstream_name_is_uri_safe};
@@ -68,7 +69,7 @@ fn validated_lazy_entry(config: &UpstreamConfig) -> Option<super::super::types::
 }
 
 impl UpstreamPool {
-    pub(super) fn upstream_config_matches(&self, config: &UpstreamConfig) -> bool {
+    pub fn upstream_config_matches(&self, config: &UpstreamConfig) -> bool {
         let fingerprint = crate::gateway::code_mode::catalog_cache::fingerprint(config);
         self.upstream_config_fingerprints
             .get(&config.name)
@@ -633,10 +634,13 @@ impl UpstreamPool {
             entry.peer.clone()
         };
 
-        let tools = catalog_pagination::list_tools(
+        let freshness = PageFreshness::default();
+        self.forget_list_freshness(&config.name, Some(subject), UpstreamListing::Tools);
+        let tools = catalog_pagination::list_tools_noting(
             &peer,
             upstream_discovery_timeout(config, self.request_timeout),
             MAX_UPSTREAM_TOOLS,
+            &freshness,
         )
         .await;
         let _oauth_publication = self
@@ -686,6 +690,13 @@ impl UpstreamPool {
         entry.optional_catalogs.tools_revision =
             entry.optional_catalogs.tools_revision.saturating_add(1);
         entry.last_used = Instant::now();
+        self.record_list_freshness(
+            &config.name,
+            Some(subject),
+            &peer,
+            UpstreamListing::Tools,
+            &freshness,
+        );
         Ok(())
     }
 
@@ -734,6 +745,8 @@ impl UpstreamPool {
             .map(|tool| cached_upstream_tool(tool, &upstream_name))
             .collect::<HashMap<_, _>>();
 
+        // These tools come without a word on how long they stay fresh.
+        self.forget_list_freshness(&config.name, None, UpstreamListing::Tools);
         let mut catalog = self.catalog_write().await;
         if let Some(entry) = catalog.get_mut(&config.name) {
             entry.tools = tools;

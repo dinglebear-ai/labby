@@ -12,6 +12,23 @@ const PREFIX: &str = "lab://upstream/disk/";
 #[derive(Clone)]
 struct Disk {
     declares: bool,
+    /// Whose sign-in each request carried, `nobody` without one.
+    seen: Seen,
+}
+
+type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+impl Disk {
+    fn see(&self, context: &RequestContext<RoleServer>) {
+        let person = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.headers.get("authorization"))
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or("nobody");
+        self.seen.lock().unwrap().push(person.to_owned());
+    }
 }
 
 impl ServerHandler for Disk {
@@ -47,8 +64,9 @@ impl ServerHandler for Disk {
     async fn read_resource_directory(
         &self,
         request: rmcp::model::ReadResourceDirectoryRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ReadResourceDirectoryResult, ErrorData> {
+        self.see(&context);
         let folder = |uri: &str| json!({"uri": uri, "name": "f", "mimeType": DIRECTORY_TYPE});
         let listed = match (request.uri.as_str(), request.cursor.as_deref()) {
             ("mem://open", _) => json!({"resources": [
@@ -85,8 +103,9 @@ impl ServerHandler for Disk {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        self.see(&context);
         let text = match request.uri.as_str() {
             "mem://open/tree/docs/plan.md" => "A plan for\nthe  Walrus.",
             "mem://open/tree/b%20b.txt" => "No animals.",
@@ -105,8 +124,9 @@ impl ServerHandler for Disk {
     async fn on_custom_request(
         &self,
         request: CustomRequest,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
+        self.see(&context);
         let params = request.params.unwrap();
         let uri = params["uri"].clone();
         if params["ifMatch"] == "stale" {
@@ -148,6 +168,42 @@ impl ServerHandler for Disk {
 struct Gateway {
     manager: Arc<crate::dispatch::gateway::manager::GatewayManager>,
     task: tokio::task::JoinHandle<()>,
+    seen: Seen,
+}
+
+/// The sign-ins of Alice and Bob to UPSTREAM, each with a token of their name.
+async fn sign_ins(
+    upstream: &crate::config::UpstreamConfig,
+) -> labby_auth::upstream::cache::OauthClientCache {
+    use rmcp::transport::auth::{
+        AuthClient, AuthorizationManager, CredentialStore as _, InMemoryCredentialStore,
+        OAuthTokenResponse, StoredCredentials, VendorExtraTokenFields,
+    };
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let cache =
+        labby_auth::upstream::cache::OauthClientCache::new(Arc::new(dashmap::DashMap::new()));
+    for person in ["alice", "bob"] {
+        let token = OAuthTokenResponse::new(
+            oauth2::AccessToken::new(person.to_owned()),
+            oauth2::basic::BasicTokenType::Bearer,
+            VendorExtraTokenFields::default(),
+        );
+        let store = InMemoryCredentialStore::new();
+        store
+            .save(StoredCredentials::new(
+                "fixture".to_owned(),
+                Some(token),
+                Vec::new(),
+                None,
+            ))
+            .await
+            .unwrap();
+        let mut authorization = AuthorizationManager::new("http://localhost").await.unwrap();
+        authorization.set_credential_store(store);
+        let client = Arc::new(AuthClient::new(reqwest::Client::new(), authorization));
+        cache.publish_prebuilt(upstream, person, client).unwrap();
+    }
+    cache
 }
 
 impl Drop for Gateway {
@@ -162,8 +218,13 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let seen = Seen::default();
+    let disk = Disk {
+        declares,
+        seen: Arc::clone(&seen),
+    };
     let service = StreamableHttpService::new(
-        move || Ok(Disk { declares }),
+        move || Ok(disk.clone()),
         Arc::new(NeverSessionManager::default()),
         StreamableHttpServerConfig::default().with_allowed_hosts(vec![address.to_string()]),
     );
@@ -181,7 +242,11 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     let upstream: crate::config::UpstreamConfig = serde_json::from_value(upstream).unwrap();
-    let pool = Arc::new(crate::dispatch::upstream::pool::UpstreamPool::new());
+    let mut pool = crate::dispatch::upstream::pool::UpstreamPool::new();
+    if upstream.oauth.is_some() {
+        pool = pool.with_oauth_client_cache(sign_ins(&upstream).await);
+    }
+    let pool = Arc::new(pool);
     pool.seed_lazy_upstreams(std::slice::from_ref(&upstream))
         .await;
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
@@ -200,7 +265,11 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
     manager
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
-    Gateway { manager, task }
+    Gateway {
+        manager,
+        task,
+        seen,
+    }
 }
 
 impl Gateway {
@@ -220,14 +289,26 @@ impl Gateway {
         method: Method,
         params: Value,
     ) -> Result<Value, ErrorData> {
+        let person = scope.map(|scope| ("someone", scope));
+        self.ask_as(route, person, method, params).await
+    }
+
+    /// The same for a PERSON and their scope.
+    async fn ask_as(
+        &self,
+        route: McpRouteScope,
+        person: Option<(&str, &str)>,
+        method: Method,
+        params: Value,
+    ) -> Result<Value, ErrorData> {
         let running = run(self.server(route));
         let mut context = RequestContext::new(NumberOrString::Number(1), running.peer().clone());
-        if let Some(scope) = scope {
+        if let Some((person, scope)) = person {
             let (mut parts, ()) = axum::http::Request::new(()).into_parts();
             parts
                 .extensions
                 .insert(labby_auth::auth_context::AuthContext {
-                    sub: "someone".into(),
+                    sub: person.into(),
                     issuer: "local".into(),
                     scopes: vec![scope.into()],
                     actor_key: None,
@@ -457,22 +538,79 @@ async fn limited_tools_are_not_got_around() {
     open.root(Method::Write, write).await.unwrap();
 }
 
-/// A server that needs each person's sign-in, and a connection bound to a project.
+/// A server that each person signs in to is asked, listed, searched and read
+/// under the caller's own sign-in only.
 #[tokio::test]
-async fn sign_in_servers_and_project_connections_are_refused() {
+async fn a_server_with_sign_in_is_used_as_the_person_who_asks() {
+    switch(true);
+    for mode in ["relay", "pooled"] {
+        let gateway = gateway(
+            true,
+            json!({
+                "env": {"MCP_UPSTREAM_RELAY_MODE": mode},
+                "oauth": {
+                    "mode": "authorization_code_pkce",
+                    "registration": {"strategy": "preregistered", "client_id": "fixture"},
+                },
+            }),
+        )
+        .await;
+        let file = uri("mem://open/a");
+        for person in ["alice", "bob"] {
+            for (method, params) in [
+                (Method::Stat, json!({"uri": file})),
+                (Method::List, json!({"uri": uri("mem://open")})),
+                (
+                    Method::Write,
+                    json!({"uri": file, "contents": {"text": "x"}, "ifMatch": "1"}),
+                ),
+                (Method::Delete, json!({"uri": file, "ifMatch": "2"})),
+            ] {
+                let caller = Some((person, "lab"));
+                let answer = gateway
+                    .ask_as(McpRouteScope::Root, caller, method, params)
+                    .await;
+                answer.unwrap_or_else(|error| panic!("{mode} {person} {method:?}: {error:?}"));
+            }
+            let found = gateway
+                .ask_as(
+                    McpRouteScope::Root,
+                    Some((person, "lab")),
+                    Method::Search,
+                    json!({"uri": uri("mem://open/tree"), "query": "walrus"}),
+                )
+                .await
+                .unwrap();
+            // The second file has the word in its text, so the search read it.
+            assert!(
+                found.to_string().contains("docs/plan.md"),
+                "{mode} {person}: {found}"
+            );
+            let seen = std::mem::take(&mut *gateway.seen.lock().unwrap());
+            assert!(seen.len() > 5, "{mode}: {seen:?}");
+            assert!(seen.iter().all(|who| who == person), "{mode}: {seen:?}");
+        }
+        // Someone who has not signed in gets nobody else's connection.
+        let stranger = Some(("carol", "lab"));
+        gateway
+            .ask_as(
+                McpRouteScope::Root,
+                stranger,
+                Method::Stat,
+                json!({"uri": file}),
+            )
+            .await
+            .unwrap_err();
+        assert!(gateway.seen.lock().unwrap().is_empty(), "{mode}");
+    }
+}
+
+/// A connection bound to a project.
+#[tokio::test]
+async fn project_connections_are_refused() {
     use crate::mcp::bound_access::ProjectAccessObservation;
     switch(true);
     let file = json!({"uri": uri("mem://open/a")});
-    let oauth = json!({"oauth": {
-        "mode": "authorization_code_pkce", "registration": {"strategy": "dynamic"},
-    }});
-    let signed_in = gateway(true, oauth).await;
-    let error = signed_in
-        .root(Method::Stat, file.clone())
-        .await
-        .unwrap_err();
-    assert_eq!(reason(&error), (-32011, "notSupported"));
-
     let gateway = gateway(true, json!({})).await;
     let running = run(gateway.server(McpRouteScope::Root));
     let mut context = RequestContext::new(NumberOrString::Number(1), running.peer().clone());

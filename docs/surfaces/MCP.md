@@ -405,6 +405,26 @@ For `skills/list` and `resources/directory/read`, a malformed or stale cursor
 returns JSON-RPC `-32602` with `data.kind = "invalid_cursor"`. Restart the
 listing without the cursor.
 
+### Cache times
+
+`tools/list`, `prompts/list`, `resources/list` and `resources/templates/list`
+carry the shortest `ttlMs` of the connected servers that the caller's list is
+made of, counted from when Labby read each list (connecting reads the tools) and
+never above 30 seconds, because a connected server or a setting can change at
+any time. The value is 0 when any of those servers gave no time, is failing, or
+has reconnected and not been listed again. It is also 0 for `tools/list` when
+Code Mode hides the connected tools, and for `resources/list` when it includes
+the caller's File Stash files. Servers with their own sign-in add no templates
+to the list, so they do not count for `resources/templates/list`.
+
+`resources/read` keeps the `ttlMs` that the connected server gave, up to one
+day. A read that carried `inputResponses` or a `requestState` always says 0, as the
+specification requires.
+
+`cacheScope` is always `private`, also where the server said `public`: what a
+caller sees depends on their route and sign-in. Labby itself does not answer
+from these caches; each request still goes to the server or to Labby's catalog.
+
 ## Tool discovery
 
 With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not
@@ -520,6 +540,16 @@ of the original call cancels the outstanding legacy request and fails the call
 with `cancelled`; the original request is not retried. A client that answers
 with a JSON-RPC error has that error returned unchanged.
 
+### Modern clients that cannot answer
+
+The same rule holds for a 2026-07-28 client, which gets `input_required`
+itself. When `tools/call`, `prompts/get`, `resources/read` or `tasks/get` would
+return a question of a kind that the request's `clientCapabilities` do not
+list, Labby returns the `-32021` error above instead, and the question is not
+shown to anyone. The error's data also has the specification's
+`requiredCapabilities` object. A task status notification with such a question
+is not sent.
+
 Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
 a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
 sessions.
@@ -601,8 +631,8 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   keys. When several upstreams declare one key, Labby keeps the settings
   entries they all agree on and drops the rest (a single declarer's settings
   pass unchanged), so the result does not depend on upstream order. An
-  upstream contributes once it has been connected; OAuth subject-scoped
-  upstreams do not contribute. A discover result that includes upstream keys
+  upstream contributes once it has been connected. One that each person signs
+  in to contributes only to the person whose own connection declared the key. A discover result that includes upstream keys
   has `ttlMs: 0` and private cache scope.
 - **Client capabilities.** The client's own extension and `experimental` keys
   (Labby-owned ones excepted, but label keys included) reach the upstream: per request in `_meta`
@@ -623,6 +653,15 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   declared stays `-32601`. The upstream's own JSON-RPC errors come back
   unchanged. The stdio bridge forwards these requests to the daemon, so it
   routes the same way.
+- **Sign-in per person.** A request for an upstream with OAuth goes out on the
+  connection of the caller's own sign-in (a Team route uses its Team's), never
+  another person's and never the shared one. Labby learns what such an upstream
+  declares when it connects it for that person. A request that names an upstream
+  not connected yet, or whose method no known upstream declares, connects the
+  caller's own upstreams to find out first.
+- **Code Mode.** A script calls `codemode.request(upstream, method, params)`; see
+  [Code Mode](../dev/CODE_MODE.md#extension-methods). It can't receive an
+  extension's notifications, because a run has nothing that listens.
 - **Notifications.** An upstream notification in an extension namespace
   (`notifications/name/...` or `notifications/vendor/name/...`) reaches a client
   only if that client declared the extension, tagged with
@@ -630,14 +669,41 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   sent during a relayed request go to that request's client. Notifications on an
   upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
   shared pooled connection, go to persistent legacy sessions whose route
-  exposes the upstream. A `subscriptions/listen` stream carries only
-  notifications its filter names, so other extensions' notifications do not
-  reach modern listeners. Events is the exception: a listener that sets
-  SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
+  exposes the upstream. A 2026-07-28 client asks for them with the extension's
+  own field in its `subscriptions/listen` filter, such as `fooListChanged`:
+  see [Extension fields](#extension-fields-in-subscriptionslisten). Labby answers
+  for Events itself: a listener that sets SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
   when an upstream's event types change (see
   [Agent Notifications](../dev/AGENT_NOTIFICATIONS.md#list-changes)); event
   occurrences travel on `events/stream`. The stdio bridge relays these to its
   own client.
+
+### Extension fields in `subscriptions/listen`
+
+Labby can't know what an extension's filter field means, so it passes on up to
+32 fields that it doesn't know and that are set to `true`. For as long as the
+client listens, each upstream that declared an extension the client declared too
+gets a `subscriptions/listen` stream of its own with those fields, and for an
+upstream with OAuth that stream uses the listening person's sign-in. Each notice
+in a namespace of one of the client's extensions comes back on the client's
+stream, tagged with its upstream. Lost streams are opened again, and every 30
+seconds Labby looks for upstreams connected or changed since.
+
+Four limits follow:
+
+- Labby has to confirm the filter before it knows who is asking. A confirmed
+  field means that it was passed on, not that an upstream will send anything. A
+  field is left out when no upstream on the route could know it.
+- Notices sent while a stream is down, or before it is open, are not repeated.
+- A local (stdio) upstream, and one on the pooled path, is heard on its shared
+  connection, which doesn't say which extensions this client has. An upstream
+  that sends notices only to clients that declared the extension stays silent
+  there.
+- An upstream on an older protocol version has no such stream. Its shared
+  connection's notices reach a listener whose field is named after the
+  notification (`fooListChanged` for `notifications/foo/list_changed`) or like
+  the extension's key. For an older upstream with OAuth there is no shared
+  connection, so its notices don't arrive.
 
 ## Supported Product Boundary
 
@@ -895,12 +961,12 @@ Stash's largest single write, 8 MiB, in base64.
 server declares the extension itself. Labby checks the route, `proxy_resources`,
 `expose_resources` and the caller's scope, leaves children it does not expose out of
 listings, puts its own addresses in the answer and removes `ai.dinglebear.labby/` keys
-that the server set. These things do not work there:
+that the server set. A server each person signs in to with OAuth is asked under the
+caller's own sign-in (a Team route uses its Team's), and someone who has not signed in is
+refused. These things do not work there:
 
 - Writes and deletes when `expose_tools` limits the server to some tools. Changing its
   resources would get around that limit, so the answer is `notSupported`.
-- Servers each person signs in to with OAuth. Extension requests go over
-  connections that carry nobody's sign-in, so they answer `notSupported`.
 - A plain `resources/stat` with the server's native URI and a routing hint. Use the
   `lab://upstream/` address.
 
@@ -974,8 +1040,8 @@ which is also published in-band as the `lab://contracts/skills-extension`
 resource so a client that does not speak the extension can still discover it.
 
 Labby declares `io.modelcontextprotocol/skills` in the peer's extension
-capabilities. The `directoryRead` setting is true on routes that serve native
-manifest-backed Skills without an enabled proxied Skills namespace. Check
+capabilities. The `directoryRead` setting is true on routes that expose Skills
+and Resources, also when Skills of connected servers are passed on. Check
 the connected peer's advertised setting before calling
 `resources/directory/read`. The server rechecks route policy on every call.
 

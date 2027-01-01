@@ -52,6 +52,22 @@ codemode.getPrompt = async function(prompt, args) {
     arguments: args || {},
   });
 };
+codemode.request = async function(upstream, method, params) {
+  if (typeof upstream !== "string" || !upstream.trim()) {
+    throw new TypeError("codemode.request requires a non-empty upstream name");
+  }
+  if (typeof method !== "string" || !method.trim()) {
+    throw new TypeError("codemode.request requires a non-empty method name");
+  }
+  if (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params))) {
+    throw new TypeError("codemode.request params must be an object");
+  }
+  return callTool("__lab_internal::extension_request", {
+    upstream: upstream,
+    method: method,
+    params: params || {},
+  });
+};
 codemode.listSkills = async function() {
   return callTool("__lab_internal::list_skills", {});
 };

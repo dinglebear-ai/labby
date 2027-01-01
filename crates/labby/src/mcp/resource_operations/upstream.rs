@@ -2,9 +2,8 @@
 //! `lab://upstream/<name>/<uri>` addresses.
 //!
 //! The server must have declared the extension itself. Labby adds a search of its
-//! own (see [`super::upstream_search`]). A server that
-//! people sign in to one by one is left out, because requests of extensions go
-//! over connections that carry no one's sign-in.
+//! own (see [`super::upstream_search`]). A server
+//! that people sign in to one by one is asked under the caller's own sign-in.
 
 use labby_gateway::upstream::pool::entries::{
     resolve_request_resource_exposure_policy, resource_exposed,
@@ -123,11 +122,6 @@ impl LabMcpServer {
                 "this server's tools are limited by expose_tools, so its resources can only be read",
             ));
         }
-        if config.oauth.is_some() {
-            return refuse(not_supported(
-                "this server needs each person's sign-in, which these operations do not carry",
-            ));
-        }
         let Some(pool) = manager.current_pool().await else {
             return refuse(ResourceOpError::NotFound);
         };
@@ -146,7 +140,11 @@ impl LabMcpServer {
             }
             error
         };
-        let directory_read = match pool.resource_operations_of(name).await {
+        let subject = self.extension_subject(context);
+        let directory_read = match pool
+            .resource_operations_of(&config, subject.as_deref())
+            .await
+        {
             Ok(Some(directory_read)) => directory_read,
             Ok(None) => {
                 return refuse(not_supported(

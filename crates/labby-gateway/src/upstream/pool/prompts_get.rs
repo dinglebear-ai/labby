@@ -27,6 +27,7 @@ use super::capability_call::{CapabilityCallError, timed_capability_call};
 use super::capability_call::{
     RawCallOutcome, classify_timeout_result, service_error_affects_connection_health,
 };
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::entries::{log_exposure_filter, prompt_exposed, resolve_request_prompt_exposure_policy};
 use super::helpers::{
@@ -251,6 +252,7 @@ impl UpstreamPool {
             let config = config.clone();
             let subject = subject.to_string();
             let pool = self.clone();
+            pool.forget_list_freshness(&config.name, Some(&subject), UpstreamListing::Prompts);
             futures.push(async move {
                 // No catalog entry backs a subject-scoped prompt list, so the
                 // policy comes from the live config — the same fail-closed
@@ -323,6 +325,7 @@ impl UpstreamPool {
                 }
             };
             if !peer_declares_prompts(&peer) {
+                self.record_list_absent(&name, Some(subject), &peer, UpstreamListing::Prompts);
                 self.record_subject_optional_catalog(&name, subject, &peer, None, Some(Vec::new()))
                     .await;
                 log_upstream_capability_skipped(UpstreamRequestLog::prompts_list(&name, true));
@@ -342,15 +345,24 @@ impl UpstreamPool {
                 );
                 continue;
             }
-            match catalog_pagination::list_prompts(
+            let freshness = PageFreshness::default();
+            match catalog_pagination::list_prompts_noting(
                 &peer,
                 remaining,
                 super::tools::MAX_UPSTREAM_PROMPTS,
                 via,
+                &freshness,
             )
             .await
             {
                 Ok(prompts) => {
+                    self.record_list_freshness(
+                        &name,
+                        Some(subject),
+                        &peer,
+                        UpstreamListing::Prompts,
+                        &freshness,
+                    );
                     if via.is_empty() || linked_instance(&peer).is_none() {
                         self.record_subject_optional_catalog(
                             &name,
@@ -383,6 +395,7 @@ impl UpstreamPool {
                 Err(catalog_pagination::CatalogPaginationError::Service(error))
                     if super::logging::is_capability_unsupported(&error) =>
                 {
+                    self.record_list_absent(&name, Some(subject), &peer, UpstreamListing::Prompts);
                     self.record_subject_optional_catalog(
                         &name,
                         subject,

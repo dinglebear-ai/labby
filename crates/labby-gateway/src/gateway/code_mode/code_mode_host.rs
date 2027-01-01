@@ -945,6 +945,19 @@ impl CodeModeHost for GatewayManager {
         })
     }
 
+    async fn extension_request(
+        &self,
+        upstream: String,
+        method: String,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        super::extension_request::send(self, &upstream, &method, params, caller, surface, scope)
+            .await
+    }
+
     async fn list_skills(
         &self,
         caller: &CodeModeCaller,
@@ -2584,7 +2597,9 @@ const UPSTREAM_ERROR_DATA_CAP_BYTES: usize = 2048;
 /// outer MCP envelope).
 const MAX_UPSTREAM_MCP_MESSAGE_CHARS: usize = 4096;
 
-fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str, String) {
+pub(super) fn code_mode_capability_error_info(
+    error: &CapabilityCallError,
+) -> (&'static str, String) {
     match error {
         CapabilityCallError::Mcp { data, .. } => {
             let kind = mcp_error_data_kind(data);

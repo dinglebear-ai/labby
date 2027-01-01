@@ -36,7 +36,14 @@ async fn asking_run_is_promoted_and_answered_through_tasks_update() {
     let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
         server, transport, None,
     );
-    let ctx = || context(running.peer().clone(), &owner, true);
+    let looks = || context(running.peer().clone(), &owner, true);
+    let ctx = || {
+        let mut context = looks();
+        let mut capabilities = context.meta.client_capabilities().unwrap_or_default();
+        capabilities.elicitation = Some(Default::default());
+        context.meta.set_client_capabilities(capabilities);
+        context
+    };
 
     let (asks_tx, asks) = mpsc::channel(4);
     let run = async move {
@@ -87,6 +94,21 @@ async fn asking_run_is_promoted_and_answered_through_tasks_update() {
         seen = status(&running, ctx(), &id).await;
     }
     assert_eq!(seen, TaskStatus::InputRequired);
+    // An app that did not say it can answer is not shown the question, and the
+    // run goes on waiting for one that can.
+    let refused = running
+        .service()
+        .get_task(GetTaskParams::new(&id), looks())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        rmcp::model::ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
+    );
+    assert_eq!(
+        status(&running, ctx(), &id).await,
+        TaskStatus::InputRequired
+    );
 
     let mut answers = rmcp::model::InputResponses::new();
     answers.insert(

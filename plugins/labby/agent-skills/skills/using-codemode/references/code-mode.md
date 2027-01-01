@@ -281,6 +281,12 @@ persist between executions.
   route-scoped, or tool-scoped runs.
 - `codemode.getPrompt(id, args)` resolves a discovered Prompt using its exact
   `prompt::<upstream>::<name>` ID.
+- `codemode.request(upstream, method, params)` calls a method of an MCP
+  extension that the named server declares and Labby does not implement, and
+  returns the server's result object. It needs execution authority and a run that
+  is not limited by `tools`. It rejects core methods such as `tools/call`; use
+  their helpers. A server cannot ask for input here, and a script cannot receive
+  an extension's notifications.
 - `codemode.listSkills()` lists caller-visible Agent Skills;
   `codemode.getSkill(uri)` returns authorized metadata and
   `codemode.readSkill(uri)` reads verified manifest-bound content.
