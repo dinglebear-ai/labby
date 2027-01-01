@@ -113,6 +113,20 @@ pub(super) fn challenge_takes_labby_proofs(challenge: &str) -> bool {
             })
 }
 
+/// Whether metadata for `resource` holds for `upstream`: the same address or a
+/// parent of it, as rmcp decides too.
+pub(super) fn covers(resource: &str, upstream: &url::Url) -> bool {
+    let Ok(resource) = url::Url::parse(resource) else {
+        return false;
+    };
+    resource.origin() == upstream.origin()
+        && upstream
+            .path()
+            .trim_end_matches('/')
+            .strip_prefix(resource.path().trim_end_matches('/'))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// What the metadata document at `address` says about DPoP, if it has one for
 /// `upstream`: `None` when it has not, `Some(None)` when that does not mention
 /// DPoP. A failed lookup is left in `failure`.
@@ -132,7 +146,7 @@ async fn advertises_dpop(
     if found
         .resource
         .as_deref()
-        .is_some_and(|resource| resource != upstream.as_str())
+        .is_some_and(|resource| !covers(resource, upstream))
     {
         return None;
     }
@@ -572,3 +586,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod tests;
