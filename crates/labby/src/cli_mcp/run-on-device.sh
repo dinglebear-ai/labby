@@ -31,7 +31,9 @@ esac
 # `setsid`, and some shells no `set -m` without a terminal.
 group=setsid
 command -v setsid >/dev/null 2>&1 || { group= && set -m 2>/dev/null; }
-started=$(date +%s)
+# The clock says so itself: whole seconds of `date` turn while a command runs.
+slow=
+trap 'slow=1' USR1
 printf '%s\n' "$mark"
 $group env -i LANG=C LC_ALL=C HOME="$HOME" PATH="$PATH" "$program" "$@" </dev/null 3>&- &
 child=$!
@@ -41,6 +43,7 @@ end() { kill "-$1" "-$child" || kill "-$1" "$child"; }
 # The connection can be gone before the command ends, so the device keeps time.
 (
 	sleep "$seconds"
+	kill -USR1 "$$"
 	end TERM
 	sleep 1
 	end KILL
@@ -48,7 +51,9 @@ end() { kill "-$1" "-$child" || kill "-$1" "$child"; }
 clock=$!
 wait "$child"
 status=$?
+# The clock's word ends the wait before the command does.
+[ "$slow" ] && [ "$status" -gt 128 ] && { wait "$child"; status=$?; }
 kill "$clock"
 kill -KILL "-$child"
-[ "$status" -ne 0 ] && [ $(($(date +%s) - started)) -ge "$seconds" ] && went slow
+[ "$status" -ne 0 ] && [ "$slow" ] && went slow
 went exit "$status"

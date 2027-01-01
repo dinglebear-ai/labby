@@ -38,15 +38,22 @@ pub(crate) async fn start(root: &Path, extra: Vec<PathBuf>) -> Result<Startup> {
     };
     if order.sha256 != digest {
         // The update did not take, and this is the program from before it. The
-        // state may already be the newer program's.
+        // state may already be the newer program's. Without a copy that never
+        // started, and the controller may be about to put it in place: the
+        // order is then left for it.
         let from = root.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            state_copy::put_back(&from, &order.id)?;
-            order::retire(&from)
+        let undone = tokio::task::spawn_blocking(move || {
+            let undone = state_copy::put_back(&from, &order.id)?;
+            if undone {
+                order::retire(&from)?;
+            }
+            anyhow::Ok(undone)
         })
         .await
         .context("undo an unfinished update")??;
-        tracing::warn!("undid an update that never came up");
+        if undone {
+            tracing::warn!("undid an update that never came up");
+        }
         let door = Door::open();
         return Ok(Startup {
             control: listen(root, &door, digest).await,

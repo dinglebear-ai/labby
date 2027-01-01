@@ -249,6 +249,22 @@ async fn how_a_command_ended_is_never_taken_for_the_machine() {
     assert!(said.contains("may have done"), "{said}");
 }
 
+/// One of the two runs while the clock's second turns.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn a_command_that_fails_as_the_second_turns_is_not_slow() {
+    let (_directory, server) = with_program("echo no >&2; sleep 0.55; exit 1");
+    let ask = request(json!({"device": "up"}));
+    let later = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        call(&server, &ask).await
+    };
+    let answers = tokio::join!(call(&server, &ask), later);
+    for answer in <[_; 2]>::from(answers) {
+        assert_eq!(done(answer).1["failed"]["up"], "no");
+    }
+}
+
 #[cfg(feature = "gateway")]
 #[tokio::test]
 async fn a_command_gets_its_words_in_its_directory_or_does_not_run() {

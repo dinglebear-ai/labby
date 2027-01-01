@@ -51,6 +51,16 @@ async fn the_version_from_before_the_update_puts_its_state_back() {
 }
 
 #[tokio::test]
+async fn an_order_for_a_program_that_never_started_is_left() {
+    let root = root();
+    let order = Order::new("the newer program".into());
+    order::write(root.path(), &order).unwrap();
+    let startup = start(root.path(), Vec::new()).await.unwrap();
+    assert!(startup.door.is_released());
+    assert_eq!(order::read(root.path()).unwrap(), Some(order));
+}
+
+#[tokio::test]
 async fn a_damaged_order_does_not_keep_it_from_serving() {
     let root = root();
     fs::write(root.path().join(order::FILE), "{").unwrap();

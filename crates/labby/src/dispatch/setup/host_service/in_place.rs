@@ -127,10 +127,10 @@ impl Handoff {
         };
         let mut remind = tokio::time::Instant::now();
         loop {
-            let answer = match control::ask(&self.root, ask).await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    // It does not run, or is from before there was this socket.
+            let state = match control::ask(&self.root, ask).await {
+                Ok(answer) if done(&answer) => return Ok(()),
+                Ok(answer) => format!("is still at work ({})", in_words(&answer.running)),
+                Err(error) if nobody_listens(&error) => {
                     // Said once, at the first look.
                     if ask == Ask::Status {
                         eprintln!(
@@ -139,25 +139,20 @@ impl Handoff {
                     }
                     return Ok(());
                 }
+                // It may be busy with the very work that this waits for.
+                Err(error) => format!("does not say what it does ({error:#})"),
             };
-            if done(&answer) {
-                return Ok(());
-            }
             let now = tokio::time::Instant::now();
             if now >= until {
                 return Err(ToolError::Sdk {
                     sdk_kind: "host_service_busy".into(),
                     message: format!(
-                        "Labby is still at work ({}), so it was not restarted and nothing was changed; try later, wait longer with --wait, or cut the work off with --now",
-                        in_words(&answer.running)
+                        "Labby {state}, so it was not restarted and nothing was changed; try later, wait longer with --wait, or cut off what runs with --now"
                     ),
                 });
             }
             if now >= remind {
-                eprintln!(
-                    "Waiting until Labby has nothing to do: {}",
-                    in_words(&answer.running)
-                );
+                eprintln!("Waiting until Labby has nothing to do: it {state}");
                 remind = now + REMIND;
             }
             tokio::time::sleep(LOOK).await;
@@ -205,6 +200,13 @@ impl Handoff {
             install_executable(source, installed)?;
             host_checkpoint("binary-install")?;
         }
+        // An older program that started in between has taken the order back.
+        // From here on only the new one can start.
+        if let Some(order) = &self.order
+            && read_order(&self.root)?.is_none()
+        {
+            order::write(&self.root, order).map_err(|error| failed(&error))?;
+        }
         Ok(())
     }
 
@@ -244,6 +246,16 @@ impl Handoff {
             }
         }
     }
+}
+
+/// Whether Labby does not run, or is from before there was the socket.
+fn nobody_listens(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(|cause| matches!(cause.kind(), NotFound | ConnectionRefused))
 }
 
 /// The order that an earlier command left for the program `installed`.
