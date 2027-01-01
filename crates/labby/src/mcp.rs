@@ -6,6 +6,8 @@ pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;
 #[cfg(feature = "gateway")]
+mod approval_page;
+#[cfg(feature = "gateway")]
 pub(crate) mod bound_access;
 #[cfg(feature = "gateway")]
 pub mod bridge;

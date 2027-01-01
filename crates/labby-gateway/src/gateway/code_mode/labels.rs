@@ -43,7 +43,15 @@ pub(super) async fn before_call(
         // `input` holds a prefix that is unique in the run. A server's own
         // questions put a round after it, never a name.
         let key = input.map_or_else(String::new, |(_, prefix)| format!("labby.{prefix}.undo"));
-        ask_before_irreversible(id, arguments, label, input.map(|(input, _)| input), &key).await?;
+        ask_before_irreversible(
+            id,
+            arguments,
+            label,
+            input.map(|(input, _)| input),
+            &key,
+            run.page(),
+        )
+        .await?;
     }
     if rules.sensitive(upstream, id, tool) {
         // Noted before the answer: a call that fails may still have shown it.

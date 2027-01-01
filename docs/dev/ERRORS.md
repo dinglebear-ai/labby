@@ -74,7 +74,8 @@ Consumers must treat unknown kinds as opaque and fall back on `recovery` and
   `[mcp.extensions.labels]` on, it is the answer to a Code Mode call that is
   marked as impossible to undo and that the user did not agree to. Nothing was
   sent, and `recovery.action` is `do_not_retry`. An app that cannot show that
-  question gets `input_required_unsupported` instead.
+  question gets the same kind with an `approval_url` and `expires_in_seconds`, or
+  `input_required_unsupported` where Labby has no address to give.
 - `conflict`: the requested identifier already exists.
 - `forbidden`: caller lacks required scopes; includes `required_scopes`.
 

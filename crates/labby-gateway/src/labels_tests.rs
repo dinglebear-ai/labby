@@ -146,11 +146,13 @@ fn asked(arguments: Value, id: &str, source: LabelSource) -> String {
         value: Value::Null,
         source,
     };
-    let question = question(id, arguments.as_object().unwrap(), &label);
-    let field = &question["params"]["requestedSchema"];
+    let text = question(id, arguments.as_object().unwrap(), &label);
+    let form = form(&text);
+    let field = &form["params"]["requestedSchema"];
     assert_eq!(field["properties"]["confirm"]["default"], false);
     assert!(field.get("required").is_none());
-    question["params"]["message"].as_str().unwrap().to_owned()
+    assert_eq!(form["params"]["message"], text);
+    text
 }
 
 #[test]
@@ -197,4 +199,140 @@ fn names_and_arguments_cannot_disguise_themselves() {
         ),
         "{message}"
     );
+}
+
+/// A page that gives each call the next prepared answer.
+#[derive(Debug, Default)]
+struct Page {
+    answers: std::sync::Mutex<Vec<PageAnswer>>,
+    asked: std::sync::Mutex<Vec<(String, Value)>>,
+    withdrawn: std::sync::atomic::AtomicBool,
+}
+
+impl ApprovalPage for Page {
+    fn ask(&self, question: &str, call: &Value) -> PageAnswer {
+        let asked = (question.to_owned(), call.clone());
+        self.asked.lock().unwrap().push(asked);
+        self.answers.lock().unwrap().remove(0)
+    }
+
+    fn answered(&self, _: &str, _: &Value) -> bool {
+        matches!(
+            self.answers.lock().unwrap().first(),
+            Some(PageAnswer::Approved | PageAnswer::Declined)
+        )
+    }
+
+    fn withdraw(&self, _: &str, _: &Value) {
+        self.withdrawn
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// An app that gives every question one answer, or cannot show it.
+struct App(Option<Value>);
+
+impl labby_codemode::CodeModeInputBroker for App {
+    fn request_input(
+        &self,
+        requests: CodeModeInputRequests,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<labby_codemode::CodeModeInputResponses, CodeModeInputError>,
+    > {
+        Box::pin(async move {
+            let Some(answer) = &self.0 else {
+                return Err(CodeModeInputError::Unavailable("busy".into()));
+            };
+            Ok(requests
+                .into_iter()
+                .map(|(key, _)| (key, answer.clone()))
+                .collect())
+        })
+    }
+
+    fn client_capabilities(&self) -> Option<Value> {
+        None
+    }
+}
+
+/// Ask about one call. The app is `None` when it cannot show a question.
+async fn ask(app: Option<App>, page: &Page) -> Result<(), Box<CodeModeCallError>> {
+    let label = UndoLabel {
+        undo: Undo::Impossible,
+        scheme: ACTION_METADATA_KEY,
+        value: Value::Null,
+        source: server(),
+    };
+    let input = app.map(|app| {
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        RunInput::new(std::sync::Arc::new(app), labby_codemode::RunClock::new(end))
+    });
+    let arguments = json!({"to": "bo"});
+    let arguments = arguments.as_object().unwrap();
+    ask_before_irreversible(
+        "mail::send",
+        arguments,
+        &label,
+        input.as_ref(),
+        "k",
+        Some(page),
+    )
+    .await
+}
+
+fn page(answers: &[PageAnswer]) -> Page {
+    Page {
+        answers: std::sync::Mutex::new(answers.to_vec()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_shows_no_question_gets_an_address() {
+    let wait = PageAnswer::Waiting {
+        address: "https://labby.example/approve/?id=1".to_owned(),
+        seconds: 900,
+    };
+    for app in [
+        None,
+        Some(App(None)),
+        Some(App(Some(json!({"action": "cancel"})))),
+    ] {
+        let page = page(std::slice::from_ref(&wait));
+        let error = *ask(app, &page).await.unwrap_err();
+        // The way to the agent: through the gateway's error, then the runner.
+        let error = CodeModeCallError::from(error.into_contract_tool_error());
+        let wire = serde_json::to_string(&error).unwrap();
+        let error: CodeModeCallError = serde_json::from_str(&wire).unwrap();
+        let error = serde_json::to_value(error).unwrap();
+        assert_eq!(error["kind"], "confirmation_required");
+        assert_eq!(error["approval_url"], "https://labby.example/approve/?id=1");
+        assert_eq!(error["expires_in_seconds"], 900);
+        assert_eq!(error["recovery"]["same_arguments"], "conditional");
+        assert_eq!(error["side_effects"], "none_expected");
+        let (question, call) = page.asked.lock().unwrap()[0].clone();
+        assert!(question.contains(r#""to": "bo""#), "{question}");
+        assert_eq!(
+            call,
+            json!({"tool": "mail::send", "arguments": {"to": "bo"}})
+        );
+    }
+    let error = ask(None, &page(&[PageAnswer::Full])).await.unwrap_err();
+    assert_eq!(error.kind, "rate_limited");
+}
+
+#[tokio::test]
+async fn the_answer_on_the_page_counts_without_asking_in_the_app_again() {
+    let no = || Some(App(Some(json!({"action": "decline"}))));
+    ask(no(), &page(&[PageAnswer::Approved])).await.unwrap();
+    ask(None, &page(&[PageAnswer::Approved])).await.unwrap();
+    let error = ask(None, &page(&[PageAnswer::Declined])).await.unwrap_err();
+    assert!(error.message.contains("did not agree"), "{}", error.message);
+
+    // An app that can ask does, and its no is final.
+    let unused = page(&[]);
+    ask(no(), &unused).await.unwrap_err();
+    assert!(unused.asked.lock().unwrap().is_empty());
+    assert!(unused.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
 }

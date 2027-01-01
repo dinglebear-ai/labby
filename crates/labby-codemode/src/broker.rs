@@ -96,4 +96,15 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
         self.input = Some(broker);
         self
     }
+
+    /// Ask the person on `page` before a call that cannot be undone, when their
+    /// app cannot show the question.
+    #[must_use]
+    pub fn with_approval_page(
+        mut self,
+        page: std::sync::Arc<dyn crate::approval::ApprovalPage>,
+    ) -> Self {
+        self.labels.set_page(page);
+        self
+    }
 }

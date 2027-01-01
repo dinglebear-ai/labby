@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::approval::ApprovalPage;
+
 /// Labels on what a request returned: a result or a content block.
 pub const DATA_LABELS_KEY: &str = "io.modelcontextprotocol/data-labels";
 /// Two yes/no flags: `sensitive` and `untrusted`.
@@ -106,6 +108,8 @@ pub struct RunLabels {
     state: Arc<Mutex<State>>,
     /// Whether the call this handle was made for noted its answer.
     noted: Arc<AtomicBool>,
+    /// Where to ask the person when their app cannot.
+    page: Option<Arc<dyn ApprovalPage>>,
 }
 
 impl RunLabels {
@@ -120,7 +124,17 @@ impl RunLabels {
         Self {
             state: Arc::clone(&self.state),
             noted: Arc::default(),
+            page: self.page.clone(),
         }
+    }
+
+    pub(crate) fn set_page(&mut self, page: Arc<dyn ApprovalPage>) {
+        self.page = Some(page);
+    }
+
+    #[must_use]
+    pub fn page(&self) -> Option<&dyn ApprovalPage> {
+        self.page.as_deref()
     }
 
     /// A nested or linked run left OMITTED labels out of its own account.

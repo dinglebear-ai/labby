@@ -12,6 +12,7 @@
 //! does. A server's mark is a claim, so it can make Labby ask but can never
 //! make it skip a question the settings call for.
 
+use labby_codemode::approval::{ApprovalPage, PageAnswer};
 use labby_codemode::labels::{
     BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSubject, RunLabels, envelope_schemes,
     is_scheme_id,
@@ -329,17 +330,27 @@ fn tool_meta(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Opti
 /// Ask the person whether to send a call marked as impossible to undo.
 ///
 /// ID and ARGUMENTS must be exactly what is sent afterwards. KEY must be unique
-/// in the run. Anything but a clear yes refuses the call, and so does an app
-/// that cannot show the question.
+/// in the run. Anything but a clear yes refuses the call. When the app cannot
+/// show the question, or closes it unseen, the person can answer it on PAGE.
 pub(crate) async fn ask_before_irreversible(
     id: &str,
     arguments: &Map<String, Value>,
     label: &UndoLabel,
     input: Option<&RunInput>,
     key: &str,
+    page: Option<&dyn ApprovalPage>,
 ) -> Result<(), Box<CodeModeCallError>> {
+    let text = question(id, arguments, label);
+    let call = json!({"tool": id, "arguments": arguments});
+    let by_page = || page.map(|page| ask_by_page(id, page, &text, &call));
+    // Someone who answered on the page is not asked again in the app.
+    if page.is_some_and(|page| page.answered(&text, &call))
+        && let Some(answer) = by_page()
+    {
+        return answer;
+    }
     let Some(input) = input else {
-        return Err(not_sent(
+        return by_page().unwrap_or_else(|| Err(not_sent(
             id,
             "input_required_unsupported",
             format!(
@@ -347,44 +358,108 @@ pub(crate) async fn ask_before_irreversible(
             ),
             CodeModeRecoveryAction::Confirm,
             "Tell the user that this step needs their yes in an app that can show MCP questions (MCP 2026-07-28 form elicitation), such as Claude Code or claude.ai. They can also change the tool's label in Labby's settings. Do not look for another way to make the same change.",
-        ));
+        )));
     };
     let mut requests = CodeModeInputRequests::new();
-    requests.insert(key.to_owned(), question(id, arguments, label));
-    let answers = input.request(requests).await.map_err(|error| {
-        let (kind, guidance) = match &error {
-            CodeModeInputError::Cancelled => ("cancelled", "Do not retry unless the user asks."),
-            CodeModeInputError::TimedOut => (
-                "input_timeout",
-                "Ask the user whether they are ready to answer before you run this again.",
-            ),
-            CodeModeInputError::Unavailable(_) => (
-                "input_required_unsupported",
-                "Tell the user that this step needs their answer and could not be shown.",
-            ),
-        };
-        not_sent(
-            id,
-            kind,
-            format!("`{id}` is marked as impossible to undo and was not sent: {error}."),
-            CodeModeRecoveryAction::Confirm,
-            guidance,
-        )
-    })?;
+    requests.insert(key.to_owned(), form(&text));
+    let answers = match input.request(requests).await {
+        Ok(answers) => answers,
+        Err(error) => {
+            let (kind, guidance) = match &error {
+                CodeModeInputError::Cancelled => {
+                    ("cancelled", "Do not retry unless the user asks.")
+                }
+                CodeModeInputError::TimedOut => (
+                    "input_timeout",
+                    "Ask the user whether they are ready to answer before you run this again.",
+                ),
+                CodeModeInputError::Unavailable(_) => {
+                    if let Some(answer) = by_page() {
+                        return answer;
+                    }
+                    (
+                        "input_required_unsupported",
+                        "Tell the user that this step needs their answer and could not be shown.",
+                    )
+                }
+            };
+            return Err(not_sent(
+                id,
+                kind,
+                format!("`{id}` is marked as impossible to undo and was not sent: {error}."),
+                CodeModeRecoveryAction::Confirm,
+                guidance,
+            ));
+        }
+    };
     let answer = answers.get(key);
-    let accepted = answer
+    let action = answer
         .and_then(|answer| answer.get("action"))
-        .and_then(Value::as_str)
-        == Some("accept")
-        && answer
-            .and_then(|answer| answer.get("content"))
-            .and_then(|content| content.get(CONFIRM))
-            .and_then(Value::as_bool)
-            == Some(true);
-    if accepted {
-        return Ok(());
+        .and_then(Value::as_str);
+    let confirmed = answer
+        .and_then(|answer| answer.get("content"))
+        .and_then(|content| content.get(CONFIRM))
+        .and_then(Value::as_bool)
+        == Some(true);
+    // Some apps close a question that nobody saw.
+    if action == Some("cancel")
+        && let Some(answer) = by_page()
+    {
+        return answer;
     }
-    Err(not_sent(
+    // A link from an earlier try must not hold a second yes.
+    if let Some(page) = page {
+        page.withdraw(&text, &call);
+    }
+    if action == Some("accept") && confirmed {
+        Ok(())
+    } else {
+        Err(declined(id))
+    }
+}
+
+fn ask_by_page(
+    id: &str,
+    page: &dyn ApprovalPage,
+    text: &str,
+    call: &Value,
+) -> Result<(), Box<CodeModeCallError>> {
+    match page.ask(text, call) {
+        PageAnswer::Approved => Ok(()),
+        PageAnswer::Declined => Err(declined(id)),
+        PageAnswer::Full => {
+            let mut error = not_sent(
+                id,
+                "rate_limited",
+                format!(
+                    "`{id}` is marked as impossible to undo, and too many questions already wait for the user. The call was not sent."
+                ),
+                CodeModeRecoveryAction::Confirm,
+                "Ask the user to answer a waiting question first, or try again after it expires.",
+            );
+            error.recovery.same_arguments = CodeModeSameArgumentsRetry::Conditional;
+            Err(error)
+        }
+        PageAnswer::Waiting { address, seconds } => {
+            let mut error = not_sent(
+                id,
+                "confirmation_required",
+                format!(
+                    "`{id}` is marked as impossible to undo, and Labby got no answer from the user in this app. The call was not sent. Give them this address to sign in and approve: {address} . Once they say they did, make this call again with the same arguments."
+                ),
+                CodeModeRecoveryAction::Confirm,
+                "Give the user `approval_url`. After they approve there, make this same call again, and leave out the calls of this script that already went through.",
+            )
+            .with_diagnostic("approval_url", address)
+            .with_diagnostic("expires_in_seconds", seconds);
+            error.recovery.same_arguments = CodeModeSameArgumentsRetry::Conditional;
+            Err(Box::new(error))
+        }
+    }
+}
+
+fn declined(id: &str) -> Box<CodeModeCallError> {
+    not_sent(
         id,
         "confirmation_required",
         format!(
@@ -392,7 +467,7 @@ pub(crate) async fn ask_before_irreversible(
         ),
         CodeModeRecoveryAction::DoNotRetry,
         "The user was asked about this call and did not approve it. Do not repeat it or reach the same result another way unless they ask you to.",
-    ))
+    )
 }
 
 fn not_sent(
@@ -415,7 +490,8 @@ fn not_sent(
     Box::new(error)
 }
 
-fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Value {
+/// What the person reads, in their app or on the page.
+fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> String {
     let who = match &label.source {
         LabelSource::Server(server) => format!(
             "The server `{}` says so itself; Labby has not checked it.",
@@ -426,14 +502,18 @@ fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Valu
         LabelSource::Unknown => "A connected server says so.".to_owned(),
     };
     let (shown, notice) = shown_arguments(arguments);
+    format!(
+        "A script wants to call `{}`, which cannot be undone. {who}\n\n{notice}It would send:\n{shown}",
+        plain(id)
+    )
+}
+
+fn form(text: &str) -> Value {
     json!({
         "method": "elicitation/create",
         "params": {
             "mode": "form",
-            "message": format!(
-                "A script wants to call `{}`, which cannot be undone. {who}\n\n{notice}It would send:\n{shown}",
-                plain(id)
-            ),
+            "message": text,
             "requestedSchema": {
                 "type": "object",
                 "properties": {

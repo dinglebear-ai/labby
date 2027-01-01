@@ -1252,7 +1252,8 @@ Off by default (`[mcp.extensions.labels]`). While it is on, a script's call to a
 tool marked as impossible to undo waits for the caller's yes, and the final
 answer's `_meta` holds every label the run touched with its source. See
 [Tool and data labels](../surfaces/MCP.md#tool-and-data-labels-experimental).
-Waiting does not count against `timeout_ms`. In `Promise.all` each such call asks
+Waiting does not count against `timeout_ms`. An app that cannot show the question
+gets an address where the person signs in and answers; that run does not wait. In `Promise.all` each such call asks
 its own question, and a refusal is an ordinary error that a script can catch, so
 earlier calls of the run stay done.
 

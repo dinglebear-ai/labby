@@ -725,9 +725,19 @@ cannot be undone, and the arguments. Values that look like secrets are hidden an
 arguments past 4,000 characters are cut; a line before the arguments says so.
 Invisible and text-reordering characters are written out. Only an accepted
 form with its switch turned on sends the call. A no is `confirmation_required`.
-An app that cannot show a form, `labby code run` without a selected daemon, and a
-snippet run through the `snippets` service get `input_required_unsupported`, and
-nothing is sent. Each call asks for itself. If a server or your settings mark the
+Each call asks for itself.
+
+An app that cannot show the form, or closes it with `cancel`, gets
+`confirmation_required` with an `approval_url`, as for
+[Stash](../services/STASH.md#operations-and-metadata). Nothing is sent. The person
+signs in there, reads the same question and answers. The run does not wait, so the
+agent then makes the same call again, without the calls of the script that already
+went through. A yes counts once, within 15 minutes, for the same app, caller, tool
+and arguments, and is used up even if the server then cannot be reached. These
+questions and those of Stash share one limit of 8 waiting per person; past it the
+call fails with `rate_limited`. Without `LABBY_PUBLIC_URL`, for a caller that is no person Labby
+knows (such as local stdio), for `labby code run` without a selected daemon, and for a snippet run through
+the `snippets` service there is no address: they get `input_required_unsupported`. If a server or your settings mark the
 tool as impossible to undo only after that check, the call ends with
 `contract_changed`. A change on the far side of a linked Labby is seen at the next
 refresh of its tools.
@@ -763,7 +773,8 @@ Where it cannot work:
   a run's list. Labels on what the resource or prompt returns are.
 - Labby never marks its own tools as impossible to undo: one tool has many actions.
   Its destructive actions keep their own confirmation. Listing such a tool under
-  `irreversible` asks before every action of it, so a destructive one asks twice.
+  `irreversible` asks before every action of it, so a destructive one asks twice, or more often by
+  link.
 - A failed snippet run through the `snippets` service, and a failed
   `labby code run`, report no labels.
 - A direct call through a linked Labby is asked about here or not at all. A

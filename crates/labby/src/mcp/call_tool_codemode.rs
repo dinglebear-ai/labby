@@ -850,6 +850,9 @@ impl LabMcpServer {
             let input: Arc<dyn labby_codemode::CodeModeInputBroker> = handle.0.clone();
             broker = broker.with_input_broker(input);
         }
+        if let Some(page) = self.run_approval_page(context).await {
+            broker = broker.with_approval_page(page);
+        }
         // What a hosted agent saves shows beside its chat.
         let hosted = crate::mcp::context::access_token_id_from_extensions(&context.extensions)
             .and_then(crate::dispatch::agent_host::artifact_saved);

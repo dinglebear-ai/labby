@@ -29,6 +29,7 @@ pub mod error {
     pub use labby_runtime::error::ToolError;
 }
 
+pub mod approval;
 mod artifact_access;
 mod artifacts;
 mod broker;

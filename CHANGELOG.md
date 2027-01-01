@@ -20,7 +20,8 @@ identifiers were removed. Commit links remain the authoritative historical recor
 ### Added
 
 - **labels (experimental, off by default):** tool and data labels from the draft MCP
-  extensions. Code Mode asks before a call marked as impossible to undo, and its final
+  extensions. Code Mode asks before a call marked as impossible to undo, in the app or by
+  a sign-in link where the app cannot ask, and its final
   answer's `_meta` lists every label the run touched with who made it. Connected
   servers' labels pass through, including annotations Labby does not know. Turn it on
   and add your own labels under `[mcp.extensions.labels]`. See
