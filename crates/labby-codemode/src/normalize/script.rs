@@ -170,12 +170,13 @@ impl<'a> Script<'a> {
         })
     }
 
-    /// Whether the token at `index` belongs to a later part of `statement`, as
-    /// `b` does in `const a = 1, b = 2`.
-    pub(super) fn follows_comma(&self, statement: &Statement, index: usize) -> bool {
-        self.tokens[statement.tokens.start..index]
-            .iter()
-            .any(|token| token.text == "," && token.depth == 0)
+    /// Where the later parts of `statement` start, as `b` does in
+    /// `const a = 1, b = 2`: the first comma outside brackets, as a token index.
+    pub(super) fn first_comma(&self, statement: &Statement) -> Option<usize> {
+        statement.tokens.clone().find(|&index| {
+            let token = &self.tokens[index];
+            token.text == "," && token.depth == 0
+        })
     }
 
     /// Whether the word at `index` names a property, as in `a.main`.
