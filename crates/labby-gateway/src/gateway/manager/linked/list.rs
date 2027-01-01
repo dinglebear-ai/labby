@@ -24,6 +24,7 @@ use super::GatewayManager;
 use crate::gateway::code_mode::code_mode_host::{
     oauth_subject, runtime_owner, tool_is_explicitly_read_only,
 };
+use crate::labels::CalledTool;
 use crate::upstream::pool::linked_wire::{
     LINKED_EXTENSION_KEY, LinkedEntry, LinkedListParams, LinkedListResult, MAX_LINK_HOPS,
     instance_id, usable_name,
@@ -254,8 +255,11 @@ impl GatewayManager {
                 without_widgets(&mut tool);
             }
             crate::labels::label_listed_tool(
-                namespace,
-                &format!("{namespace}::{}", row.tool.name),
+                &CalledTool::new(
+                    namespace,
+                    &format!("{namespace}::{}", row.tool.name),
+                    &row.tool.name,
+                ),
                 &mut tool,
             );
             entries.push(LinkedEntry::Tool {
@@ -288,8 +292,11 @@ impl GatewayManager {
                     without_widgets(&mut tool);
                 }
                 crate::labels::label_listed_tool(
-                    &namespace.link,
-                    &format!("{}::{name}", namespace.name),
+                    &CalledTool::new(
+                        &namespace.link,
+                        &format!("{}::{name}", namespace.name),
+                        &linked.tool.tool.name,
+                    ),
                     &mut tool,
                 );
                 entries.push(LinkedEntry::Tool {

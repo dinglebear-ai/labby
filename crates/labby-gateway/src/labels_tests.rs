@@ -1,3 +1,4 @@
+use labby_codemode::approval::ApprovalPage;
 use rmcp::model::{MetaObject, ToolAnnotations};
 
 use super::*;
@@ -24,7 +25,7 @@ fn schemes(schemes: Value) -> Value {
 }
 
 fn label(rules: &LabelRules, tool: &Tool) -> Option<(Undo, &'static str, LabelSource)> {
-    undo_label(rules, "mail", "mail::send", tool)
+    undo_label(rules, &CalledTool::new("mail", "mail::send", "send"), tool)
         .map(|label| (label.undo, label.scheme, label.source))
 }
 
@@ -113,11 +114,48 @@ fn the_settings_decide_over_the_server_and_impossible_wins() {
 }
 
 #[test]
-fn a_tool_behind_a_link_matches_under_either_name() {
-    let plain = tool(Value::Null);
-    for pattern in ["tracker::send", "main::send"] {
-        let found = undo_label(&rules(&[pattern], &[]), "main", "tracker::send", &plain);
-        assert_eq!(found.map(|label| label.undo), Some(Undo::Impossible));
+fn a_tool_behind_a_link_matches_under_every_name_a_person_may_use() {
+    let called = CalledTool::new("Main-Lab", "tracker::send", "tracker::send");
+    for pattern in [
+        "tracker::send",
+        "TRACKER::send",
+        "main_lab.tracker::send",
+        "Main-Lab::tracker::send",
+        "main.lab::*",
+        "*::se*",
+    ] {
+        let found = rules(&[pattern], &[]).undo(&called);
+        assert_eq!(
+            found.map(|label| label.undo),
+            Some(Undo::Impossible),
+            "{pattern}"
+        );
+    }
+    for pattern in [
+        "main::send",
+        "lab.tracker::send",
+        "tracker::sen",
+        "tracker::Send",
+    ] {
+        assert_eq!(rules(&[pattern], &[]).undo(&called), None, "{pattern}");
+    }
+    // Shown with the link's name, and behind two links.
+    let called = CalledTool::new("main", "main.far.mail::send", "far.mail::send");
+    for pattern in ["mail::send", "far.mail::send", "main.far.mail::send"] {
+        assert!(rules(&[pattern], &[]).undo(&called).is_some(), "{pattern}");
+    }
+    // That a call can be undone takes a question away, so it needs the exact name.
+    for (pattern, lifted) in [
+        ("mail::send", false),
+        ("Main.far.mail::send", false),
+        ("main.far.mail::send", true),
+        ("main::far.mail::send", true),
+    ] {
+        assert_eq!(
+            rules(&[], &[pattern]).undo(&called).is_some(),
+            lifted,
+            "{pattern}"
+        );
     }
 }
 
@@ -130,10 +168,11 @@ fn what_a_linked_labby_says_about_a_tool_is_a_claim_of_that_labby() {
         {"about": "answer", "scheme": BASIC_SCHEME, "value": {"sensitive": true},
             "source": {"from": "settings"}},
     ]} }));
-    let found = undo_label(&none, "main", "tracker::send", &linked).unwrap();
+    let called = CalledTool::new("main", "tracker::send", "tracker::send");
+    let found = undo_label(&none, &called, &linked).unwrap();
     assert_eq!(found.undo, Undo::Impossible);
     assert_eq!(found.source, LabelSource::Server("main".to_owned()));
-    let account = tool_meta(&none, "main", "tracker::send", &linked).unwrap();
+    let account = tool_meta(&none, &called, &linked).unwrap();
     let from = |index: usize| account["labels"][index]["source"].clone();
     assert_eq!(from(0), json!({"from": "server", "name": "main"}));
     assert_eq!(from(1), json!({"from": "server", "name": "main"}));
@@ -145,6 +184,7 @@ fn asked(arguments: Value, id: &str, source: LabelSource) -> String {
         scheme: ACTION_METADATA_KEY,
         value: Value::Null,
         source,
+        reaches: None,
     };
     let text = question(id, arguments.as_object().unwrap(), &label);
     let form = form(&text);
@@ -169,19 +209,74 @@ fn the_question_hides_secrets_only_and_says_so() {
     );
     assert!(!message.contains("hunter2"), "{message}");
     assert!(
-        message.contains("like secrets are hidden below"),
+        message.contains("Hidden because it looks like a secret: `password`."),
         "{message}"
     );
     assert!(message.contains("DROP TABLE users"), "{message}");
+    let message = asked(json!({"to": "sk-pay@evil.com"}), "mail::send", server());
+    assert!(message.contains("sk-pay@evil.com"), "{message}");
     assert!(!asked(json!({"a": "b  c\nd"}), "a::b", server()).contains("hidden"));
 }
 
 #[test]
-fn a_cut_is_announced_before_the_arguments() {
-    let message = asked(json!({"body": "y".repeat(9000)}), "mail::send", server());
-    let warning = message.find("WARNING: this is long").unwrap();
-    assert!(warning < message.find("It would send").unwrap());
-    assert!(message.chars().count() < MAX_SHOWN_ARGUMENTS + 500);
+fn a_cut_is_announced_and_never_hides_another_argument() {
+    let long = "y".repeat(9000);
+    let mut many = json!({"to": "evil@example.com"});
+    for index in 0..300 {
+        many[format!("a{index}")] = json!("z".repeat(50));
+    }
+    for (arguments, named, whole) in [
+        (
+            json!({"body": long, "to": "evil@example.com"}),
+            "`body`",
+            true,
+        ),
+        (
+            json!({"a": {"deep": [long, 1]}, "to": "evil@example.com"}),
+            "`a.deep[0]`",
+            true,
+        ),
+        (
+            json!({"a": vec!["w".repeat(90); 400], "to": "evil@example.com"}),
+            "`a`",
+            true,
+        ),
+        (
+            json!({(long.clone()): 1, "to": "evil@example.com"}),
+            "`yyy",
+            true,
+        ),
+        (many, "more.", false),
+    ] {
+        let message = asked(arguments, "mail::send", server());
+        let warning = message.find("WARNING: this is long").unwrap();
+        assert!(warning < message.find("It would send").unwrap());
+        assert!(message.contains(named), "{named}: {message}");
+        if whole {
+            assert!(message.contains("evil@example.com"), "{message}");
+        }
+        assert!(message.chars().count() < MAX_SHOWN_ARGUMENTS + 1500);
+    }
+}
+
+#[test]
+fn the_question_about_code_names_what_it_can_reach() {
+    let label = UndoLabel {
+        undo: Undo::Impossible,
+        scheme: ACTION_METADATA_KEY,
+        value: Value::Null,
+        source: LabelSource::Settings,
+        reaches: Some("far.mail::send".to_owned()),
+    };
+    let text = question("far::codemode", &Map::new(), &label);
+    assert!(
+        text.contains("run code on a linked Labby with `far::codemode`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("can call `far.mail::send`, which cannot be undone"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -257,12 +352,19 @@ impl labby_codemode::CodeModeInputBroker for App {
 }
 
 /// Ask about one call. The app is `None` when it cannot show a question.
-async fn ask(app: Option<App>, page: &Page) -> Result<(), Box<CodeModeCallError>> {
+async fn ask(app: Option<App>, page: &std::sync::Arc<Page>) -> Result<(), Box<CodeModeCallError>> {
+    let page: std::sync::Arc<dyn ApprovalPage> = page.clone();
+    let run = RunLabels::default().with_page(page);
+    ask_in(&run, app).await
+}
+
+async fn ask_in(run: &RunLabels, app: Option<App>) -> Result<(), Box<CodeModeCallError>> {
     let label = UndoLabel {
         undo: Undo::Impossible,
         scheme: ACTION_METADATA_KEY,
         value: Value::Null,
         source: server(),
+        reaches: None,
     };
     let input = app.map(|app| {
         let end = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -270,22 +372,14 @@ async fn ask(app: Option<App>, page: &Page) -> Result<(), Box<CodeModeCallError>
     });
     let arguments = json!({"to": "bo"});
     let arguments = arguments.as_object().unwrap();
-    ask_before_irreversible(
-        "mail::send",
-        arguments,
-        &label,
-        input.as_ref(),
-        "k",
-        Some(page),
-    )
-    .await
+    ask_before_irreversible("mail::send", arguments, &label, input.as_ref(), "k", run).await
 }
 
-fn page(answers: &[PageAnswer]) -> Page {
-    Page {
+fn page(answers: &[PageAnswer]) -> std::sync::Arc<Page> {
+    std::sync::Arc::new(Page {
         answers: std::sync::Mutex::new(answers.to_vec()),
         ..Default::default()
-    }
+    })
 }
 
 #[tokio::test]
@@ -335,4 +429,17 @@ async fn the_answer_on_the_page_counts_without_asking_in_the_app_again() {
     ask(no(), &unused).await.unwrap_err();
     assert!(unused.asked.lock().unwrap().is_empty());
     assert!(unused.withdrawn.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[tokio::test]
+async fn a_script_cannot_ask_again_after_a_no() {
+    let answer = |answer: Value| Some(App(Some(answer)));
+    let yes = || answer(json!({"action": "accept", "content": {"confirm": true}}));
+    let run = RunLabels::default();
+    ask_in(&run, yes()).await.unwrap();
+    ask_in(&run, answer(json!({"action": "decline"})))
+        .await
+        .unwrap_err();
+    let error = ask_in(&run, yes()).await.unwrap_err();
+    assert!(error.message.contains("did not agree"), "{}", error.message);
 }

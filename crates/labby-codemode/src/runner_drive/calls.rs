@@ -144,8 +144,8 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
 ///
 /// The call is routed through `host.decide_local` / `host.record_local` so a
 /// future replay implementation could journal it as an **ephemeral** entry.
-/// The current host does not override these hooks, so the default impls make
-/// this a no-op and the call dispatches directly.
+/// The gateway uses the first hook to ask the person about a call that cannot
+/// be undone; their time to answer does not count against the call.
 ///
 /// Free function taking `broker` (not `&self`) so the future captures the
 /// broker with the enclosing loop's lifetime rather than being forced to
@@ -161,6 +161,8 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
     execution_start: std::time::Instant,
     cfg: &RunnerConfig,
     tool_deadline: tokio::time::Instant,
+    clock: &Arc<RunClock>,
+    result_ack_reserve: Duration,
     cancellation: &CancellationToken,
     artifact_root: PathBuf,
     pending_tool_calls: &mut FuturesUnordered<ToolCallFut<'a>>,
@@ -174,10 +176,28 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
     let trace_context = cfg.trace_context.clone();
     let openapi_registry = cfg.openapi_registry.clone();
     let openapi_http_client = cfg.openapi_http_client.clone();
+    let clock = Arc::clone(clock);
+    let input = broker
+        .input
+        .clone()
+        .map(|broker| crate::input::RunInput::new(broker, Arc::clone(&clock)));
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
         let call_start = std::time::Instant::now();
-        let dispatch = async {
+        let ctx = ExecCtx {
+            seq,
+            execution_id,
+            call_ordinal,
+            trace_context,
+            step_ordinal: None,
+            input,
+            artifacts: None,
+            labels: broker.labels.clone(),
+        };
+        let timed_out = || CodeModeCallError::new("timeout", "local provider call timed out").with_tool(id.clone());
+        let run = async {
+        // `Some` is the outcome of a call that is not to be made.
+        let decide = async {
             let provider_allowed = if matches!(local.provider, LocalProviderName::Openapi) {
                 crate::execute::openapi_provider_allowed(&caller, &capability_filter, &openapi_registry)
             } else {
@@ -191,25 +211,14 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                 .with_tool(id.clone());
                 return Err(error);
             }
-            let ctx = ExecCtx {
-                seq,
-                execution_id,
-                call_ordinal,
-                trace_context,
-                step_ordinal: None,
-                input: None,
-                artifacts: None,
-                labels: crate::labels::RunLabels::default(),
-            };
-            // Reserved decision hook runs BEFORE dispatch. The default
-            // `decide_local` returns Execute; the current host does not override it.
             if let Some(host) = broker.host {
                 match host.decide_local(ctx.clone(), &id, &params).await {
                     StepDecision::Replay(value) => {
                         // Ephemeral entries never replay a stored result — but honor
                         // it defensively if a host ever returns one.
-                        return Ok(ToolCallOutcome { full_result: None, value, ui: None });
+                        return Ok(Some(ToolCallOutcome { full_result: None, value, ui: None }));
                     }
+                    StepDecision::Refuse(error) => return Err(*error),
                     StepDecision::Execute => {}
                     StepDecision::Error { kind, message } => {
                         let error = CodeModeCallError::new(kind, message).with_tool(id.clone());
@@ -217,6 +226,17 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                     }
                 }
             }
+            Ok(None)
+        };
+            let decided = tokio::select! {
+                biased;
+                () = clock.sleep_until_expired(result_ack_reserve) => Err(timed_out()),
+                decided = decide => decided,
+            };
+            if let Some(outcome) = decided? {
+                return Ok(outcome);
+            }
+        let dispatch = async {
             let dispatched = if matches!(local.provider, LocalProviderName::Sandbox) {
                 // Disposable workloads have their own admission/lifecycle; never hold
                 // the shared filesystem/git provider lock during guest execution.
@@ -238,12 +258,10 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
             } else {
                 dispatch_local_provider_stub(local, params, &caller).await
             };
-            // These providers carry no labels, so what the run read stays unknown.
-            broker.labels.note_unlabelled();
             // Record applied (marker; ephemeral re-executes on replay). A record
             // failure fails the run closed inside the host hook.
             if let (Some(host), Ok(value)) = (broker.host, &dispatched)
-                && let Err(err) = host.record_local(ctx, value).await
+                && let Err(err) = host.record_local(ctx.clone(), value).await
             {
                 let error = CodeModeCallError::from(err).with_tool(id.clone());
                 return Err(error);
@@ -256,10 +274,16 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
                 })
                 .map_err(|error| CodeModeCallError::from(error).with_tool(id.clone()))
         };
+            // What the person took to answer moved the end of the run.
+            let deadline = tool_deadline.max(clock.deadline() - result_ack_reserve);
+            tokio::time::timeout_at(deadline, dispatch)
+                .await
+                .unwrap_or_else(|_| Err(timed_out()))
+        };
         let result = tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(CodeModeCallError::new("cancelled", "local provider call cancelled").with_tool(id.clone())),
-            result = tokio::time::timeout_at(tool_deadline, dispatch) => result.unwrap_or_else(|_| Err(CodeModeCallError::new("timeout", "local provider call timed out").with_tool(id.clone()))),
+            result = run => result,
         };
         let elapsed_ms = call_start.elapsed().as_millis();
         let result = prepare_outcome(result, seq, &id, &artifact_root, &caller, &capability_filter).await;

@@ -12,15 +12,16 @@
 //! does. A server's mark is a claim, so it can make Labby ask but can never
 //! make it skip a question the settings call for.
 
-use labby_codemode::approval::{ApprovalPage, PageAnswer};
+use labby_codemode::approval::PageAnswer;
+pub use labby_codemode::labels::{ACTION_METADATA_KEY, UNDO_SCHEME};
 use labby_codemode::labels::{
     BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSubject, RunLabels, envelope_schemes,
-    is_scheme_id,
+    is_scheme_id, says_impossible,
 };
 use labby_codemode::{
     CodeModeCallError, CodeModeErrorOrigin, CodeModeInputError, CodeModeInputRequests,
     CodeModeRecoveryAction, CodeModeRecoveryAdvice, CodeModeSameArgumentsRetry,
-    CodeModeSideEffectRisk, RunInput,
+    CodeModeSideEffectRisk, RunInput, namespace_alias_key,
 };
 use labby_runtime::mcp_extensions::LabelsPreferences;
 use rmcp::model::{MetaObject, Tool};
@@ -31,15 +32,10 @@ use crate::upstream::types::ToolPattern;
 
 /// Labels on tool, resource and prompt definitions.
 pub const PRIMITIVE_ANNOTATIONS_KEY: &str = "io.modelcontextprotocol/primitive-annotations";
-/// What calling a tool does to the world.
-pub const ACTION_METADATA_KEY: &str = "io.modelcontextprotocol/action-metadata";
 /// How a call can be reversed. It has no way to say that it cannot.
 pub const UNDO_COST_SCHEME: &str = "undo-cost.v1";
 /// What a call does: `effectHint` is `none`, `modifies` or `consequential`.
 pub const EFFECT_SCHEME: &str = "webmcp.tool-annotations.v1";
-/// Labby's own scheme, for what [`UNDO_COST_SCHEME`] cannot say:
-/// `{"undo": "impossible"}` or `{"undo": "possible"}`.
-pub const UNDO_SCHEME: &str = "ai.dinglebear.labby.undo.v1";
 
 /// Labby's own account of labels and where each came from. On a Code Mode
 /// answer it covers the whole run; on a connected server's tool it holds what
@@ -48,18 +44,111 @@ pub const LABELS_KEY: &str = "ai.dinglebear.labby/labels";
 
 /// Most characters of a call's arguments shown in the question.
 const MAX_SHOWN_ARGUMENTS: usize = 4000;
+/// Most characters shown of one text in them. The next one is tried while the
+/// whole is too long, so that a long argument never pushes another out.
+const MAX_SHOWN_TEXT: [usize; 3] = [2000, 500, 100];
+/// Most names in one list of what is not shown.
+const MAX_NAMED: usize = 10;
 /// Most labels read from a linked Labby's account of one tool.
 const MAX_LINKED_CLAIMS: usize = 16;
 /// Answer field of the question.
 const CONFIRM: &str = "confirm";
 
+/// A `server::tool` entry of the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rule {
+    server: String,
+    tool: ToolPattern,
+}
+
+impl Rule {
+    fn new(entry: &str) -> Self {
+        let (server, tool) = entry.split_once("::").unwrap_or((entry, "*"));
+        Self {
+            server: server.to_owned(),
+            tool: pattern(tool),
+        }
+    }
+
+    /// Whether the rule names TOOL of SERVER as written.
+    fn names(&self, (server, tool): &(String, String)) -> bool {
+        pattern(&self.server).matches(server) && self.tool.matches(tool)
+    }
+
+    /// The same, whichever way the server's name is spelled.
+    fn covers(&self, (server, tool): &(String, String)) -> bool {
+        pattern(&namespace_alias_key(&self.server)).matches(&namespace_alias_key(server))
+            && self.tool.matches(tool)
+    }
+}
+
+fn pattern(text: &str) -> ToolPattern {
+    if text.contains('*') {
+        ToolPattern::Wildcard(text.to_owned())
+    } else {
+        ToolPattern::Exact(text.to_owned())
+    }
+}
+
 /// Labels the person who runs Labby puts on connected servers' tools, as
 /// `server::tool` patterns where `*` stands for anything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelRules {
-    irreversible: Vec<ToolPattern>,
-    reversible: Vec<ToolPattern>,
-    sensitive: Vec<ToolPattern>,
+    irreversible: Vec<Rule>,
+    reversible: Vec<Rule>,
+    sensitive: Vec<Rule>,
+}
+
+/// A tool under every name that a rule may use for it.
+#[derive(Debug, Clone)]
+pub struct CalledTool {
+    /// The upstream that the call goes to.
+    pub server: String,
+    /// The id scripts use.
+    pub shown: String,
+    /// Names that can mean only this tool.
+    own: Vec<(String, String)>,
+    /// Names that a person may well mean it by, but that can also be another
+    /// tool's: what a linked Labby itself calls it.
+    other: Vec<(String, String)>,
+}
+
+impl CalledTool {
+    /// TOOL is the name SERVER takes it by. A linked Labby takes a tool behind
+    /// it as `<namespace>::<tool>`.
+    #[must_use]
+    pub fn new(server: &str, shown: &str, tool: &str) -> Self {
+        let mut called = Self {
+            server: server.to_owned(),
+            shown: shown.to_owned(),
+            own: vec![(server.to_owned(), tool.to_owned())],
+            other: Vec::new(),
+        };
+        called.own.extend(split(shown));
+        if let Some((namespace, tool)) = split(tool) {
+            called
+                .own
+                .push((format!("{server}.{namespace}"), tool.clone()));
+            called.also(&namespace, &tool);
+        }
+        called
+    }
+
+    /// The linked Labby calls it TOOL of NAMESPACE. Behind a further link that
+    /// name starts with the link's.
+    pub(crate) fn also(&mut self, namespace: &str, tool: &str) {
+        let inner = namespace
+            .match_indices('.')
+            .map(|(dot, _)| &namespace[dot + 1..]);
+        for name in std::iter::once(namespace).chain(inner) {
+            self.other.push((name.to_owned(), tool.to_owned()));
+        }
+    }
+}
+
+fn split(id: &str) -> Option<(String, String)> {
+    id.split_once("::")
+        .map(|(server, tool)| (server.to_owned(), tool.to_owned()))
 }
 
 impl LabelRules {
@@ -71,18 +160,7 @@ impl LabelRules {
 
     #[must_use]
     pub fn new(settings: &LabelsPreferences) -> Self {
-        let compile = |patterns: &[String]| {
-            patterns
-                .iter()
-                .map(|pattern| {
-                    if pattern.contains('*') {
-                        ToolPattern::Wildcard(pattern.clone())
-                    } else {
-                        ToolPattern::Exact(pattern.clone())
-                    }
-                })
-                .collect()
-        };
+        let compile = |entries: &[String]| entries.iter().map(|entry| Rule::new(entry)).collect();
         Self {
             irreversible: compile(&settings.irreversible),
             reversible: compile(&settings.reversible),
@@ -90,12 +168,18 @@ impl LabelRules {
         }
     }
 
-    /// What the settings say about undoing a call. "Impossible" wins.
+    /// What the settings say about undoing a call. "Impossible" wins. It also
+    /// counts for a name that only might mean this tool, while "possible", which
+    /// takes a question away, needs the tool's own name.
     #[must_use]
-    pub fn undo(&self, server: &str, shown: &str, tool: &str) -> Option<UndoLabel> {
-        let (undo, word) = if matches(&self.irreversible, server, shown, tool) {
+    pub fn undo(&self, tool: &CalledTool) -> Option<UndoLabel> {
+        let (undo, word) = if covered(&self.irreversible, tool) {
             (Undo::Impossible, "impossible")
-        } else if matches(&self.reversible, server, shown, tool) {
+        } else if tool
+            .own
+            .iter()
+            .any(|name| self.reversible.iter().any(|rule| rule.names(name)))
+        {
             (Undo::Possible, "possible")
         } else {
             return None;
@@ -105,26 +189,22 @@ impl LabelRules {
             scheme: UNDO_SCHEME,
             value: json!({"undo": word}),
             source: LabelSource::Settings,
+            reaches: None,
         })
     }
 
     /// Whether the settings call this tool's answers sensitive.
     #[must_use]
-    pub fn sensitive(&self, server: &str, shown: &str, tool: &str) -> bool {
-        matches(&self.sensitive, server, shown, tool)
+    pub fn sensitive(&self, tool: &CalledTool) -> bool {
+        covered(&self.sensitive, tool)
     }
 }
 
-/// A tool behind a linked Labby has two names: the one scripts use (SHOWN) and
-/// the one on the link (SERVER and the tool's own). A rule may use either.
-fn matches(patterns: &[ToolPattern], server: &str, shown: &str, tool: &str) -> bool {
-    if patterns.is_empty() {
-        return false;
-    }
-    let sent = format!("{server}::{tool}");
-    patterns
+fn covered(rules: &[Rule], tool: &CalledTool) -> bool {
+    tool.own
         .iter()
-        .any(|pattern| pattern.matches(shown) || pattern.matches(&sent))
+        .chain(&tool.other)
+        .any(|name| rules.iter().any(|rule| rule.covers(name)))
 }
 
 /// Whether a call can be taken back, as far as anyone has said.
@@ -142,33 +222,28 @@ pub struct UndoLabel {
     pub scheme: &'static str,
     pub value: Value,
     pub source: LabelSource,
+    /// The label is on this other tool, which the code that the call runs on a
+    /// linked Labby can use.
+    pub reaches: Option<String>,
 }
 
-/// What is known about undoing calls of TOOL on SERVER, which scripts call
-/// SHOWN. `None` means that
-/// nobody has said anything, which is not a promise that it can be undone.
+/// What is known about undoing calls of TOOL, which is called CALLED. `None`
+/// means that nobody has said anything, which is not a promise that it can be
+/// undone.
 ///
 /// The settings decide over the server. Within each, "impossible" wins.
 #[must_use]
-pub fn undo_label(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Option<UndoLabel> {
-    if let Some(label) = rules.undo(server, shown, &tool.name) {
+pub fn undo_label(rules: &LabelRules, called: &CalledTool, tool: &Tool) -> Option<UndoLabel> {
+    if let Some(label) = rules.undo(called) {
         return Some(label);
     }
     claimed_undo(tool).map(|(undo, scheme, value)| UndoLabel {
         undo,
         scheme,
         value,
-        source: LabelSource::Server(server.to_owned()),
+        source: LabelSource::Server(called.server.clone()),
+        reaches: None,
     })
-}
-
-/// Whether a claim says that a call cannot be undone.
-fn says_impossible(scheme: &str, value: &Value) -> bool {
-    match scheme {
-        ACTION_METADATA_KEY => value.get("outcome").and_then(Value::as_str) == Some("irreversible"),
-        UNDO_SCHEME => value.get("undo").and_then(Value::as_str) == Some("impossible"),
-        _ => false,
-    }
 }
 
 fn claimed_undo(tool: &Tool) -> Option<(Undo, &'static str, Value)> {
@@ -277,19 +352,18 @@ pub fn run_meta(run: &RunLabels) -> Map<String, Value> {
     meta
 }
 
-/// Prepare a tool of SERVER, called SHOWN here, for a listing of Labby's. Its
-/// own labels stay as they are, and a [`LABELS_KEY`] entry says what Labby knows
+/// Prepare a connected server's tool for a listing of Labby's. Its own labels stay as they are, and a [`LABELS_KEY`] entry says what Labby knows
 /// and from whom. That replaces one the server wrote, which could otherwise pass
 /// for your settings. While the extension is off, annotations Labby does not
 /// know are left out, as they always were.
-pub fn label_listed_tool(server: &str, shown: &str, tool: &mut Tool) {
+pub fn label_listed_tool(called: &CalledTool, tool: &mut Tool) {
     let Some(rules) = LabelRules::current() else {
         if let Some(annotations) = tool.annotations.as_mut() {
             annotations.extra.clear();
         }
         return;
     };
-    let account = tool_meta(&rules, server, shown, tool);
+    let account = tool_meta(&rules, called, tool);
     if let Some(meta) = tool.meta.as_mut() {
         meta.0.remove(LABELS_KEY);
     }
@@ -303,9 +377,9 @@ pub fn label_listed_tool(server: &str, shown: &str, tool: &mut Tool) {
 
 /// The [`LABELS_KEY`] entry, or `None` when there is nothing to add to what the
 /// definition says itself.
-fn tool_meta(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Option<Value> {
+fn tool_meta(rules: &LabelRules, called: &CalledTool, tool: &Tool) -> Option<Value> {
     let mut labels = Vec::new();
-    if let Some(label) = undo_label(rules, server, shown, tool) {
+    if let Some(label) = undo_label(rules, called, tool) {
         labels.push(json!({
             "about": "tool", "scheme": label.scheme, "value": label.value, "source": label.source,
         }));
@@ -314,11 +388,11 @@ fn tool_meta(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Opti
         if claim.about == LabelSubject::Answer {
             labels.push(json!({
                 "about": "answer", "scheme": claim.scheme, "value": claim.value,
-                "source": LabelSource::Server(server.to_owned()),
+                "source": LabelSource::Server(called.server.clone()),
             }));
         }
     }
-    if rules.sensitive(server, shown, &tool.name) {
+    if rules.sensitive(called) {
         labels.push(json!({
             "about": "answer", "scheme": BASIC_SCHEME, "value": {"sensitive": true},
             "source": LabelSource::Settings,
@@ -330,19 +404,35 @@ fn tool_meta(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Opti
 /// Ask the person whether to send a call marked as impossible to undo.
 ///
 /// ID and ARGUMENTS must be exactly what is sent afterwards. KEY must be unique
-/// in the run. Anything but a clear yes refuses the call. When the app cannot
-/// show the question, or closes it unseen, the person can answer it on PAGE.
+/// in the run. Anything but a clear yes refuses the call, and RUN remembers a no.
+/// When the app cannot show the question, or closes it unseen, the person can
+/// answer it on the run's approval page.
 pub(crate) async fn ask_before_irreversible(
     id: &str,
     arguments: &Map<String, Value>,
     label: &UndoLabel,
     input: Option<&RunInput>,
     key: &str,
-    page: Option<&dyn ApprovalPage>,
+    run: &RunLabels,
 ) -> Result<(), Box<CodeModeCallError>> {
     let text = question(id, arguments, label);
     let call = json!({"tool": id, "arguments": arguments});
-    let by_page = || page.map(|page| ask_by_page(id, page, &text, &call));
+    let page = run.page();
+    let why = why(id, label);
+    if run.refused(&call) {
+        return Err(declined(id, &why));
+    }
+    let refuse = || {
+        run.refuse(&call);
+        declined(id, &why)
+    };
+    let by_page = || {
+        page.map(|page| match page.ask(&text, &call) {
+            PageAnswer::Approved => Ok(()),
+            PageAnswer::Declined => Err(refuse()),
+            waiting => Err(not_yet(id, &why, waiting)),
+        })
+    };
     // Someone who answered on the page is not asked again in the app.
     if page.is_some_and(|page| page.answered(&text, &call))
         && let Some(answer) = by_page()
@@ -354,7 +444,7 @@ pub(crate) async fn ask_before_irreversible(
             id,
             "input_required_unsupported",
             format!(
-                "`{id}` is marked as impossible to undo, so Labby asks the user before a script calls it, and this app or run cannot show the question. The call was not sent."
+                "{why}, so Labby asks the user before a script calls it, and this app or run cannot show the question. The call was not sent."
             ),
             CodeModeRecoveryAction::Confirm,
             "Tell the user that this step needs their yes in an app that can show MCP questions (MCP 2026-07-28 form elicitation), such as Claude Code or claude.ai. They can also change the tool's label in Labby's settings. Do not look for another way to make the same change.",
@@ -386,7 +476,7 @@ pub(crate) async fn ask_before_irreversible(
             return Err(not_sent(
                 id,
                 kind,
-                format!("`{id}` is marked as impossible to undo and was not sent: {error}."),
+                format!("{why}. It was not sent: {error}."),
                 CodeModeRecoveryAction::Confirm,
                 guidance,
             ));
@@ -414,59 +504,57 @@ pub(crate) async fn ask_before_irreversible(
     if action == Some("accept") && confirmed {
         Ok(())
     } else {
-        Err(declined(id))
+        Err(refuse())
     }
 }
 
-fn ask_by_page(
-    id: &str,
-    page: &dyn ApprovalPage,
-    text: &str,
-    call: &Value,
-) -> Result<(), Box<CodeModeCallError>> {
-    match page.ask(text, call) {
-        PageAnswer::Approved => Ok(()),
-        PageAnswer::Declined => Err(declined(id)),
-        PageAnswer::Full => {
-            let mut error = not_sent(
-                id,
-                "rate_limited",
-                format!(
-                    "`{id}` is marked as impossible to undo, and too many questions already wait for the user. The call was not sent."
-                ),
-                CodeModeRecoveryAction::Confirm,
-                "Ask the user to answer a waiting question first, or try again after it expires.",
-            );
-            error.recovery.same_arguments = CodeModeSameArgumentsRetry::Conditional;
-            Err(error)
-        }
-        PageAnswer::Waiting { address, seconds } => {
-            let mut error = not_sent(
+/// Why Labby asks about a call of ID.
+fn why(id: &str, label: &UndoLabel) -> String {
+    match &label.reaches {
+        None => format!("`{id}` is marked as impossible to undo"),
+        Some(other) => format!(
+            "`{id}` runs code on a linked Labby that can call `{other}`, which is marked as impossible to undo"
+        ),
+    }
+}
+
+/// The error while the person has yet to answer on the page.
+fn not_yet(id: &str, why: &str, answer: PageAnswer) -> Box<CodeModeCallError> {
+    let mut error = match answer {
+        PageAnswer::Waiting { address, seconds } => Box::new(
+            not_sent(
                 id,
                 "confirmation_required",
                 format!(
-                    "`{id}` is marked as impossible to undo, and Labby got no answer from the user in this app. The call was not sent. Give them this address to sign in and approve: {address} . Once they say they did, make this call again with the same arguments."
+                    "{why}, and Labby got no answer from the user in this app. The call was not sent. Give them this address to sign in and approve: {address} . Once they say they did, make this call again with the same arguments."
                 ),
                 CodeModeRecoveryAction::Confirm,
                 "Give the user `approval_url`. After they approve there, make this same call again, and leave out the calls of this script that already went through.",
             )
             .with_diagnostic("approval_url", address)
-            .with_diagnostic("expires_in_seconds", seconds);
-            error.recovery.same_arguments = CodeModeSameArgumentsRetry::Conditional;
-            Err(Box::new(error))
-        }
-    }
+            .with_diagnostic("expires_in_seconds", seconds),
+        ),
+        _ => not_sent(
+            id,
+            "rate_limited",
+            format!(
+                "{why}, and too many questions already wait for the user. The call was not sent."
+            ),
+            CodeModeRecoveryAction::Confirm,
+            "Ask the user to answer a waiting question first, or try again after it expires.",
+        ),
+    };
+    error.recovery.same_arguments = CodeModeSameArgumentsRetry::Conditional;
+    error
 }
 
-fn declined(id: &str) -> Box<CodeModeCallError> {
+fn declined(id: &str, why: &str) -> Box<CodeModeCallError> {
     not_sent(
         id,
         "confirmation_required",
-        format!(
-            "The user did not agree to `{id}`, which is marked as impossible to undo. The call was not sent."
-        ),
+        format!("{why}, and the user did not agree to it. The call was not sent."),
         CodeModeRecoveryAction::DoNotRetry,
-        "The user was asked about this call and did not approve it. Do not repeat it or reach the same result another way unless they ask you to.",
+        "The user was asked and said no. Do not repeat the call, change it a little, or reach the same result another way unless they ask you to.",
     )
 }
 
@@ -502,10 +590,15 @@ fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Stri
         LabelSource::Unknown => "A connected server says so.".to_owned(),
     };
     let (shown, notice) = shown_arguments(arguments);
-    format!(
-        "A script wants to call `{}`, which cannot be undone. {who}\n\n{notice}It would send:\n{shown}",
-        plain(id)
-    )
+    let id = plain(id);
+    let what = match &label.reaches {
+        None => format!("A script wants to call `{id}`, which cannot be undone."),
+        Some(other) => format!(
+            "A script wants to run code on a linked Labby with `{id}`. That code can call `{}`, which cannot be undone, and this Labby does not see which calls it makes.",
+            plain(other)
+        ),
+    };
+    format!("{what} {who}\n\n{notice}It would send:\n{shown}")
 }
 
 fn form(text: &str) -> Value {
@@ -529,62 +622,149 @@ fn form(text: &str) -> Value {
     })
 }
 
-/// ARGUMENTS for a person to read, and a notice to put before them when they
-/// are not all there: a cut or a hidden value must never look like the whole.
+/// ARGUMENTS for a person to read, and a notice to put before them that names
+/// what is not all there: a cut or a hidden value must never look like the whole.
 fn shown_arguments(arguments: &Map<String, Value>) -> (String, String) {
-    let mut hidden = 0_usize;
-    let shown = Value::Object(
-        arguments
-            .iter()
-            .map(|(key, value)| (key.clone(), without_secrets(key, value, &mut hidden)))
-            .collect(),
-    );
-    let text = visible(&serde_json::to_string_pretty(&shown).unwrap_or_default());
-    let count = text.chars().count();
-    let mut notice = String::new();
-    if count > MAX_SHOWN_ARGUMENTS {
-        notice.push_str(&format!(
-            "WARNING: this is long. The last {} of {count} characters are not shown.\n",
-            count - MAX_SHOWN_ARGUMENTS
-        ));
+    let whole = Value::Object(arguments.clone());
+    let mut shown = (String::new(), NotShown::default());
+    for limit in MAX_SHOWN_TEXT {
+        let mut missing = NotShown::default();
+        let value = for_person("", "", &whole, limit, &mut missing);
+        let text = visible(&serde_json::to_string_pretty(&value).unwrap_or_default());
+        shown = (text, missing);
+        if shown.0.chars().count() <= MAX_SHOWN_ARGUMENTS {
+            break;
+        }
     }
-    if hidden > 0 {
-        notice.push_str(&format!(
-            "{hidden} value(s) that look like secrets are hidden below.\n"
-        ));
+    let (mut text, mut missing) = shown;
+    if text.chars().count() > MAX_SHOWN_ARGUMENTS {
+        // Too many small values: give every argument an equal share.
+        let share = (MAX_SHOWN_ARGUMENTS / arguments.len().max(1)).max(MAX_SHOWN_TEXT[2]);
+        let mut left = MAX_SHOWN_ARGUMENTS;
+        text = String::new();
+        for (key, value) in arguments {
+            let value = for_person(key, key, value, MAX_SHOWN_TEXT[2], &mut missing);
+            let line = visible(&format!("{}: {value}", Value::from(key.as_str())));
+            let short = shortened(&line, share);
+            let size = short.as_ref().unwrap_or(&line).chars().count() + 1;
+            if short.is_some() || size > left {
+                missing.cut.push(key.clone());
+            }
+            if size <= left {
+                left -= size;
+                text.push_str(&short.unwrap_or(line));
+                text.push('\n');
+            }
+        }
     }
-    if !notice.is_empty() {
-        notice.push('\n');
-    }
-    (text.chars().take(MAX_SHOWN_ARGUMENTS).collect(), notice)
+    (text, missing.notice())
 }
 
-fn without_secrets(key: &str, value: &Value, hidden: &mut usize) -> Value {
-    const HIDDEN: &str = "[hidden]";
+/// Where the arguments that a person reads differ from the ones sent.
+#[derive(Default)]
+struct NotShown {
+    cut: Vec<String>,
+    hidden: Vec<String>,
+}
+
+impl NotShown {
+    fn notice(self) -> String {
+        let list = |mut names: Vec<String>| {
+            names.dedup();
+            let more = names.len().saturating_sub(MAX_NAMED);
+            let mut text = names
+                .iter()
+                .take(MAX_NAMED)
+                .map(|name| format!("`{}`", plain(&name.chars().take(60).collect::<String>())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if more > 0 {
+                text.push_str(&format!(" and {more} more"));
+            }
+            text
+        };
+        let mut notice = String::new();
+        if !self.cut.is_empty() {
+            notice.push_str(&format!(
+                "WARNING: this is long, and not all of it is shown: {}.\n",
+                list(self.cut)
+            ));
+        }
+        if !self.hidden.is_empty() {
+            notice.push_str(&format!(
+                "Hidden because it looks like a secret: {}.\n",
+                list(self.hidden)
+            ));
+        }
+        if !notice.is_empty() {
+            notice.push('\n');
+        }
+        notice
+    }
+}
+
+/// The start and the end of TEXT when it has more than LIMIT characters.
+fn shortened(text: &str, limit: usize) -> Option<String> {
+    let count = text.chars().count();
+    if count <= limit {
+        return None;
+    }
+    let end = limit / 4;
+    let start = limit - end;
+    let first: String = text.chars().take(start).collect();
+    let last: String = text.chars().skip(count - end).collect();
+    Some(format!(
+        "{first} [... {} characters not shown ...] {last}",
+        count - limit
+    ))
+}
+
+/// VALUE, which is at PATH under KEY, without secrets and with long texts
+/// shortened to LIMIT.
+fn for_person(key: &str, path: &str, value: &Value, limit: usize, missing: &mut NotShown) -> Value {
     match value {
         Value::Null | Value::Bool(_) => value.clone(),
         _ if labby_runtime::redact::is_sensitive_key(key) => {
-            *hidden += 1;
-            HIDDEN.into()
+            missing.hidden.push(path.to_owned());
+            "[hidden]".into()
         }
         Value::String(text) => {
-            let redacted = labby_runtime::redact::redact_secret_like_segments(text);
-            // The helper also evens out spaces, which hides nothing.
-            if redacted.split_whitespace().eq(text.split_whitespace()) {
-                return value.clone();
+            let text = labby_runtime::redact::redact_known_secrets(text);
+            if value.as_str() != Some(text.as_str()) {
+                missing.hidden.push(path.to_owned());
             }
-            *hidden += 1;
-            redacted.into()
+            if let Some(short) = shortened(&text, limit) {
+                missing.cut.push(path.to_owned());
+                return short.into();
+            }
+            text.into()
         }
         Value::Array(items) => items
             .iter()
-            .map(|item| without_secrets(key, item, hidden))
+            .enumerate()
+            .map(|(index, item)| for_person(key, &format!("{path}[{index}]"), item, limit, missing))
             .collect(),
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(key, value)| (key.clone(), without_secrets(key, value, hidden)))
-            .collect::<Map<_, _>>()
-            .into(),
+        Value::Object(fields) => {
+            let mut shown = Map::new();
+            for (key, value) in fields {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                let value = for_person(key, &path, value, limit, missing);
+                let name = match shortened(key, limit) {
+                    Some(short) => {
+                        missing.cut.push(path);
+                        // Two long names can have the same ends.
+                        format!("{short} #{}", shown.len() + 1)
+                    }
+                    None => key.clone(),
+                };
+                shown.insert(name, value);
+            }
+            shown.into()
+        }
         Value::Number(_) => value.clone(),
     }
 }

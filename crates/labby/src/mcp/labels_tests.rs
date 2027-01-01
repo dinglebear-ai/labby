@@ -192,6 +192,11 @@ fn a_full_answer_keeps_the_combined_labels_and_counts_what_it_drops() {
     let kept = meta[LABELS_KEY]["labels"].as_array().unwrap().len();
     assert!(kept > 0 && kept < 30, "{kept}");
     assert_eq!(meta[LABELS_KEY]["omitted"], json!(2 + 100 - kept));
+
+    let mut result = CallToolResult::success(Vec::new());
+    label_run(&mut result, labels.as_object().unwrap().clone(), 5000);
+    let bytes = serde_json::to_vec(&result).unwrap().len();
+    assert!((4700..=5000).contains(&bytes), "{bytes}");
 }
 
 #[test]

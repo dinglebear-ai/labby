@@ -28,7 +28,7 @@ use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::manager::linked;
 use crate::gateway::palette::CapabilityContract;
-use crate::labels::{LabelRules, Undo, undo_label};
+use crate::labels::{CalledTool, LabelRules, Undo, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
 use crate::upstream::pool::linked::is_linked_tool;
 use crate::upstream::pool::linked_wire::mark;
@@ -683,6 +683,18 @@ impl CodeModeHost for GatewayManager {
             outcome.ui = Some(ui);
         }
         Ok(outcome)
+    }
+
+    async fn decide_local(
+        &self,
+        ctx: labby_codemode::ExecCtx,
+        id: &str,
+        params: &Value,
+    ) -> labby_codemode::StepDecision {
+        match super::labels::before_local_call(&ctx, id, params).await {
+            Ok(()) => labby_codemode::StepDecision::Execute,
+            Err(error) => labby_codemode::StepDecision::Refuse(error),
+        }
     }
 
     async fn list_resources(
@@ -1471,13 +1483,12 @@ impl GatewayManager {
         let input_prefix = format!("cm{}", ctx.seq);
         if let Some(rules) = LabelRules::current() {
             super::labels::note_claims(&ctx.labels, &id, &native_tool.tool, &LabelSource::Labby);
+            let called = CalledTool::new(NATIVE_NAMESPACE, &id, tool);
             super::labels::before_call(
                 &ctx.labels,
                 &rules,
-                NATIVE_NAMESPACE,
-                &id,
-                tool,
-                rules.undo(NATIVE_NAMESPACE, &id, tool).as_ref(),
+                &called,
+                rules.undo(&called).as_ref(),
                 &arguments,
                 ctx.input
                     .as_ref()
@@ -1657,13 +1668,12 @@ impl GatewayManager {
             let namespace = crate::core_provider::CORE_PROVIDER_NAMESPACE;
             let id = format!("{namespace}::{tool}");
             let input_prefix = format!("cm{}", ctx.seq);
+            let called = CalledTool::new(namespace, &id, tool);
             super::labels::before_call(
                 &ctx.labels,
                 &rules,
-                namespace,
-                &id,
-                tool,
-                rules.undo(namespace, &id, tool).as_ref(),
+                &called,
+                rules.undo(&called).as_ref(),
                 arguments,
                 ctx.input
                     .as_ref()
@@ -2015,30 +2025,37 @@ impl GatewayManager {
         // Last before the send: what the person agrees to is what goes out. It
         // can take half an hour, so nothing about the connection is read before.
         let labels = match labels {
-            Some((run, shown)) => LabelRules::current().map(|rules| (run, shown, rules)),
+            Some((run, shown)) => match LabelRules::current() {
+                Some(rules) => {
+                    let mut called = CalledTool::new(upstream, shown, tool);
+                    self.name_linked_copy(&mut called, &previewed_tool.tool, oauth_subject)
+                        .await;
+                    Some((run, called, rules))
+                }
+                None => None,
+            },
             None => None,
         };
-        let undo = labels
-            .as_ref()
-            .and_then(|(_, shown, rules)| undo_label(rules, upstream, shown, &previewed_tool.tool));
-        if let Some((run, shown, rules)) = &labels {
+        let mut undo = None;
+        if let Some((run, called, rules)) = &labels {
+            undo = undo_label(rules, called, &previewed_tool.tool);
+            // What the settings say about this call itself stands.
+            if !undo.as_ref().is_some_and(|label| {
+                label.undo == Undo::Impossible || label.source == LabelSource::Settings
+            }) && let Some(reached) = self
+                .code_reaches(rules, upstream, &previewed_tool.tool, oauth_subject)
+                .await
+            {
+                undo = Some(reached);
+            }
             super::labels::note_claims(
                 run,
-                shown,
+                &called.shown,
                 &previewed_tool.tool,
                 &LabelSource::Server(upstream.to_owned()),
             );
-            super::labels::before_call(
-                run,
-                rules,
-                upstream,
-                shown,
-                tool,
-                undo.as_ref(),
-                &arguments,
-                input,
-            )
-            .await?;
+            super::labels::before_call(run, rules, called, undo.as_ref(), &arguments, input)
+                .await?;
         }
         self.ensure_upstream_tool_runtime_ready(upstream, Some(owner), oauth_subject)
             .await
@@ -2108,7 +2125,13 @@ impl GatewayManager {
         }
         // Tells a linked Labby that the name is one it listed as behind it.
         let linked = is_linked_tool(&previewed_tool.tool).then_some(&previewed_tool);
-        if linked.is_some() || link.runs_code {
+        // That it came over a link also matters there: only its own user can be
+        // asked on its approval page.
+        let runs_code = link.runs_code
+            || labels.is_some()
+                && tool == crate::upstream::pool::linked::CODE_MODE_TOOL
+                && self.is_linked_labby(upstream, oauth_subject).await;
+        if linked.is_some() || runs_code {
             mark(
                 &mut upstream_params.meta,
                 link.hops.saturating_add(1),
@@ -2174,9 +2197,9 @@ impl GatewayManager {
                 }
                 // The server may have marked the tool since the person was, or
                 // was not, asked.
-                if let Some((_, shown, _)) = &labels
+                if let Some((_, called, _)) = &labels
                     && let Some(rules) = LabelRules::current()
-                    && let Some(now) = undo_label(&rules, upstream, shown, &current_tool.tool)
+                    && let Some(now) = undo_label(&rules, called, &current_tool.tool)
                     && now.undo == Undo::Impossible
                     && undo.as_ref() != Some(&now)
                 {
@@ -2221,7 +2244,7 @@ impl GatewayManager {
                     (error, _) => map_checked_call_error(error, &id),
                 })?;
         if let Some((run, shown, _)) = &labels {
-            super::labels::note_answer(run, shown, &checked.result, upstream);
+            super::labels::note_answer(run, &shown.shown, &checked.result, upstream);
         }
         let outcome = self
             .finish_dispatched_tool(

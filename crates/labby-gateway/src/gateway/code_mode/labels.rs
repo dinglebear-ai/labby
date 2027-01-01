@@ -2,12 +2,12 @@
 //! cannot be undone. The rules are in [`crate::labels`].
 
 use labby_codemode::labels::{BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSubject, RunLabels};
-use labby_codemode::{CodeModeCallError, RunInput};
+use labby_codemode::{CodeModeCallError, ExecCtx, RunInput};
 use rmcp::model::{CallToolResult, Tool};
 use serde_json::{Map, Value, json};
 
 use crate::labels::{
-    LABELS_KEY, LabelRules, Undo, UndoLabel, ask_before_irreversible, tool_claims,
+    CalledTool, LABELS_KEY, LabelRules, Undo, UndoLabel, ask_before_irreversible, tool_claims,
 };
 
 /// Note every label in the definition of a tool that is about to be called.
@@ -23,20 +23,19 @@ pub(super) fn note_claims(run: &RunLabels, id: &str, tool: &Tool, source: &Label
 }
 
 /// Note what the settings say about the tool, and ask the person first when
-/// UNDO says that the call cannot be undone. ID is the name the script used: a
-/// tool behind a linked Labby is not called after UPSTREAM.
-#[allow(clippy::too_many_arguments)]
+/// UNDO says that the call cannot be undone.
 pub(super) async fn before_call(
     run: &RunLabels,
     rules: &LabelRules,
-    upstream: &str,
-    id: &str,
-    tool: &str,
+    called: &CalledTool,
     undo: Option<&UndoLabel>,
     arguments: &Map<String, Value>,
     input: Option<(&RunInput, &str)>,
 ) -> Result<(), Box<CodeModeCallError>> {
-    if let Some(label) = undo.filter(|label| label.source == LabelSource::Settings) {
+    let id = called.shown.as_str();
+    if let Some(label) =
+        undo.filter(|label| label.source == LabelSource::Settings && label.reaches.is_none())
+    {
         run.note_tool(id, label.scheme, label.value.clone(), LabelSource::Settings);
     }
     if let Some(label) = undo.filter(|label| label.undo == Undo::Impossible) {
@@ -49,11 +48,11 @@ pub(super) async fn before_call(
             label,
             input.map(|(input, _)| input),
             &key,
-            run.page(),
+            run,
         )
         .await?;
     }
-    if rules.sensitive(upstream, id, tool) {
+    if rules.sensitive(called) {
         // Noted before the answer: a call that fails may still have shown it.
         run.note_answer(
             id,
@@ -63,6 +62,36 @@ pub(super) async fn before_call(
         );
     }
     Ok(())
+}
+
+/// The same for a call of `state`, `git`, `openapi` or `sandbox`, which no
+/// server defines: only the settings label those.
+pub(super) async fn before_local_call(
+    ctx: &ExecCtx,
+    id: &str,
+    params: &Value,
+) -> Result<(), Box<CodeModeCallError>> {
+    let Some(rules) = LabelRules::current() else {
+        return Ok(());
+    };
+    let Some((namespace, tool)) = labby_codemode::split_namespaced_id(id) else {
+        return Ok(());
+    };
+    let called = CalledTool::new(namespace, id, tool);
+    let arguments = match params {
+        Value::Object(arguments) => arguments.clone(),
+        other => Map::from_iter([("params".to_owned(), other.clone())]),
+    };
+    let prefix = format!("cm{}", ctx.seq);
+    before_call(
+        &ctx.labels,
+        &rules,
+        &called,
+        rules.undo(&called).as_ref(),
+        &arguments,
+        ctx.input.as_ref().map(|input| (input, prefix.as_str())),
+    )
+    .await
 }
 
 /// Note the labels on a connected server's ANSWER as it arrived, also when it
@@ -99,6 +128,9 @@ pub(super) fn note_answer(run: &RunLabels, id: &str, answer: &CallToolResult, se
 /// Note the labels on an answer of one of Labby's own services. A nested run's
 /// account keeps the sources it names, since this Labby wrote it.
 pub(super) fn note_own_answer(run: &RunLabels, id: &str, answer: &CallToolResult) {
+    if LabelRules::current().is_none() {
+        return;
+    }
     if let Some(account) = account(answer) {
         run.absorb(schemes(answer), &account["labels"], omitted(account));
     } else if let Ok(value) = serde_json::to_value(answer) {

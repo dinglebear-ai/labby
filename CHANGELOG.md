@@ -23,7 +23,8 @@ identifiers were removed. Commit links remain the authoritative historical recor
   extensions. Code Mode asks before a call marked as impossible to undo, in the app or by
   a sign-in link where the app cannot ask, and its final
   answer's `_meta` lists every label the run touched with who made it. Connected
-  servers' labels pass through, including annotations Labby does not know. Turn it on
+  servers' labels pass through, including annotations Labby does not know. Errors in
+  Code Mode now keep the `approval_url` of a Stash question, too. Turn it on
   and add your own labels under `[mcp.extensions.labels]`. See
   [Tool and data labels](docs/surfaces/MCP.md#tool-and-data-labels-experimental).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and

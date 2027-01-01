@@ -96,42 +96,38 @@ pub(crate) fn label_own_answer(service: &str, action: &str, meta_of: &mut Option
 }
 
 /// Bytes that a run's labels may always take, like the trace beside them, even
-/// when the answer already fills its budget of MAX_BYTES.
-const MIN_LABEL_BYTES: usize = 4096;
+/// when the answer already fills its budget. The combined labels stay even when
+/// they alone are larger.
+const MIN_LABEL_BYTES: usize = 2048;
 
-/// Put the labels of a whole run on its answer. When they do not fit in
-/// MAX_BYTES, the last of the list go and count as omitted. The combined labels
-/// stay.
-pub(crate) fn label_run(
-    result: &mut CallToolResult,
-    mut labels: Map<String, Value>,
-    max_bytes: usize,
-) {
+/// Put the labels of a whole run on its answer. When the answer would then be
+/// larger than MAX_BYTES, the last of the list go and count as omitted.
+pub(crate) fn label_run(result: &mut CallToolResult, labels: Map<String, Value>, max_bytes: usize) {
     if labels.is_empty() {
         return;
     }
-    let size = |value: &Value| serde_json::to_vec(value).map_or(0, |json| json.len());
-    let taken = serde_json::to_vec(result).map_or(0, |json| json.len());
-    let room = max_bytes.saturating_sub(taken).max(MIN_LABEL_BYTES);
-    let mut bytes = labels.values().map(size).sum::<usize>();
-    if let Some(account) = labels.get_mut(LABELS_KEY) {
-        let mut dropped = 0_u64;
-        while bytes > room
-            && let Some(record) = account["labels"].as_array_mut().and_then(Vec::pop)
-        {
-            bytes = bytes.saturating_sub(size(&record) + 1);
-            dropped += 1;
-        }
-        if dropped > 0 {
-            account["omitted"] = json!(
-                account["omitted"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .saturating_add(dropped)
-            );
-        }
-    }
+    let size = |result: &CallToolResult| serde_json::to_vec(result).map_or(0, |json| json.len());
+    let max_bytes = max_bytes.max(size(result) + MIN_LABEL_BYTES);
     meta(&mut result.meta).extend(labels);
+    let mut bytes = size(result);
+    let mut dropped = 0_u64;
+    while bytes > max_bytes
+        && let Some(record) = meta(&mut result.meta)
+            .get_mut(LABELS_KEY)
+            .and_then(|account| account["labels"].as_array_mut()?.pop())
+    {
+        if dropped == 0 {
+            // `,"omitted":` and its number, added below.
+            bytes += 32;
+        }
+        dropped += 1;
+        bytes = bytes.saturating_sub(record.to_string().len() + 1);
+    }
+    if dropped > 0 {
+        let account = &mut meta(&mut result.meta)[LABELS_KEY];
+        let before = account["omitted"].as_u64().unwrap_or(0);
+        account["omitted"] = json!(before.saturating_add(dropped));
+    }
 }
 
 /// The label entries of META, to show beside an answer outside MCP.

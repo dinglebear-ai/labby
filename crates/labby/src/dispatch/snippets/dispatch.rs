@@ -119,6 +119,17 @@ pub(crate) fn take_run_meta(response: &mut Value) -> serde_json::Map<String, Val
     }
 }
 
+/// The same for the error of a run.
+pub(crate) fn take_error_meta(error: &mut ToolError) -> serde_json::Map<String, Value> {
+    match error {
+        ToolError::Contract { payload, .. } => match payload.extra.remove("_meta") {
+            Some(Value::Object(labels)) => labels,
+            _ => serde_json::Map::new(),
+        },
+        _ => serde_json::Map::new(),
+    }
+}
+
 impl SnippetDispatchContext {
     #[must_use]
     pub fn trusted_local() -> Self {

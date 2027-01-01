@@ -11,7 +11,6 @@
 //! knows and reports every other scheme's value as it came.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -27,9 +26,21 @@ pub const BASIC_SCHEME: &str = "basic.v1";
 pub const DATA_CLASS_SCHEME: &str = "data-class.v1";
 /// FIDES information-flow control: `integrity` and `confidentiality`.
 pub const FIDES_SCHEME: &str = "ifc.fides.v1";
+/// What calling a tool does to the world, on its definition.
+pub const ACTION_METADATA_KEY: &str = "io.modelcontextprotocol/action-metadata";
+/// Labby's own scheme for a tool: `{"undo": "impossible"}` or
+/// `{"undo": "possible"}`.
+pub const UNDO_SCHEME: &str = "ai.dinglebear.labby.undo.v1";
 
 /// Most distinct labels one run reports.
 const MAX_RECORDS: usize = 64;
+/// Most labels listed from one server, so that it cannot crowd out the others.
+const MAX_SERVER_RECORDS: usize = 24;
+const MAX_SERVER_BYTES: usize = 3 * 1024;
+/// Room in both limits that only labels of this Labby, its settings, and those
+/// about calls that cannot be undone may use.
+const KEPT_RECORDS: usize = 16;
+const KEPT_BYTES: usize = 2 * 1024;
 /// Most schemes read from one envelope.
 const MAX_SCHEMES: usize = 16;
 /// Most bytes one run's records take together, as JSON.
@@ -42,6 +53,8 @@ const MAX_BLOCKS: usize = 1024;
 /// Most values kept in one combined list.
 const MAX_LIST: usize = 16;
 const MAX_LIST_ITEM_BYTES: usize = 64;
+/// After this many refusals a run asks nothing more.
+const MAX_REFUSALS: usize = 3;
 /// Longest tool id, URI or prompt name kept in a record.
 const MAX_ON_CHARS: usize = 256;
 
@@ -100,14 +113,14 @@ struct State {
     record_bytes: usize,
     omitted: u64,
     combined: Combined,
+    /// Calls the person refused in this run.
+    refused: Vec<Value>,
 }
 
 /// Collects labels while a run is going. Clones share one collection.
 #[derive(Debug, Clone, Default)]
 pub struct RunLabels {
     state: Arc<Mutex<State>>,
-    /// Whether the call this handle was made for noted its answer.
-    noted: Arc<AtomicBool>,
     /// Where to ask the person when their app cannot.
     page: Option<Arc<dyn ApprovalPage>>,
 }
@@ -117,19 +130,10 @@ impl RunLabels {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A handle for one call, which shares the collection. After the call,
-    /// [`Self::settle`] tells whether anyone looked at its answer.
     #[must_use]
-    pub fn for_call(&self) -> Self {
-        Self {
-            state: Arc::clone(&self.state),
-            noted: Arc::default(),
-            page: self.page.clone(),
-        }
-    }
-
-    pub(crate) fn set_page(&mut self, page: Arc<dyn ApprovalPage>) {
+    pub fn with_page(mut self, page: Arc<dyn ApprovalPage>) -> Self {
         self.page = Some(page);
+        self
     }
 
     #[must_use]
@@ -143,33 +147,29 @@ impl RunLabels {
         state.omitted = state.omitted.saturating_add(omitted);
     }
 
-    /// The call of this handle answered. Data that nobody looked at for labels
-    /// counts as unlabelled.
-    pub fn settle(&self) {
-        if !self.noted.load(Ordering::Acquire) {
-            self.note_unlabelled();
-        }
+    /// The person refused CALL.
+    pub fn refuse(&self, call: &Value) {
+        self.lock().refused.push(call.clone());
     }
 
-    /// The run read data that carries no labels, so nothing may call the whole
-    /// run public or trusted.
-    pub fn note_unlabelled(&self) {
-        let combined = &mut self.lock().combined;
-        combined.fides_gap = true;
-        combined.class_gap = true;
+    /// Whether asking about CALL would repeat a question the person said no to.
+    /// After a few refusals that holds for every call: a script must not wear
+    /// them down with small changes.
+    #[must_use]
+    pub fn refused(&self, call: &Value) -> bool {
+        let refused = &self.lock().refused;
+        refused.len() >= MAX_REFUSALS || refused.contains(call)
     }
 
     /// Take over the account of a nested run of this same Labby, sources
     /// included. Never use it for what a connected server sent.
     pub fn absorb(&self, schemes: &Value, records: &Value, omitted: u64) {
-        self.noted.store(true, Ordering::Release);
         let records = Vec::<LabelRecord>::deserialize(records).unwrap_or_default();
         let mut state = self.lock();
         state.omitted = state.omitted.saturating_add(omitted);
         for (scheme, value) in schemes.as_object().into_iter().flatten() {
-            state.combined.add(scheme, value);
+            state.combine(scheme, value);
         }
-        state.combined.gaps(|known| schemes.get(known).is_some());
         for record in records {
             let times = record.times.max(1);
             state.note(
@@ -193,16 +193,14 @@ impl RunLabels {
     /// carry, such as one from Labby's settings.
     pub fn note_answer(&self, on: &str, scheme: &str, value: Value, source: LabelSource) {
         let mut state = self.lock();
-        state.combined.add(scheme, &value);
+        state.combine(scheme, &value);
         state.note(LabelSubject::Answer, on, scheme, value, source, 1);
     }
 
     /// Note every label on ANSWER, a serialized MCP result, and on its blocks.
     pub fn note_result(&self, on: &str, answer: &Value, source: &LabelSource) {
-        self.noted.store(true, Ordering::Release);
         let mut found = Found::default();
-        let whole = found.item(&[answer]);
-        let mut parts = Vec::new();
+        found.item(&[answer]);
         for list in ["content", "contents", "messages"] {
             let blocks = answer.get(list).and_then(Value::as_array);
             let blocks = blocks.map_or(&[][..], Vec::as_slice);
@@ -213,22 +211,13 @@ impl RunLabels {
                 let levels: Vec<_> = std::iter::once(block)
                     .chain(inner.into_iter().flatten())
                     .collect();
-                parts.push(found.item(&levels));
+                found.item(&levels);
             }
         }
-        let missed = found.missed;
-        let labels = found.labels;
         let mut state = self.lock();
-        state.omitted = state.omitted.saturating_add(missed);
-        // A label on the result covers its blocks. Without one, each block
-        // needs its own.
-        state.combined.gaps(|scheme| {
-            missed == 0
-                && (whole.contains(scheme)
-                    || (!parts.is_empty() && parts.iter().all(|part| part.contains(scheme))))
-        });
-        for (scheme, value) in labels {
-            state.combined.add(scheme, value);
+        state.omitted = state.omitted.saturating_add(found.missed);
+        for (scheme, value) in found.labels {
+            state.combine(scheme, value);
             state.note(
                 LabelSubject::Answer,
                 on,
@@ -244,16 +233,46 @@ impl RunLabels {
     #[must_use]
     pub fn report(&self) -> Option<LabelReport> {
         let state = self.lock();
+        // What matters most comes first, where a cut reaches last.
+        let mut records = state.records.clone();
+        records.sort_by_key(|record| !record.kept());
         let report = LabelReport {
             schemes: state.combined.schemes(),
-            records: state.records.clone(),
+            records,
             omitted: state.omitted,
         };
         (!report.records.is_empty() || report.omitted > 0).then_some(report)
     }
 }
 
+impl LabelRecord {
+    /// Whether the record may use the room that servers' other labels cannot.
+    fn kept(&self) -> bool {
+        matches!(self.source, LabelSource::Labby | LabelSource::Settings)
+            || (self.about == LabelSubject::Tool && says_impossible(&self.scheme, &self.value))
+    }
+
+    fn bytes(&self) -> usize {
+        serde_json::to_vec(self).map_or(usize::MAX, |json| json.len())
+    }
+}
+
+/// Whether a label on a tool says that its calls cannot be undone.
+#[must_use]
+pub fn says_impossible(scheme: &str, value: &Value) -> bool {
+    match scheme {
+        ACTION_METADATA_KEY => value.get("outcome").and_then(Value::as_str) == Some("irreversible"),
+        UNDO_SCHEME => value.get("undo").and_then(Value::as_str) == Some("impossible"),
+        _ => false,
+    }
+}
+
 impl State {
+    fn combine(&mut self, scheme: &str, value: &Value) {
+        let dropped = self.combined.add(scheme, value);
+        self.omitted = self.omitted.saturating_add(dropped);
+    }
+
     fn note(
         &mut self,
         about: LabelSubject,
@@ -274,10 +293,6 @@ impl State {
             known.times = known.times.saturating_add(times);
             return;
         }
-        if self.records.len() >= MAX_RECORDS || !fits(&value) {
-            self.omitted = self.omitted.saturating_add(1);
-            return;
-        }
         let record = LabelRecord {
             about,
             on,
@@ -286,13 +301,35 @@ impl State {
             source,
             times,
         };
-        let bytes = serde_json::to_vec(&record).map_or(usize::MAX, |json| json.len());
-        if self.record_bytes.saturating_add(bytes) > MAX_RECORD_BYTES {
+        if !fits(&record.value) || !self.has_room(&record) {
             self.omitted = self.omitted.saturating_add(1);
             return;
         }
-        self.record_bytes += bytes;
+        self.record_bytes += record.bytes();
         self.records.push(record);
+    }
+
+    fn has_room(&self, record: &LabelRecord) -> bool {
+        let bytes = record.bytes();
+        if matches!(record.source, LabelSource::Server(_) | LabelSource::Unknown) {
+            let (count, used) = self
+                .records
+                .iter()
+                .filter(|known| known.source == record.source)
+                .fold((0, 0), |(count, used), known| {
+                    (count + 1, used + known.bytes())
+                });
+            if count >= MAX_SERVER_RECORDS || used + bytes > MAX_SERVER_BYTES {
+                return false;
+            }
+        }
+        let (kept_records, kept_bytes) = if record.kept() {
+            (0, 0)
+        } else {
+            (KEPT_RECORDS, KEPT_BYTES)
+        };
+        self.records.len() < MAX_RECORDS - kept_records
+            && self.record_bytes.saturating_add(bytes) <= MAX_RECORD_BYTES - kept_bytes
     }
 }
 
@@ -344,10 +381,8 @@ struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
-    /// Collect the labels on one item, given with its inner levels, and say
-    /// which schemes it carries.
-    fn item(&mut self, levels: &[&'a Value]) -> BTreeSet<&'a str> {
-        let mut carries = BTreeSet::new();
+    /// Collect the labels on one item, given with its inner levels.
+    fn item(&mut self, levels: &[&'a Value]) {
         for meta in levels
             .iter()
             .filter_map(|level| level.get("_meta").and_then(Value::as_object))
@@ -355,49 +390,32 @@ impl<'a> Found<'a> {
             self.missed += schemes_of(meta, DATA_LABELS_KEY)
                 .count()
                 .saturating_sub(MAX_SCHEMES) as u64;
-            for (scheme, value) in envelope_schemes(meta, DATA_LABELS_KEY) {
-                carries.insert(scheme);
-                self.labels.push((scheme, value));
-            }
+            self.labels.extend(envelope_schemes(meta, DATA_LABELS_KEY));
         }
-        carries
     }
 }
 
-/// Answer labels of a run folded into one value per scheme. Each fold only
-/// moves toward the more careful value.
+/// Answer labels of a run folded into one value per scheme. It only ever says
+/// that data needs care. "Public", "internal" and "trusted" are left to the
+/// records, each with who claims it: for the whole run they would be Labby's own
+/// promise, also about the data that carried no label.
 #[derive(Debug, Default)]
 struct Combined {
     sensitive: bool,
     untrusted: bool,
+    /// Index in [`STRICT_CLASSES`].
     class: Option<usize>,
     regulatory: BTreeSet<String>,
     labels: BTreeSet<String>,
-    data_class: bool,
-    fides: Option<Fides>,
-    /// Some data carried no label of the scheme, or none this module can rank, so no lenient value holds for
-    /// the whole run.
-    fides_gap: bool,
-    class_gap: bool,
+    fides: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Fides {
-    trusted: bool,
-    public: bool,
-}
-
-const CLASSES: [&str; 4] = ["public", "internal", "confidential", "restricted"];
-const CONFIDENTIAL: usize = 2;
+/// Classes that ask for care, the mildest first.
+const STRICT_CLASSES: [&str; 2] = ["confidential", "restricted"];
 
 impl Combined {
-    /// Note which schemes one piece of data did not carry.
-    fn gaps(&mut self, carries: impl Fn(&str) -> bool) {
-        self.fides_gap |= !carries(FIDES_SCHEME);
-        self.class_gap |= !carries(DATA_CLASS_SCHEME);
-    }
-
-    fn add(&mut self, scheme: &str, value: &Value) {
+    /// Take up VALUE, and say how many of its list items had no room.
+    fn add(&mut self, scheme: &str, value: &Value) -> u64 {
         let flag = |name: &str| value.get(name).and_then(Value::as_bool) == Some(true);
         let text = |name: &str| value.get(name).and_then(Value::as_str);
         match scheme {
@@ -406,28 +424,20 @@ impl Combined {
                 self.untrusted |= flag("untrusted");
             }
             DATA_CLASS_SCHEME => {
-                self.data_class = true;
-                if let Some(class) = text("class") {
-                    match CLASSES.iter().position(|known| *known == class) {
-                        Some(rank) => self.class = self.class.max(Some(rank)),
-                        None => self.class_gap = true,
-                    }
-                } else {
-                    self.class_gap = true;
-                }
-                extend(&mut self.regulatory, value.get("regulatory"));
-                extend(&mut self.labels, value.get("labels"));
+                let class = STRICT_CLASSES
+                    .iter()
+                    .position(|known| Some(*known) == text("class"));
+                self.class = self.class.max(class);
+                return extend(&mut self.regulatory, value.get("regulatory"))
+                    + extend(&mut self.labels, value.get("labels"));
             }
             FIDES_SCHEME => {
-                let seen = self.fides.get_or_insert(Fides {
-                    trusted: true,
-                    public: true,
-                });
-                seen.trusted &= text("integrity") == Some("trusted");
-                seen.public &= text("confidentiality") == Some("public");
+                self.fides |= text("integrity") != Some("trusted")
+                    || text("confidentiality") != Some("public");
             }
             _ => {}
         }
+        0
     }
 
     fn schemes(&self) -> Map<String, Value> {
@@ -442,48 +452,48 @@ impl Combined {
         if !basic.is_empty() {
             schemes.insert(BASIC_SCHEME.into(), Value::Object(basic));
         }
-        if self.data_class {
-            let mut class = Map::new();
-            // Beside unlabelled data, a low class would be a promise about it.
-            let floor = if self.class_gap { CONFIDENTIAL } else { 0 };
-            if let Some(rank) = self.class.filter(|rank| *rank >= floor) {
-                class.insert("class".into(), json!(CLASSES[rank]));
-            }
-            if !self.regulatory.is_empty() {
-                class.insert("regulatory".into(), json!(self.regulatory));
-            }
-            if !self.labels.is_empty() {
-                class.insert("labels".into(), json!(self.labels));
-            }
-            if !class.is_empty() {
-                schemes.insert(DATA_CLASS_SCHEME.into(), Value::Object(class));
-            }
+        let mut class = Map::new();
+        if let Some(rank) = self.class {
+            class.insert("class".into(), json!(STRICT_CLASSES[rank]));
         }
-        if let Some(seen) = self.fides {
-            let trusted = seen.trusted && !self.fides_gap;
-            let public = seen.public && !self.fides_gap;
+        if !self.regulatory.is_empty() {
+            class.insert("regulatory".into(), json!(self.regulatory));
+        }
+        if !self.labels.is_empty() {
+            class.insert("labels".into(), json!(self.labels));
+        }
+        if !class.is_empty() {
+            schemes.insert(DATA_CLASS_SCHEME.into(), Value::Object(class));
+        }
+        if self.fides {
+            // The scheme has no way to leave one of its two fields open, and it
+            // counts what is unknown as private.
             schemes.insert(
                 FIDES_SCHEME.into(),
-                json!({
-                    "integrity": if trusted { "trusted" } else { "untrusted" },
-                    "confidentiality": if public { "public" } else { "private" },
-                }),
+                json!({"integrity": "untrusted", "confidentiality": "private"}),
             );
         }
         schemes
     }
 }
 
-fn extend(into: &mut BTreeSet<String>, values: Option<&Value>) {
+/// Add the texts in VALUES, and count those left out.
+fn extend(into: &mut BTreeSet<String>, values: Option<&Value>) -> u64 {
+    let mut dropped = 0;
     for value in values.and_then(Value::as_array).into_iter().flatten() {
-        if let Some(value) = value.as_str()
-            && value.len() <= MAX_LIST_ITEM_BYTES
-            && !value.contains(|c: char| c.is_control() || matches!(c, '"' | '\\'))
-            && into.len() < MAX_LIST
-        {
-            into.insert(value.to_owned());
+        match value.as_str() {
+            Some(known) if into.contains(known) => {}
+            Some(value)
+                if value.len() <= MAX_LIST_ITEM_BYTES
+                    && !value.contains(|c: char| c.is_control() || matches!(c, '"' | '\\'))
+                    && into.len() < MAX_LIST =>
+            {
+                into.insert(value.to_owned());
+            }
+            _ => dropped += 1,
         }
     }
+    dropped
 }
 
 #[cfg(test)]

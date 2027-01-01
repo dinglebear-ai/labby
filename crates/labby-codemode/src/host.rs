@@ -221,6 +221,8 @@ pub enum StepDecision {
         /// Human-readable rejection message.
         message: String,
     },
+    /// Reject the call with this complete error.
+    Refuse(Box<CodeModeCallError>),
 }
 
 /// Injects the tool source into the Code Mode kernel.
@@ -398,7 +400,8 @@ pub trait CodeModeHost: Send + Sync {
     ///
     /// `id` is the reserved `<namespace>::<method>` id; `params` are the call
     /// args (the divergence key). The default impl returns [`StepDecision::Execute`]
-    /// so local calls dispatch unchanged; no host currently overrides this hook.
+    /// so local calls dispatch unchanged. The gateway overrides it to ask the
+    /// person before a call its settings mark as impossible to undo.
     fn decide_local(
         &self,
         ctx: ExecCtx,

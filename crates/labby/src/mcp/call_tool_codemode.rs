@@ -1182,8 +1182,8 @@ impl LabMcpServer {
             &response,
             self.route_scope.exposes_resources(),
         );
-        super::labels::label_run(&mut result, labels, notice_budget);
         response_budget::echo(&mut result, response_budget);
+        super::labels::label_run(&mut result, labels, notice_budget);
         bound_upstream_content(&mut result, notice_budget);
         notice_control.attach(&mut result, notice_budget).await;
         if let Some(token) = &native_token {

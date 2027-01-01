@@ -80,12 +80,17 @@ impl ApprovalPage for RunApprovalPage {
 
 impl LabMcpServer {
     /// The page for a run of this caller. `None` while labels are off, without
-    /// `LABBY_PUBLIC_URL`, and for a caller that is no person Labby knows.
+    /// `LABBY_PUBLIC_URL`, for a caller that is no person Labby knows, and for a
+    /// run that came over a link: whoever signed the link in need not be the
+    /// person who started the script.
     pub(crate) async fn run_approval_page(
         &self,
         context: &RequestContext<RoleServer>,
     ) -> Option<Arc<dyn ApprovalPage>> {
-        if !enabled(McpExtension::Labels) {
+        if !enabled(McpExtension::Labels)
+            || labby_gateway::upstream::pool::linked_wire::marked_hops(Some(&context.meta))
+                .is_some()
+        {
             return None;
         }
         let base = self.file_stash_runtime.public_url()?.to_owned();

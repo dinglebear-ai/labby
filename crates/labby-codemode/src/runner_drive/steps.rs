@@ -130,6 +130,10 @@ pub(super) async fn handle_step_begin_event<H: CodeModeHost>(
             }
         }
         StepDecision::Execute => CodeModeRunnerInput::StepDecision { seq, replay: None },
+        StepDecision::Refuse(error) => {
+            state.step_ordinals.remove(&seq);
+            CodeModeRunnerInput::ToolError { seq, error }
+        }
         StepDecision::Error { kind, message } => {
             state.step_ordinals.remove(&seq);
             CodeModeRunnerInput::ToolError {

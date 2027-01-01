@@ -191,7 +191,7 @@ fn a_run_takes_up_every_scheme_of_a_result_whatever_its_value() {
         answer["_meta"][DATA_LABELS_KEY]["schemes"],
         json!({
             "basic.v1": {"sensitive": true},
-            "ifc.fides.v1": {"integrity": "trusted", "confidentiality": "private"},
+            "ifc.fides.v1": {"integrity": "untrusted", "confidentiality": "private"},
             "data-class.v1": {"class": "confidential", "regulatory": ["hipaa"]},
         })
     );
@@ -229,7 +229,7 @@ fn labels_on_single_blocks_are_read_on_their_own() {
     );
     assert_eq!(
         answer["_meta"][DATA_LABELS_KEY]["schemes"]["ifc.fides.v1"]["confidentiality"], "private",
-        "the block without this label may be anything"
+        "one label of the two asks for care"
     );
 
     let example = parse(PURVIEW);

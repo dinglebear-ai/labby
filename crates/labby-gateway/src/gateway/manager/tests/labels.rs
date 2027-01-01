@@ -307,3 +307,178 @@ async fn nothing_is_asked_or_noted_while_the_setting_is_off() {
     assert_eq!(run.asked, []);
     assert_eq!(run.labels.report(), None);
 }
+
+#[tokio::test]
+async fn the_settings_also_cover_the_local_providers() {
+    let _on = Labels::set(LabelsPreferences {
+        enabled: Some(true),
+        irreversible: vec!["state::write*".to_owned()],
+        sensitive: vec!["git::*".to_owned()],
+        ..Default::default()
+    });
+    let (manager, _pool) = code_mode_manager_with_pool(fixture_http_upstream("mail")).await;
+    let labels = RunLabels::default();
+    let decide = |id: &'static str, answer: Option<Value>| {
+        let person = Arc::new(Person {
+            answer: answer.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+        let clock = RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60));
+        let ctx = ExecCtx {
+            input: answer.map(|_| RunInput::new(person.clone(), clock)),
+            labels: labels.clone(),
+            ..ExecCtx::none()
+        };
+        let manager = &manager;
+        async move {
+            let decision = manager.decide_local(ctx, id, &json!({"path": "/a"})).await;
+            let asked = person.asked.lock().expect("asked").len();
+            (
+                matches!(decision, labby_codemode::StepDecision::Execute),
+                asked,
+            )
+        }
+    };
+    assert_eq!(decide("state::readFile", None).await, (true, 0));
+    assert_eq!(decide("git::status", None).await, (true, 0));
+    assert_eq!(decide("state::writeFile", None).await, (false, 0));
+    assert_eq!(decide("state::writeFile", yes()).await, (true, 1));
+    let report = labels.report().expect("labels");
+    assert_eq!(report.schemes["basic.v1"], json!({"sensitive": true}));
+}
+
+/// A linked Labby that lists `mail::send`, which cannot be undone, and takes
+/// code.
+#[derive(Clone, Default)]
+struct Far {
+    calls: Mail,
+    lists: bool,
+}
+
+impl ServerHandler for Far {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        let mut extensions = rmcp::model::ExtensionCapabilities::new();
+        let key = crate::upstream::pool::linked_wire::LINKED_EXTENSION_KEY;
+        extensions.insert(key.to_owned(), serde_json::Map::new());
+        capabilities.extensions = Some(extensions);
+        ServerConfig::new(capabilities)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let tool = |name| Tool::new(name, "Mail", Arc::new(serde_json::Map::new()));
+        // `delete` is a copy of the one behind it.
+        let tools = ["codemode", "delete"].map(tool).to_vec();
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn on_custom_request(
+        &self,
+        _request: rmcp::model::CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        if !self.lists {
+            return Err(ErrorData::internal_error("busy", None));
+        }
+        let tool = |name| Tool::new(name, "Mail", Arc::new(serde_json::Map::new()));
+        let entry = |name| json!({"kind": "tool", "namespace": "mail", "tool": tool(name)});
+        Ok(rmcp::model::CustomResult::new(json!({
+            "instance": "far", "revision": "1",
+            "entries": [entry("send"), entry("delete"), {"kind": "snippet", "name": "parts"}],
+        })))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.calls.call_tool(request, context).await
+    }
+}
+
+async fn call_far(lists: bool, tool: &str) -> Run {
+    let upstream = fixture_http_upstream("far");
+    let (manager, pool) = code_mode_manager_with_pool(upstream.clone()).await;
+    let far = Far {
+        lists,
+        ..Default::default()
+    };
+    pool.install_tool_server_for_tests("far", far.clone()).await;
+    pool.reprobe_tools_for_upstream(&upstream)
+        .await
+        .expect("it answers");
+    let person = Arc::new(Person {
+        answer: json!({"action": "decline"}),
+        ..Default::default()
+    });
+    let labels = RunLabels::default();
+    let clock = RunClock::new(tokio::time::Instant::now() + Duration::from_secs(60));
+    let ctx = ExecCtx {
+        input: Some(RunInput::new(person.clone(), clock)),
+        labels: labels.clone(),
+        ..ExecCtx::none()
+    };
+    let result = manager
+        .call_tool(
+            tool,
+            json!({}),
+            &CodeModeCaller::TrustedLocal,
+            CodeModeSurface::Mcp,
+            &ToolScope::default(),
+            ctx,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.into_tool_error());
+    let asked = person.asked.lock().expect("asked").clone();
+    Run {
+        result,
+        asked,
+        received: far.calls.received(),
+        labels,
+    }
+}
+
+#[tokio::test]
+async fn code_on_a_linked_labby_cannot_go_around_the_question() {
+    let rule = |pattern: &str| {
+        Labels::set(LabelsPreferences {
+            enabled: Some(true),
+            irreversible: vec![pattern.to_owned()],
+            ..Default::default()
+        })
+    };
+    {
+        let _on = rule("mail::*");
+        for tool in [
+            "far::codemode",
+            "far.__snippets::parts",
+            "mail::send",
+            "far::delete",
+        ] {
+            let run = call_far(true, tool).await;
+            let error = run.result.expect_err("refused");
+            assert_eq!(error.kind(), "confirmation_required", "{tool}");
+            assert_eq!(run.asked.len(), 1, "{tool}");
+            assert_eq!(run.received, [], "{tool}");
+        }
+        let run = call_far(true, "far::codemode").await;
+        let message = run.asked[0].1["params"]["message"].as_str().expect("text");
+        assert!(message.contains("can call `mail::"), "{message}");
+    }
+    {
+        let _on = rule("other::*");
+        let run = call_far(true, "far::codemode").await;
+        run.result.expect("sent");
+        assert_eq!(run.asked, []);
+        // What it can reach is not known, so the person decides.
+        let run = call_far(false, "far::codemode").await;
+        run.result.expect_err("refused");
+        assert_eq!(run.asked.len(), 1);
+    }
+}

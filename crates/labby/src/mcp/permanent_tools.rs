@@ -314,7 +314,8 @@ pub(crate) fn proxy_upstream_descriptor(
         }
     }
     let shown = format!("{upstream}::{}", tool.name);
-    labby_gateway::labels::label_listed_tool(upstream, &shown, &mut tool);
+    let called = labby_gateway::labels::CalledTool::new(upstream, &shown, &tool.name);
+    labby_gateway::labels::label_listed_tool(&called, &mut tool);
     if registry.is_proxy_aggregate() {
         tool.name = format!("{upstream}::{}", tool.name).into();
     }

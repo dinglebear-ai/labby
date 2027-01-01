@@ -14,7 +14,7 @@ pub use labby_codemode::snippet::store;
 
 pub use catalog::ACTIONS;
 pub use dispatch::dispatch;
-pub(crate) use dispatch::take_run_meta;
+pub(crate) use dispatch::{take_error_meta, take_run_meta};
 pub(crate) use fixtures::{generate_remote as generate_remote_fixture, write_fixture_output};
 
 // Construct large metadata/runner children outside their parent's poll frame.

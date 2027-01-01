@@ -1,6 +1,11 @@
 use super::*;
 use crate::labels::LabelSource;
 
+fn labels_on() -> bool {
+    use labby_runtime::mcp_extensions::{McpExtension, enabled};
+    enabled(McpExtension::Labels)
+}
+
 /// Whose labels a resource carries: the connected server's that serves it, or
 /// Labby's for its own. Any server may serve a `ui://` address, whatever name is
 /// in it.
@@ -109,7 +114,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         caller: CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
-        mut ctx: ExecCtx,
+        ctx: ExecCtx,
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
         let parsed = CodeModeToolId::parse(id).map_err(CodeModeCallError::from)?;
         let Some(host) = self.host else {
@@ -123,10 +128,6 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                     let answer = self
                         .dispatch_internal_call(&tool, params, &caller, surface, scope)
                         .await;
-                    // Saved data and Skills come without the labels they had.
-                    if matches!(tool.as_str(), "read_artifact" | "get_skill" | "read_skill") {
-                        self.labels.note_unlabelled();
-                    }
                     return answer
                         .map(|value| ToolCallOutcome {
                             full_result: None,
@@ -140,12 +141,9 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 // call (read-only callers cannot run a tool the host marks
                 // destructive); it surfaces a `forbidden` error which passes
                 // straight through.
-                let labels = ctx.labels.for_call();
-                ctx.labels = labels.clone();
                 let outcome = host
                     .call_tool(&id, params, &caller, surface, scope, ctx)
                     .await?;
-                labels.settle();
                 if let Some(ui) = outcome.ui {
                     if let Ok(mut sink) = self.ui_capture.lock() {
                         *sink = Some(ui.clone());
@@ -228,7 +226,9 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 let answer = host
                     .read_resource(uri.to_string(), caller, surface, scope)
                     .await?;
-                self.labels.note_result(uri, &answer, &resource_source(uri));
+                if labels_on() {
+                    self.labels.note_result(uri, &answer, &resource_source(uri));
+                }
                 Ok(answer)
             }
             "get_prompt" => {
@@ -261,13 +261,18 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 let answer = host
                     .get_prompt(prompt.to_string(), arguments, caller, surface, scope)
                     .await?;
-                let server = prompt
-                    .strip_prefix("prompt::")
-                    .and_then(|rest| rest.split_once("::"))
-                    .or_else(|| prompt.split_once('/'))
-                    .map_or(prompt, |(server, _)| server);
-                self.labels
-                    .note_result(prompt, &answer, &LabelSource::Server(server.to_owned()));
+                if labels_on() {
+                    let server = prompt
+                        .strip_prefix("prompt::")
+                        .and_then(|rest| rest.split_once("::"))
+                        .or_else(|| prompt.split_once('/'))
+                        .map_or(prompt, |(server, _)| server);
+                    self.labels.note_result(
+                        prompt,
+                        &answer,
+                        &LabelSource::Server(server.to_owned()),
+                    );
+                }
                 Ok(answer)
             }
             "list_skills" => host.list_skills(caller, surface, scope).await,

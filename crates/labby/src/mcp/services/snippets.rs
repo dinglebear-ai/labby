@@ -88,18 +88,18 @@ impl LabMcpServer {
             execution_surface: crate::dispatch::gateway::code_mode::CodeModeSurface::Mcp,
         };
 
-        let result = crate::dispatch::snippets::dispatch::dispatch_with_manager_and_context(
+        let mut result = crate::dispatch::snippets::dispatch::dispatch_with_manager_and_context(
             manager,
             action,
             params,
             Some(dispatch_context),
         )
         .await;
-        let mut result = result.map_err(anyhow::Error::from);
-        let labels = result
-            .as_mut()
-            .map(crate::dispatch::snippets::take_run_meta)
-            .unwrap_or_default();
+        let labels = match &mut result {
+            Ok(response) => crate::dispatch::snippets::take_run_meta(response),
+            Err(error) => crate::dispatch::snippets::take_error_meta(error),
+        };
+        let result = result.map_err(anyhow::Error::from);
         let elapsed_ms = start.elapsed().as_millis();
         let input_tokens = estimate_tokens_args(args);
         let (mut result, outcome) = format_dispatch_result(

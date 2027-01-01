@@ -104,7 +104,7 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
         mut self,
         page: std::sync::Arc<dyn crate::approval::ApprovalPage>,
     ) -> Self {
-        self.labels.set_page(page);
+        self.labels = self.labels.with_page(page);
         self
     }
 }
