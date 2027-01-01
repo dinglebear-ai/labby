@@ -129,15 +129,10 @@ impl LabMcpServer {
     }
 
     /// Add the extension and experimental keys the caller's visible upstreams
-    /// declare. Labby's own entries are never replaced. Returns whether
-    /// anything upstream-derived was added, so `discover` can mark the result
-    /// uncacheable across routes.
-    pub(crate) async fn merge_upstream_extensions(
-        &self,
-        capabilities: &mut ServerCapabilities,
-    ) -> bool {
+    /// declare. Labby's own entries are never replaced.
+    pub(crate) async fn merge_upstream_extensions(&self, capabilities: &mut ServerCapabilities) {
         let Some(pool) = self.extension_pool().await else {
-            return false;
+            return;
         };
         let declarations = pool.upstream_extension_declarations().await;
         let visible_upstreams = self.extension_visible_upstreams(&declarations).await;
@@ -153,9 +148,6 @@ impl LabMcpServer {
                 .filter(|declaration| visible(&declaration.upstream))
                 .filter_map(|declaration| declaration.extensions.get(FILES_EXTENSION_ID)),
         );
-        let added = !aggregated.extensions.is_empty()
-            || !aggregated.experimental.is_empty()
-            || files.is_some();
         merge_missing(&mut capabilities.extensions, aggregated.extensions);
         merge_missing(&mut capabilities.experimental, aggregated.experimental);
         if let Some(files) = files {
@@ -164,7 +156,6 @@ impl LabMcpServer {
                 .get_or_insert_with(Default::default)
                 .insert(FILES_EXTENSION_ID.to_owned(), files);
         }
-        added
     }
 
     /// Route a request whose method Labby does not own to the exposed upstream

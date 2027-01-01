@@ -46,6 +46,7 @@ pub mod handlers_resources;
 pub mod handlers_tools;
 #[cfg(feature = "gateway")]
 pub mod in_process_peer;
+mod instructions;
 pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;

@@ -492,6 +492,14 @@ impl PeerContract {
         }
     }
 
+    /// Whether a Project binding, if there is one, admits Code Mode.
+    #[cfg(feature = "gateway")]
+    pub(super) fn project_admits_code_mode(&self) -> bool {
+        let shadow = self.audience.project_listing.shadow();
+        !matches!(shadow, ProjectDiscoveryShadow::Bound(_))
+            || shadow.allows_code_mode_tools(SystemTime::now()) == Some(true)
+    }
+
     /// Which Code Mode regime applies to this peer.
     pub(crate) async fn code_mode_visibility(&self) -> CodeModeVisibility {
         #[cfg(feature = "gateway")]
@@ -788,8 +796,7 @@ impl PeerContract {
         }
         #[cfg(feature = "gateway")]
         if visibility.exposes_synthetic_tools()
-            && (!matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
-                || project_shadow.allows_code_mode_tools(SystemTime::now()) == Some(true))
+            && self.project_admits_code_mode()
             && (self.audience.code_mode_read_allowed || self.audience.code_mode_execute_allowed)
         {
             let upstreams = project_code_mode_description_upstreams(
