@@ -69,7 +69,7 @@ impl McpExtension {
                 setting: "openai",
                 spec: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md",
                 revision: "8ffe0f651cf6118f666f6c3e76904b1d98a86ae9", // v0.3.0
-                on_by_default: true,
+                on_by_default: false, // true once Labby implements it
                 server_keys: &["openai/mentions"],
                 client_keys: &["openai/elicitation"],
             },
