@@ -24,9 +24,9 @@ Feature invariant status: clean.
 | labby-apis | `default` | AggregateDefault | false | false | labby/default |  |
 | labby-apis | `test-utils` | HelperInternal | false | false | - |  |
 | labby-auth | `default` | AggregateDefault | true | true | - |  |
-| labby-auth | `http-axum` | ExtractedCrate | true | true | - | `dep:axum`<br>`dep:tower` |
+| labby-auth | `http-axum` | ExtractedCrate | true | true | - | `dep:axum`<br>`dep:tower`<br>`dep:labby-runtime` |
 | labby-auth | `testkit` | ExtractedCrate | false | false | - |  |
-| labby-auth | `upstream-oauth-rmcp` | ExtractedCrate | true | true | - | `dep:rmcp-client`<br>`dep:oauth2`<br>`dep:anyhow`<br>`dep:labby-runtime` |
+| labby-auth | `upstream-oauth-rmcp` | ExtractedCrate | true | true | - | `dep:rmcp-client`<br>`dep:oauth2`<br>`dep:anyhow`<br>`dep:futures`<br>`dep:labby-runtime`<br>`dep:sse-stream` |
 | labby-codemode | `microsandbox-sdk` | ExtractedCrate | false | false | - | `dep:microsandbox` |
 | labby-gateway | `skills` | ExtractedCrate | false | false | - |  |
 | labby-gateway | `testkit` | ExtractedCrate | false | false | - |  |

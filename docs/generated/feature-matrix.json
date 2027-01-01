@@ -229,7 +229,8 @@
       "feature": "http-axum",
       "dependencies": [
         "dep:axum",
-        "dep:tower"
+        "dep:tower",
+        "dep:labby-runtime"
       ],
       "included_in_default": true,
       "included_in_all": true,
@@ -254,7 +255,9 @@
         "dep:rmcp-client",
         "dep:oauth2",
         "dep:anyhow",
-        "dep:labby-runtime"
+        "dep:futures",
+        "dep:labby-runtime",
+        "dep:sse-stream"
       ],
       "included_in_default": true,
       "included_in_all": true,
