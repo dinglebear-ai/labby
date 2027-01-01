@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use labby_codemode::A2uiSurface;
@@ -541,23 +542,48 @@ async fn labbys_own_surface_goes_to_a_client_that_draws_it_and_its_text_to_the_o
     }
 }
 
-/// The names of the tools that `context`'s client gets, which the contract behind
-/// its change notices must agree on.
-async fn listed(
+/// The tools that `context`'s client gets, by name, with their metadata. The
+/// contract behind its change notices must agree on both.
+async fn listed_metadata(
     running: &RunningService<RoleServer, LabMcpServer>,
     context: RequestContext<RoleServer>,
-) -> Vec<String> {
-    let names = |tools: &[Tool]| {
-        let mut names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
-        names.sort();
-        names
+) -> BTreeMap<String, Value> {
+    let metadata = |tools: Vec<Tool>| {
+        let named = |tool: Tool| (tool.name.to_string(), json!(tool.meta));
+        tools.into_iter().map(named).collect::<BTreeMap<_, _>>()
     };
     let server = running.service();
     let contract = server.peer_contract_for_request(&context);
     let listed = server.list_tools_impl(None, context).await.unwrap();
-    let listed = names(&listed.tools);
-    assert_eq!(names(&contract.visible_tool_descriptors().await), listed);
+    let listed = metadata(listed.tools);
+    assert_eq!(metadata(contract.visible_tool_descriptors().await), listed);
     listed
+}
+
+async fn listed(
+    running: &RunningService<RoleServer, LabMcpServer>,
+    context: RequestContext<RoleServer>,
+) -> Vec<String> {
+    listed_metadata(running, context)
+        .await
+        .into_keys()
+        .collect()
+}
+
+/// Else a client would read the layout, which can be a trusted server's, and fill
+/// it with what the other server answers.
+#[tokio::test]
+async fn a_tool_names_its_layout_only_when_its_server_is_trusted() {
+    for trusted in [true, false] {
+        let running = labby(trusted).await;
+        let context = client(&running, Some(json!(["urn:cards"])));
+        let tools = listed_metadata(&running, context).await;
+        let meta = &tools["draw"];
+        let named = meta.pointer("/org.a2ui~1ui/resourceUri");
+        assert_eq!(named.is_some(), trusted, "{meta}");
+        // A widget is refused when the client reads it.
+        assert_eq!(meta["ui"]["resourceUri"], WIDGET, "{meta}");
+    }
 }
 
 /// A request that carries what a person entered on a surface.

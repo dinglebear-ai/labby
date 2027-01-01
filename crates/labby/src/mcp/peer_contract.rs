@@ -934,9 +934,9 @@ impl PeerContract {
             ))
             .await;
             for (upstream_name, tool, destructive) in upstream_tools {
-                if surface_tools.hide(&upstream_name, &tool) {
+                let Some(tool) = surface_tools.admit(&upstream_name, tool) else {
                     continue;
-                }
+                };
                 if upstream_name
                     .starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
                 {
@@ -986,9 +986,9 @@ impl PeerContract {
                     .await
                 {
                     for tool in tools {
-                        if surface_tools.hide(&upstream, &tool) {
+                        let Some(tool) = surface_tools.admit(&upstream, tool) else {
                             continue;
-                        }
+                        };
                         let tool = crate::mcp::permanent_tools::proxy_upstream_descriptor(
                             &self.registry,
                             &upstream,

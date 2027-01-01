@@ -24,6 +24,7 @@ use super::GatewayManager;
 use crate::gateway::code_mode::code_mode_host::{
     oauth_subject, runtime_owner, tool_is_explicitly_read_only,
 };
+use crate::upstream::pool::a2ui::withhold_tool_surfaces;
 use crate::upstream::pool::linked_wire::{
     LINKED_EXTENSION_KEY, LinkedEntry, LinkedListParams, LinkedListResult, MAX_LINK_HOPS,
     instance_id, usable_name,
@@ -152,9 +153,10 @@ fn continue_list(cursor: &str) -> Result<LinkedListResult, ToolError> {
         .ok_or_else(invalid_cursor)
 }
 
-/// Drop what a descriptor says about widgets, for an upstream whose MCP Apps
-/// this Labby does not pass on.
+/// Drop what a descriptor says about widgets and A2UI surfaces, for an upstream
+/// whose UI this Labby does not pass on.
 fn without_widgets(tool: &mut Tool) {
+    withhold_tool_surfaces(tool);
     if let Some(meta) = tool.meta.as_mut() {
         meta.0.remove("ui");
         meta.0.remove("openai/outputTemplate");

@@ -593,9 +593,9 @@ impl LabMcpServer {
             };
             let surface_tools = Box::pin(self.surface_tools(&context)).await;
             for (upstream_name, tool, destructive) in upstream_tools {
-                if surface_tools.hide(&upstream_name, &tool) {
+                let Some(tool) = surface_tools.admit(&upstream_name, tool) else {
                     continue;
-                }
+                };
                 if upstream_name
                     .starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
                 {
@@ -654,9 +654,9 @@ impl LabMcpServer {
                     .await
                 {
                     for ut in upstream_tools {
-                        if surface_tools.hide(&upstream, &ut) {
+                        let Some(ut) = surface_tools.admit(&upstream, ut) else {
                             continue;
-                        }
+                        };
                         let descriptor = crate::mcp::permanent_tools::proxy_upstream_descriptor(
                             &self.registry,
                             &upstream,

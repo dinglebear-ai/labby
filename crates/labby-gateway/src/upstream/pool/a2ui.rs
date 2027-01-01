@@ -127,9 +127,10 @@ pub(super) fn layout_uris(meta: &MetaObject) -> impl Iterator<Item = &str> {
         .filter(|uri| is_layout_uri(uri))
 }
 
-/// Drop the layouts of `meta` that `keep` refuses. What else it says, such as who
-/// may call the tool, stays.
+/// Drop the layouts of `meta` that `keep` refuses, under either key. What else it
+/// says, such as who may call the tool, stays.
 pub fn unlink_layouts(meta: &mut MetaObject, keep: impl Fn(&str) -> bool) {
+    unlink_legacy_layouts(&mut meta.0, &keep);
     let Some(a2ui) = meta
         .0
         .get_mut(A2UI_EXTENSION_ID)
@@ -151,6 +152,30 @@ pub fn unlink_layouts(meta: &mut MetaObject, keep: impl Fn(&str) -> bool) {
         return;
     }
     a2ui.insert("resourceUri".to_owned(), Value::Array(kept));
+}
+
+/// Drop the `a2ui://` layouts that `keep` refuses from the key of MCP Apps, whose
+/// own `ui://` widgets stay.
+fn unlink_legacy_layouts(meta: &mut JsonObject, keep: impl Fn(&str) -> bool) {
+    let Some(ui) = meta.get_mut("ui").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let refused = |uri: &Value| {
+        uri.as_str()
+            .is_some_and(|uri| is_layout_uri(uri) && !keep(uri))
+    };
+    let nothing_left = match ui.get_mut("resourceUri") {
+        Some(Value::Array(many)) => {
+            let before = many.len();
+            many.retain(|uri| !refused(uri));
+            many.is_empty() && before > 0
+        }
+        Some(one) => refused(one),
+        None => false,
+    };
+    if nothing_left {
+        ui.remove("resourceUri");
+    }
 }
 
 fn is_a2ui_mime(mime: Option<&str>) -> bool {
@@ -234,19 +259,44 @@ fn embedded_messages(result: &Value) -> impl Iterator<Item = Value> {
         .flatten()
 }
 
+/// Take out of a tool's listing what lets its results draw, for an upstream whose
+/// UI is not trusted: a layout can be another server's, and so can the surface
+/// that its structured results would fill. Who may call the tool stays.
+pub fn withhold_tool_surfaces(tool: &mut Tool) {
+    let Some(meta) = &mut tool.meta else {
+        return;
+    };
+    unlink_legacy_layouts(&mut meta.0, |_| false);
+    let Some(a2ui) = meta.0.get_mut(A2UI_EXTENSION_ID) else {
+        return;
+    };
+    let visibility = a2ui.get_mut("visibility").map(Value::take);
+    match visibility {
+        Some(visibility) => *a2ui = json!({ "visibility": visibility }),
+        None => {
+            meta.0.remove(A2UI_EXTENSION_ID);
+        }
+    }
+}
+
+/// Turn off every layout and message that a result's metadata names.
+fn withhold_result_meta(meta: &mut JsonObject) {
+    unlink_legacy_layouts(meta, |_| false);
+    if let Some(a2ui) = meta.get_mut(A2UI_EXTENSION_ID) {
+        *a2ui = json!({ "resourceUri": [] });
+    }
+}
+
 /// Keep A2UI of an untrusted upstream from being drawn.
 ///
 /// A host draws everything on Labby's connection as Labby's, so a surface of
 /// an upstream without `proxy_apps` must not arrive as one. Its messages stay
-/// readable as plain JSON; only what makes a client draw them goes. An empty
-/// `resourceUri` list also turns off the layout that the tool itself names.
+/// readable as plain JSON; only what makes a client draw them goes. The layout
+/// that the tool itself names is gone from its listing already
+/// ([`withhold_tool_surfaces`]).
 pub fn withhold_surfaces(result: &mut CallToolResult) {
-    if let Some(a2ui) = result
-        .meta
-        .as_mut()
-        .and_then(|meta| meta.0.get_mut(A2UI_EXTENSION_ID))
-    {
-        *a2ui = json!({ "resourceUri": [] });
+    if let Some(meta) = &mut result.meta {
+        withhold_result_meta(&mut meta.0);
     }
     for block in &mut result.content {
         let mime = match block {
@@ -269,11 +319,8 @@ pub(super) fn withhold_task_surfaces(task: &mut DetailedTask) {
     let TaskPayload::Completed { result } = &mut task.payload else {
         return;
     };
-    if let Some(a2ui) = result
-        .get_mut("_meta")
-        .and_then(|meta| meta.get_mut(A2UI_EXTENSION_ID))
-    {
-        *a2ui = json!({ "resourceUri": [] });
+    if let Some(meta) = result.get_mut("_meta").and_then(Value::as_object_mut) {
+        withhold_result_meta(meta);
     }
     let blocks = result.get_mut("content").and_then(Value::as_array_mut);
     for block in blocks.into_iter().flatten() {

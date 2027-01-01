@@ -218,6 +218,54 @@ fn an_untrusted_surface_arrives_as_plain_json() {
     assert_eq!(captured_surface(Some("weather"), &result, None), None);
 }
 
+/// Another server's layout would be drawn with this one's data.
+#[test]
+fn an_untrusted_result_names_no_layout_under_the_older_key() {
+    const WIDGET: &str = "ui://cards/widget";
+    for (named, kept) in [
+        (json!(LAYOUT), json!({})),
+        (json!([LAYOUT]), json!({})),
+        (json!([LAYOUT, WIDGET]), json!({ "resourceUri": [WIDGET] })),
+        (json!(WIDGET), json!({ "resourceUri": WIDGET })),
+    ] {
+        let mut result: CallToolResult = serde_json::from_value(json!({
+            "content": [], "structuredContent": { "n": 1 },
+            "_meta": { "ui": { "resourceUri": named } },
+        }))
+        .unwrap();
+        withhold_surfaces(&mut result);
+        assert_eq!(json!(result.meta), json!({ "ui": kept }), "{named}");
+    }
+}
+
+#[test]
+fn an_untrusted_tool_keeps_only_who_may_call_it() {
+    let app = json!(["app"]);
+    for (listed, kept) in [
+        (
+            json!({ A2UI_EXTENSION_ID: { "resourceUri": LAYOUT, "visibility": app,
+                "structuredContentSurfaceId": "main" } }),
+            json!({ A2UI_EXTENSION_ID: { "visibility": app } }),
+        ),
+        (
+            json!({ A2UI_EXTENSION_ID: { "structuredContentSurfaceId": "main" }, "other": 1 }),
+            json!({ "other": 1 }),
+        ),
+        (
+            json!({ "ui": { "resourceUri": LAYOUT, "visibility": app } }),
+            json!({ "ui": { "visibility": app } }),
+        ),
+        (
+            json!({ "ui": { "resourceUri": "ui://cards/widget" } }),
+            json!({ "ui": { "resourceUri": "ui://cards/widget" } }),
+        ),
+    ] {
+        let mut tool = tool("draw", listed.clone());
+        withhold_tool_surfaces(&mut tool);
+        assert_eq!(json!(tool.meta), kept, "{listed}");
+    }
+}
+
 #[test]
 fn catalogs_of_all_servers_are_advertised_together() {
     let server = |ids: &[&str], inline: bool| {
@@ -384,14 +432,22 @@ fn drawn_result() -> JsonObject {
             { "type": "resource_link", "uri": "a2ui://cards/more", "name": "more",
                 "mimeType": A2UI_MIME },
         ],
-        "_meta": { A2UI_EXTENSION_ID: { "messages": [{}] }, "other": 1 },
+        "_meta": {
+            A2UI_EXTENSION_ID: { "messages": [{}] },
+            "ui": { "resourceUri": LAYOUT, "visibility": ["app"] },
+            "other": 1,
+        },
     }))
 }
 
 fn assert_withheld(result: &JsonObject) {
     assert_eq!(
         result["_meta"],
-        json!({ A2UI_EXTENSION_ID: { "resourceUri": [] }, "other": 1 })
+        json!({
+            A2UI_EXTENSION_ID: { "resourceUri": [] },
+            "ui": { "visibility": ["app"] },
+            "other": 1,
+        })
     );
     assert_eq!(result["content"][0]["text"], "A card");
     assert_eq!(

@@ -293,6 +293,16 @@ impl GatewayManager {
         }
     }
 
+    /// The upstreams whose UI the operator lets reach hosts.
+    pub async fn trusted_app_upstreams(&self) -> BTreeSet<String> {
+        let config = self.config.read().await;
+        let trusted = config
+            .upstream
+            .iter()
+            .filter(|upstream| upstream.proxy_resources && upstream.proxy_apps);
+        trusted.map(|upstream| upstream.name.clone()).collect()
+    }
+
     /// Whether the operator lets this upstream's UI reach hosts (`proxy_apps`).
     /// Labby's own in-process services always may.
     pub async fn trusts_upstream_ui(&self, upstream: &str) -> bool {

@@ -12,7 +12,7 @@ use std::time::Instant;
 use labby_codemode::A2uiSurface;
 use labby_gateway::upstream::pool::a2ui::{
     A2UI_EXTENSION_ID, A2UI_VERSION, carries_renderer_data, is_reserved_tool, needs_renderer,
-    withhold_renderer_data, withhold_surfaces,
+    withhold_renderer_data, withhold_surfaces, withhold_tool_surfaces,
 };
 use rmcp::RoleServer;
 use rmcp::model::{
@@ -142,10 +142,13 @@ pub(crate) fn client_settings(context: &RequestContext<RoleServer>) -> Option<Va
     )
 }
 
-/// Which upstream tools for surfaces a client gets to see.
+/// Which upstream tools a client gets to see, and with what A2UI.
 pub(crate) struct SurfaceTools {
     draws: bool,
+    /// The one upstream that gets events.
     upstream: Option<String>,
+    /// The upstreams whose tools may name layouts.
+    trusted: BTreeSet<String>,
 }
 
 impl SurfaceTools {
@@ -159,15 +162,26 @@ impl SurfaceTools {
         Self {
             draws,
             upstream: drawing_upstream(route_scope, gateway_manager).await,
+            trusted: match gateway_manager {
+                Some(manager) => manager.trusted_app_upstreams().await,
+                None => BTreeSet::new(),
+            },
         }
     }
 
-    /// Whether `tool` is of no use to the client, or would take the events of
-    /// another server's surfaces.
-    pub(crate) fn hide(&self, upstream: &str, tool: &Tool) -> bool {
-        needs_renderer(tool)
+    /// `tool` as the client may have it. `None` when it is of no use to the
+    /// client, or would take the events of another server's surfaces.
+    pub(crate) fn admit(&self, upstream: &str, mut tool: Tool) -> Option<Tool> {
+        let hidden = needs_renderer(&tool)
             && (!self.draws
-                || is_reserved_tool(&tool.name) && self.upstream.as_deref() != Some(upstream))
+                || is_reserved_tool(&tool.name) && self.upstream.as_deref() != Some(upstream));
+        if hidden {
+            return None;
+        }
+        if !self.trusted.contains(upstream) {
+            withhold_tool_surfaces(&mut tool);
+        }
+        Some(tool)
     }
 }
 
