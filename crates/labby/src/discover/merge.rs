@@ -116,8 +116,9 @@ impl Query {
 
 /// What speaks for an item whatever was looked for.
 fn worth(item: &Item) -> u64 {
-    let installs = item.installs.unwrap_or_default();
-    let known = (12. * (installs.max(1) as f64).log10()) as u64;
+    let installs = item.installs.unwrap_or_default().max(1);
+    // About 12 for every digit; `ilog2` is exact where a float would not be.
+    let known = u64::from(installs.ilog2()) * 36 / 10;
     let places = 10 * (item.found_in.len() as u64 - 1);
     known + places + if item.official { 45 } else { 0 }
 }

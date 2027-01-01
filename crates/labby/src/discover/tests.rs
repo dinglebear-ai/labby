@@ -342,7 +342,7 @@ fn the_makers_own_comes_first_and_every_word_has_to_fit() {
     };
     assert_eq!(titles("figma"), ["Figma", "Figma helper"]);
     assert_eq!(titles("figma helpers"), ["Figma helper"]);
-    assert!(titles("figma boat").is_empty());
+    assert_eq!(titles("figma boat"), Vec::<String>::new());
 }
 
 fn file(checkout: &Path, path: &str, body: &str) {
@@ -378,7 +378,7 @@ fn a_marketplace_lists_its_plugins_and_a_plugin_of_one_thing_is_that_thing() {
     file(
         dir,
         "kit/.mcp.json",
-        r#"{"mcpServers":{"web":{"type":"http","url":"https://kit.example.com/mcp","headers":{"X-API-Key":"${KIT_KEY}"}}}}"#,
+        r#"{"mcpServers":{"web":{"type":"http","url":"https://kit.example.com/mcp","headers":{"X-API-Key":"${KIT_KEY}","X-Key-Too":"${KIT_KEY}"}}}}"#,
     );
     file(
         dir,
@@ -431,8 +431,61 @@ fn a_marketplace_lists_its_plugins_and_a_plugin_of_one_thing_is_that_thing() {
     let parts = repo.parts(&listing.plugins[0], &have);
     let ids: Vec<_> = parts.iter().map(|part| &*part.id).collect();
     assert_eq!(ids, ["server/web", "skill/one", "agent/helper"]);
-    let need = &parts[0].run.as_ref().unwrap().needs[0];
-    assert_eq!((&*need.name, need.secret), ("KIT_KEY", true));
+    let run = parts[0].run.as_ref().unwrap();
+    assert_eq!(run.needs.len(), 1);
+    assert_eq!(
+        (&*run.needs[0].name, run.needs[0].secret),
+        ("KIT_KEY", true)
+    );
+    let filled = run.fill(&given(&[("KIT_KEY", "k")])).ok().unwrap();
+    assert_eq!(
+        filled.secret_headers,
+        given(&[("X-API-Key", "k"), ("X-Key-Too", "k")])
+    );
+}
+
+#[test]
+fn one_value_fills_every_header_that_names_it() {
+    let entry = one(json!({"name": "com.acme/x", "remotes": [{
+        "type": "streamable-http",
+        "url": "https://mcp.acme.com/mcp",
+        "headers": [
+            {"name": "X-One", "value": "{key}", "variables": {"key": {"isSecret": true}}},
+            {"name": "X-Two", "value": "v1 {key}", "variables": {"key": {"isSecret": true}}},
+        ],
+    }]}));
+    let filled = entry.runs[0].fill(&given(&[("key", "k")])).ok().unwrap();
+    assert_eq!(
+        filled.secret_headers,
+        given(&[("X-One", "k"), ("X-Two", "v1 k")])
+    );
+}
+
+/// A marketplace can say where the skills of a plugin are. Its folder alone does
+/// not know.
+#[tokio::test]
+async fn a_plugin_whose_marketplace_names_its_folders_needs_the_whole_repository() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    file(
+        dir,
+        ".claude-plugin/marketplace.json",
+        r#"{"name":"acme","plugins":[{"name":"kit","source":"./kit","skills":["./more"]}]}"#,
+    );
+    for (path, name) in [("kit/skills/one", "one"), ("kit/more/two", "two")] {
+        let body = format!("---\nname: {name}\ndescription: x\n---\nHi\n");
+        file(dir, &format!("{path}/SKILL.md"), &body);
+    }
+    let listing = repos::read_listing(home.path(), dir, "team", None);
+    let (repo, kit) = (repo(dir, CLAUDE), &listing.plugins[0]);
+    let parts = repo.parts(kit, &Have::default());
+    let part = |id: &str| {
+        let part = parts.iter().find(|part| part.id == id);
+        vec![part.unwrap().clone()]
+    };
+    assert!(repo.shows_alone(kit, &part("skill/one")).await);
+    assert!(!repo.shows_alone(kit, &part("skill/two")).await);
 }
 
 #[test]
@@ -459,7 +512,12 @@ fn what_is_in_stash_says_so_by_its_switch() {
         off.skill("https://github.com/other/plugins", None, "one"),
         None
     );
+    // The same repository at another branch is another one to look through.
+    let release = source(json!({"ref": "release"}));
+    assert!(release.whole(url, Some("release")).is_some());
+    assert!(release.whole(url, None).is_none());
     let folder = source(json!({"root": "kit"}));
+    assert!(folder.whole(url, None).is_none());
     assert!(folder.skill(url, Some("kit/inner"), "one").is_some());
     assert!(folder.skill(url, Some("kitchen"), "one").is_none());
 }

@@ -502,15 +502,17 @@ async fn search(params: SearchParams) -> Result<Results, ToolError> {
     };
     let have = Have::now().await;
     let servers = async {
-        match wants(REGISTRY, Kind::Server) {
-            true => Some(registry::search(text).await),
-            false => None,
+        if wants(REGISTRY, Kind::Server) {
+            Some(registry::search(text).await)
+        } else {
+            None
         }
     };
     let skills = async {
-        match wants(SKILLS_SH, Kind::Skill) {
-            true => Some(skills_sh::search(text, 100).await),
-            false => None,
+        if wants(SKILLS_SH, Kind::Skill) {
+            Some(skills_sh::search(text, 100).await)
+        } else {
+            None
         }
     };
     let repos = async {
@@ -765,8 +767,7 @@ async fn peek(params: RepoParams) -> Result<Peek, ToolError> {
         .iter()
         .find(|market| git_ref.is_none() && github(market.url) == github(&url));
     let source = public.map(|market| market.id.to_string()).or_else(|| {
-        have.sources_of(&url, None)
-            .find(|source| source.root.is_none())
+        have.whole(&url, git_ref)
             .map(|source| format!("{STASH}{}", source.name))
     });
     let end = url.rsplit(['/', ':']).next().unwrap_or(&url);

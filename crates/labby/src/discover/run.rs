@@ -17,8 +17,8 @@ pub(crate) enum Goes {
     Text,
     /// The `Authorization` header.
     Bearer,
-    /// Another header, as it is or in place of `${NAME}` in this text.
-    Header { name: String, text: Option<String> },
+    /// Other headers by name, as it is or in place of `${NAME}` in the text.
+    Headers(Vec<(String, Option<String>)>),
     /// An environment variable of its own process.
     Env(String),
 }
@@ -158,16 +158,18 @@ impl Run {
                     let token = value.strip_prefix("Bearer ").map(str::trim);
                     filled.bearer = Some(token.unwrap_or(&value).to_string());
                 }
-                Goes::Header { name, text } => {
-                    let value = match text {
-                        Some(text) => text.replace(&format!("${{{}}}", need.name), &value),
-                        None => value,
-                    };
-                    if need.secret {
-                        headers.remove(name);
-                        filled.secret_headers.insert(name.clone(), value);
-                    } else {
-                        headers.insert(name.clone(), value);
+                Goes::Headers(places) => {
+                    for (name, text) in places {
+                        let value = match text {
+                            Some(text) => text.replace(&format!("${{{}}}", need.name), &value),
+                            None => value.clone(),
+                        };
+                        if need.secret {
+                            headers.remove(name);
+                            filled.secret_headers.insert(name.clone(), value);
+                        } else {
+                            headers.insert(name.clone(), value);
+                        }
                     }
                 }
                 Goes::Env(name) => {

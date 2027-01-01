@@ -74,6 +74,12 @@ impl Have {
         })
     }
 
+    /// The source that keeps all of a repository, as it is at `git_ref`.
+    pub(crate) fn whole(&self, url: &str, git_ref: Option<&str>) -> Option<&GitSkillSourceConfig> {
+        self.sources_of(url, None)
+            .find(|source| source.root.is_none() && source.git_ref.as_deref() == git_ref)
+    }
+
     pub(crate) fn skill(&self, url: &str, dir: Option<&str>, name: &str) -> Option<Added> {
         let uses = |source: &&GitSkillSourceConfig| {
             let only = source.only_skills.as_ref();

@@ -24,7 +24,7 @@ for the exact action schema.
 | `discover.read` | One item: how a server runs and what it needs, a skill's text, or a plugin's parts |
 | `discover.add` | Add an item, or `parts` of a plugin. It starts off unless `on` is given |
 | `discover.peek` | What a repository holds, without keeping it |
-| `discover.add_source` | Keep a repository in Stash to browse; nothing of it is served |
+| `discover.add_source` | Keep a repository in Stash to browse; nothing of it is served. Another `ref` of one that is there is kept beside it |
 
 ## Where it looks
 

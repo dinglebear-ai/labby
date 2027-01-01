@@ -2,7 +2,7 @@
 //! MCP Registry, skills.sh, the public Claude and Codex marketplaces and the
 //! repositories in Stash, and add what is found.
 //!
-//! [`crate::discover`] reads and merges them. Adding goes through the gateway's
+//! `crate::discover` reads and merges them. Adding goes through the gateway's
 //! own `gateway.add` and the skill sources' own config edits, so their checks
 //! apply. Every action is admin-only: it reaches out from the machine Labby is
 //! on, and what it adds runs there.

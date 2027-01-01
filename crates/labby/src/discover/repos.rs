@@ -497,6 +497,36 @@ impl Repo {
         item
     }
 
+    /// Whether the folder of a plugin shows `files` by itself. A marketplace can
+    /// say where they are, and then only the whole repository does.
+    pub(crate) async fn shows_alone(&self, plugin: &Plugin, files: &[Part]) -> bool {
+        if plugin.dir.is_empty() {
+            return true;
+        }
+        let Some(folder) = confined(&self.checkout, &plugin.dir) else {
+            return false;
+        };
+        let named = |kind: Kind| {
+            let parts = files.iter().filter(move |part| part.kind == kind);
+            parts.map(|part| part.name.clone()).collect::<Vec<_>>()
+        };
+        let (skills, agents) = (named(Kind::Skill), named(Kind::Agent));
+        let skills = plugin.skills.iter().filter(|it| skills.contains(&it.name));
+        let skills: Vec<PathBuf> = skills.map(|skill| skill.dir.clone()).collect();
+        let name = self.name.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let real = |dir: &PathBuf| std::fs::canonicalize(dir).ok();
+            let shown = git_sources::skills_in(&folder, None);
+            let shown: Vec<_> = shown.iter().map(|skill| real(&skill.dir)).collect();
+            let known = agents_in(&folder, &name);
+            skills.iter().all(|dir| shown.contains(&real(dir)))
+                && agents
+                    .iter()
+                    .all(|name| known.iter().any(|agent| agent.name == *name))
+        });
+        read.await.unwrap_or(false)
+    }
+
     /// The parts of a plugin that Labby can use, with what is in it already.
     pub(crate) fn parts(&self, plugin: &Plugin, have: &Have) -> Vec<Part> {
         let servers = plugin.servers.iter().map(|server| {
@@ -599,16 +629,14 @@ pub(crate) fn run_of(server: &PluginServer) -> Run {
     // A header that the plugin fills from the environment is asked for instead.
     let asked = pairs("headers_env");
     let needs = server.asks.iter().map(|ask| {
-        let header = asked.iter().find(|(_, variable)| **variable == ask.name);
-        let goes = match (ask.goes_to, header) {
-            (PluginGoes::Text, _) => Goes::Text,
-            (PluginGoes::BearerToken, _) => Goes::Bearer,
-            (PluginGoes::SecretEnv, _) => Goes::Env(ask.name.clone()),
-            (PluginGoes::LabbyEnv, Some((header, _))) => Goes::Header {
-                name: header.clone(),
-                text: None,
-            },
-            (PluginGoes::LabbyEnv, None) => Goes::Env(ask.name.clone()),
+        // One variable can fill several headers.
+        let headers = asked.iter().filter(|(_, variable)| **variable == ask.name);
+        let places: Vec<_> = headers.map(|(header, _)| (header.clone(), None)).collect();
+        let goes = match ask.goes_to {
+            PluginGoes::Text => Goes::Text,
+            PluginGoes::BearerToken => Goes::Bearer,
+            PluginGoes::LabbyEnv if !places.is_empty() => Goes::Headers(places),
+            PluginGoes::SecretEnv | PluginGoes::LabbyEnv => Goes::Env(ask.name.clone()),
         };
         Need {
             name: ask.name.clone(),

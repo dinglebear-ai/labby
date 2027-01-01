@@ -313,8 +313,19 @@ fn open_needs(template: &str, input: &Value, goes: &Goes) -> Vec<Need> {
 
 fn add_needs(run: &mut Run, needs: Vec<Need>) {
     for need in needs {
-        if run.needs.len() < MAX_NEEDS && !run.needs.iter().any(|known| known.name == need.name) {
-            run.needs.push(need);
+        let room = run.needs.len() < MAX_NEEDS;
+        let known = run.needs.iter_mut().find(|known| known.name == need.name);
+        match known {
+            // One value can go in several headers.
+            Some(known) => {
+                if let (Goes::Headers(all), Goes::Headers(more)) = (&mut known.goes, need.goes) {
+                    all.extend(more);
+                    known.secret |= need.secret;
+                    known.required |= need.required;
+                }
+            }
+            None if room => run.needs.push(need),
+            None => {}
         }
     }
 }
@@ -347,10 +358,7 @@ fn web_run(remote: &Value) -> Option<Result<Run, &'static str>> {
                 let goes = if bearer {
                     Goes::Bearer
                 } else {
-                    Goes::Header {
-                        name: name.to_string(),
-                        text: Some(value.clone()),
-                    }
+                    Goes::Headers(vec![(name.to_string(), Some(value.clone()))])
                 };
                 let mut needs = open_needs(&value, header, &goes);
                 for need in &mut needs {
@@ -367,10 +375,7 @@ fn web_run(remote: &Value) -> Option<Result<Run, &'static str>> {
                 let goes = if bearer {
                     Goes::Bearer
                 } else {
-                    Goes::Header {
-                        name: name.to_string(),
-                        text: None,
-                    }
+                    Goes::Headers(vec![(name.to_string(), None)])
                 };
                 let mut need = need(name, header, goes);
                 need.secret |= bearer;
@@ -392,12 +397,11 @@ fn args(run: &mut Run, package: &Value, key: &str) -> Option<Vec<Arg>> {
         let name = text("name").filter(|_| named).map(str::trim);
         let mut words: Vec<String> = name.map(str::to_string).into_iter().collect();
         let mut needs = Vec::new();
-        let optional;
-        if let Some(value) = text("value") {
+        let optional = if let Some(value) = text("value") {
             let value = template(value);
             needs = open_needs(&value, input, &Goes::Text);
             words.push(value);
-            optional = !flag("isRequired") && needs.iter().any(|need| need.default.is_none());
+            !flag("isRequired") && needs.iter().any(|need| need.default.is_none())
         } else {
             let hinted = ["default", "valueHint", "placeholder", "choices", "isSecret"];
             let hinted = hinted.iter().any(|key| input.get(key).is_some());
@@ -412,8 +416,8 @@ fn args(run: &mut Run, package: &Value, key: &str) -> Option<Vec<Arg>> {
                 .unwrap_or_else(|| format!("argument-{}", at + 1));
             needs.push(need(&label, input, Goes::Text));
             words.push(format!("${{{label}}}"));
-            optional = !flag("isRequired");
-        }
+            !flag("isRequired")
+        };
         if needs.iter().any(|need| need.secret) {
             if optional {
                 continue;
@@ -421,7 +425,9 @@ fn args(run: &mut Run, package: &Value, key: &str) -> Option<Vec<Arg>> {
             return None;
         }
         if optional {
-            needs.iter_mut().for_each(|need| need.required = false);
+            for need in &mut needs {
+                need.required = false;
+            }
         }
         add_needs(run, needs);
         args.push(Arg { words, optional });

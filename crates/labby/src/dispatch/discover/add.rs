@@ -122,13 +122,11 @@ fn repository_name(url: &str, have: &Have) -> String {
     }
 }
 
-/// Keep a repository in Stash only to look through.
+/// Keep a repository in Stash only to look through. The same one at another
+/// `git_ref` holds something else, so it is kept beside it.
 pub(super) async fn keep(url: &str, git_ref: Option<&str>) -> Result<(), ToolError> {
     let have = Have::now().await;
-    if have
-        .sources_of(url, None)
-        .any(|source| source.root.is_none())
-    {
+    if have.whole(url, git_ref).is_some() {
         return Ok(());
     }
     let source = new_source(&repository_name(url, &have), url, git_ref, "");
@@ -270,7 +268,13 @@ async fn add_parts(
             repo.config.clone()
         } else {
             let known = files.iter().find_map(|part| part.added.as_ref());
-            source_for(repo, &plugin.dir, Some(&plugin.name), known, have)
+            let shown = repo.shows_alone(plugin, &files).await;
+            let (dir, name) = if shown {
+                (&*plugin.dir, Some(&*plugin.name))
+            } else {
+                ("", None)
+            };
+            source_for(repo, dir, name, known, have)
         };
         let rooted = source.root.is_some();
         let of = |kind| files.iter().filter(move |part| part.kind == kind);
@@ -278,10 +282,13 @@ async fn add_parts(
         let picked = Picked {
             skills: of(Kind::Skill).map(|part| part.name.clone()).collect(),
             agents: of(Kind::Agent)
-                .map(|part| match rooted {
+                .map(|part| {
                     // The source is this plugin, by whichever name it goes there.
-                    true => part.name.clone(),
-                    false => format!("{}:{}", plugin.name, part.name),
+                    if rooted {
+                        part.name.clone()
+                    } else {
+                        format!("{}:{}", plugin.name, part.name)
+                    }
                 })
                 .collect(),
             on,

@@ -1142,7 +1142,7 @@ async fn a_source_uses_only_the_skills_it_picks() {
     assert_eq!(offered, ["beta"]);
     source.only_skills = Some(BTreeSet::new());
     let offered = offered_skills(&cached_root(home.path(), &source).unwrap());
-    assert!(offered.is_empty());
+    assert_eq!(offered, Vec::<String>::new());
     // What is left out can still be looked through.
     let checkout = live_checkout(home.path(), &source).unwrap();
     let all = skills_in(&checkout, None)
