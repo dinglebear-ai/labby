@@ -137,6 +137,10 @@ pub(crate) enum CodeModeRunnerOutput {
         /// the content is the artifact's UTF-8 text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         encoding: Option<String>,
+        /// What `options.stash` said: whether, where, and for how long the
+        /// host's Stash keeps the artifact. Absent when the script said nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stash: Option<Value>,
     },
     SnippetResolve {
         seq: u64,

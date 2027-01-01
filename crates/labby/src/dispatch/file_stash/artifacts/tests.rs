@@ -83,10 +83,20 @@ impl Desk {
 }
 
 #[tokio::test]
-async fn an_artifact_is_off_for_agents_until_it_is_turned_on() {
+async fn agents_may_use_an_artifact_until_its_owner_turns_it_off() {
     let desk = desk().await;
     let id = desk.save("one", Ok(())).await.unwrap().unwrap();
     let file = json(&id);
+    let seen = desk.ask(&desk.agents, "stash.list", serde_json::json!({}));
+    let seen = seen.await.unwrap();
+    assert_eq!(seen["files"][0]["agent_access"], true);
+    assert_eq!(seen["files"][0]["folder"], "agents/artifacts");
+    let mut off = file.clone();
+    off["allowed"] = false.into();
+    let off = desk.ask(&desk.person, "stash.set_agent_access", off).await;
+    assert_eq!(off.unwrap()["agent_access"], false);
+    // A new version stays off.
+    desk.save("one and a half", Ok(())).await.unwrap();
     let uri = serde_json::json!({"uri": format!("stash://me/files/{id}")});
     let own = desk.ask(&desk.person, "stash.list", serde_json::json!({}));
     let own = own.await.unwrap();
@@ -124,7 +134,7 @@ async fn an_artifact_is_off_for_agents_until_it_is_turned_on() {
     for selector in ["file_ids", "folder"] {
         let value = match selector {
             "file_ids" => serde_json::json!([id]),
-            _ => "artifacts".into(),
+            _ => "agents/artifacts".into(),
         };
         let params = serde_json::json!({selector: value});
         let refused = desk.ask(&desk.agents, "stash.delete", params.clone());
@@ -252,13 +262,13 @@ async fn the_owner_gives_an_artifact_a_new_version_and_its_agent_the_one_after()
     let id = desk.save("one", Ok(())).await.unwrap().unwrap();
     let mine = |text: &str| {
         serde_json::json!({
-            "filename": "report.md", "folder": "artifacts", "content": text, "expires_in_seconds": 3600
+            "filename": "report.md", "folder": "agents/artifacts", "content": text, "expires_in_seconds": 3600
         })
     };
     let saved = desk.ask(&desk.person, "stash.save_text", mine("mine"));
     let saved = saved.await.unwrap();
     assert_eq!(saved["file_id"], id.as_str());
-    assert_eq!(saved["agent_access"], false);
+    assert_eq!(saved["agent_access"], true);
     assert_eq!(saved["artifact"]["version"], 2);
     assert_eq!(saved["artifact"]["title"], "Report");
     assert!(saved["expires_at"].is_null(), "an artifact never expires");
@@ -304,8 +314,13 @@ async fn the_owner_gives_an_artifact_a_new_version_and_its_agent_the_one_after()
 #[tokio::test]
 async fn an_agent_deletes_only_what_it_sees_in_a_folder() {
     let desk = desk().await;
-    let folder = "artifacts";
+    let folder = "agents/artifacts";
     let off = desk.save("one", Ok(())).await.unwrap().unwrap();
+    let mut turn_off = json(&off);
+    turn_off["allowed"] = false.into();
+    desk.ask(&desk.person, "stash.set_agent_access", turn_off)
+        .await
+        .unwrap();
     desk.save("two", Ok(())).await.unwrap();
     let seen = desk
         .person

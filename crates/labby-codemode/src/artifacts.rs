@@ -90,6 +90,10 @@ pub struct CodeModeArtifactReceipt {
     pub(crate) content_type: String,
     pub(crate) bytes: usize,
     pub(crate) sha256: String,
+    /// Where the host's Stash keeps a copy, or why it has none though the
+    /// script asked for one. Absent when nothing was to be kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stash: Option<serde_json::Value>,
 }
 
 impl CodeModeArtifactReceipt {
@@ -193,10 +197,29 @@ impl Drop for ActiveArtifactRun {
     }
 }
 
+/// Split runs, in their order, into those where an artifact was saved on
+/// purpose and those with automatic copies only.
+async fn by_intent(store_root: &Path, runs: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let (mut deliberate, mut automatic) = (Vec::new(), Vec::new());
+    for name in runs {
+        let marker = store_root
+            .join(&name)
+            .join(crate::artifact_access::METADATA_DIR)
+            .join(crate::artifact_access::DELIBERATE_MARKER);
+        if tokio::fs::try_exists(marker).await.unwrap_or(false) {
+            deliberate.push(name);
+        } else {
+            automatic.push(name);
+        }
+    }
+    (deliberate, automatic)
+}
+
 /// Core prune over an explicit store root (so tests need no `$LABBY_HOME`).
 ///
 /// Removes the oldest run directories that fall outside *either* the run-count
-/// cap (`retain`, newest-N) *or* the total-byte budget (`max_store_bytes`,
+/// cap (`retain`, newest-N of the runs that saved something on purpose, and
+/// newest-N of the others) *or* the total-byte budget (`max_store_bytes`,
 /// newest-fits-first). `retain == 0` disables the count rule and
 /// `max_store_bytes == 0` disables the byte rule; with both off this is a no-op.
 ///
@@ -276,7 +299,16 @@ async fn prune_artifact_runs_locked(
         run_dirs.push(name.to_owned());
     }
     run_dirs.sort(); // ascending: oldest ULID first
-    let newest_first: Vec<String> = run_dirs.iter().rev().cloned().collect();
+    // Runs that hold only automatic copies come last and are counted on their
+    // own, so however many there are, they never push out what was saved on
+    // purpose.
+    let (deliberate, automatic) = by_intent(store_root, run_dirs).await;
+    let deliberate_runs = deliberate.len();
+    let newest_first: Vec<String> = deliberate
+        .into_iter()
+        .rev()
+        .chain(automatic.into_iter().rev())
+        .collect();
 
     // Admission already measured every payload under the mutation guard.
     let run_bytes = |name: &str| {
@@ -307,7 +339,8 @@ async fn prune_artifact_runs_locked(
         } else {
             cumulative
         };
-        let within_count = !count_pruning || idx < retain;
+        let rank = idx.checked_sub(deliberate_runs).unwrap_or(idx);
+        let within_count = !count_pruning || rank < retain;
         let within_bytes = byte_budget.is_none_or(|(limit, _)| candidate <= limit);
         if within_count && within_bytes {
             cumulative = candidate;
@@ -398,6 +431,7 @@ pub(crate) async fn write_code_mode_artifact(
         content_type,
         bytes: bytes.len(),
         sha256: hex::encode(sha256),
+        stash: None,
     })
 }
 

@@ -479,3 +479,46 @@ pub(super) fn store_scan_counts() -> &'static std::sync::Mutex<HashMap<PathBuf, 
         std::sync::OnceLock::new();
     COUNTS.get_or_init(Default::default)
 }
+
+fn save_on_purpose(run: &Path) {
+    let metadata = run.join(crate::artifact_access::METADATA_DIR);
+    std::fs::write(metadata.join(crate::artifact_access::DELIBERATE_MARKER), []).unwrap();
+}
+
+#[tokio::test]
+async fn automatic_copies_go_before_what_was_saved_on_purpose() {
+    let dir = tempfile::tempdir().unwrap();
+    let (saved, newer) = ordered_runs(dir.path());
+    for path in [&saved, &newer] {
+        mark_run(path, "fixture-owner");
+        std::fs::write(path.join("payload"), b"123").unwrap();
+    }
+    save_on_purpose(&saved);
+    let _reservation = lock_store(dir.path()).await.unwrap();
+    // One run of each kind may stay, so neither counts against the other.
+    let prune = async |bytes: Option<u64>| {
+        let usage = usage(dir.path(), true).await.unwrap();
+        crate::artifacts::prune_artifact_runs_locked(
+            dir.path(),
+            1,
+            bytes.map(|bytes| (bytes, &usage.runs)),
+            &Default::default(),
+            "fixture-owner",
+            None,
+        )
+        .await;
+    };
+    prune(None).await;
+    assert!(saved.exists() && newer.exists());
+    // With room for one, the older one that was saved on purpose stays.
+    prune(Some(3)).await;
+    assert!(saved.exists() && !newer.exists());
+
+    let copy = run(dir.path());
+    mark_run(&copy, "fixture-owner");
+    std::fs::write(copy.join("payload"), b"123").unwrap();
+    reclaim_inactive(dir.path(), 3, &Default::default(), "fixture-owner")
+        .await
+        .unwrap();
+    assert!(saved.exists() && !copy.exists());
+}

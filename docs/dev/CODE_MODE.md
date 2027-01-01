@@ -567,7 +567,9 @@ never reads what a wider one wrote. A caller on a Team-bound route shares the
 team's credential subject with every member, so its writes are not enrolled and it
 cannot list or read artifacts. Use `codemode.readArtifact(id, { offset, length })` in later runs,
 `codemode.artifactInfo(id)` for metadata/retention, and
-`codemode.listArtifacts({ limit, cursor })` for owner-filtered pagination.
+`codemode.listArtifacts({ limit, cursor })` for owner-filtered pagination. It lists
+what was written on purpose; `include_automatic: true` adds
+[automatic copies](#automatic-response-artifacts), marked `automatic: true`.
 Read offsets are UTF-8 byte offsets. Reads return at most 1 MiB in `content`,
 with `next_offset` and `done`; aggregate chunks in the sandbox before parsing
 large JSON. Each read verifies the entire file against its persisted size and
@@ -580,6 +582,15 @@ fail closed. Binary content can be written with `writeArtifact(path, base64,
 that take them, as `{ artifact: id }`, or as `{ artifact: id, as: "base64" | "text" }`
 where the tool takes the contents as a string; File Stash files go the same way
 as `{ stash: id }` (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
+
+A caller with a File Stash also gets each written artifact there, in
+[the agents' space](../services/STASH.md#the-agents-space). The receipt's `stash` has its
+`file_id`, `uri`, `open_url`, `folder`, `display_name`, and `expires_at`. The option
+`stash: { folder, expires_in_seconds }` chooses the place and keeps the file for good
+unless it has a lifetime, `stash: true` asks for the usual place also where nothing is
+kept by itself, and `stash: false` keeps no copy. The artifact is written first: when the
+copy fails or takes over 10 seconds, `stash` is `{ error: { kind, message } }` and the
+write still succeeds. The copies are ordinary Stash files under its quota.
 
 Unscoped admin/trusted-local callers can also use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,
@@ -1514,6 +1525,8 @@ serialized. Each write reserves space against the configured store byte budget
 before publishing, including payloads from active runs. Retention can reclaim the caller’s inactive runs.
 All namespace- and tool-scoped runs of one subject share one retention window, apart
 from its unscoped operator runs; sharing it grants no access to their artifacts.
+Runs that hold only automatic copies have a count of their own and are reclaimed
+first, so they never push out what was written on purpose.
 Active runs, other owners’ runs,
 and older runs without an owner marker stay in the store. A write fails when
 these retained payloads leave insufficient space. Setting the store byte budget to zero disables that store

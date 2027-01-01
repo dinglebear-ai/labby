@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Download } from 'lucide-react'
+import { Download, Link2 } from 'lucide-react'
 
 import { OrbitButton } from '@/components/orbit/orbit-page'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -19,6 +19,32 @@ const THUMBNAIL_WORKERS = 2
 
 export function canPreview(file: StashFile): boolean {
   return PICTURE_TYPES.has(file.content_type ?? '') && file.size_bytes > 0 && file.size_bytes <= MAX_PREVIEW_BYTES
+}
+
+const MAX_TEXT_BYTES = 512 * 1024
+const MAX_PAGE_BYTES = 16 * 1024 * 1024
+const TEXT_TYPES = new Set(['application/json', 'application/javascript', 'application/xml', 'application/yaml', 'application/toml'])
+
+type Shown = 'picture' | 'page' | 'text'
+
+/** How a file is shown here, or nothing for one that can only be downloaded. */
+export function shownAs(file: StashFile): Shown | undefined {
+  if (canPreview(file)) return 'picture'
+  const type = (file.content_type ?? '').split(';')[0]!.trim().toLowerCase()
+  if (type === 'text/html') return file.size_bytes <= MAX_PAGE_BYTES ? 'page' : undefined
+  if (type.startsWith('text/') || TEXT_TYPES.has(type)) return file.size_bytes <= MAX_TEXT_BYTES ? 'text' : undefined
+  return undefined
+}
+
+/**
+ * A saved page may hold any script. Its frame has no origin, so it reaches
+ * neither this session nor Labby, and this policy lets it call nothing else,
+ * as for a page behind a public link.
+ */
+const PAGE_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+
+export function framedPage(html: string): string {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PAGE_POLICY}">${html}`
 }
 
 let working = 0
@@ -91,14 +117,18 @@ export function StashThumbnail({ file, icon }: { file: StashFile; icon: ReactNod
   return <span ref={box} className="ws-thumb">{url ? <img src={url} alt="" /> : icon}</span>
 }
 
-export function StashPreviewDialog({ file, onClose, onDownload }: { file?: StashFile; onClose: () => void; onDownload: (file: StashFile) => void }) {
+export function StashPreviewDialog({ file, onClose, onDownload, onCopyLink }: { file?: StashFile; onClose: () => void; onDownload: (file: StashFile) => void; onCopyLink: (file: StashFile) => void }) {
   if (!file) return null
+  const shown = shownAs(file)
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className="border-aurora-border-strong bg-aurora-panel-medium sm:max-w-4xl">
       <DialogTitle className="truncate pr-6 leading-normal">{file.display_name}</DialogTitle>
       <DialogDescription>{[file.folder || 'Unfiled', file.saved_by && `saved by ${file.saved_by}`].filter(Boolean).join(' · ')}</DialogDescription>
-      <Picture key={file.file_id} file={file} />
-      <OrbitButton icon={<Download />} onClick={() => onDownload(file)}>Download</OrbitButton>
+      {shown === 'picture' ? <Picture key={file.file_id} file={file} /> : shown ? <Written key={file.file_id} file={file} page={shown === 'page'} /> : <p className="text-sm text-aurora-text-muted">This kind of file is not shown here. Download it to open it.</p>}
+      <div className="flex flex-wrap gap-2">
+        <OrbitButton icon={<Download />} onClick={() => onDownload(file)}>Download</OrbitButton>
+        {file.open_url ? <OrbitButton icon={<Link2 />} onClick={() => onCopyLink(file)}>Copy link to this page</OrbitButton> : null}
+      </div>
     </DialogContent>
   </Dialog>
 }
@@ -110,4 +140,22 @@ function Picture({ file }: { file: StashFile }) {
   if (!url) return <p role="status" className="text-sm text-aurora-text-muted">Loading the picture…</p>
   // eslint-disable-next-line @next/next/no-img-element -- a local blob has nothing for next/image to optimize
   return <img src={url} alt={file.display_name} onError={() => setBroken(true)} className="mx-auto max-h-[65vh] w-auto max-w-full object-contain" />
+}
+
+/** A page in a frame of its own, or the text of any other file. */
+function Written({ file, page }: { file: StashFile; page: boolean }) {
+  const { file_id: id } = file
+  const [text, setText] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    void api.downloadFile(id, controller.signal).then(content => content.text())
+      .then(found => { if (!controller.signal.aborted) setText(found) })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [id])
+  if (failed) return <p role="alert" className="text-sm text-aurora-text-muted">This file could not be read. Download it instead.</p>
+  if (text === undefined) return <p role="status" className="text-sm text-aurora-text-muted">Loading the file…</p>
+  if (page) return <iframe title={file.display_name} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" srcDoc={framedPage(text)} className="h-[65vh] w-full rounded-aurora-1 border border-aurora-border-default bg-white" />
+  return <pre tabIndex={0} aria-label={`Contents of ${file.display_name}`} className="aurora-scrollbar max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface p-3 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">{text}</pre>
 }

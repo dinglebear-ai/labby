@@ -205,12 +205,23 @@ the sandbox. Namespace/tool-scoped runs cannot access these operator views.
 host under `$LABBY_HOME/code-mode-artifacts/<run>/<relativePath>`. Writes by
 trusted-local or authenticated callers return an opaque `artifact_id` in the
 receipt; a scoped credential owns its artifacts apart from the same subject's
-other scopes. Write binary content as base64 with `{ encoding: "base64" }`.
+other scopes. `{ encoding: "base64" }` is for bytes the script itself worked out.
+Never use it to carry a file from a disk: that is `stash.upload_link` and `curl`.
 Keep this ID, rather than relying on its host path. The same authenticated owner
 can retrieve it in a later execution with `codemode.readArtifact(id, options)`,
 inspect metadata with `codemode.artifactInfo(id)`, or list their outputs with
 `codemode.listArtifacts({ limit: 25, cursor })`. Listing returns `artifacts`,
 `next_cursor`, and `incomplete`; follow the cursor and report incomplete coverage.
+It lists what scripts wrote on purpose. Copies that Labby keeps of large tool
+results have a budget of their own and show only with `include_automatic: true`.
+
+A caller that can use the Stash also gets each written artifact there, in
+`agents/<app>/` for 30 days, and `receipt.stash` says where:
+`{ file_id, uri, open_url, folder, display_name, expires_at }`. Pass
+`{ stash: { folder, expires_in_seconds } }` to choose the place and make it stay, or
+`{ stash: false }` for no copy. When it could not be kept, `receipt.stash.error`
+says why and the artifact itself is still written. A connection bound to a Team
+keeps a copy only when asked. Give the person `open_url`; see `saving-files`.
 
 Reads return `content`, `metadata`, `offset`, `next_offset`, and `done`. Offset
 and length count UTF-8 bytes; a read returns up to 1 MiB, ending at a character
@@ -241,7 +252,8 @@ the file name and type yourself in the tool's own fields (from
 (about 6 MiB of files as base64). On a field the schema marks as base64, the
 bare `{ stash: id }` is enough; on a file parameter, leave `as` out. When a tool returns a file,
 the host saves it as a new artifact and the call returns
-`{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`; pass
+`{ result, files: [{ artifactId, name, mimeType, size, sha256, stash }] }`, where
+`stash` is its copy in the Stash as above; pass
 `files[0].artifactId` straight to the next tool that takes a file. Files that
 could not be saved are listed in `failedFiles` with a reason. If sending a file
 fails, the tool did not run. A `failedFiles` entry means the tool did run and

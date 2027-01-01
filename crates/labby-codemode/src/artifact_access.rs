@@ -22,6 +22,20 @@ pub(crate) use files::opened_file;
 use files::{Body, base64_slice};
 
 pub(crate) const METADATA_DIR: &str = ".labby-artifact-metadata";
+/// Ends the name of the empty file beside the record of an automatic artifact.
+/// A listing reads it from the directory, without opening a record.
+const AUTOMATIC_ENDING: &str = ".auto";
+/// The empty file that a run has once an artifact was saved in it on purpose.
+pub(crate) const DELIBERATE_MARKER: &str = "deliberate";
+
+/// Whose idea an artifact was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Made {
+    /// A script saved it, or a tool returned it as a file.
+    Deliberately,
+    /// Labby kept a copy of a result that was too long to show.
+    Automatically,
+}
 
 #[cfg(test)]
 #[path = "artifact_access_tests.rs"]
@@ -125,6 +139,7 @@ pub(crate) async fn enroll(
     receipt: &mut CodeModeArtifactReceipt,
     caller: &CodeModeCaller,
     scope: &ToolScope,
+    made: Made,
 ) -> Result<(), ToolError> {
     let Ok(owner) = owner(caller, scope) else {
         // Preserve existing restricted write behavior without granting retrieval.
@@ -146,6 +161,14 @@ pub(crate) async fn enroll(
         receipt: receipt.clone(),
     };
     let bytes = serde_json::to_vec(&record).map_err(|_| unavailable())?;
+    // First, so that a record is never there without it.
+    let marker = match made {
+        Made::Automatically => metadata.join(format!("{id}{AUTOMATIC_ENDING}")),
+        Made::Deliberately => metadata.join(DELIBERATE_MARKER),
+    };
+    tokio::fs::write(&marker, [])
+        .await
+        .map_err(|_| unavailable())?;
     crate::artifacts::publication::publish(&metadata.join(format!("{id}.json")), &bytes)
         .await
         .map_err(|_| unavailable())?;
@@ -362,78 +385,107 @@ async fn dispatch_at(
 
 async fn scan_listing(store: &Path) -> Result<cache::Listing, ToolError> {
     let root = store.to_owned();
-    let (mut owners, legacy, incomplete) = tokio::task::spawn_blocking(move || {
-        let mut runs = std::collections::BTreeSet::new();
-        let mut owners = std::collections::BTreeMap::<String, Vec<String>>::new();
-        let mut legacy = Vec::new();
-        let mut incomplete = false;
-        let dirs = match std::fs::read_dir(&root) {
-            Ok(dirs) => dirs,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((owners, legacy, false));
-            }
-            Err(_) => return Err(unavailable()),
-        };
-        for dir in dirs {
-            let dir = dir.map_err(|_| unavailable())?;
-            if let Some(run) = dir
-                .file_name()
-                .to_str()
-                .and_then(|s| Ulid::from_string(s).ok())
-            {
-                runs.insert(run);
-                if runs.len() > 1000 {
-                    runs.pop_first();
-                    incomplete = true;
+    let (mut owners, legacy, (incomplete, automatic_incomplete)) =
+        tokio::task::spawn_blocking(move || {
+            let mut runs = std::collections::BTreeSet::new();
+            let mut owners = std::collections::BTreeMap::<String, cache::Owned>::new();
+            let mut legacy = Vec::new();
+            let mut incomplete = false;
+            let dirs = match std::fs::read_dir(&root) {
+                Ok(dirs) => dirs,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok((owners, legacy, (false, false)));
                 }
-            }
-        }
-        let mut remaining = 1000usize;
-        for run in runs.into_iter().rev() {
-            let path = root.join(run.to_string()).join(METADATA_DIR);
-            if reject_existing_symlink_ancestors(&root, &path).is_err() {
-                continue;
-            }
-            let Ok(entries) = std::fs::read_dir(path) else {
-                continue;
+                Err(_) => return Err(unavailable()),
             };
-            let mut ids = Vec::new();
-            let mut owner_marker = None;
-            for entry in entries {
-                let entry = entry.map_err(|_| unavailable())?;
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else { continue };
-                if let Some(artifact) = name.strip_suffix(".json") {
-                    if remaining == 0 {
+            for dir in dirs {
+                let dir = dir.map_err(|_| unavailable())?;
+                if let Some(run) = dir
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| Ulid::from_string(s).ok())
+                {
+                    runs.insert(run);
+                    if runs.len() > 1000 {
+                        runs.pop_first();
                         incomplete = true;
-                        break;
                     }
-                    remaining -= 1;
-                    ids.push(format!("{run}:{artifact}"));
-                } else if name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    owner_marker = Some(name.to_owned());
                 }
             }
-            if let Some(owner) = owner_marker {
-                // The marker accelerates discovery only. list() verifies each returned receipt.
-                owners.entry(owner).or_default().extend(ids);
-            } else {
-                legacy.extend(ids);
+            // Automatic artifacts are many, so they must not use up what the
+            // others are counted against.
+            let (mut deliberate, mut automatic) = (1000usize, 1000usize);
+            let mut automatic_incomplete = false;
+            for run in runs.into_iter().rev() {
+                let path = root.join(run.to_string()).join(METADATA_DIR);
+                if reject_existing_symlink_ancestors(&root, &path).is_err() {
+                    continue;
+                }
+                let Ok(entries) = std::fs::read_dir(path) else {
+                    continue;
+                };
+                let mut names = Vec::new();
+                let mut marked = std::collections::HashSet::new();
+                let mut owner_marker = None;
+                for entry in entries {
+                    let entry = entry.map_err(|_| unavailable())?;
+                    let name = entry.file_name();
+                    let Some(name) = name.to_str() else { continue };
+                    if let Some(artifact) = name.strip_suffix(".json") {
+                        names.push(artifact.to_owned());
+                    } else if let Some(artifact) = name.strip_suffix(AUTOMATIC_ENDING) {
+                        marked.insert(artifact.to_owned());
+                    } else if name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        owner_marker = Some(name.to_owned());
+                    }
+                }
+                let mut ids = cache::Owned::default();
+                for name in names {
+                    let id = format!("{run}:{name}");
+                    let (kept, left, cut) = if marked.contains(&name) {
+                        (
+                            &mut ids.automatic,
+                            &mut automatic,
+                            &mut automatic_incomplete,
+                        )
+                    } else {
+                        (&mut ids.deliberate, &mut deliberate, &mut incomplete)
+                    };
+                    if *left == 0 {
+                        *cut = true;
+                        continue;
+                    }
+                    *left -= 1;
+                    kept.push(id);
+                }
+                if let Some(owner) = owner_marker {
+                    // The marker accelerates discovery only. list() verifies each returned receipt.
+                    let known = owners.entry(owner).or_default();
+                    known.deliberate.extend(ids.deliberate);
+                    known.automatic.extend(ids.automatic);
+                } else {
+                    legacy.extend(ids.deliberate);
+                }
             }
-        }
-        Ok((owners, legacy, incomplete))
-    })
-    .await
-    .map_err(|_| unavailable())??;
+            Ok((owners, legacy, (incomplete, automatic_incomplete)))
+        })
+        .await
+        .map_err(|_| unavailable())??;
     for id in legacy {
         if let Ok((_, record)) = read_record(store, &id).await {
-            owners.entry(record.owner).or_default().push(id);
+            owners.entry(record.owner).or_default().deliberate.push(id);
         }
     }
     for ids in owners.values_mut() {
-        ids.sort_unstable();
+        ids.deliberate.sort_unstable();
+        ids.automatic.sort_unstable();
     }
-    Ok(cache::Listing { owners, incomplete })
+    Ok(cache::Listing {
+        owners,
+        incomplete,
+        automatic_incomplete,
+    })
 }
 
 /// `marker` names the runs to look in; only artifacts of `owner` are listed.
@@ -446,20 +498,33 @@ async fn list(store: &Path, owner: &str, marker: &str, params: &Value) -> Result
     let cursor = params.get("cursor").and_then(Value::as_str).unwrap_or("");
     let cell = cache::listing(store);
     let listing = cell.get_or_try_init(|| scan_listing(store)).await?;
-    let ids = listing
-        .owners
-        .get(marker)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let incomplete = listing.incomplete;
+    let automatic = params
+        .get("include_automatic")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let owned = listing.owners.get(marker);
+    let mut ids: Vec<(&str, bool)> = owned
+        .iter()
+        .flat_map(|owned| &owned.deliberate)
+        .map(|id| (id.as_str(), false))
+        .collect();
+    if automatic {
+        let more = owned.iter().flat_map(|owned| &owned.automatic);
+        ids.extend(more.map(|id| (id.as_str(), true)));
+        ids.sort_unstable();
+    }
+    let incomplete = listing.incomplete || (automatic && listing.automatic_incomplete);
     let mut rows = Vec::new();
-    let start = ids.partition_point(|id| id.as_str() <= cursor);
-    for id in &ids[start..] {
+    let start = ids.partition_point(|(id, _)| *id <= cursor);
+    for (id, automatic) in &ids[start..] {
         if let Ok((_, record)) = record(store, id, owner).await {
             let mut row = serde_json::to_value(record.receipt).map_err(|_| unavailable())?;
             row.as_object_mut()
                 .ok_or_else(unavailable)?
                 .remove("absolute_path");
+            if *automatic {
+                row["automatic"] = true.into();
+            }
             rows.push(row);
             if rows.len() > limit {
                 break;

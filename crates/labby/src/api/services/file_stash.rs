@@ -163,6 +163,8 @@ struct PageQuery {
     /// Where `query` looks: `name` (the default) or `content`.
     #[serde(rename = "in")]
     within: Option<String>,
+    /// `agents` or `yours`: only the agents' part of the Stash, or the rest.
+    space: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -417,6 +419,12 @@ async fn action_impl(
         mutation_csrf(&headers, auth.as_ref(), &request.action)?;
     }
     let action = request.action;
+    let for_admins = crate::dispatch::file_stash::ACTIONS
+        .iter()
+        .any(|spec| spec.name == action && spec.requires_admin);
+    if for_admins && !super::helpers::has_admin_scope(auth.as_ref()) {
+        return Err(stable("not_found"));
+    }
     let recipient_identity = identity.clone();
     let principal = selected_principal(
         &state,
@@ -663,6 +671,11 @@ async fn list_impl(
         "stash.list"
     };
     let within = crate::dispatch::file_stash::SearchIn::parse(q.within.as_deref())?;
+    let in_agents_space = crate::dispatch::file_stash::in_agents_space(q.space.as_deref())?;
+    if q.query.is_some() && q.space.is_some() {
+        // A search looks everywhere.
+        return Err(stable("invalid_param"));
+    }
     if q.query.is_none() && q.within.is_some() {
         // `in` says where a query looks, so it means nothing without one.
         return Err(stable("invalid_param"));
@@ -703,12 +716,12 @@ async fn list_impl(
             None,
             None,
             false,
-            stash.list_in_folder(
+            stash.list_space(
                 &principal,
-                None,
                 q.cursor.as_deref(),
                 q.limit,
                 q.folder.as_deref(),
+                in_agents_space,
             ),
         )
         .await?;
@@ -780,10 +793,7 @@ async fn recipients_impl(
     Json(q): Json<RecipientQuery>,
 ) -> Result<Response, ApiError> {
     mutation_csrf(&headers, auth.as_ref(), "stash.recipients.search")?;
-    if !auth
-        .as_ref()
-        .is_some_and(|context| context.0.scopes.iter().any(|scope| scope == "lab:admin"))
-    {
+    if !super::helpers::has_admin_scope(auth.as_ref()) {
         return Err(stable("not_found"));
     }
     let Some(axum::Extension(identity)) = identity else {
@@ -797,15 +807,7 @@ async fn recipients_impl(
         .resolve_file_stash_principal(identity)
         .await
         .map_err(map_principal_error)?;
-    let query = q.query.trim();
-    if query.chars().count() < 3 || query.len() > 128 {
-        return Err(stable("invalid_param"));
-    }
-    let store = state
-        .access_runtime
-        .store()
-        .await
-        .map_err(|_| stable("service_unavailable"))?;
+    let stash = service(&state);
     let values = crate::dispatch::file_stash::observe_result(
         "api",
         "stash.recipients.search",
@@ -813,25 +815,7 @@ async fn recipients_impl(
         None,
         None,
         false,
-        async {
-            store
-                .search_file_stash_recipients(
-                    principal,
-                    query.to_owned(),
-                    20,
-                    std::time::Duration::from_millis(state.config.file_stash.database_deadline_ms),
-                )
-                .await
-                .map_err(|error| ToolError::Sdk {
-                    sdk_kind: if error.to_string().contains("deadline exceeded") {
-                        "busy"
-                    } else {
-                        "service_unavailable"
-                    }
-                    .into(),
-                    message: "File Stash operation failed".into(),
-                })
-        },
+        stash.recipients(&principal, &q.query),
     )
     .await?;
     Ok(result(serde_json::json!({"recipients": values})))
@@ -2193,7 +2177,16 @@ mod tests {
         };
         let router = mounted(state)
             .layer(axum::Extension(identity))
-            .layer(axum::Extension(auth));
+            // A test that signs in with other scopes keeps them.
+            .layer(axum::middleware::map_request(
+                move |mut request: Request<Body>| {
+                    let auth = auth.clone();
+                    async move {
+                        request.extensions_mut().get_or_insert_with(|| auth);
+                        request
+                    }
+                },
+            ));
         (router, service, principal, stash, temp)
     }
 

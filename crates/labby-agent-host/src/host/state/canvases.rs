@@ -135,7 +135,9 @@ pub(crate) async fn show(
             let about = core.about(session, &shown);
             core.show_canvas(session, shown)?;
             match copy {
-                Some(Ok(copy)) => core.keep(about, copy),
+                Some(Ok(copy)) => {
+                    core.keep(about, copy);
+                }
                 Some(Err(why)) => keeping::not_kept(session, &why),
                 None => {}
             }
@@ -200,15 +202,22 @@ fn find(folders: &[PathBuf], asked: &Value) -> Result<Shown, String> {
 impl Dispatcher {
     /// Show an artifact in the chat of the agent that saved it with Code Mode,
     /// at `path` in the `folder` of its run, if it is one that a page can show.
-    pub fn show_saved(&self, session: &SessionId, folder: &Path, path: &str, declared: &str) {
+    /// Returns the ID it is kept by, when the keeper gets it.
+    pub fn show_saved(
+        &self,
+        session: &SessionId,
+        folder: &Path,
+        path: &str,
+        declared: &str,
+    ) -> Option<String> {
         // Clients read an artifact with file requests, which need Unix.
         if !cfg!(unix) {
-            return;
+            return None;
         }
         let uri = session_uri(session.as_str());
         let Some(content_type) = page_type(path, declared) else {
             self.lock().saved_no_page(&uri, path);
-            return;
+            return None;
         };
         let name = path.rsplit('/').next().unwrap_or(path);
         let shown = Shown {
@@ -226,15 +235,22 @@ impl Dispatcher {
         // Opened now, as the run can be deleted while others wait to be kept.
         let keeping = self.lock().keeping.clone();
         let opened = keeping.map(|keeping| keeping::open(&shown.file, keeping.max_bytes()));
-        let shown = {
+        let (kept, shown) = {
             let mut core = self.lock();
             // Also when the chat has no room to show it.
-            match opened {
-                Some(Ok(content)) => core.keep(core.about(&uri, &shown), content),
-                Some(Err(why)) => keeping::not_kept(&uri, &why),
-                None => {}
-            }
-            core.show_canvas(&uri, shown)
+            let kept = match opened {
+                Some(Ok(content)) => {
+                    let about = core.about(&uri, &shown);
+                    let id = about.as_ref().map(|about| about.id.clone());
+                    id.filter(|_| core.keep(about, content))
+                }
+                Some(Err(why)) => {
+                    keeping::not_kept(&uri, &why);
+                    None
+                }
+                None => None,
+            };
+            (kept, core.show_canvas(&uri, shown))
         };
         tracing::info!(
             surface = "agent_host",
@@ -242,6 +258,7 @@ impl Dispatcher {
             error = shown.err(),
             "an agent saved an artifact that its chat can show"
         );
+        kept
     }
 }
 
@@ -273,10 +290,12 @@ impl Core {
         })
     }
 
-    fn keep(&self, about: Option<About>, content: Content) {
+    /// Whether the keeper will get it.
+    fn keep(&self, about: Option<About>, content: Content) -> bool {
         if let (Some(keeping), Some(about)) = (&self.keeping, about) {
-            keeping.hand_over(Waiting { about, content });
+            return keeping.hand_over(Waiting { about, content });
         }
+        false
     }
 
     /// Show a file in the chat of a session's agent, or its new version.

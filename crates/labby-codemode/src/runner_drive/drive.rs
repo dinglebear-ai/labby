@@ -258,14 +258,18 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                             content,
                             content_type,
                             encoding,
+                            stash,
                         } => {
                             if let Err(err) = handle_artifact_write_event(
-                                self.artifact_saved.as_ref(),
+                                self,
                                 seq,
-                                path,
-                                content,
-                                content_type,
-                                encoding,
+                                CodeModeArtifactWrite {
+                                    path,
+                                    content,
+                                    content_type,
+                                    encoding,
+                                },
+                                stash,
                                 stdin,
                                 child,
                                 child_pid,

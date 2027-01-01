@@ -2,13 +2,11 @@
 
 use super::*;
 
-pub(super) async fn handle_artifact_write_event(
-    saved: Option<&crate::broker::ArtifactSaved>,
+pub(super) async fn handle_artifact_write_event<H: CodeModeHost>(
+    broker: &CodeModeBroker<'_, H>,
     seq: u64,
-    path: String,
-    content: String,
-    content_type: Option<String>,
-    encoding: Option<String>,
+    request: CodeModeArtifactWrite,
+    stash: Option<Value>,
     stdin: &RunnerReplies,
     child: &mut tokio::process::Child,
     child_pid: Option<u32>,
@@ -21,7 +19,11 @@ pub(super) async fn handle_artifact_write_event(
     let artifact_root = state.artifact_root.clone();
     let artifact_max_bytes = state.artifact_max_bytes;
     let trace_params = cfg.trace_params;
-    let before = state.artifacts.len();
+    let keep = KeepWith {
+        broker,
+        stash,
+        surface: cfg.surface,
+    };
     let artifact_op = async {
         handle_artifact_write(
             stdin,
@@ -29,12 +31,8 @@ pub(super) async fn handle_artifact_write_event(
             &mut state.artifacts,
             &mut state.calls,
             seq,
-            CodeModeArtifactWrite {
-                path,
-                content,
-                content_type,
-                encoding,
-            },
+            request,
+            keep,
             trace_params,
             artifact_max_bytes,
             writes_allowed,
@@ -44,13 +42,7 @@ pub(super) async fn handle_artifact_write_event(
         .await
     };
     match tokio::time::timeout_at(deadline, artifact_op).await {
-        Ok(Ok(())) => {
-            // A refused write added no receipt.
-            if let (Some(saved), Some(receipt)) = (saved, state.artifacts.get(before)) {
-                saved(&state.artifact_root, &receipt.path, &receipt.content_type);
-            }
-            Ok(())
-        }
+        Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => {
             terminate_code_mode_runner(child, child_pid).await;
             Err(CodeModeExecutionError::with_trace(
@@ -62,6 +54,54 @@ pub(super) async fn handle_artifact_write_event(
             terminate_code_mode_runner(child, child_pid).await;
             Err(code_mode_timeout_error(&state.calls))
         }
+    }
+}
+
+/// What a saved artifact is kept with.
+struct KeepWith<'a, 'b, H: CodeModeHost> {
+    broker: &'a CodeModeBroker<'b, H>,
+    /// `options.stash` as the script gave it.
+    stash: Option<Value>,
+    surface: CodeModeSurface,
+}
+
+impl<H: CodeModeHost> KeepWith<'_, '_, H> {
+    /// Show the artifact in the chat of a hosted agent, and keep a copy.
+    async fn keep(
+        &self,
+        root: &Path,
+        receipt: &CodeModeArtifactReceipt,
+        choice: crate::StashChoice,
+        caller: &CodeModeCaller,
+        scope: &ToolScope,
+    ) -> Option<Value> {
+        let shown = self
+            .broker
+            .artifact_saved
+            .as_ref()
+            .and_then(|saved| saved(root, &receipt.path, &receipt.content_type));
+        // The chat keeps what it shows, so another copy would only be in the way.
+        if let (Some(id), crate::StashChoice::Unsaid) = (shown, &choice) {
+            return Some(json!({
+                "artifact_id": id,
+                "message": "kept with this chat; find the file with stash.list {artifact_id}",
+            }));
+        }
+        self.broker
+            .keep_artifact(
+                receipt.artifact_id.as_deref(),
+                &receipt.path,
+                &receipt.content_type,
+                choice,
+                self.surface,
+                scope,
+                crate::file_handles::RunArtifacts::new(
+                    root.to_owned(),
+                    caller.clone(),
+                    scope.clone(),
+                ),
+            )
+            .await
     }
 }
 
@@ -207,13 +247,14 @@ async fn resolve_snippet_for_runner<H: CodeModeHost>(
     Ok((code, input))
 }
 
-async fn handle_artifact_write(
+async fn handle_artifact_write<H: CodeModeHost>(
     stdin: &RunnerReplies,
     artifact_root: &Path,
     artifacts: &mut Vec<CodeModeArtifactReceipt>,
     calls: &mut HostTrace,
     seq: u64,
     request: CodeModeArtifactWrite,
+    keep: KeepWith<'_, '_, H>,
     trace_params: bool,
     max_bytes: usize,
     writes_allowed: bool,
@@ -243,6 +284,8 @@ async fn handle_artifact_write(
     }
     let mut file_persisted = false;
     let result = async {
+        // Before anything is written, so that a wrong option changes nothing.
+        let choice = crate::StashChoice::parse(keep.stash.as_ref())?;
         let mut receipt = write_code_mode_artifact(
             artifact_root,
             &request,
@@ -251,7 +294,17 @@ async fn handle_artifact_write(
         )
         .await?;
         file_persisted = true;
-        crate::artifact_access::enroll(artifact_root, &mut receipt, caller, scope).await?;
+        crate::artifact_access::enroll(
+            artifact_root,
+            &mut receipt,
+            caller,
+            scope,
+            crate::artifact_access::Made::Deliberately,
+        )
+        .await?;
+        receipt.stash = keep
+            .keep(artifact_root, &receipt, choice, caller, scope)
+            .await;
         Ok::<_, ToolError>(receipt)
     }
     .await;
@@ -323,6 +376,9 @@ fn artifact_call(
         },
     )
 }
+
+#[cfg(test)]
+mod keeping_tests;
 
 #[cfg(test)]
 mod tests {

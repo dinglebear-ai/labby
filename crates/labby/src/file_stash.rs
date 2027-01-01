@@ -19,9 +19,9 @@ pub(crate) use runtime::{FileStashBlockedReason, FileStashRuntime, FileStashStat
 pub(crate) use schema::SCHEMA_VERSION;
 #[allow(unused_imports)]
 pub(crate) use store::{
-    FileStashStore, FileStashStoreError, LinkTarget, ListFilter, MetadataMutation, MetadataReceipt,
-    NewPublicLink, PublicLink, Reader, StashCursor, StashFile, StashGrant, StashLink, StashUsage,
-    UploadMetadata, UploadReservation, Visit, is_temp_folder, unix_now,
+    AGENTS_FOLDER, FileStashStore, FileStashStoreError, LinkTarget, ListFilter, MetadataMutation,
+    MetadataReceipt, NewPublicLink, PublicLink, Reader, StashCursor, StashFile, StashGrant,
+    StashLink, StashUsage, UploadMetadata, UploadReservation, Visit, is_temp_folder, unix_now,
 };
 pub(crate) use visits::{LinkVisits, PendingVisit};
 #[cfg(feature = "gateway")]

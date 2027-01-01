@@ -54,6 +54,8 @@ pub(crate) struct FileStashRuntime {
     max_query_bytes: usize,
     max_file_bytes: u64,
     principal_quota_bytes: u64,
+    /// Longest a read of a metadata database may take.
+    database_deadline: std::time::Duration,
     /// Labby's public address without a trailing slash, for one-time links.
     public_url: Option<String>,
     visits: super::LinkVisits,
@@ -77,6 +79,9 @@ impl FileStashRuntime {
             max_query_bytes: FileStashPreferences::default().max_query_bytes,
             max_file_bytes: FileStashPreferences::default().max_file_bytes,
             principal_quota_bytes: FileStashPreferences::default().principal_quota_bytes,
+            database_deadline: std::time::Duration::from_millis(
+                FileStashPreferences::default().database_deadline_ms,
+            ),
             public_url: None,
             visits: super::LinkVisits::default(),
             #[cfg(feature = "gateway")]
@@ -105,6 +110,7 @@ impl FileStashRuntime {
         let max_query_bytes = preferences.max_query_bytes;
         let max_file_bytes = preferences.max_file_bytes;
         let principal_quota_bytes = preferences.principal_quota_bytes;
+        let database_deadline = std::time::Duration::from_millis(preferences.database_deadline_ms);
         #[cfg(not(target_os = "linux"))]
         {
             drop(preferences);
@@ -123,6 +129,7 @@ impl FileStashRuntime {
                 max_query_bytes,
                 max_file_bytes,
                 principal_quota_bytes,
+                database_deadline,
                 public_url: None,
                 visits: super::LinkVisits::default(),
                 #[cfg(feature = "gateway")]
@@ -171,6 +178,7 @@ impl FileStashRuntime {
                 max_query_bytes,
                 max_file_bytes,
                 principal_quota_bytes,
+                database_deadline,
                 public_url: None,
                 visits: super::LinkVisits::default(),
                 #[cfg(feature = "gateway")]
@@ -187,6 +195,9 @@ impl FileStashRuntime {
     }
     pub(crate) fn public_url(&self) -> Option<&str> {
         self.public_url.as_deref()
+    }
+    pub(crate) const fn database_deadline(&self) -> std::time::Duration {
+        self.database_deadline
     }
     /// People who are opening public links right now.
     pub(crate) const fn visits(&self) -> &super::LinkVisits {

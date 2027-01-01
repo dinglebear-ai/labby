@@ -203,7 +203,14 @@ impl RunArtifacts {
             &crate::artifact_access::retention_owner(&self.caller, &self.scope, &self.root),
         )
         .await?;
-        crate::artifact_access::enroll(&self.root, &mut receipt, &self.caller, &self.scope).await?;
+        crate::artifact_access::enroll(
+            &self.root,
+            &mut receipt,
+            &self.caller,
+            &self.scope,
+            crate::artifact_access::Made::Deliberately,
+        )
+        .await?;
         Ok(SavedFile {
             artifact_id: receipt.artifact_id.clone(),
             name: base,

@@ -123,6 +123,16 @@ const EMBEDDED_FILES: &[(&str, &str, &str)] = &[
         include_str!("../../../plugins/labby/.apm/skills/using-snippets/agents/openai.yaml"),
     ),
     (
+        "saving-files",
+        "SKILL.md",
+        include_str!("../../../plugins/labby/.apm/skills/saving-files/SKILL.md"),
+    ),
+    (
+        "saving-files",
+        "agents/openai.yaml",
+        include_str!("../../../plugins/labby/.apm/skills/saving-files/agents/openai.yaml"),
+    ),
+    (
         "making-pages",
         "SKILL.md",
         include_str!("../../../plugins/labby/.apm/skills/making-pages/SKILL.md"),

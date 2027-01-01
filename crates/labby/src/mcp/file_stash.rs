@@ -17,6 +17,11 @@ use crate::mcp::context::{
 };
 use crate::mcp::server::LabMcpServer;
 
+#[cfg(feature = "gateway")]
+mod keeping;
+#[cfg(feature = "gateway")]
+pub(crate) use keeping::kept_answer;
+
 pub(crate) const TEMPLATE_URI: &str = "stash://me/files/{file_id}";
 /// Request-scoped Stash owner selection. This value chooses a scope; it grants
 /// no authority and is always re-evaluated against the verified caller.

@@ -1,0 +1,108 @@
+//! Where what an agent makes in Code Mode goes in the Stash.
+
+use labby_codemode::{ArtifactToKeep, StashChoice};
+use rmcp::model::CallToolResponse;
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, model::Implementation};
+use serde_json::{Map, Value};
+
+use crate::dispatch::error::ToolError;
+use crate::dispatch::file_stash::{AGENTS_SECONDS, agents_place};
+use crate::mcp::server::LabMcpServer;
+
+impl LabMcpServer {
+    /// The `stash.save_file` parameters that keep this artifact, or `None` when
+    /// it has no place and nobody asked for one.
+    pub(crate) async fn artifact_place(
+        &self,
+        keep: &ArtifactToKeep,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Option<Value>, ToolError> {
+        let (folder, expires) = match &keep.choice {
+            StashChoice::No => return Ok(None),
+            // A Team's Stash is for all of its members, so nothing goes there
+            // that nobody meant to share. A loadout that lists its files cannot
+            // hold a new one.
+            StashChoice::Unsaid
+                if self.route_scope.bound_team_id().is_some()
+                    || self.route_scope.only_files().is_some() =>
+            {
+                return Ok(None);
+            }
+            StashChoice::Unsaid => (None, None),
+            StashChoice::Yes {
+                folder,
+                expires_in_seconds,
+            } => (folder.clone(), *expires_in_seconds),
+        };
+        let mut params = Map::from_iter([
+            ("artifact".to_owned(), keep.artifact_id.clone().into()),
+            ("content_type".to_owned(), keep.content_type.clone().into()),
+        ]);
+        let (folder, name, expires) = match folder {
+            Some(folder) => {
+                let name = keep.path.rsplit('/').next().unwrap_or(&keep.path);
+                (folder, name.to_owned(), expires)
+            }
+            None => {
+                let app = context
+                    .client_info()
+                    .filter(|app| *app != Implementation::default())
+                    .map(|app| app.name);
+                let (folder, name) = agents_place(app.as_deref(), &keep.path);
+                let principal = self
+                    .file_stash_principal(context, Some(&context.meta))
+                    .await?;
+                let stays = self
+                    .file_stash_service()
+                    .stays(&principal, &folder, &name)
+                    .await?;
+                let expires = expires.or((!stays).then_some(AGENTS_SECONDS));
+                (folder, name, expires)
+            }
+        };
+        params.insert("folder".to_owned(), folder.into());
+        params.insert("filename".to_owned(), name.into());
+        if let Some(seconds) = expires {
+            params.insert("expires_in_seconds".to_owned(), seconds.into());
+        }
+        Ok(Some(Value::Object(params)))
+    }
+}
+
+/// What a script is told of the kept file, from the answer of `stash.save_file`.
+pub(crate) fn kept_answer(answer: CallToolResponse) -> Result<Value, ToolError> {
+    let unexpected = || ToolError::internal_message("a Stash save gave no file");
+    let CallToolResponse::Complete(result) = answer else {
+        return Err(unexpected());
+    };
+    let answer = result.structured_content.ok_or_else(unexpected)?;
+    if result.is_error == Some(true) {
+        let error = answer.get("error").unwrap_or(&answer);
+        let text = |key: &str| error.get(key).and_then(Value::as_str);
+        return Err(ToolError::Sdk {
+            sdk_kind: text("kind").unwrap_or("internal_error").to_owned(),
+            message: text("message").unwrap_or("the Stash refused it").to_owned(),
+        });
+    }
+    let file = answer.get("data").unwrap_or(&answer);
+    let kept: Map<String, Value> = [
+        "file_id",
+        "uri",
+        "open_url",
+        "folder",
+        "display_name",
+        "expires_at",
+    ]
+    .into_iter()
+    .filter_map(|key| Some((key.to_owned(), file.get(key)?.clone())))
+    .collect();
+    if kept.contains_key("file_id") {
+        Ok(Value::Object(kept))
+    } else {
+        Err(unexpected())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

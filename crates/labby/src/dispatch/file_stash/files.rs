@@ -49,7 +49,7 @@ pub(super) const SAVE_FILE_PARAMS: &[ParamSpec] = &[
         name: "data",
         ty: "string",
         required: false,
-        description: "The file as base64, at most 8 MiB decoded; give this or artifact",
+        description: "A small file made in a script, as base64, at most 8 MiB decoded; give this or artifact. Use stash.upload_link for a file on a disk",
     },
     CONTENT_TYPE_PARAM,
     documents::FOLDER_PARAM,
@@ -217,9 +217,10 @@ impl FileStashService {
         content_type: Option<&str>,
         filing: UploadMetadata,
     ) -> Result<FileView, ToolError> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|_| invalid_because("data", "must be standard base64"))?;
+        // Tools wrap base64 in lines, and browsers put `data:` before it.
+        let bytes = encoded::bare(data)
+            .and_then(|data| encoded::decode(&data))
+            .ok_or_else(|| invalid_because("data", "must be base64"))?;
         self.save_bytes(principal, filename, &bytes, content_type, filing)
             .await
     }

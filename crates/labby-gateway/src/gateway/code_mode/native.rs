@@ -16,9 +16,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use labby_codemode::file_handles::RunArtifacts;
-use labby_codemode::{CodeModeSurface, ToolScope};
+use labby_codemode::{ArtifactToKeep, CodeModeSurface, StashChoice, ToolScope};
 use labby_runtime::error::ToolError;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, ReadResourceResult, Tool};
+use serde_json::Value;
 
 use crate::upstream::types::UpstreamTool;
 
@@ -96,6 +97,29 @@ pub trait CodeModeNativeProvider: Send + Sync {
             sdk_kind: "not_found".to_owned(),
             message: "Labby's File Stash is not available here".to_owned(),
         })))
+    }
+
+    /// Keep a copy of an artifact of the calling run in the registered
+    /// request's File Stash, as a call to `stash.save_file` would, and answer
+    /// with where it is. `None` means that there is no place for it, which only
+    /// a script that did not ask may be told. A host without a Stash keeps this
+    /// answer.
+    fn keep_artifact<'a>(
+        &'a self,
+        token: &'a str,
+        keep: ArtifactToKeep,
+        artifacts: RunArtifacts,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, ToolError>> + Send + 'a>> {
+        let _ = token;
+        drop(artifacts);
+        Box::pin(std::future::ready(if keep.choice == StashChoice::Unsaid {
+            Ok(None)
+        } else {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_owned(),
+                message: "Labby's File Stash is not available here".to_owned(),
+            })
+        }))
     }
 }
 

@@ -41,6 +41,7 @@ mod git;
 pub mod host;
 pub mod input;
 mod js;
+mod keeping;
 mod local_provider;
 mod namespace_alias;
 mod normalize;
@@ -121,6 +122,7 @@ pub use input::{
     CodeModeInputResponses, RunClock, RunInput,
 };
 /// Re-export so hosts can name the config type from one crate path.
+pub use keeping::{ArtifactToKeep, StashChoice};
 pub use labby_runtime::CodeModeConfig;
 pub use local_provider::LOCAL_PROVIDER_NAMESPACES;
 pub use namespace_alias::{

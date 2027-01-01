@@ -26,7 +26,7 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
         name: "content",
         ty: "string",
         required: true,
-        description: "Exact UTF-8 document, at most 512 KiB",
+        description: "The document itself as UTF-8 text, at most 512 KiB. Never base64 and never one part of a file: use stash.upload_link for a file on a disk",
     },
     ParamSpec {
         name: "format",
@@ -38,6 +38,7 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
     files::EXPIRES_IN_PARAM,
     files::SAVED_BY_PARAM,
     versions::REPLACE_PARAM,
+    encoded::KEEP_BASE64_PARAM,
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -68,7 +69,7 @@ pub(crate) const MOVE_PARAMS: &[ParamSpec] = &[
         name: "folder",
         ty: "string",
         required: true,
-        description: "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept",
+        description: "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder or the agents folder is kept",
     },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
@@ -232,6 +233,39 @@ impl FileStashService {
         let file = self.metadata(principal, &file_id).await?;
         Ok(FileView {
             saved_content: Some(SavedContent { file_id, blob_key }),
+            ..file
+        })
+    }
+
+    /// Save what an agent gave as text: as a document, or as the file that it
+    /// is the base64 of, unless `keep_base64` says to leave it.
+    pub(super) async fn save_given_text(
+        &self,
+        principal: &PrincipalId,
+        filename: &str,
+        content: &str,
+        format: Option<&str>,
+        keep_base64: bool,
+        filing: UploadMetadata,
+    ) -> Result<FileView, ToolError> {
+        if !keep_base64
+            && content.len() <= MAX_DOCUMENT_BYTES
+            && let Some(found) = encoded::whole_file(content)
+        {
+            let (filename, content_type) = found.named(filename);
+            let file = self
+                .save_bytes(principal, &filename, &found.bytes, content_type, filing)
+                .await?;
+            return Ok(FileView {
+                converted_from: Some("base64"),
+                ..file
+            });
+        }
+        let file = self
+            .save_document(principal, filename, content, format, filing)
+            .await?;
+        Ok(FileView {
+            hint: (!keep_base64 && encoded::looks_encoded(content)).then_some(encoded::HINT),
             ..file
         })
     }

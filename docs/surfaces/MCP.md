@@ -723,7 +723,8 @@ may read (`{ stash: id }`), and the host checks the file against the parameter's
 `accept` and `maxSize`, sends a `FileInput` in its place, and uploads the bytes
 itself when the upstream asks. A file a tool returns is fetched, checked against its `size` and `digest`,
 and saved as a new artifact; the call's value is then
-`{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`, so one call's
+`{ result, files: [{ artifactId, name, mimeType, size, sha256, stash }] }`, where `stash`
+is its copy in the caller's [File Stash](../services/STASH.md#the-agents-space), so one call's
 output can be the next call's input; files that could not be saved are listed in
 `failedFiles` with a reason. Binary artifacts can be written with
 `writeArtifact(path, base64, { encoding: "base64" })` and read back with

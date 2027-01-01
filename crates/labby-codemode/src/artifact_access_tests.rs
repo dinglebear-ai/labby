@@ -30,9 +30,15 @@ async fn fixture(store: &Path, sub: &str) -> CodeModeArtifactReceipt {
     )
     .await
     .expect("write fixture");
-    enroll(&root, &mut receipt, &caller(sub), &ToolScope::default())
-        .await
-        .expect("enroll fixture");
+    enroll(
+        &root,
+        &mut receipt,
+        &caller(sub),
+        &ToolScope::default(),
+        Made::Deliberately,
+    )
+    .await
+    .expect("enroll fixture");
     receipt
 }
 
@@ -217,9 +223,15 @@ async fn artifact_access_chunks_preserve_utf8_and_reject_reserved_paths() {
     )
     .await
     .expect("write unicode");
-    enroll(&root, &mut receipt, &caller("alice"), &scope)
-        .await
-        .expect("enroll");
+    enroll(
+        &root,
+        &mut receipt,
+        &caller("alice"),
+        &scope,
+        Made::Deliberately,
+    )
+    .await
+    .expect("enroll");
     let id = receipt.artifact_id.expect("id");
     let first = dispatch_at(
         temp.path(),
@@ -448,3 +460,68 @@ async fn listing_reports_omitted_runs_and_receipts() {
 
 #[path = "artifact_access_owner_tests.rs"]
 mod owner;
+
+#[tokio::test]
+async fn automatic_copies_are_listed_only_when_asked_for() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let saved = fixture(temp.path(), "alice").await.artifact_id.unwrap();
+    let root = temp.path().join(Ulid::new().to_string());
+    let scope = ToolScope::default();
+    let copy = crate::response_artifacts::preserve(
+        &root,
+        "automatic/result.json".into(),
+        &json!([1, 2]),
+        &caller("alice"),
+        &scope,
+    )
+    .await
+    .expect("an automatic copy")
+    .artifact_id
+    .unwrap();
+    let list = async |params: Value| {
+        dispatch_at(
+            temp.path(),
+            "list_artifacts",
+            &params,
+            &caller("alice"),
+            &scope,
+        )
+        .await
+        .expect("a list")
+    };
+    let listed = list(json!({})).await;
+    let rows = listed["artifacts"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["artifact_id"], json!(saved));
+    assert!(rows[0].get("automatic").is_none());
+
+    let first = list(json!({"include_automatic": true, "limit": 1})).await;
+    let cursor = first["next_cursor"].as_str().expect("a next page");
+    let second = list(json!({"include_automatic": true, "cursor": cursor})).await;
+    let rows: Vec<&Value> = [&first, &second]
+        .iter()
+        .flat_map(|page| page["artifacts"].as_array().unwrap())
+        .collect();
+    let mut found: Vec<(&str, bool)> = rows
+        .iter()
+        .map(|row| {
+            let id = row["artifact_id"].as_str().unwrap();
+            (id, row.get("automatic") == Some(&json!(true)))
+        })
+        .collect();
+    found.sort_unstable();
+    let mut expected = [(saved.as_str(), false), (copy.as_str(), true)];
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+
+    // It can be read by its ID all the same.
+    let read = dispatch_at(
+        temp.path(),
+        "read_artifact",
+        &json!({"artifact_id": copy}),
+        &caller("alice"),
+        &scope,
+    )
+    .await;
+    assert_eq!(read.unwrap()["content"], "[1,2]");
+}

@@ -17,6 +17,33 @@ export interface StashFile {
   snippet?: string
   owned: boolean
   owner_ref?: string
+  /** Whether the owner's agents may see and use the file; absent from a server without the choice. */
+  agent_access?: boolean
+  /** The address that opens the file on this page. */
+  open_url?: string
+}
+
+/** Which part of a Stash to list: what its agents made, or the rest. */
+export type StashSpace = 'agents' | 'yours'
+
+/** An address at which anyone may open a file, as its owner sees it. */
+export interface StashPublicLink {
+  link_id: string
+  url: string
+  file_id: string
+  display_name: string
+  created_at: number
+  expires_at?: number
+  has_password: boolean
+  email_domains: string[]
+  max_uses?: number
+  uses?: number
+}
+
+export interface NewStashPublicLink {
+  expires_in_seconds?: number
+  password?: string
+  email_domains?: string[]
 }
 
 /** Where a search looks: at file names, or at the text inside files. */
