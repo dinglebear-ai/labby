@@ -32,6 +32,19 @@ pub(crate) struct BackendState {
     pub(crate) notifications: usize,
     pub(crate) unavailable: bool,
     pub(crate) changed_hint: bool,
+    /// Tasks are already done, with this `tools/call` result.
+    pub(crate) completed: Option<Value>,
+}
+
+impl BackendState {
+    fn payload(&self) -> TaskPayload {
+        match &self.completed {
+            Some(Value::Object(result)) => TaskPayload::Completed {
+                result: result.clone(),
+            },
+            _ => TaskPayload::Working,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -71,6 +84,7 @@ impl Respond for Backend {
                 ServerCapabilities::builder()
                     .enable_tools()
                     .enable_tasks()
+                    .enable_resources()
                     .build(),
             ))
             .unwrap(),
@@ -105,7 +119,7 @@ impl Respond for Backend {
                     task_for_notification = Some(task.clone());
                     serde_json::to_value(GetTaskResult::new(DetailedTask::new(
                         task,
-                        TaskPayload::Working,
+                        state.payload(),
                     )))
                     .unwrap()
                 } else {
@@ -113,13 +127,17 @@ impl Respond for Backend {
                     json!({"resultType":"complete"})
                 }
             }
+            "resources/list" => json!({"resultType":"complete", "resources":[]}),
+            "resources/templates/list" => {
+                json!({"resultType":"complete", "resourceTemplates":[]})
+            }
             "ping" => json!({"resultType":"complete"}),
             other => panic!("unexpected fixture request: {other}"),
         };
         let response = json!({"jsonrpc":"2.0", "id":body["id"], "result":result});
         if let Some(task) = task_for_notification.filter(|_| state.notifications > 0) {
             let notification = json!({"jsonrpc":"2.0", "method":"notifications/tasks",
-                "params":TaskStatusNotificationParams::new(DetailedTask::new(task, TaskPayload::Working))});
+                "params":TaskStatusNotificationParams::new(DetailedTask::new(task, state.payload()))});
             let mut events = String::new();
             for _ in 0..state.notifications {
                 events.push_str(&format!("event: message\ndata: {notification}\n\n"));
@@ -235,6 +253,9 @@ pub(crate) struct Harness {
 }
 impl Harness {
     pub(crate) async fn new() -> Self {
+        Self::with_resources(false).await
+    }
+    pub(crate) async fn with_resources(proxy_resources: bool) -> Self {
         let server = MockServer::start().await;
         let backend = Backend::default();
         Mock::given(method("POST"))
@@ -244,7 +265,7 @@ impl Harness {
             .await;
         let config: UpstreamConfig = serde_json::from_value(json!({
             "name":UPSTREAM, "url":format!("{}/mcp", server.uri()),
-            "proxy_resources":false, "proxy_prompts":false
+            "proxy_resources":proxy_resources, "proxy_prompts":false
         }))
         .unwrap();
         let directory = tempfile::tempdir().unwrap();
