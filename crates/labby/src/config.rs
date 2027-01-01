@@ -343,7 +343,7 @@ pub struct LabConfig {
     /// Retired; see [`RetiredDepotTable`].
     #[serde(default)]
     pub depot: RetiredDepotTable,
-    /// Default output format for CLI commands that print tables.
+    /// CLI rendering defaults.
     #[serde(default)]
     pub output: OutputPreferences,
     /// Non-secret operator CLI destinations, in the existing host configuration.
@@ -361,7 +361,7 @@ pub struct LabConfig {
     /// Logging preferences (overridden by `LABBY_LOG` / `LABBY_LOG_FORMAT` env vars).
     #[serde(default)]
     pub log: LogPreferences,
-    /// Local Labby server-log subsystem preferences.
+    /// Retired; see [`LocalLogsPreferences`].
     #[serde(default)]
     pub local_logs: Option<LocalLogsPreferences>,
     /// HTTP API preferences.
@@ -1085,7 +1085,7 @@ pub use labby_runtime::gateway_config::canonicalize_upstream_url;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputPreferences {
-    /// Default format: `human` or `json`. Honored unless `--json` overrides.
+    /// Retired: accepted so existing files load, never used.
     #[serde(default)]
     pub format: Option<String>,
     /// Symbol set for CLI output: `"unicode"` (default) or `"ascii"`.
@@ -1981,7 +1981,7 @@ pub struct LogPreferences {
     pub dir: Option<PathBuf>,
 }
 
-/// Local-master log store and retention preferences.
+/// Retired with the old log store: accepted so existing files load, never used.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalLogsPreferences {
@@ -2436,10 +2436,9 @@ pub struct AdminPreferences {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServicePreferences {
-    /// Enable built-in integrations that call external service APIs.
-    ///
-    /// Default: true. When false, runtime registries keep bootstrap/operator
-    /// tools available but remove built-in upstream API integrations.
+    /// Retired: no built-in service calls an external API any more, so this has
+    /// nothing to switch. Accepted so existing files load, and still written by
+    /// `settings.update` for older clients. Not a field of `settings.schema`.
     #[serde(default = "default_true")]
     pub built_in_upstream_apis_enabled: bool,
     /// Tailscale preferences.
@@ -2460,8 +2459,7 @@ impl Default for ServicePreferences {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TailscalePreferences {
-    /// Tailnet name. Overridden by `TAILSCALE_TAILNET` env var.
-    /// Default: `"-"` (auto-detect).
+    /// Retired: accepted so existing files load, never used.
     #[serde(default)]
     pub tailnet: Option<String>,
 }
@@ -3169,37 +3167,12 @@ fn sync_config_parent(_parent: &Path) -> std::io::Result<()> {
 
 pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_json::Value {
     match path {
-        "output.format" => serde_json::json!(cfg.output.format),
         "mcp.transport" => serde_json::json!(cfg.mcp.transport),
         "mcp.host" => serde_json::json!(cfg.mcp.host),
         "mcp.port" => serde_json::json!(cfg.mcp.port),
         "mcp.allowed_hosts" => serde_json::json!(cfg.mcp.allowed_hosts),
         "log.filter" => serde_json::json!(cfg.log.filter),
         "log.format" => serde_json::json!(cfg.log.format),
-        "local_logs.retention_days" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.retention_days)
-            )
-        }
-        "local_logs.max_bytes" => {
-            serde_json::json!(cfg.local_logs.as_ref().and_then(|value| value.max_bytes))
-        }
-        "local_logs.queue_capacity" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.queue_capacity)
-            )
-        }
-        "local_logs.subscriber_capacity" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.subscriber_capacity)
-            )
-        }
         "api.cors_origins" => serde_json::json!(cfg.api.cors_origins),
         "web.assets_dir" => {
             serde_json::json!(
@@ -3217,10 +3190,6 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
                 .as_ref()
                 .and_then(|value| value.mcp_gateway.clone())
         ),
-        "services.built_in_upstream_apis_enabled" => {
-            serde_json::json!(cfg.services.built_in_upstream_apis_enabled)
-        }
-        "services.tailscale.tailnet" => serde_json::json!(cfg.services.tailscale.tailnet),
         "admin.enabled" => serde_json::json!(cfg.admin.enabled),
         "code_mode.trace_params" => serde_json::json!(cfg.code_mode.trace_params),
         "code_mode.timeout_ms" => serde_json::json!(cfg.code_mode.timeout_ms),

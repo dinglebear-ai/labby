@@ -436,12 +436,6 @@ pub fn schema_response() -> SettingsSchemaResponse {
                 advanced: false,
             },
             SettingsSectionSpec {
-                id: "services",
-                label: "Services",
-                description: "Connection details and credentials for external services Labby can use.",
-                advanced: false,
-            },
-            SettingsSectionSpec {
                 id: "advanced",
                 label: "Advanced",
                 description: "Inspect effective complex configuration and settings that require a dedicated workflow.",
@@ -553,22 +547,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("LABBY_LOG_FORMAT"),
             Some("text"),
         ),
-        enum_editable(
-            "core",
-            "output.format",
-            SettingsApplyMode::Restart,
-            vec![
-                SettingsOption {
-                    value: "human",
-                    label: "Readable text",
-                },
-                SettingsOption {
-                    value: "json",
-                    label: "JSON",
-                },
-            ],
-            Some("human"),
-        ),
         enum_editable_with_env(
             "surfaces",
             "mcp.transport",
@@ -651,15 +629,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
         ),
         editable(
             "features",
-            "services.built_in_upstream_apis_enabled",
-            SettingsBackend::ConfigToml,
-            SettingsControl::Bool,
-            SettingsApplyMode::Immediate,
-            None,
-            Some("true"),
-        ),
-        editable(
-            "features",
             "code_mode.trace_params",
             SettingsBackend::ConfigToml,
             SettingsControl::Bool,
@@ -675,15 +644,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             SettingsApplyMode::Immediate,
             None,
             Some("false"),
-        ),
-        editable(
-            "services",
-            "services.tailscale.tailnet",
-            SettingsBackend::ConfigToml,
-            SettingsControl::Text,
-            SettingsApplyMode::Restart,
-            Some("TAILSCALE_TAILNET"),
-            Some("-"),
         ),
         editable(
             "advanced",
@@ -709,38 +669,6 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             1,
             1_800_000,
             Some("300000"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.retention_days",
-            SettingsApplyMode::Partial,
-            1,
-            3650,
-            Some("30"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.max_bytes",
-            SettingsApplyMode::Partial,
-            1,
-            1_099_511_627_776,
-            Some("1073741824"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.queue_capacity",
-            SettingsApplyMode::Restart,
-            1,
-            1_000_000,
-            Some("4096"),
-        ),
-        number_editable(
-            "advanced",
-            "local_logs.subscriber_capacity",
-            SettingsApplyMode::Restart,
-            1,
-            1_000_000,
-            Some("1024"),
         ),
     ];
     fields.extend([
@@ -896,12 +824,6 @@ fn readonly_fields() -> Vec<SettingsFieldSpec> {
         readonly(
             "advanced",
             "oauth.machines",
-            SettingsRisk::SecuritySensitive,
-            SettingsWritePolicy::ReadOnly,
-        ),
-        readonly(
-            "advanced",
-            "deploy",
             SettingsRisk::SecuritySensitive,
             SettingsWritePolicy::ReadOnly,
         ),
@@ -2237,7 +2159,6 @@ mod tests {
             "web.disable_auth",
             "upstream",
             "protected_mcp_routes",
-            "deploy",
         ];
         // Gateway-owned fields are only declared in gateway builds.
         #[cfg(feature = "gateway")]

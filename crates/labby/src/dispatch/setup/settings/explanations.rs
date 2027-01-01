@@ -35,10 +35,6 @@ const GROUPS: &[(&str, &str)] = &[
         "Dangerous",
         "These take away a protection. Leave them off unless you know why you need them.",
     ),
-    (
-        "Not used any more",
-        "Left from older versions. Changing these does nothing.",
-    ),
 ];
 
 /// Variables that hold the same setting as a config.toml key. Each has the
@@ -475,15 +471,6 @@ fn explanations() -> Vec<Explanation> {
             ..Explanation::default()
         },
         Explanation {
-            key: "output.format",
-            label: "Command output",
-            description: "This was for the labby command in a terminal. It changes nothing: a command gives readable text, and JSON when you add --json.",
-            group: "Not used any more",
-            advanced: true,
-            default: Some(json!("human")),
-            ..Explanation::default()
-        },
-        Explanation {
             key: "setup.install_android_sdk",
             label: "Install the Android tools during setup",
             description: "The Android tools let an agent control an Android phone. They are a big download, so Labby leaves them out. Turn on and the next labby setup --provision installs them.",
@@ -581,72 +568,6 @@ fn explanations() -> Vec<Explanation> {
             group: "Servers",
             advanced: true,
             related: Some("gateway_import_mode"),
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "services.built_in_upstream_apis_enabled",
-            label: "Built-in services",
-            description: "This turned the services built into Labby on or off. They are servers of their own now, so this switch does nothing.",
-            group: "Not used any more",
-            advanced: true,
-            default: Some(json!(true)),
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "services.tailscale.tailnet",
-            label: "Tailscale network",
-            description: "This was the name of your Tailscale network, for a service that was built into Labby. Nothing in Labby reads it now.",
-            group: "Not used any more",
-            advanced: true,
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "local_logs.retention_days",
-            label: "Days to keep the old log store",
-            description: "This was for a log store that Labby no longer has. It changes nothing. Labby keeps its logs in files now.",
-            group: "Not used any more",
-            advanced: true,
-            unit: Some("days"),
-            step: Some(1),
-            related: Some("log.filter"),
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "local_logs.max_bytes",
-            label: "Size of the old log store",
-            description: "This was for a log store that Labby no longer has. It changes nothing.",
-            group: "Not used any more",
-            advanced: true,
-            unit: Some("bytes"),
-            step: Some(1_048_576),
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "local_logs.queue_capacity",
-            label: "Log lines waiting to be saved",
-            description: "This was for a log store that Labby no longer has. It changes nothing.",
-            group: "Not used any more",
-            advanced: true,
-            unit: Some("lines"),
-            step: Some(1),
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "local_logs.subscriber_capacity",
-            label: "Log lines kept for live viewers",
-            description: "This was for a log store that Labby no longer has. It changes nothing.",
-            group: "Not used any more",
-            advanced: true,
-            unit: Some("lines"),
-            step: Some(1),
-            ..Explanation::default()
-        },
-        Explanation {
-            key: "deploy",
-            label: "Deploy choices",
-            description: "Older versions of Labby could install services on other computers. This one cannot, so nothing reads these choices.",
-            group: "Not used any more",
-            advanced: true,
             ..Explanation::default()
         },
     ]

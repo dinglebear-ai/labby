@@ -120,7 +120,6 @@ fn defaults_match_the_configuration() {
                 "mcp.transport",
                 "mcp.allowed_hosts",
                 "log.format",
-                "output.format",
                 "setup.install_android_sdk",
                 "web.disable_auth",
             ];
@@ -184,4 +183,50 @@ fn the_answer_has_all_a_page_needs() {
             .iter()
             .any(|group| group["name"] == "Servers" && group["description"] != "")
     );
+}
+
+/// These did nothing and left Settings. A file that still has them must load,
+/// keep them through a save, and say nothing of them here.
+#[test]
+fn retired_settings_still_load_and_are_not_offered() {
+    const OLD: &str = r#"config_version = 1
+[output]
+format = "json"
+[services]
+built_in_upstream_apis_enabled = false
+[services.tailscale]
+tailnet = "example"
+[local_logs]
+store_path = "/tmp/example.db"
+retention_days = 7
+max_bytes = 1024
+queue_capacity = 16
+subscriber_capacity = 4
+[deploy]
+target = "example"
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, OLD).unwrap();
+    crate::config::load_toml(std::slice::from_ref(&path)).expect("an old file loads");
+
+    crate::config::patch_config_scalars(
+        &path,
+        &[crate::config::ConfigScalarPatch::new(
+            "log.format",
+            crate::config::ConfigScalarValue::String("json".into()),
+        )],
+    )
+    .expect("an old file can still be changed");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.starts_with(OLD.trim_end()), "{saved}");
+
+    for field in settings_fields() {
+        let key = field.key;
+        let section = key.split('.').next().unwrap();
+        assert!(
+            !["services", "local_logs", "deploy"].contains(&section) && key != "output.format",
+            "{key} does nothing"
+        );
+    }
 }
