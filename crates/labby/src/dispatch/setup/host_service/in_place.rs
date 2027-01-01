@@ -16,9 +16,6 @@ const LOOK: Duration = Duration::from_millis(100);
 const CHECK: Duration = Duration::from_millis(500);
 /// How often the person is told what is waited for.
 const REMIND: Duration = Duration::from_secs(60);
-/// Keeps the optional watchdog from restarting a version that does not answer
-/// yet.
-const MAINTENANCE: &str = "/run/labby-maintenance";
 
 /// How long the new version may take, step by step.
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +40,8 @@ pub(super) struct Handoff {
     until: Option<tokio::time::Instant>,
     /// Set with a new version.
     order: Option<Order>,
+    /// The new program, and the installed one it replaces.
+    program: Option<(PathBuf, PathBuf)>,
     replaced: Cell<bool>,
     released: Cell<bool>,
     stuck: Cell<bool>,
@@ -57,13 +56,17 @@ impl Handoff {
                 Wait::UpTo(limit) => Some(tokio::time::Instant::now() + limit),
             },
             order: None,
+            program: None,
             replaced: Cell::new(false),
             released: Cell::new(false),
             stuck: Cell::new(false),
         }
     }
 
-    /// A restart that brings up the program `source`.
+    /// A restart that brings up the program `source`. It takes the place of an
+    /// installed one only right before the restart, and after the order: were
+    /// it there earlier, and the service restarted for another reason, it would
+    /// change the state with nothing to go back to.
     pub(super) fn update(wait: Wait, source: &Path) -> Result<Self, ToolError> {
         let mut handoff = Self::restart(wait);
         if handoff.root.is_dir() {
@@ -75,8 +78,16 @@ impl Handoff {
             {
                 handoff.order = Some(Order::new(digest));
             }
+            if installed.exists() {
+                handoff.program = Some((source.to_path_buf(), installed.to_path_buf()));
+            }
         }
         Ok(handoff)
+    }
+
+    /// Whether [`Self::run`] puts the new program in place.
+    pub(super) fn installs(&self) -> bool {
+        self.program.is_some()
     }
 
     /// Whether the service was restarted, or may have been.
@@ -103,9 +114,10 @@ impl Handoff {
             .await
     }
 
-    /// Wait until nothing runs, and let nothing new start.
+    /// Wait until nothing runs, and let nothing new start. A version that an
+    /// earlier command left held has let nothing in.
     async fn close(&self) -> Result<(), ToolError> {
-        self.wait_for(Ask::Close, |answer| answer.door == Position::Closed)
+        self.wait_for(Ask::Close, |answer| answer.door != Position::Open)
             .await
     }
 
@@ -158,18 +170,21 @@ impl Handoff {
         drop(tokio::signal::unix::signal(
             tokio::signal::unix::SignalKind::hangup(),
         ));
-        let _maintenance = Maintenance::begin();
+        let _quiet = quiet_watchdog(Path::new(UPDATE_LOCK));
         self.close().await?;
         let restarted = async {
-            if let Some(order) = &self.order {
-                order::write(&self.root, order).map_err(|error| failed(&error))?;
-            }
+            self.put_in_place()?;
             self.replaced.set(true);
             run_systemctl(&["restart", SERVICE_NAME]).await
         }
         .await?;
         host_checkpoint("restart")?;
-        if let Some(order) = &self.order {
+        // An earlier command may have been cut off between the order and this.
+        let order = match &self.order {
+            Some(order) => Some(order.clone()),
+            None => left_order(&self.root, Path::new(SYSTEM_BINARY))?,
+        };
+        if let Some(order) = &order {
             let (_, started) = systemctl_service_identity().await?;
             let runs = async || {
                 systemctl_service_identity()
@@ -181,9 +196,24 @@ impl Handoff {
         Ok(restarted)
     }
 
+    /// Leave the order, and then the program it is about.
+    fn put_in_place(&self) -> Result<(), ToolError> {
+        if let Some(order) = &self.order {
+            order::write(&self.root, order).map_err(|error| failed(&error))?;
+        }
+        if let Some((source, installed)) = &self.program {
+            install_executable(source, installed)?;
+            host_checkpoint("binary-install")?;
+        }
+        Ok(())
+    }
+
     /// Put back the state that the new version found, unless that has served.
     pub(super) async fn undo(&self) -> Result<(), ToolError> {
         if !self.replaced() {
+            if self.order.is_some() {
+                order::retire(&self.root).map_err(|error| failed(&error))?;
+            }
             // Only closed, if that.
             if self.until.is_some() {
                 drop(control::ask(&self.root, Ask::Open).await);
@@ -206,6 +236,37 @@ impl Handoff {
             }
         }
     }
+}
+
+/// The order that an earlier command left for the program `installed`.
+fn left_order(root: &Path, installed: &Path) -> Result<Option<Order>, ToolError> {
+    if !root.is_dir() || !installed.exists() {
+        return Ok(None);
+    }
+    let Some(order) = read_order(root)? else {
+        return Ok(None);
+    };
+    let digest = order::digest(installed).map_err(|error| failed(&error))?;
+    Ok((order.sha256 == digest).then_some(order))
+}
+
+/// Whether an update put the installed program in place and is not over.
+pub(super) fn is_updating(root: &Path) -> Result<bool, ToolError> {
+    Ok(left_order(root, Path::new(SYSTEM_BINARY))?.is_some())
+}
+
+/// Take back the order for a program that was never put in place.
+pub(super) fn forget_unstarted(root: &Path) -> Result<(), ToolError> {
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let Some(order) = read_order(root)? else {
+        return Ok(());
+    };
+    if !state_copy::is_taken(root, &order.id).map_err(|error| failed(&error))? {
+        order::retire(root).map_err(|error| failed(&error))?;
+    }
+    Ok(())
 }
 
 fn refuse_unfinished(root: &Path) -> Result<(), ToolError> {
@@ -390,25 +451,20 @@ fn in_words(running: &BTreeMap<String, usize>) -> String {
     parts.join(", ")
 }
 
-/// The file that keeps the watchdog quiet, unless somebody else put it there.
-struct Maintenance(bool);
+/// Keep the optional watchdog from restarting a version that does not answer
+/// yet, for as long as the result is kept. A lock ends with its process, so a
+/// controller that is killed does not leave the watchdog off.
+fn quiet_watchdog(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
 
-impl Maintenance {
-    fn begin() -> Self {
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(MAINTENANCE);
-        Self(made.is_ok())
-    }
-}
-
-impl Drop for Maintenance {
-    fn drop(&mut self) {
-        if self.0 {
-            drop(std::fs::remove_file(MAINTENANCE));
-        }
-    }
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 #[cfg(test)]

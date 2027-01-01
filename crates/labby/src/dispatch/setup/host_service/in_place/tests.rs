@@ -61,6 +61,17 @@ async fn it_waits_for_work_and_then_closes_the_door() {
 }
 
 #[tokio::test]
+async fn a_version_that_was_left_held_is_not_waited_for() {
+    let root = root();
+    let (_control, door) = new_version(root.path(), false).await;
+    let handoff = handoff(root.path(), Duration::ZERO);
+    handoff.close().await.unwrap();
+    door.copied();
+    handoff.close().await.unwrap();
+    assert_eq!(door.position(), Position::Held);
+}
+
+#[tokio::test]
 async fn it_gives_up_when_the_work_does_not_end() {
     let root = root();
     let door = Door::open();
@@ -157,4 +168,60 @@ async fn one_that_cannot_open_its_door_is_given_up() {
         .unwrap_err();
     assert!(error.user_message().contains("order"), "{error:?}");
     assert!(!released.get() && !door.is_released());
+}
+
+#[tokio::test]
+async fn the_order_is_there_before_the_program_it_is_about() {
+    let root = root();
+    let source = root.path().join("source");
+    let installed = root.path().join("installed");
+    std::fs::write(&installed, "old").unwrap();
+    let mut handoff = handoff(root.path(), Duration::ZERO);
+    handoff.order = Some(Order::new("new".into()));
+    handoff.program = Some((source.clone(), installed.clone()));
+    // Cut off in between, here by a program that is not there.
+    handoff.put_in_place().unwrap_err();
+    assert!(order::read(root.path()).unwrap().is_some());
+    assert_eq!(std::fs::read(&installed).unwrap(), b"old");
+    // Nothing was restarted, so nothing may be left for the next start.
+    handoff.undo().await.unwrap();
+    assert!(order::read(root.path()).unwrap().is_none());
+    std::fs::write(&source, "new").unwrap();
+    handoff.put_in_place().unwrap();
+    assert!(order::read(root.path()).unwrap().is_some());
+    assert_eq!(std::fs::read(&installed).unwrap(), b"new");
+}
+
+#[test]
+fn the_watchdog_is_quiet_only_while_the_command_runs() {
+    let root = root();
+    let path = root.path().join("lock");
+    let quiet = quiet_watchdog(&path).unwrap();
+    let probe = std::fs::File::open(&path).unwrap();
+    probe.try_lock().unwrap_err();
+    drop(quiet);
+    probe.try_lock().unwrap();
+}
+
+#[test]
+fn an_order_that_was_cut_off_is_finished_or_forgotten() {
+    let root = root();
+    let installed = root.path().join("installed");
+    std::fs::write(&installed, "new").unwrap();
+    let order = Order::new(order::digest(&installed).unwrap());
+    order::write(root.path(), &order).unwrap();
+    assert_eq!(
+        left_order(root.path(), &installed).unwrap(),
+        Some(order.clone())
+    );
+    // Once the new version has a copy, it may have changed the state.
+    state_copy::take(root.path(), &order.id, &[]).unwrap();
+    forget_unstarted(root.path()).unwrap();
+    assert!(order::read(root.path()).unwrap().is_some());
+    // That copy stays, and says nothing about the next update.
+    let next = Order::new("next".into());
+    order::write(root.path(), &next).unwrap();
+    assert_eq!(left_order(root.path(), &installed).unwrap(), None);
+    forget_unstarted(root.path()).unwrap();
+    assert!(order::read(root.path()).unwrap().is_none());
 }

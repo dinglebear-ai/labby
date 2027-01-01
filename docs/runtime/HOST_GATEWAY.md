@@ -163,7 +163,8 @@ readiness owner. It probes the same listen address as the host-service commands:
 the unit reads `.env` on every run, and `labby host service install` and `restart`
 copy a changed `[mcp]` host or port from `config.toml` into an installed watchdog.
 Its three-second active probe runs every 30 seconds and pauses
-while `/run/labby-maintenance` exists. A failed probe waits five seconds,
+while `/run/labby-maintenance` exists or a restart or update of the service is
+under way. A failed probe waits five seconds,
 synchronously requests a restart, and probes completion with bounded 1, 2, 4,
 and 8 second backoff. Restart rejection, start-limit exhaustion, or continued
 unreadiness triggers `labby-watchdog-escalation.service`, which appends service

@@ -54,11 +54,12 @@ Otherwise an update cuts it off.
 
 1. The controller, which is the command and runs as root, asks the running Labby
    over `~/.labby/update.sock` until nothing runs. Nothing has changed so far.
-2. It writes its recovery journal, puts the program and units in place, and asks
-   Labby to close its door. The door closes only if nothing runs in that very
+2. It writes its recovery journal, puts the units in place, and asks Labby to
+   close its door. The door closes only if nothing runs in that very
    moment.
 3. For a new program it writes `~/.labby/update-order.json` with the digest of
-   that program, and has systemd restart the service.
+   that program, and puts the program in place, in this order: whatever starts
+   the new program finds the order. Then it has systemd restart the service.
 4. The new process finds the order. Before it opens any database, it copies the
    state to `~/.labby/update-copy`. Then it starts with its door held: requests
    wait, and automations, agents, the relay to other Labbys and webhooks do not
@@ -73,7 +74,7 @@ A restart of the same program does steps 1, 2 and the restart only.
 | What happens | Result |
 | --- | --- |
 | The new version ends, never becomes ready, or does not answer | The service is stopped, the copied state put back, the old program and units restored and started. |
-| The controller dies before the restart | The door opens by itself after 20 seconds. |
+| The controller dies before the restart | The door opens by itself after 20 seconds. If the new program is in place already, the next start is held as after a restart; `labby host service restart` finishes the update and `rollback` undoes it. |
 | The controller dies after the restart | A new version that is ready releases itself after 60 seconds. One that is not stays held; `labby host service rollback` undoes the update. |
 | The machine stops in between | The same as above, since the order and the copy are on disk. |
 | The new version fails after it was released | It stays. Its state has moved on, and an older version may not be able to read it. |
@@ -82,6 +83,11 @@ A restart of the same program does steps 1, 2 and the restart only.
 The invariant behind this: **the copied state is put back only while the order
 exists, and no request is answered while the order exists.** So nothing that
 anybody was told has happened is ever thrown away.
+
+The optional watchdog leaves the service alone while the controller holds the
+lock on `/run/labby-update.lock`. The lock ends with the controller, however that
+ends. An update order that is less than 15 minutes old keeps the watchdog away
+too, so that a new version without its controller gets to serve on its own.
 
 ## The copy
 

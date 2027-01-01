@@ -924,13 +924,15 @@ enum UnfinishedChange {
 
 /// Settle a journal without a completion marker. The cut can be weeks old, and
 /// the newer release may have served and upgraded its databases since, so the
-/// installed binary is never replaced here.
+/// installed binary is never replaced here. `updating` tells that an update,
+/// not a rollback, installed it.
 fn settle_unfinished_change_at(
     journal: &Path,
     restored_garbage: &Path,
     previous: &Path,
     previous_garbage: &Path,
     binary: &Path,
+    updating: bool,
 ) -> Result<UnfinishedChange, ToolError> {
     let (journaled, snapshot) = load_full_recovery_snapshot_at(journal)?;
     let installed = read_optional(binary)?;
@@ -945,7 +947,8 @@ fn settle_unfinished_change_at(
         // The cut can fall between the file replacement and its mode change.
         set_executable_permissions(binary)?;
     }
-    let rollback_began = installed.is_some()
+    let rollback_began = !updating
+        && installed.is_some()
         && load_previous_host_release_at(previous)
             .is_ok_and(|retained| retained.binary == installed);
     if rollback_began {
@@ -977,8 +980,12 @@ async fn settle_unfinished_change() -> Result<bool, ToolError> {
         Path::new(PREVIOUS_HOST_RELEASE_DIR),
         Path::new(HOST_SERVICE_PREVIOUS_GARBAGE),
         Path::new(SYSTEM_BINARY),
+        in_place::is_updating(Path::new(SERVICE_INSTALLATION_ROOT))?,
     )? {
-        UnfinishedChange::NotStarted => Ok(false),
+        UnfinishedChange::NotStarted => {
+            in_place::forget_unstarted(Path::new(SERVICE_INSTALLATION_ROOT))?;
+            Ok(false)
+        }
         UnfinishedChange::Kept => Ok(true),
         UnfinishedChange::RestoreDue(snapshot) => {
             in_place::undo_unfinished(Path::new(SERVICE_INSTALLATION_ROOT)).await?;
@@ -1149,7 +1156,9 @@ pub(crate) async fn install_self_transaction(
         prior_binary.as_deref(),
         async {
             let outcome = async {
-                install_executable(source, destination)?;
+                if !handoff.installs() {
+                    install_executable(source, destination)?;
+                }
                 install_commit(&address, path.clone(), text, changed, &handoff).await
             }
             .await;
@@ -2309,10 +2318,18 @@ fn watchdog_service_text(host: &str, port: u16) -> Result<String, ToolError> {
         });
     }
     Ok(WATCHDOG_SERVICE_TEMPLATE
+        .replace("@UPDATE_LOCK@", UPDATE_LOCK)
+        .replace("@STATE@", SERVICE_INSTALLATION_ROOT)
         .replace("@HOST@", host)
         .replace("@PORT@", &port.to_string()))
 }
 
+/// Locked by the command that restarts the service, for as long as that takes.
+const UPDATE_LOCK: &str = "/run/labby-update.lock";
+
+// A new version that lost its controller needs a minute without a restart to
+// serve on its own, so a recent update order keeps the watchdog quiet too.
+//
 // `$${...}` is systemd and shell syntax. The host mapping matches `probe_host`.
 const WATCHDOG_SERVICE_TEMPLATE: &str = r#"[Unit]
 Description=Labby bounded readiness watchdog
@@ -2324,6 +2341,7 @@ OnFailure=labby-watchdog-escalation.service
 Type=oneshot
 TimeoutStartSec=60
 EnvironmentFile=-/home/labby/.labby/.env
+ExecCondition=/bin/sh -c '[ -z "$$(find @STATE@/update-order.json -mmin -15 2>/dev/null)" ] && { [ ! -e @UPDATE_LOCK@ ] || flock -n @UPDATE_LOCK@ true; }'
 ExecStart=/bin/sh -c 'host="$${LABBY_MCP_HTTP_HOST:-@HOST@}"; case "$host" in 0.0.0.0|::|"[::]") host=127.0.0.1;; "["*) ;; *:*) host="[$host]";; esac; url="http://$host:$${LABBY_MCP_HTTP_PORT:-@PORT@}/ready"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
 "#;
 
@@ -3963,6 +3981,7 @@ mod tests {
     fn opt_in_watchdog_is_bounded_and_maintenance_aware() {
         let service = watchdog_service_text("127.0.0.1", 8765).unwrap();
         assert!(service.contains("ConditionPathExists=!/run/labby-maintenance"));
+        assert!(service.contains("flock -n /run/labby-update.lock true"));
         assert!(service.contains("TimeoutStartSec=60"));
         assert!(service.contains("--max-time 3"));
         assert!(service.contains("restart labby.service"));

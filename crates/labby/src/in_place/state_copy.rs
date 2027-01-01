@@ -137,6 +137,12 @@ pub(crate) fn take(root: &Path, order: &str, extra: &[PathBuf]) -> Result<Copied
     })
 }
 
+/// Whether the new version of the update `order` has copied the state, and so
+/// may have changed it.
+pub(crate) fn is_taken(root: &Path, order: &str) -> Result<bool> {
+    Ok(read(&root.join(FOLDER))?.is_some_and(|list| list.order == order))
+}
+
 /// Make the state again what it was when the copy for the update `order` was
 /// taken. Without one, the new version never opened the state. Repeating this
 /// after an interruption finishes it.
