@@ -4,6 +4,7 @@ mod text;
 pub(super) mod versions;
 
 use super::artifacts::{self, NewArtifact, StashArtifact};
+use super::changes::{self, StashChanges};
 use super::schema;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -398,9 +399,14 @@ fn link_token_hash(token: &str) -> String {
 const FILE_COLUMNS: &str = "f.file_id,f.display_name,f.size_bytes,f.blob_key,f.created_at,f.updated_at,f.owner_principal_id,f.folder,f.content_type,f.expires_at,f.saved_by,f.agent_access,a.artifact_id,a.title,a.agent,a.session,a.chat,a.version,a.saved_at,(SELECT COUNT(*) FROM file_versions v WHERE v.file_id=f.file_id)";
 const FILE_ROWS: &str = "files f LEFT JOIN artifacts a ON a.file_id=f.file_id";
 
+/// Where MCP finds a stored file.
+pub(super) fn file_uri(file_id: &str) -> String {
+    format!("stash://me/files/{file_id}")
+}
+
 impl StashFile {
     pub(crate) fn uri(&self) -> String {
-        format!("stash://me/files/{}", self.file_id)
+        file_uri(&self.file_id)
     }
 }
 
@@ -462,6 +468,7 @@ pub(crate) struct FileStashStore {
     admission_timeout: Duration,
     path: Arc<PathBuf>,
     owner_refs: OwnerRefs,
+    changes: StashChanges,
 }
 impl FileStashStore {
     pub(crate) async fn begin_recovery(&self) -> Result<String> {
@@ -554,6 +561,7 @@ impl FileStashStore {
             admission_timeout,
             path: Arc::new(path),
             owner_refs,
+            changes: StashChanges::default(),
         })
     }
     pub(super) async fn with_read_connection<T: Send + 'static>(
@@ -627,16 +635,23 @@ impl FileStashStore {
         op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let connection = Arc::clone(&self.connection);
+        let changes = self.changes.clone();
         tokio::task::spawn_blocking(move || {
             let _queued = queued;
             let _permit = permit;
             let mut c = connection
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            op(&mut c)
+            let result = op(&mut c);
+            changes.tell(&c);
+            result
         })
         .await
         .map_err(|_| FileStashStoreError::Unavailable)?
+    }
+    /// Where this store tells which files it changed.
+    pub(super) const fn changes(&self) -> &StashChanges {
+        &self.changes
     }
     pub(super) fn path(&self) -> &Path {
         &self.path
@@ -1720,6 +1735,7 @@ fn open_connection(path: &Path, snapshot_id: &str, may_initialize: bool) -> Resu
     c.pragma_update(None, "foreign_keys", true)
         .map_err(FileStashStoreError::sqlite)?;
     schema::migrate(&mut c, snapshot_id)?;
+    changes::note_changes(&c).map_err(FileStashStoreError::sqlite)?;
     Ok(c)
 }
 

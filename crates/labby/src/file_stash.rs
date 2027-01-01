@@ -2,6 +2,7 @@
 mod approvals;
 mod artifacts;
 mod blob;
+mod changes;
 mod runtime;
 mod schema;
 mod store;
@@ -15,6 +16,7 @@ pub(crate) use approvals::{Asked, StashApprovals};
 pub(crate) use artifacts::{NewArtifact, StashArtifact, StashVersion, name_key};
 #[allow(unused_imports)]
 pub(crate) use blob::{BlobStore, DownloadRelease, OpenedBlob, UploadAdmission};
+pub(crate) use changes::{StashChanges, StashTold};
 #[allow(unused_imports)]
 pub(crate) use runtime::{FileStashBlockedReason, FileStashRuntime, FileStashStatus};
 #[allow(unused_imports)]

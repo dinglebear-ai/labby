@@ -68,13 +68,14 @@ export default function AdvancedPage(): React.ReactElement {
         <div className="hs-stack">
           <SettingsScalarSection
             title="Advanced limits"
-            description="Set timeouts, response sizes, and log retention for the gateway. Each field shows its valid range and when the change takes effect."
+            description="Set waiting times and the limits of Code Mode. Each field shows its valid range and when the change takes effect."
             section="advanced"
             state={settings}
             fields={scalarFields}
+            schema={schema}
             onSaved={setSettings}
           />
-          <AdvancedReadOnlyBlock state={settings} fields={readonlyFields} />
+          <AdvancedReadOnlyBlock state={settings} fields={readonlyFields} schema={schema} />
           <EnvInventoryTable entries={envSchema} />
         </div>
       ) : null}
