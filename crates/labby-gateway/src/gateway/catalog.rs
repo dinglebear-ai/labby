@@ -262,1151 +262,232 @@ pub fn requires_authoritative_result(action: &str) -> bool {
     AUTHORITATIVE_RESULT_ACTIONS.contains(&action)
 }
 
-const NAME_PARAM: ParamSpec = ParamSpec {
-    name: "name",
-    ty: "string",
-    required: true,
-    description: "Gateway name",
-};
+const NAME_PARAM: ParamSpec = ParamSpec::required("name", "string", "Gateway name");
 
-const OPTIONAL_NAME_PARAM: ParamSpec = ParamSpec {
-    name: "name",
-    ty: "string",
-    required: false,
-    description: "Optional gateway name filter",
-};
+const OPTIONAL_NAME_PARAM: ParamSpec =
+    ParamSpec::optional("name", "string", "Optional gateway name filter");
 
 pub const ACTIONS: &[ActionSpec] = &[
-    ActionSpec {
-        name: "help",
-        description: "Show this action catalog",
-        destructive: false,
-        requires_admin: false,
-        returns: "Catalog",
-        output_schema: None,
-        params: &[],
-    },
-    ActionSpec {
-        name: "schema",
-        description: "Return the parameter schema for a named action",
-        destructive: false,
-        requires_admin: false,
-        returns: "Schema",
-        output_schema: None,
-        params: &[ParamSpec {
-            name: "action",
-            ty: "string",
-            required: true,
-            description: "Action name to describe",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.list",
-        description: "List configured gateways using the current cached runtime snapshot without connecting upstreams",
-        destructive: false,
-        requires_admin: true,
-        returns: "ServerView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::view_models::ServerView>>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.ssh_hosts.list",
-        description: "List concrete SSH host aliases from the gateway process account's OpenSSH config for remote stdio setup",
-        destructive: false,
-        requires_admin: true,
-        returns: "string[]",
-        output_schema: Some(labby_primitives::action::schema_for::<Vec<String>>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.skills.list",
-        description: "Operator view of Agent Skills support, trust, validation, exposure, and cache state across gateway upstreams; optionally limit to one upstream",
-        destructive: false,
-        requires_admin: true,
-        returns: "UpstreamSkillsView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<GatewaySkillsOperatorRowSchema>>,
-        ),
-        params: &[ParamSpec {
-            name: "upstream",
-            ty: "string",
-            required: false,
-            description: "Limit the listing to one upstream",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.code_mode.get",
-        description: "Read gateway-wide Code Mode exposure and execution settings",
-        destructive: false,
-        requires_admin: true,
-        returns: "CodeModeConfig",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_runtime::gateway_config::CodeModeConfig>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.code_mode.set",
-        description: "Configure gateway Code Mode exposure and execution limits",
-        destructive: false,
-        requires_admin: true,
-        returns: "CodeModeConfig",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_runtime::gateway_config::CodeModeConfig>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "enabled",
-                ty: "boolean",
-                required: false,
-                description: "Whether the gateway advertises the Code Mode codemode surface",
-            },
-            ParamSpec {
-                name: "trusted_read_only_tools",
-                ty: "array",
-                required: false,
-                description: "Deprecated compatibility list; codemode_read uses live MCP safety annotations",
-            },
-            ParamSpec {
-                name: "mcp_ui_enabled",
-                ty: "boolean",
-                required: false,
-                description: "Whether the gateway advertises codemode_ui and its MCP App resources",
-            },
-            ParamSpec {
-                name: "read_tool_enabled",
-                ty: "boolean",
-                required: false,
-                description: "Whether the gateway advertises and accepts the read-only codemode_read tool",
-            },
-            ParamSpec {
-                name: "task_promotion",
-                ty: "boolean",
-                required: false,
-                description: "Whether long codemode runs from Tasks-capable clients are returned as MCP Tasks",
-            },
-            ParamSpec {
-                name: "task_after_ms",
-                ty: "integer",
-                required: false,
-                description: "Milliseconds a Tasks-capable codemode run stays inline before it becomes an MCP Task",
-            },
-            ParamSpec {
-                name: "input_wait_ms",
-                ty: "integer",
-                required: false,
-                description: "Milliseconds a codemode run waits for the caller to answer one forwarded upstream input request; the wait does not count against timeout_ms",
-            },
-            ParamSpec {
-                name: "trace_params",
-                ty: "boolean",
-                required: false,
-                description: "Whether call traces include redacted and capped upstream tool params",
-            },
-            ParamSpec {
-                name: "result_shape_policy",
-                ty: "string",
-                required: false,
-                description: "Final-result shaping policy for completed Code Mode runs: off or truncate",
-            },
-            ParamSpec {
-                name: "timeout_ms",
-                ty: "integer",
-                required: false,
-                description: "Maximum wall-clock time for one Code Mode execution",
-            },
-            ParamSpec {
-                name: "max_response_bytes",
-                ty: "integer",
-                required: false,
-                description: "Maximum serialized response envelope size",
-            },
-            ParamSpec {
-                name: "max_response_tokens",
-                ty: "integer",
-                required: false,
-                description: "Approximate maximum response tokens",
-            },
-            ParamSpec {
-                name: "max_programmatic_response_bytes",
-                ty: "integer",
-                required: false,
-                description: "Largest response budget a programmatic MCP client may request through tools/call _meta; 0 disables requests",
-            },
-            ParamSpec {
-                name: "token_estimate_divisor",
-                ty: "integer",
-                required: false,
-                description: "Byte-to-token divisor used by response limiting",
-            },
-            ParamSpec {
-                name: "max_log_entries",
-                ty: "integer",
-                required: false,
-                description: "Maximum captured console log lines per execution",
-            },
-            ParamSpec {
-                name: "max_log_bytes",
-                ty: "integer",
-                required: false,
-                description: "Maximum captured console log bytes per execution",
-            },
-            ParamSpec {
-                name: "search_sources",
-                ty: "string[]",
-                required: false,
-                description: "Replace the Code Mode discovery sources; personal_labby is the only one, and an empty array disables discovery",
-            },
-            ParamSpec {
-                name: "search_kinds",
-                ty: "string[]",
-                required: false,
-                description: "Replace the Code Mode discovery artifact families: tool, skill, command, prompt, subagent, and/or snippet; an empty array disables all families",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.server.get",
-        description: "Get one unified server row by id",
-        destructive: false,
-        requires_admin: true,
-        returns: "ServerView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::view_models::ServerView>),
-        params: &[ParamSpec {
-            name: "id",
-            ty: "string",
-            required: true,
-            description: "Unified server id",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.enrich.preview",
-        description: "Preview Code Mode upstream hint proposals from cached gateway metadata",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayEnrichmentPreviewView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayEnrichmentPreviewView>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "upstreams",
-                ty: "string[]",
-                required: false,
-                description: "Gateway upstream names to preview",
-            },
-            ParamSpec {
-                name: "all",
-                ty: "boolean",
-                required: false,
-                description: "Preview enabled upstreams up to the max-upstreams cap",
-            },
-            ParamSpec {
-                name: "provider",
-                ty: "string",
-                required: false,
-                description: "Preview provider: deterministic, claude, or codex",
-            },
-            ParamSpec {
-                name: "max_upstreams",
-                ty: "integer",
-                required: false,
-                description: "Maximum enabled upstreams to preview when all=true, capped at 25",
-            },
-            ParamSpec {
-                name: "timeout_ms",
-                ty: "integer",
-                required: false,
-                description: "Provider subprocess timeout in milliseconds",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.enrich.apply",
-        description: "Persist an operator-approved Code Mode upstream hint after hash validation",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayHintApplyView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayHintApplyView>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "upstream",
-                ty: "string",
-                required: true,
-                description: "Gateway upstream name",
-            },
-            ParamSpec {
-                name: "hint",
-                ty: "string",
-                required: true,
-                description: "Approved one-line Code Mode capability hint",
-            },
-            ParamSpec {
-                name: "metadata_hash",
-                ty: "string",
-                required: true,
-                description: "Metadata hash from the preview proposal",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.usage.metrics",
-        description: "Aggregate exact gateway usage analytics; rejects queries above 1000000 matching rows, and facet requests whose unfiltered time window exceeds 1000000 rows",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayUsageMetricsView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayUsageMetricsView>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "since_unix",
-                ty: "integer",
-                required: false,
-                description: "Only include calls at or after this Unix timestamp",
-            },
-            ParamSpec {
-                name: "until_unix",
-                ty: "integer",
-                required: false,
-                description: "Only include calls at or before this Unix timestamp",
-            },
-            ParamSpec {
-                name: "upstream",
-                ty: "string",
-                required: false,
-                description: "Restrict to one upstream name",
-            },
-            ParamSpec {
-                name: "tool",
-                ty: "string",
-                required: false,
-                description: "Restrict to one qualified upstream::tool target",
-            },
-            ParamSpec {
-                name: "capability",
-                ty: "string",
-                required: false,
-                description: "Restrict to one capability family",
-            },
-            ParamSpec {
-                name: "operation",
-                ty: "string",
-                required: false,
-                description: "Restrict to one operation name",
-            },
-            ParamSpec {
-                name: "subject_scoped",
-                ty: "boolean",
-                required: false,
-                description: "Restrict by OAuth subject scoping",
-            },
-            ParamSpec {
-                name: "actor",
-                ty: "string",
-                required: false,
-                description: "Restrict to one actor subject",
-            },
-            ParamSpec {
-                name: "client_name",
-                ty: "string",
-                required: false,
-                description: "Restrict to one exact self-reported MCP client name",
-            },
-            ParamSpec {
-                name: "client_version",
-                ty: "string",
-                required: false,
-                description: "Restrict to one exact self-reported MCP client version",
-            },
-            ParamSpec {
-                name: "agent_id",
-                ty: "string",
-                required: false,
-                description: "Restrict to one exact trusted Agent definition ID",
-            },
-            ParamSpec {
-                name: "outcome",
-                ty: "string",
-                required: false,
-                description: "Restrict to one outcome; failed matches every non-ok outcome",
-            },
-            ParamSpec {
-                name: "search",
-                ty: "string",
-                required: false,
-                description: "Case-insensitive search across target, capability, operation, actor, and outcome",
-            },
-            ParamSpec {
-                name: "bucket_count",
-                ty: "integer",
-                required: false,
-                description: "Return this many complete-window time buckets, capped at 168",
-            },
-            ParamSpec {
-                name: "timezone",
-                ty: "string",
-                required: false,
-                description: "IANA zone name for DST-correct local-hour aggregation",
-            },
-            ParamSpec {
-                name: "timezone_offset_minutes",
-                ty: "integer",
-                required: false,
-                description: "Minutes east of UTC fallback when timezone is omitted (-1440 to 1440)",
-            },
-            ParamSpec {
-                name: "include_upstream_timeseries",
-                ty: "boolean",
-                required: false,
-                description: "Include at most four upstream bucket series from the same read transaction as total timeseries; default false",
-            },
-            ParamSpec {
-                name: "include_client_edges",
-                ty: "boolean",
-                required: false,
-                description: "Include calls grouped by inbound client identity, network origin and upstream (at most 500 rows, busiest first); default false",
-            },
-            ParamSpec {
-                name: "include_facets",
-                ty: "boolean",
-                required: false,
-                description: "Include stable window-wide filter facets; returns invalid_param if any facet exceeds 1000 distinct values",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.usage.calls",
-        description: "List raw gateway upstream call records, newest first",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayUsageCallsView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayUsageCallsView>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "since_unix",
-                ty: "integer",
-                required: false,
-                description: "Only include calls at or after this Unix timestamp",
-            },
-            ParamSpec {
-                name: "until_unix",
-                ty: "integer",
-                required: false,
-                description: "Only include calls at or before this Unix timestamp",
-            },
-            ParamSpec {
-                name: "upstream",
-                ty: "string",
-                required: false,
-                description: "Restrict to one upstream name",
-            },
-            ParamSpec {
-                name: "tool",
-                ty: "string",
-                required: false,
-                description: "Restrict to one qualified upstream::tool target",
-            },
-            ParamSpec {
-                name: "capability",
-                ty: "string",
-                required: false,
-                description: "Restrict to one capability family",
-            },
-            ParamSpec {
-                name: "operation",
-                ty: "string",
-                required: false,
-                description: "Restrict to one operation name",
-            },
-            ParamSpec {
-                name: "subject_scoped",
-                ty: "boolean",
-                required: false,
-                description: "Restrict by OAuth subject scoping",
-            },
-            ParamSpec {
-                name: "actor",
-                ty: "string",
-                required: false,
-                description: "Restrict to one actor subject",
-            },
-            ParamSpec {
-                name: "client_name",
-                ty: "string",
-                required: false,
-                description: "Restrict to one exact self-reported MCP client name",
-            },
-            ParamSpec {
-                name: "client_version",
-                ty: "string",
-                required: false,
-                description: "Restrict to one exact self-reported MCP client version",
-            },
-            ParamSpec {
-                name: "agent_id",
-                ty: "string",
-                required: false,
-                description: "Restrict to one exact trusted Agent definition ID",
-            },
-            ParamSpec {
-                name: "outcome",
-                ty: "string",
-                required: false,
-                description: "Restrict to one outcome; failed matches every non-ok outcome",
-            },
-            ParamSpec {
-                name: "search",
-                ty: "string",
-                required: false,
-                description: "Case-insensitive search across target, capability, operation, actor, and outcome",
-            },
-            ParamSpec {
-                name: "limit",
-                ty: "integer",
-                required: false,
-                description: "Max rows to return, capped at 1000 (default 100)",
-            },
-            ParamSpec {
-                name: "cursor",
-                ty: "string",
-                required: false,
-                description: "Opaque keyset cursor returned by the previous page",
-            },
-            ParamSpec {
-                name: "include_total",
-                ty: "boolean",
-                required: false,
-                description: "Compute exact matching row count (default false)",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.supported_services",
-        description: "List Lab services that declare setup metadata",
-        destructive: false,
-        requires_admin: true,
-        returns: "SupportedServiceView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::service_catalog::SupportedServiceView>>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.loadout.list",
-        description: "List reusable gateway capability loadouts, including Skills-over-MCP exposure policy",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutConfig[]",
-        output_schema: Some(
+    ActionSpec::new("help", "Show this action catalog", "Catalog"),
+    ActionSpec::new("schema", "Return the parameter schema for a named action", "Schema").params(&[ParamSpec::required("action", "string", "Action name to describe")]),
+    ActionSpec::new("gateway.list", "List configured gateways using the current cached runtime snapshot without connecting upstreams", "ServerView[]").admin().output(
+            labby_primitives::action::schema_for::<Vec<super::view_models::ServerView>>),
+    ActionSpec::new("gateway.ssh_hosts.list", "List concrete SSH host aliases from the gateway process account's OpenSSH config for remote stdio setup", "string[]").admin().output(labby_primitives::action::schema_for::<Vec<String>>),
+    ActionSpec::new("gateway.skills.list", "Operator view of Agent Skills support, trust, validation, exposure, and cache state across gateway upstreams; optionally limit to one upstream", "UpstreamSkillsView[]").admin().params(&[ParamSpec::optional("upstream", "string", "Limit the listing to one upstream")]).output(
+            labby_primitives::action::schema_for::<Vec<GatewaySkillsOperatorRowSchema>>),
+    ActionSpec::new("gateway.code_mode.get", "Read gateway-wide Code Mode exposure and execution settings", "CodeModeConfig").admin().output(
+            labby_primitives::action::schema_for::<labby_runtime::gateway_config::CodeModeConfig>),
+    ActionSpec::new("gateway.code_mode.set", "Configure gateway Code Mode exposure and execution limits", "CodeModeConfig").admin().params(&[
+            ParamSpec::optional("enabled", "boolean", "Whether the gateway advertises the Code Mode codemode surface"),
+            ParamSpec::optional("trusted_read_only_tools", "array", "Deprecated compatibility list; codemode_read uses live MCP safety annotations"),
+            ParamSpec::optional("mcp_ui_enabled", "boolean", "Whether the gateway advertises codemode_ui and its MCP App resources"),
+            ParamSpec::optional("read_tool_enabled", "boolean", "Whether the gateway advertises and accepts the read-only codemode_read tool"),
+            ParamSpec::optional("task_promotion", "boolean", "Whether long codemode runs from Tasks-capable clients are returned as MCP Tasks"),
+            ParamSpec::optional("task_after_ms", "integer", "Milliseconds a Tasks-capable codemode run stays inline before it becomes an MCP Task"),
+            ParamSpec::optional("input_wait_ms", "integer", "Milliseconds a codemode run waits for the caller to answer one forwarded upstream input request; the wait does not count against timeout_ms"),
+            ParamSpec::optional("trace_params", "boolean", "Whether call traces include redacted and capped upstream tool params"),
+            ParamSpec::optional("result_shape_policy", "string", "Final-result shaping policy for completed Code Mode runs: off or truncate"),
+            ParamSpec::optional("timeout_ms", "integer", "Maximum wall-clock time for one Code Mode execution"),
+            ParamSpec::optional("max_response_bytes", "integer", "Maximum serialized response envelope size"),
+            ParamSpec::optional("max_response_tokens", "integer", "Approximate maximum response tokens"),
+            ParamSpec::optional("max_programmatic_response_bytes", "integer", "Largest response budget a programmatic MCP client may request through tools/call _meta; 0 disables requests"),
+            ParamSpec::optional("token_estimate_divisor", "integer", "Byte-to-token divisor used by response limiting"),
+            ParamSpec::optional("max_log_entries", "integer", "Maximum captured console log lines per execution"),
+            ParamSpec::optional("max_log_bytes", "integer", "Maximum captured console log bytes per execution"),
+            ParamSpec::optional("search_sources", "string[]", "Replace the Code Mode discovery sources; personal_labby is the only one, and an empty array disables discovery"),
+            ParamSpec::optional("search_kinds", "string[]", "Replace the Code Mode discovery artifact families: tool, skill, command, prompt, subagent, and/or snippet; an empty array disables all families"),
+        ]).output(
+            labby_primitives::action::schema_for::<labby_runtime::gateway_config::CodeModeConfig>),
+    ActionSpec::new("gateway.server.get", "Get one unified server row by id", "ServerView").admin().params(&[ParamSpec::required("id", "string", "Unified server id")]).output(labby_primitives::action::schema_for::<super::view_models::ServerView>),
+    ActionSpec::new("gateway.enrich.preview", "Preview Code Mode upstream hint proposals from cached gateway metadata", "GatewayEnrichmentPreviewView").admin().params(&[
+            ParamSpec::optional("upstreams", "string[]", "Gateway upstream names to preview"),
+            ParamSpec::optional("all", "boolean", "Preview enabled upstreams up to the max-upstreams cap"),
+            ParamSpec::optional("provider", "string", "Preview provider: deterministic, claude, or codex"),
+            ParamSpec::optional("max_upstreams", "integer", "Maximum enabled upstreams to preview when all=true, capped at 25"),
+            ParamSpec::optional("timeout_ms", "integer", "Provider subprocess timeout in milliseconds"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::GatewayEnrichmentPreviewView>),
+    ActionSpec::new("gateway.enrich.apply", "Persist an operator-approved Code Mode upstream hint after hash validation", "GatewayHintApplyView").admin().params(&[
+            ParamSpec::required("upstream", "string", "Gateway upstream name"),
+            ParamSpec::required("hint", "string", "Approved one-line Code Mode capability hint"),
+            ParamSpec::required("metadata_hash", "string", "Metadata hash from the preview proposal"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::GatewayHintApplyView>),
+    ActionSpec::new("gateway.usage.metrics", "Aggregate exact gateway usage analytics; rejects queries above 1000000 matching rows, and facet requests whose unfiltered time window exceeds 1000000 rows", "GatewayUsageMetricsView").admin().params(&[
+            ParamSpec::optional("since_unix", "integer", "Only include calls at or after this Unix timestamp"),
+            ParamSpec::optional("until_unix", "integer", "Only include calls at or before this Unix timestamp"),
+            ParamSpec::optional("upstream", "string", "Restrict to one upstream name"),
+            ParamSpec::optional("tool", "string", "Restrict to one qualified upstream::tool target"),
+            ParamSpec::optional("capability", "string", "Restrict to one capability family"),
+            ParamSpec::optional("operation", "string", "Restrict to one operation name"),
+            ParamSpec::optional("subject_scoped", "boolean", "Restrict by OAuth subject scoping"),
+            ParamSpec::optional("actor", "string", "Restrict to one actor subject"),
+            ParamSpec::optional("client_name", "string", "Restrict to one exact self-reported MCP client name"),
+            ParamSpec::optional("client_version", "string", "Restrict to one exact self-reported MCP client version"),
+            ParamSpec::optional("agent_id", "string", "Restrict to one exact trusted Agent definition ID"),
+            ParamSpec::optional("outcome", "string", "Restrict to one outcome; failed matches every non-ok outcome"),
+            ParamSpec::optional("search", "string", "Case-insensitive search across target, capability, operation, actor, and outcome"),
+            ParamSpec::optional("bucket_count", "integer", "Return this many complete-window time buckets, capped at 168"),
+            ParamSpec::optional("timezone", "string", "IANA zone name for DST-correct local-hour aggregation"),
+            ParamSpec::optional("timezone_offset_minutes", "integer", "Minutes east of UTC fallback when timezone is omitted (-1440 to 1440)"),
+            ParamSpec::optional("include_upstream_timeseries", "boolean", "Include at most four upstream bucket series from the same read transaction as total timeseries; default false"),
+            ParamSpec::optional("include_client_edges", "boolean", "Include calls grouped by inbound client identity, network origin and upstream (at most 500 rows, busiest first); default false"),
+            ParamSpec::optional("include_facets", "boolean", "Include stable window-wide filter facets; returns invalid_param if any facet exceeds 1000 distinct values"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::GatewayUsageMetricsView>),
+    ActionSpec::new("gateway.usage.calls", "List raw gateway upstream call records, newest first", "GatewayUsageCallsView").admin().params(&[
+            ParamSpec::optional("since_unix", "integer", "Only include calls at or after this Unix timestamp"),
+            ParamSpec::optional("until_unix", "integer", "Only include calls at or before this Unix timestamp"),
+            ParamSpec::optional("upstream", "string", "Restrict to one upstream name"),
+            ParamSpec::optional("tool", "string", "Restrict to one qualified upstream::tool target"),
+            ParamSpec::optional("capability", "string", "Restrict to one capability family"),
+            ParamSpec::optional("operation", "string", "Restrict to one operation name"),
+            ParamSpec::optional("subject_scoped", "boolean", "Restrict by OAuth subject scoping"),
+            ParamSpec::optional("actor", "string", "Restrict to one actor subject"),
+            ParamSpec::optional("client_name", "string", "Restrict to one exact self-reported MCP client name"),
+            ParamSpec::optional("client_version", "string", "Restrict to one exact self-reported MCP client version"),
+            ParamSpec::optional("agent_id", "string", "Restrict to one exact trusted Agent definition ID"),
+            ParamSpec::optional("outcome", "string", "Restrict to one outcome; failed matches every non-ok outcome"),
+            ParamSpec::optional("search", "string", "Case-insensitive search across target, capability, operation, actor, and outcome"),
+            ParamSpec::optional("limit", "integer", "Max rows to return, capped at 1000 (default 100)"),
+            ParamSpec::optional("cursor", "string", "Opaque keyset cursor returned by the previous page"),
+            ParamSpec::optional("include_total", "boolean", "Compute exact matching row count (default false)"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::GatewayUsageCallsView>),
+    ActionSpec::new("gateway.supported_services", "List Lab services that declare setup metadata", "SupportedServiceView[]").admin().output(
+            labby_primitives::action::schema_for::<Vec<super::service_catalog::SupportedServiceView>>),
+    ActionSpec::new("gateway.loadout.list", "List reusable gateway capability loadouts, including Skills-over-MCP exposure policy", "GatewayLoadoutConfig[]").output(
             labby_primitives::action::schema_for::<
                 Vec<labby_runtime::gateway_config::GatewayLoadoutConfig>,
-            >,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.loadout.list_state",
-        description: "List desired Loadouts with pending restart state compared with this process's mounted projections",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutState[]",
-        output_schema: Some(labby_primitives::action::schema_for::<Vec<GatewayLoadoutStateSchema>>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.loadout.get",
-        description: "Get one reusable gateway capability loadout",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutConfig",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.loadout.list_state", "List desired Loadouts with pending restart state compared with this process's mounted projections", "GatewayLoadoutState[]").output(labby_primitives::action::schema_for::<Vec<GatewayLoadoutStateSchema>>),
+    ActionSpec::new("gateway.loadout.get", "Get one reusable gateway capability loadout", "GatewayLoadoutConfig").params(&[NAME_PARAM]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::GatewayLoadoutConfig,
-            >,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.loadout.add",
-        description: "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode, or holds single skills, snippets, and files",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutConfig",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.loadout.add", "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode, or holds single skills, snippets, and files", "GatewayLoadoutConfig").params(&[ParamSpec::required("loadout", "json", "Loadout config to validate and persist")]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::GatewayLoadoutConfig,
-            >,
-        ),
-        params: &[ParamSpec {
-            name: "loadout",
-            ty: "json",
-            required: true,
-            description: "Loadout config to validate and persist",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.loadout.update",
-        description: "Replace a reusable gateway loadout; active protected routes may require restart before changes can take effect",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutConfig",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<
-                labby_runtime::gateway_config::GatewayLoadoutConfig,
-            >,
-        ),
-        params: &[
+            >),
+    ActionSpec::new("gateway.loadout.update", "Replace a reusable gateway loadout; active protected routes may require restart before changes can take effect", "GatewayLoadoutConfig").params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "loadout",
-                ty: "json",
-                required: true,
-                description: "Replacement loadout config",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.loadout.patch",
-        description: "Patch selected fields on a reusable gateway loadout without resetting unspecified capability gates or selections",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutConfig",
-        output_schema: Some(
+            ParamSpec::required("loadout", "json", "Replacement loadout config"),
+        ]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::GatewayLoadoutConfig,
-            >,
-        ),
-        params: &[
+            >),
+    ActionSpec::new("gateway.loadout.patch", "Patch selected fields on a reusable gateway loadout without resetting unspecified capability gates or selections", "GatewayLoadoutConfig").params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "patch",
-                ty: "json",
-                required: true,
-                description: "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections. skills (skill:// SKILL.md URIs), snippets (names) and files (File Stash IDs) each hold exactly the listed items; [] holds none, null goes back to no list",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.loadout.stage_update",
-        description: "Persist a mounted Loadout replacement for the next Labby restart without changing the running route projection",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutStageResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<GatewayLoadoutStageResultSchema>,
-        ),
-        params: &[
-            NAME_PARAM,
-            ParamSpec {
-                name: "loadout",
-                ty: "json",
-                required: true,
-                description: "Replacement Loadout config to stage",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.loadout.stage_patch",
-        description: "Patch a mounted Loadout in durable config for the next Labby restart",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutStageResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<GatewayLoadoutStageResultSchema>,
-        ),
-        params: &[
-            NAME_PARAM,
-            ParamSpec {
-                name: "patch",
-                ty: "json",
-                required: true,
-                description: "Partial Loadout fields to stage",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.loadout.stage_remove",
-        description: "Remove a Loadout from desired config after its protected-route references have also been staged away",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutStageResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<GatewayLoadoutStageResultSchema>,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.loadout.remove",
-        description: "Remove an unreferenced reusable gateway loadout",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayLoadoutConfig",
-        output_schema: Some(
+            ParamSpec::required("patch", "json", "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections. skills (skill:// SKILL.md URIs), snippets (names) and files (File Stash IDs) each hold exactly the listed items; [] holds none, null goes back to no list"),
+        ]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::GatewayLoadoutConfig,
-            >,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.list",
-        description: "List Gateway-managed public MCP routes protected by Lab OAuth",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteConfig[]",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.loadout.stage_update", "Persist a mounted Loadout replacement for the next Labby restart without changing the running route projection", "GatewayLoadoutStageResult").params(&[
+            NAME_PARAM,
+            ParamSpec::required("loadout", "json", "Replacement Loadout config to stage"),
+        ]).output(
+            labby_primitives::action::schema_for::<GatewayLoadoutStageResultSchema>),
+    ActionSpec::new("gateway.loadout.stage_patch", "Patch a mounted Loadout in durable config for the next Labby restart", "GatewayLoadoutStageResult").params(&[
+            NAME_PARAM,
+            ParamSpec::required("patch", "json", "Partial Loadout fields to stage"),
+        ]).output(
+            labby_primitives::action::schema_for::<GatewayLoadoutStageResultSchema>),
+    ActionSpec::new("gateway.loadout.stage_remove", "Remove a Loadout from desired config after its protected-route references have also been staged away", "GatewayLoadoutStageResult").params(&[NAME_PARAM]).output(
+            labby_primitives::action::schema_for::<GatewayLoadoutStageResultSchema>),
+    ActionSpec::new("gateway.loadout.remove", "Remove an unreferenced reusable gateway loadout", "GatewayLoadoutConfig").params(&[NAME_PARAM]).output(
+            labby_primitives::action::schema_for::<
+                labby_runtime::gateway_config::GatewayLoadoutConfig,
+            >),
+    ActionSpec::new("gateway.protected_route.list", "List Gateway-managed public MCP routes protected by Lab OAuth", "ProtectedMcpRouteConfig[]").output(
             labby_primitives::action::schema_for::<
                 Vec<labby_runtime::gateway_config::ProtectedMcpRouteConfig>,
-            >,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.list_state",
-        description: "List desired protected-route config with pending restart state compared with the routes mounted by this process",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteState[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<ProtectedMcpRouteStateSchema>>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.get",
-        description: "Get one Gateway-managed protected MCP route",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteConfig",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.protected_route.list_state", "List desired protected-route config with pending restart state compared with the routes mounted by this process", "ProtectedMcpRouteState[]").output(
+            labby_primitives::action::schema_for::<Vec<ProtectedMcpRouteStateSchema>>),
+    ActionSpec::new("gateway.protected_route.get", "Get one Gateway-managed protected MCP route", "ProtectedMcpRouteConfig").params(&[NAME_PARAM]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::ProtectedMcpRouteConfig,
-            >,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.add",
-        description: "Add a Gateway-managed protected MCP route",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteConfig",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.protected_route.add", "Add a Gateway-managed protected MCP route", "ProtectedMcpRouteConfig").params(&[ParamSpec::required("route", "json", "Protected MCP route config to validate and persist")]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::ProtectedMcpRouteConfig,
-            >,
-        ),
-        params: &[ParamSpec {
-            name: "route",
-            ty: "json",
-            required: true,
-            description: "Protected MCP route config to validate and persist",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.update",
-        description: "Replace a Gateway-managed protected MCP route",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteConfig",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.protected_route.update", "Replace a Gateway-managed protected MCP route", "ProtectedMcpRouteConfig").params(&[
+            NAME_PARAM,
+            ParamSpec::required("route", "json", "Replacement protected MCP route config"),
+        ]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::ProtectedMcpRouteConfig,
-            >,
-        ),
-        params: &[
-            NAME_PARAM,
-            ParamSpec {
-                name: "route",
-                ty: "json",
-                required: true,
-                description: "Replacement protected MCP route config",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.remove",
-        description: "Remove a Gateway-managed protected MCP route",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteConfig",
-        output_schema: Some(
+            >),
+    ActionSpec::new("gateway.protected_route.remove", "Remove a Gateway-managed protected MCP route", "ProtectedMcpRouteConfig").params(&[NAME_PARAM]).output(
             labby_primitives::action::schema_for::<
                 labby_runtime::gateway_config::ProtectedMcpRouteConfig,
-            >,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.stage_add",
-        description: "Persist a gateway_subset protected route for the next Labby restart without pretending it is hot-mounted",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteStageResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<ProtectedMcpRouteStageResultSchema>,
-        ),
-        params: &[ParamSpec {
-            name: "route",
-            ty: "json",
-            required: true,
-            description: "Gateway-subset protected MCP route config to stage",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.stage_update",
-        description: "Persist a protected-route update involving a gateway_subset for the next Labby restart",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteStageResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<ProtectedMcpRouteStageResultSchema>,
-        ),
-        params: &[
+            >),
+    ActionSpec::new("gateway.protected_route.stage_add", "Persist a gateway_subset protected route for the next Labby restart without pretending it is hot-mounted", "ProtectedMcpRouteStageResult").params(&[ParamSpec::required("route", "json", "Gateway-subset protected MCP route config to stage")]).output(
+            labby_primitives::action::schema_for::<ProtectedMcpRouteStageResultSchema>),
+    ActionSpec::new("gateway.protected_route.stage_update", "Persist a protected-route update involving a gateway_subset for the next Labby restart", "ProtectedMcpRouteStageResult").params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "route",
-                ty: "json",
-                required: true,
-                description: "Replacement protected MCP route config to stage",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.stage_remove",
-        description: "Persist removal of a gateway_subset protected route for the next Labby restart",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteStageResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<ProtectedMcpRouteStageResultSchema>,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.protected_route.test",
-        description: "Validate a proposed protected MCP route without saving it",
-        destructive: false,
-        requires_admin: false,
-        returns: "ProtectedMcpRouteTestResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<ProtectedMcpRouteTestResultSchema>,
-        ),
-        params: &[ParamSpec {
-            name: "route",
-            ty: "json",
-            required: true,
-            description: "Protected MCP route config to validate",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.service_config.get",
-        description: "Read canonical config for one Lab-backed service",
-        destructive: false,
-        requires_admin: true,
-        returns: "ServiceConfigView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::ServiceConfigView>,
-        ),
-        params: &[ParamSpec {
-            name: "service",
-            ty: "string",
-            required: true,
-            description: "Service key",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.service_actions",
-        description: "List compiled action metadata for one Lab-backed service",
-        destructive: false,
-        requires_admin: true,
-        returns: "ServiceActionView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::ServiceActionView>>,
-        ),
-        params: &[ParamSpec {
-            name: "service",
-            ty: "string",
-            required: true,
-            description: "Service key",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.service_config.set",
-        description: "Write canonical config for one Lab-backed service",
-        destructive: false,
-        requires_admin: true,
-        returns: "ServiceConfigView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::ServiceConfigView>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "service",
-                ty: "string",
-                required: true,
-                description: "Service key",
-            },
-            ParamSpec {
-                name: "values",
-                ty: "json",
-                required: true,
-                description: "Env-field map to persist for this service",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.get",
-        description: "Get one configured gateway",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::GatewayView>),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.client_config.get",
-        description: "Get the MCP client configuration JSON for one gateway",
-        destructive: false,
-        requires_admin: true,
-        returns: "McpClientConfigView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::McpClientConfigView>,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.test",
-        description: "Test a configured or proposed gateway without saving it (probing a stdio gateway runs its local command)",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayTestResult",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayRuntimeView>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "name",
-                ty: "string",
-                required: false,
-                description: "Configured gateway name to test",
-            },
-            ParamSpec {
-                name: "spec",
-                ty: "json",
-                required: false,
-                description: "Proposed gateway config payload to test without saving",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.discover",
-        description: "Scan the machine for MCP server configs from known editors and tools (cursor, claude-code, claude-desktop, codex, windsurf, opencode, vscode, gemini). Read-only — does not modify config.",
-        destructive: false,
-        requires_admin: true,
-        returns: "DiscoveredServerView[] or ExplainedDiscoveryView when explain=true",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayDiscoverResultSchema>),
-        params: &[
-            ParamSpec {
-                name: "clients",
-                ty: "string[]",
-                required: false,
-                description: "Limit scan to these client kinds (e.g. [\"cursor\",\"vscode\"]). Empty means scan all.",
-            },
-            ParamSpec {
-                name: "include_existing",
-                ty: "boolean",
-                required: false,
-                description: "Also return servers already present in the gateway config",
-            },
-            ParamSpec {
-                name: "explain",
-                ty: "boolean",
-                required: false,
-                description: "Return redacted scan diagnostics with the discovered servers",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.import",
-        description: "Import discovered MCP servers into the gateway config as disabled-by-default entries. Servers are marked with their discovery source.",
-        destructive: false,
-        requires_admin: true,
-        returns: "ImportResultView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::ImportResultView>),
-        params: &[
-            ParamSpec {
-                name: "all",
-                ty: "boolean",
-                required: false,
-                description: "Import every discovered server not already in the gateway config",
-            },
-            ParamSpec {
-                name: "names",
-                ty: "string[]",
-                required: false,
-                description: "Specific server names to import. Mutually exclusive with `all`.",
-            },
-            ParamSpec {
-                name: "clients",
-                ty: "string[]",
-                required: false,
-                description: "Limit discovery to these client kinds. Empty means scan all.",
-            },
-            ParamSpec {
-                name: "dry_run",
-                ty: "boolean",
-                required: false,
-                description: "Preview the exact import selection without changing gateway configuration",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.import_pending.list",
-        description: "List MCP servers discovered but waiting for operator approval (gateway_import_mode=pending)",
-        destructive: false,
-        requires_admin: true,
-        returns: "PendingImportView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::PendingImportView>>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.import_pending.approve",
-        description: "Approve a pending discovered server and add it to the gateway config as disabled-by-default",
-        destructive: false,
-        requires_admin: true,
-        returns: "PendingImportView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::PendingImportView>,
-        ),
-        params: &[ParamSpec {
-            name: "name",
-            ty: "string",
-            required: true,
-            description: "Name of the pending server to approve",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.import_pending.reject",
-        description: "Reject a pending discovered server and tombstone it so it never re-appears",
-        destructive: false,
-        requires_admin: true,
-        returns: "PendingImportView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::PendingImportView>,
-        ),
-        params: &[ParamSpec {
-            name: "name",
-            ty: "string",
-            required: true,
-            description: "Name of the pending server to reject",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.import_tombstones.list",
-        description: "List operator-deleted imported MCP servers that are suppressed from automatic re-import",
-        destructive: false,
-        requires_admin: true,
-        returns: "ImportTombstoneView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::ImportTombstoneView>>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.import_tombstones.clear",
-        description: "Clear one import tombstone so a previously deleted imported server can be imported again",
-        destructive: false,
-        requires_admin: true,
-        returns: "ImportTombstoneView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::ImportTombstoneView>>,
-        ),
-        params: &[
+            ParamSpec::required("route", "json", "Replacement protected MCP route config to stage"),
+        ]).output(
+            labby_primitives::action::schema_for::<ProtectedMcpRouteStageResultSchema>),
+    ActionSpec::new("gateway.protected_route.stage_remove", "Persist removal of a gateway_subset protected route for the next Labby restart", "ProtectedMcpRouteStageResult").params(&[NAME_PARAM]).output(
+            labby_primitives::action::schema_for::<ProtectedMcpRouteStageResultSchema>),
+    ActionSpec::new("gateway.protected_route.test", "Validate a proposed protected MCP route without saving it", "ProtectedMcpRouteTestResult").params(&[ParamSpec::required("route", "json", "Protected MCP route config to validate")]).output(
+            labby_primitives::action::schema_for::<ProtectedMcpRouteTestResultSchema>),
+    ActionSpec::new("gateway.service_config.get", "Read canonical config for one Lab-backed service", "ServiceConfigView").admin().params(&[ParamSpec::required("service", "string", "Service key")]).output(
+            labby_primitives::action::schema_for::<super::types::ServiceConfigView>),
+    ActionSpec::new("gateway.service_actions", "List compiled action metadata for one Lab-backed service", "ServiceActionView[]").admin().params(&[ParamSpec::required("service", "string", "Service key")]).output(
+            labby_primitives::action::schema_for::<Vec<super::types::ServiceActionView>>),
+    ActionSpec::new("gateway.service_config.set", "Write canonical config for one Lab-backed service", "ServiceConfigView").admin().params(&[
+            ParamSpec::required("service", "string", "Service key"),
+            ParamSpec::required("values", "json", "Env-field map to persist for this service"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::ServiceConfigView>),
+    ActionSpec::new("gateway.get", "Get one configured gateway", "GatewayView").admin().params(&[NAME_PARAM]).output(labby_primitives::action::schema_for::<super::types::GatewayView>),
+    ActionSpec::new("gateway.client_config.get", "Get the MCP client configuration JSON for one gateway", "McpClientConfigView").admin().params(&[NAME_PARAM]).output(
+            labby_primitives::action::schema_for::<super::types::McpClientConfigView>),
+    ActionSpec::new("gateway.test", "Test a configured or proposed gateway without saving it (probing a stdio gateway runs its local command)", "GatewayTestResult").admin().params(&[
+            ParamSpec::optional("name", "string", "Configured gateway name to test"),
+            ParamSpec::optional("spec", "json", "Proposed gateway config payload to test without saving"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::GatewayRuntimeView>),
+    ActionSpec::new("gateway.discover", "Scan the machine for MCP server configs from known editors and tools (cursor, claude-code, claude-desktop, codex, windsurf, opencode, vscode, gemini). Read-only — does not modify config.", "DiscoveredServerView[] or ExplainedDiscoveryView when explain=true").admin().params(&[
+            ParamSpec::optional("clients", "string[]", "Limit scan to these client kinds (e.g. [\"cursor\",\"vscode\"]). Empty means scan all."),
+            ParamSpec::optional("include_existing", "boolean", "Also return servers already present in the gateway config"),
+            ParamSpec::optional("explain", "boolean", "Return redacted scan diagnostics with the discovered servers"),
+        ]).output(labby_primitives::action::schema_for::<GatewayDiscoverResultSchema>),
+    ActionSpec::new("gateway.import", "Import discovered MCP servers into the gateway config as disabled-by-default entries. Servers are marked with their discovery source.", "ImportResultView").admin().params(&[
+            ParamSpec::optional("all", "boolean", "Import every discovered server not already in the gateway config"),
+            ParamSpec::optional("names", "string[]", "Specific server names to import. Mutually exclusive with `all`."),
+            ParamSpec::optional("clients", "string[]", "Limit discovery to these client kinds. Empty means scan all."),
+            ParamSpec::optional("dry_run", "boolean", "Preview the exact import selection without changing gateway configuration"),
+        ]).output(labby_primitives::action::schema_for::<super::types::ImportResultView>),
+    ActionSpec::new("gateway.import_pending.list", "List MCP servers discovered but waiting for operator approval (gateway_import_mode=pending)", "PendingImportView[]").admin().output(
+            labby_primitives::action::schema_for::<Vec<super::types::PendingImportView>>),
+    ActionSpec::new("gateway.import_pending.approve", "Approve a pending discovered server and add it to the gateway config as disabled-by-default", "PendingImportView").admin().params(&[ParamSpec::required("name", "string", "Name of the pending server to approve")]).output(
+            labby_primitives::action::schema_for::<super::types::PendingImportView>),
+    ActionSpec::new("gateway.import_pending.reject", "Reject a pending discovered server and tombstone it so it never re-appears", "PendingImportView").admin().params(&[ParamSpec::required("name", "string", "Name of the pending server to reject")]).output(
+            labby_primitives::action::schema_for::<super::types::PendingImportView>),
+    ActionSpec::new("gateway.import_tombstones.list", "List operator-deleted imported MCP servers that are suppressed from automatic re-import", "ImportTombstoneView[]").admin().output(
+            labby_primitives::action::schema_for::<Vec<super::types::ImportTombstoneView>>),
+    ActionSpec::new("gateway.import_tombstones.clear", "Clear one import tombstone so a previously deleted imported server can be imported again", "ImportTombstoneView[]").admin().params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "source_client",
-                ty: "string",
-                required: false,
-                description: "Client kind that originated the import (e.g. \"cursor\", \"vscode\"). Use to disambiguate when multiple tombstones share the same name.",
-            },
-            ParamSpec {
-                name: "source_path",
-                ty: "string",
-                required: false,
-                description: "Path of the client config file the server was imported from. Use to disambiguate when multiple tombstones share the same name.",
-            },
-            ParamSpec {
-                name: "server_name",
-                ty: "string",
-                required: false,
-                description: "Server name as it appeared in the source client config. Use to disambiguate when the gateway name differs from the original config key.",
-            },
-            ParamSpec {
-                name: "transport_fingerprint",
-                ty: "string",
-                required: false,
-                description: "Stable SHA-256 hash of the transport target (URL for HTTP, command+args for stdio). Use to uniquely identify the tombstone when name alone is ambiguous.",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.import_tombstones.restore",
-        description: "Atomically clear one import tombstone and restore the matching discovered server as disabled",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::GatewayView>),
-        params: &[
+            ParamSpec::optional("source_client", "string", "Client kind that originated the import (e.g. \"cursor\", \"vscode\"). Use to disambiguate when multiple tombstones share the same name."),
+            ParamSpec::optional("source_path", "string", "Path of the client config file the server was imported from. Use to disambiguate when multiple tombstones share the same name."),
+            ParamSpec::optional("server_name", "string", "Server name as it appeared in the source client config. Use to disambiguate when the gateway name differs from the original config key."),
+            ParamSpec::optional("transport_fingerprint", "string", "Stable SHA-256 hash of the transport target (URL for HTTP, command+args for stdio). Use to uniquely identify the tombstone when name alone is ambiguous."),
+        ]).output(
+            labby_primitives::action::schema_for::<Vec<super::types::ImportTombstoneView>>),
+    ActionSpec::new("gateway.import_tombstones.restore", "Atomically clear one import tombstone and restore the matching discovered server as disabled", "GatewayView").admin().params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "source_client",
-                ty: "string",
-                required: false,
-                description: "Client kind that originated the import (e.g. \"cursor\", \"vscode\"). Use to disambiguate when multiple tombstones share the same name.",
-            },
-            ParamSpec {
-                name: "source_path",
-                ty: "string",
-                required: false,
-                description: "Path of the client config file the server was imported from. Use to disambiguate when multiple tombstones share the same name.",
-            },
-            ParamSpec {
-                name: "server_name",
-                ty: "string",
-                required: false,
-                description: "Server name as it appeared in the source client config. Use to disambiguate when the gateway name differs from the original config key.",
-            },
-            ParamSpec {
-                name: "transport_fingerprint",
-                ty: "string",
-                required: false,
-                description: "Stable SHA-256 hash of the transport target (URL for HTTP, command+args for stdio). Use to uniquely identify the tombstone when name alone is ambiguous.",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.add",
-        description: "Add a gateway and reconcile runtime state",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::GatewayView>),
-        params: &[
-            ParamSpec {
-                name: "spec",
-                ty: "json",
-                required: true,
-                description: "Gateway config payload to persist. \
+            ParamSpec::optional("source_client", "string", "Client kind that originated the import (e.g. \"cursor\", \"vscode\"). Use to disambiguate when multiple tombstones share the same name."),
+            ParamSpec::optional("source_path", "string", "Path of the client config file the server was imported from. Use to disambiguate when multiple tombstones share the same name."),
+            ParamSpec::optional("server_name", "string", "Server name as it appeared in the source client config. Use to disambiguate when the gateway name differs from the original config key."),
+            ParamSpec::optional("transport_fingerprint", "string", "Stable SHA-256 hash of the transport target (URL for HTTP, command+args for stdio). Use to uniquely identify the tombstone when name alone is ambiguous."),
+        ]).output(labby_primitives::action::schema_for::<super::types::GatewayView>),
+    ActionSpec::new("gateway.add", "Add a gateway and reconcile runtime state", "GatewayView").admin().params(&[
+            ParamSpec::required("spec", "json", "Gateway config payload to persist. \
                     An upstream that uses the installation's own access (a local command, a Unix \
                     socket, or a saved token, header or sign-in) is open to administrators only \
                     unless `share_with_members` is true. \
@@ -1415,520 +496,109 @@ pub const ACTIONS: &[ActionSpec] = &[
                     environment. Only operators with admin access may call this action; \
                     the command and its arguments are validated against a spawn allowlist \
                     before being persisted, but callers must treat this as an admin-level \
-                    code-execution primitive.",
-            },
-            ParamSpec {
-                name: "bearer_token_value",
-                ty: "string",
-                required: false,
-                description: "Write-only: raw bearer token to store securely. Never returned on reads. If bearer_token_env is omitted from the spec, a default env var name is derived from the gateway name.",
-            },
-            ParamSpec {
-                name: "secret_env_values",
-                ty: "object",
-                required: false,
-                description: "Write-only: secret stdio env values keyed by child variable name (^[A-Z][A-Z0-9_]*$; launcher, sandbox, loader, and LABBY_* names are refused). Stored in the credential file, referenced by name from the upstream's secret_env, and never returned on reads. Stdio upstreams only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Replaces a plain env entry of the same name in the spec.",
-            },
-            ParamSpec {
-                name: "secret_header_values",
-                ty: "object",
-                required: false,
-                description: "Write-only: secret HTTP header values keyed by header name, such as X-API-Key. Stored in the credential file, referenced by name from the upstream's headers_env, and never returned on reads. Not for Authorization, which is bearer_token_value. Upstreams with an address only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Replaces a plain header of the same name in the spec.",
-            },
-            ParamSpec {
-                name: "protected_route",
-                ty: "object",
-                required: false,
-                description: "Optional route mutation committed atomically with the gateway: {operation:'upsert', name?:existing_route_name, route:ProtectedMcpRouteConfig} or {operation:'remove', name:existing_route_name}. Omission preserves routes. Both drafts validate before persistence; private OAuth and credentials remain backend-owned. Installation scope only: Team routes require the separately scoped protected-route workflow. Startup-mounted gateway_subset routes require staged actions instead.",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.update",
-        description: "Update a gateway and reconcile runtime state",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::GatewayView>),
-        params: &[
+                    code-execution primitive."),
+            ParamSpec::optional("bearer_token_value", "string", "Write-only: raw bearer token to store securely. Never returned on reads. If bearer_token_env is omitted from the spec, a default env var name is derived from the gateway name."),
+            ParamSpec::optional("secret_env_values", "object", "Write-only: secret stdio env values keyed by child variable name (^[A-Z][A-Z0-9_]*$; launcher, sandbox, loader, and LABBY_* names are refused). Stored in the credential file, referenced by name from the upstream's secret_env, and never returned on reads. Stdio upstreams only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Replaces a plain env entry of the same name in the spec."),
+            ParamSpec::optional("secret_header_values", "object", "Write-only: secret HTTP header values keyed by header name, such as X-API-Key. Stored in the credential file, referenced by name from the upstream's headers_env, and never returned on reads. Not for Authorization, which is bearer_token_value. Upstreams with an address only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Replaces a plain header of the same name in the spec."),
+            ParamSpec::optional("protected_route", "object", "Optional route mutation committed atomically with the gateway: {operation:'upsert', name?:existing_route_name, route:ProtectedMcpRouteConfig} or {operation:'remove', name:existing_route_name}. Omission preserves routes. Both drafts validate before persistence; private OAuth and credentials remain backend-owned. Installation scope only: Team routes require the separately scoped protected-route workflow. Startup-mounted gateway_subset routes require staged actions instead."),
+        ]).output(labby_primitives::action::schema_for::<super::types::GatewayView>),
+    ActionSpec::new("gateway.update", "Update a gateway and reconcile runtime state", "GatewayView").admin().params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "patch",
-                ty: "json",
-                required: true,
-                description: "Partial gateway update payload. \
+            ParamSpec::required("patch", "json", "Partial gateway update payload. \
                     An upstream that uses the installation's own access (a local command, a Unix \
                     socket, or a saved token, header or sign-in) is open to administrators only \
                     unless `share_with_members` is true. \
                     TRUST BOUNDARY: if the patch sets or changes `command` (stdio transport), \
                     the gateway will spawn that command as a local subprocess. The command is \
                     validated against a spawn allowlist before being persisted, but this \
-                    remains an admin-level code-execution primitive.",
-            },
-            ParamSpec {
-                name: "bearer_token_value",
-                ty: "string",
-                required: false,
-                description: "Write-only: raw bearer token to store securely. Never returned on reads. Requires bearer_token_env in patch or existing config.",
-            },
-            ParamSpec {
-                name: "secret_env_values",
-                ty: "object",
-                required: false,
-                description: "Write-only: secret stdio env values keyed by child variable name (^[A-Z][A-Z0-9_]*$; launcher, sandbox, loader, and LABBY_* names are refused). Stored in the credential file, referenced by name from the upstream's secret_env, and never returned on reads. Stdio upstreams only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Adds or replaces the named values and keeps every other env entry; a plain env entry with the same name becomes secret.",
-            },
-            ParamSpec {
-                name: "secret_header_values",
-                ty: "object",
-                required: false,
-                description: "Write-only: secret HTTP header values keyed by header name, such as X-API-Key. Stored in the credential file, referenced by name from the upstream's headers_env, and never returned on reads. Not for Authorization, which is bearer_token_value. Upstreams with an address only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Adds or replaces the named values and keeps every other header.",
-            },
-            ParamSpec {
-                name: "protected_route",
-                ty: "object",
-                required: false,
-                description: "Optional route mutation committed atomically with the gateway: {operation:'upsert', name?:existing_route_name, route:ProtectedMcpRouteConfig} or {operation:'remove', name:existing_route_name}. Omission preserves routes. Both drafts validate before persistence; private OAuth and credentials remain backend-owned. Installation scope only: Team routes require the separately scoped protected-route workflow. Startup-mounted gateway_subset routes require staged actions instead.",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.remove",
-        description: "Remove a gateway and reconcile runtime state",
-        destructive: true,
-        requires_admin: true,
-        returns: "GatewayView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::GatewayView>),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.reload",
-        description: "Reload gateways from config and reconcile runtime state",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayCatalogDiff",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayCatalogDiff>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.status",
-        description: "Refresh and return runtime gateway status",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayRuntimeView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::GatewayRuntimeView>>,
-        ),
-        params: &[ParamSpec {
-            name: "name",
-            ty: "string",
-            required: false,
-            description: "Optional gateway name filter",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.interceptors.status",
-        description: "Show each MCP interceptor set under [mcp.extensions.interceptors] (experimental): whether it works, its resolved policy, and how often it ran, refused, changed or failed",
-        destructive: false,
-        requires_admin: true,
-        returns: "InterceptorsStatus",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<crate::interceptors::status::InterceptorsStatus>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.discovered_tools",
-        description: "List discovered upstream tool metadata and exposure state for one gateway",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayToolExposureRowView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::GatewayToolExposureRowView>>,
-        ),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.discovered_resources",
-        description: "List discovered upstream resources for one gateway",
-        destructive: false,
-        requires_admin: true,
-        returns: "string[]",
-        output_schema: Some(labby_primitives::action::schema_for::<Vec<String>>),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.discovered_prompts",
-        description: "List discovered upstream prompts for one gateway",
-        destructive: false,
-        requires_admin: true,
-        returns: "string[]",
-        output_schema: Some(labby_primitives::action::schema_for::<Vec<String>>),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.servers",
-        description: "List upstream MCP servers known to the gateway. Shared upstreams include \
+                    remains an admin-level code-execution primitive."),
+            ParamSpec::optional("bearer_token_value", "string", "Write-only: raw bearer token to store securely. Never returned on reads. Requires bearer_token_env in patch or existing config."),
+            ParamSpec::optional("secret_env_values", "object", "Write-only: secret stdio env values keyed by child variable name (^[A-Z][A-Z0-9_]*$; launcher, sandbox, loader, and LABBY_* names are refused). Stored in the credential file, referenced by name from the upstream's secret_env, and never returned on reads. Stdio upstreams only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Adds or replaces the named values and keeps every other env entry; a plain env entry with the same name becomes secret."),
+            ParamSpec::optional("secret_header_values", "object", "Write-only: secret HTTP header values keyed by header name, such as X-API-Key. Stored in the credential file, referenced by name from the upstream's headers_env, and never returned on reads. Not for Authorization, which is bearer_token_value. Upstreams with an address only; each value is non-empty, single-line, and at most 16384 bytes; at most 32 per upstream. Adds or replaces the named values and keeps every other header."),
+            ParamSpec::optional("protected_route", "object", "Optional route mutation committed atomically with the gateway: {operation:'upsert', name?:existing_route_name, route:ProtectedMcpRouteConfig} or {operation:'remove', name:existing_route_name}. Omission preserves routes. Both drafts validate before persistence; private OAuth and credentials remain backend-owned. Installation scope only: Team routes require the separately scoped protected-route workflow. Startup-mounted gateway_subset routes require staged actions instead."),
+        ]).output(labby_primitives::action::schema_for::<super::types::GatewayView>),
+    ActionSpec::new("gateway.remove", "Remove a gateway and reconcile runtime state", "GatewayView").admin().destructive().params(&[NAME_PARAM]).output(labby_primitives::action::schema_for::<super::types::GatewayView>),
+    ActionSpec::new("gateway.reload", "Reload gateways from config and reconcile runtime state", "GatewayCatalogDiff").admin().output(
+            labby_primitives::action::schema_for::<super::types::GatewayCatalogDiff>),
+    ActionSpec::new("gateway.status", "Refresh and return runtime gateway status", "GatewayRuntimeView[]").admin().params(&[ParamSpec::optional("name", "string", "Optional gateway name filter")]).output(
+            labby_primitives::action::schema_for::<Vec<super::types::GatewayRuntimeView>>),
+    ActionSpec::new("gateway.interceptors.status", "Show each MCP interceptor set under [mcp.extensions.interceptors] (experimental): whether it works, its resolved policy, and how often it ran, refused, changed or failed", "InterceptorsStatus").admin().output(
+            labby_primitives::action::schema_for::<crate::interceptors::status::InterceptorsStatus>),
+    ActionSpec::new("gateway.discovered_tools", "List discovered upstream tool metadata and exposure state for one gateway", "GatewayToolExposureRowView[]").admin().params(&[NAME_PARAM]).output(
+            labby_primitives::action::schema_for::<Vec<super::types::GatewayToolExposureRowView>>),
+    ActionSpec::new("gateway.discovered_resources", "List discovered upstream resources for one gateway", "string[]").admin().params(&[NAME_PARAM]).output(labby_primitives::action::schema_for::<Vec<String>>),
+    ActionSpec::new("gateway.discovered_prompts", "List discovered upstream prompts for one gateway", "string[]").admin().params(&[NAME_PARAM]).output(labby_primitives::action::schema_for::<Vec<String>>),
+    ActionSpec::new("gateway.servers", "List upstream MCP servers known to the gateway. Shared upstreams include \
                        cached capability counts and health; OAuth subject-scoped upstreams are \
-                       marked request_scoped/not_probed until queried by an authenticated subject.",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayServersDoc",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayServersDocSchema>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.schema",
-        description: "Return tool schemas (input_schema + output_schema + meta) for one upstream MCP server, \
+                       marked request_scoped/not_probed until queried by an authenticated subject.", "GatewayServersDoc").admin().output(labby_primitives::action::schema_for::<GatewayServersDocSchema>),
+    ActionSpec::new("gateway.schema", "Return tool schemas (input_schema + output_schema + meta) for one upstream MCP server, \
                        filtered by its exposure policy. OAuth upstreams are discovered live with \
-                       the authenticated subject; other upstreams use the shared cache.",
-        destructive: false,
-        requires_admin: false,
-        returns: "GatewayServerSchema",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayServerSchemaDoc>),
-        params: &[ParamSpec {
-            name: "name",
-            ty: "string",
-            required: true,
-            description: "Upstream server name (as listed by gateway.servers).",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.oauth.resource_lease.create",
-        description: "Create an in-memory OAuth protected-resource lease",
-        destructive: false,
-        requires_admin: true,
-        returns: "ResourceLease",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_auth::resource_registry::ResourceLease>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "resource",
-                ty: "string",
-                required: true,
-                description: "Exact absolute HTTPS OAuth resource audience",
-            },
-            ParamSpec {
-                name: "scopes",
-                ty: "string[]",
-                required: true,
-                description: "Scopes accepted for the resource",
-            },
-            ParamSpec {
-                name: "ttl_secs",
-                ty: "integer",
-                required: true,
-                description: "Lease lifetime in seconds (1 through 86400)",
-            },
-            ParamSpec {
-                name: "owner",
-                ty: "string",
-                required: true,
-                description: "Bounded diagnostic owner label",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.oauth.resource_lease.renew",
-        description: "Renew an active in-memory OAuth protected-resource lease",
-        destructive: false,
-        requires_admin: true,
-        returns: "ResourceLease",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_auth::resource_registry::ResourceLease>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "id",
-                ty: "string",
-                required: true,
-                description: "Opaque resource lease identifier",
-            },
-            ParamSpec {
-                name: "ttl_secs",
-                ty: "integer",
-                required: true,
-                description: "Replacement lease lifetime in seconds",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.oauth.resource_lease.release",
-        description: "Release an active in-memory OAuth protected-resource lease",
-        destructive: false,
-        requires_admin: true,
-        returns: "ResourceLeaseReleaseView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::ResourceLeaseReleaseView>,
-        ),
-        params: &[ParamSpec {
-            name: "id",
-            ty: "string",
-            required: true,
-            description: "Opaque resource lease identifier",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.oauth.probe",
-        description: "Probe a URL for OAuth support via RFC 8414 AS metadata discovery. \
+                       the authenticated subject; other upstreams use the shared cache.", "GatewayServerSchema").params(&[ParamSpec::required("name", "string", "Upstream server name (as listed by gateway.servers).")]).output(labby_primitives::action::schema_for::<GatewayServerSchemaDoc>),
+    ActionSpec::new("gateway.oauth.resource_lease.create", "Create an in-memory OAuth protected-resource lease", "ResourceLease").admin().params(&[
+            ParamSpec::required("resource", "string", "Exact absolute HTTPS OAuth resource audience"),
+            ParamSpec::required("scopes", "string[]", "Scopes accepted for the resource"),
+            ParamSpec::required("ttl_secs", "integer", "Lease lifetime in seconds (1 through 86400)"),
+            ParamSpec::required("owner", "string", "Bounded diagnostic owner label"),
+        ]).output(
+            labby_primitives::action::schema_for::<labby_auth::resource_registry::ResourceLease>),
+    ActionSpec::new("gateway.oauth.resource_lease.renew", "Renew an active in-memory OAuth protected-resource lease", "ResourceLease").admin().params(&[
+            ParamSpec::required("id", "string", "Opaque resource lease identifier"),
+            ParamSpec::required("ttl_secs", "integer", "Replacement lease lifetime in seconds"),
+        ]).output(
+            labby_primitives::action::schema_for::<labby_auth::resource_registry::ResourceLease>),
+    ActionSpec::new("gateway.oauth.resource_lease.release", "Release an active in-memory OAuth protected-resource lease", "ResourceLeaseReleaseView").admin().params(&[ParamSpec::required("id", "string", "Opaque resource lease identifier")]).output(
+            labby_primitives::action::schema_for::<super::types::ResourceLeaseReleaseView>),
+    ActionSpec::new("gateway.oauth.probe", "Probe a URL for OAuth support via RFC 8414 AS metadata discovery. \
                        Rejects userinfo, query strings, and fragments. Registers a transient \
                        OAuth manager keyed by URL host, port, and path; it is persisted only \
-                       after a successful callback updates gateway config.",
-        destructive: false,
-        requires_admin: true,
-        returns: "ProbeResult",
-        output_schema: Some(labby_primitives::action::schema_for::<super::oauth::ProbeResult>),
-        params: &[ParamSpec {
-            name: "url",
-            ty: "string",
-            required: true,
-            description: "HTTPS URL of the upstream MCP server to probe for OAuth support",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.oauth.authorize",
-        description: "Authorize an upstream for the authenticated caller using a non-admin transport scope. Open the returned URL in a browser signed into the same Labby account, then retry the upstream call. Does not grant admin scope or use shared credentials.",
-        destructive: false,
-        requires_admin: false,
-        returns: "BeginAuthorization",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_auth::upstream::types::BeginAuthorization>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "upstream",
-                ty: "string",
-                required: true,
-                description: "Configured upstream name",
-            },
-            ParamSpec {
-                name: "return_to",
-                ty: "string",
-                required: false,
-                description: "https URL to return the browser to after the callback; its origin must be in [auth] personal_oauth_return_origins",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.oauth.start",
-        description: "Start the upstream OAuth flow for the shared gateway credential and return the browser authorization URL",
-        destructive: false,
-        requires_admin: true,
-        returns: "BeginAuthorization",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_auth::upstream::types::BeginAuthorization>,
-        ),
-        params: &[ParamSpec {
-            name: "upstream",
-            ty: "string",
-            required: true,
-            description: "Configured upstream name",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.oauth.status",
-        description: "Read upstream OAuth status for the shared gateway credential",
-        destructive: false,
-        requires_admin: true,
-        returns: "UpstreamOauthStatusView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::oauth::UpstreamOauthStatusView>,
-        ),
-        params: &[ParamSpec {
-            name: "upstream",
-            ty: "string",
-            required: true,
-            description: "Configured upstream name",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.oauth.clear",
-        description: "Clear stored upstream OAuth credentials for the shared gateway credential",
-        destructive: false,
-        requires_admin: true,
-        returns: "ok",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayOauthClearResultSchema>),
-        params: &[ParamSpec {
-            name: "upstream",
-            ty: "string",
-            required: true,
-            description: "Configured upstream name",
-        }],
-    },
-    ActionSpec {
-        name: "gateway.oauth.google_revoke",
-        description: "Explicitly revoke the central Google provider credential selected by an upstream. This also revokes dependent inbound Labby grants and evicts all cached OAuth clients.",
-        destructive: true,
-        requires_admin: true,
-        returns: "GoogleProviderInvalidation",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<labby_auth::types::GoogleProviderInvalidation>,
-        ),
-        params: &[
-            ParamSpec {
-                name: "upstream",
-                ty: "string",
-                required: true,
-                description: "Configured upstream using credential.source=google_provider",
-            },
-            ParamSpec {
-                name: "confirm",
-                ty: "boolean",
-                required: true,
-                description: "Must be true because this revokes a shared credential",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.oauth.wait",
-        description: "Poll gateway.oauth.status until the upstream is authenticated or timeout elapses. \
+                       after a successful callback updates gateway config.", "ProbeResult").admin().params(&[ParamSpec::required("url", "string", "HTTPS URL of the upstream MCP server to probe for OAuth support")]).output(labby_primitives::action::schema_for::<super::oauth::ProbeResult>),
+    ActionSpec::new("gateway.oauth.authorize", "Authorize an upstream for the authenticated caller using a non-admin transport scope. Open the returned URL in a browser signed into the same Labby account, then retry the upstream call. Does not grant admin scope or use shared credentials.", "BeginAuthorization").params(&[
+            ParamSpec::required("upstream", "string", "Configured upstream name"),
+            ParamSpec::optional("return_to", "string", "https URL to return the browser to after the callback; its origin must be in [auth] personal_oauth_return_origins"),
+        ]).output(
+            labby_primitives::action::schema_for::<labby_auth::upstream::types::BeginAuthorization>),
+    ActionSpec::new("gateway.oauth.start", "Start the upstream OAuth flow for the shared gateway credential and return the browser authorization URL", "BeginAuthorization").admin().params(&[ParamSpec::required("upstream", "string", "Configured upstream name")]).output(
+            labby_primitives::action::schema_for::<labby_auth::upstream::types::BeginAuthorization>),
+    ActionSpec::new("gateway.oauth.status", "Read upstream OAuth status for the shared gateway credential", "UpstreamOauthStatusView").admin().params(&[ParamSpec::required("upstream", "string", "Configured upstream name")]).output(
+            labby_primitives::action::schema_for::<super::oauth::UpstreamOauthStatusView>),
+    ActionSpec::new("gateway.oauth.clear", "Clear stored upstream OAuth credentials for the shared gateway credential", "ok").admin().params(&[ParamSpec::required("upstream", "string", "Configured upstream name")]).output(labby_primitives::action::schema_for::<GatewayOauthClearResultSchema>),
+    ActionSpec::new("gateway.oauth.google_revoke", "Explicitly revoke the central Google provider credential selected by an upstream. This also revokes dependent inbound Labby grants and evicts all cached OAuth clients.", "GoogleProviderInvalidation").admin().destructive().params(&[
+            ParamSpec::required("upstream", "string", "Configured upstream using credential.source=google_provider"),
+            ParamSpec::required("confirm", "boolean", "Must be true because this revokes a shared credential"),
+        ]).output(
+            labby_primitives::action::schema_for::<labby_auth::types::GoogleProviderInvalidation>),
+    ActionSpec::new("gateway.oauth.wait", "Poll gateway.oauth.status until the upstream is authenticated or timeout elapses. \
                        Returns {authenticated: bool, timed_out: bool}. \
-                       Moves the --wait poll loop out of the CLI into shared dispatch (Q-H3).",
-        destructive: false,
-        requires_admin: true,
-        returns: "{authenticated: bool, timed_out: bool}",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayOauthWaitResultSchema>),
-        params: &[
-            ParamSpec {
-                name: "upstream",
-                ty: "string",
-                required: true,
-                description: "Configured upstream name to wait on",
-            },
-            ParamSpec {
-                name: "timeout_secs",
-                ty: "integer",
-                required: false,
-                description: "Maximum seconds to wait (default: 120)",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.mcp.enable",
-        description: "Enable an upstream MCP server so new sessions discover and proxy it again",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::GatewayView>),
-        params: &[NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.mcp.list",
-        description: "List the current upstream MCP runtime snapshot, discovery counts, and likely stale process counts without connecting upstreams",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayMcpRuntimeView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::GatewayMcpRuntimeView>>,
-        ),
-        params: &[OPTIONAL_NAME_PARAM],
-    },
-    ActionSpec {
-        name: "gateway.host.metrics",
-        description: "Sample daemon-visible host CPU, memory, root filesystem usage and network rates; unsupported fields are null",
-        destructive: false,
-        requires_admin: true,
-        returns: "HostMetrics",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::host_metrics::HostMetrics>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.clients.list",
-        description: "List inbound MCP clients/sessions currently connected to this gateway. Best-effort — reflects the most recently observed connect events, not a strict live liveness view",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayClientView[]",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<Vec<super::types::GatewayClientView>>,
-        ),
-        params: &[],
-    },
-    ActionSpec {
-        name: "gateway.mcp.disable",
-        description: "Disable an upstream MCP server and optionally clean up running processes",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView + optional cleanup result",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayMcpDisableResultSchema>),
-        params: &[
+                       Moves the --wait poll loop out of the CLI into shared dispatch (Q-H3).", "{authenticated: bool, timed_out: bool}").admin().params(&[
+            ParamSpec::required("upstream", "string", "Configured upstream name to wait on"),
+            ParamSpec::optional("timeout_secs", "integer", "Maximum seconds to wait (default: 120)"),
+        ]).output(labby_primitives::action::schema_for::<GatewayOauthWaitResultSchema>),
+    ActionSpec::new("gateway.mcp.enable", "Enable an upstream MCP server so new sessions discover and proxy it again", "GatewayView").admin().params(&[NAME_PARAM]).output(labby_primitives::action::schema_for::<super::types::GatewayView>),
+    ActionSpec::new("gateway.mcp.list", "List the current upstream MCP runtime snapshot, discovery counts, and likely stale process counts without connecting upstreams", "GatewayMcpRuntimeView[]").admin().params(&[OPTIONAL_NAME_PARAM]).output(
+            labby_primitives::action::schema_for::<Vec<super::types::GatewayMcpRuntimeView>>),
+    ActionSpec::new("gateway.host.metrics", "Sample daemon-visible host CPU, memory, root filesystem usage and network rates; unsupported fields are null", "HostMetrics").admin().output(
+            labby_primitives::action::schema_for::<super::host_metrics::HostMetrics>),
+    ActionSpec::new("gateway.clients.list", "List inbound MCP clients/sessions currently connected to this gateway. Best-effort — reflects the most recently observed connect events, not a strict live liveness view", "GatewayClientView[]").admin().output(
+            labby_primitives::action::schema_for::<Vec<super::types::GatewayClientView>>),
+    ActionSpec::new("gateway.mcp.disable", "Disable an upstream MCP server and optionally clean up running processes", "GatewayView + optional cleanup result").admin().params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "cleanup",
-                ty: "boolean",
-                required: false,
-                description: "When true, run runtime cleanup after disabling",
-            },
-            ParamSpec {
-                name: "aggressive",
-                ty: "boolean",
-                required: false,
-                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.mcp.restart",
-        description: "Replace one enabled upstream MCP connection, clean up stale runtime processes, and reconnect it",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayView + cleanup result",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayMcpRestartResultSchema>),
-        params: &[
+            ParamSpec::optional("cleanup", "boolean", "When true, run runtime cleanup after disabling"),
+            ParamSpec::optional("aggressive", "boolean", "When true, cleanup also stops processes that a leftover runtime started outside its own process group"),
+        ]).output(labby_primitives::action::schema_for::<GatewayMcpDisableResultSchema>),
+    ActionSpec::new("gateway.mcp.restart", "Replace one enabled upstream MCP connection, clean up stale runtime processes, and reconnect it", "GatewayView + cleanup result").admin().params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "aggressive",
-                ty: "boolean",
-                required: false,
-                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
-            },
-            ParamSpec {
-                name: "wait_ms",
-                ty: "integer",
-                required: false,
-                description: "Wait for completion for 0..=300000 milliseconds (default 20000). Zero returns acceptance without waiting; completed=false never means the restart finished.",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.mcp.cleanup",
-        description: "Stop or preview the processes Labby started for one upstream MCP server",
-        destructive: false,
-        requires_admin: true,
-        returns: "GatewayCleanupView",
-        output_schema: Some(
-            labby_primitives::action::schema_for::<super::types::GatewayCleanupView>,
-        ),
-        params: &[
+            ParamSpec::optional("aggressive", "boolean", "When true, cleanup also stops processes that a leftover runtime started outside its own process group"),
+            ParamSpec::optional("wait_ms", "integer", "Wait for completion for 0..=300000 milliseconds (default 20000). Zero returns acceptance without waiting; completed=false never means the restart finished."),
+        ]).output(labby_primitives::action::schema_for::<GatewayMcpRestartResultSchema>),
+    ActionSpec::new("gateway.mcp.cleanup", "Stop or preview the processes Labby started for one upstream MCP server", "GatewayCleanupView").admin().params(&[
             NAME_PARAM,
-            ParamSpec {
-                name: "aggressive",
-                ty: "boolean",
-                required: false,
-                description: "When true, cleanup also stops processes that a leftover runtime started outside its own process group",
-            },
-            ParamSpec {
-                name: "dry_run",
-                ty: "boolean",
-                required: false,
-                description: "When true, preview cleanup matches without killing anything",
-            },
-        ],
-    },
-    ActionSpec {
-        name: "gateway.public_urls.get",
-        description: "Read the resolved canonical public URL pair (app and MCP gateway). \
+            ParamSpec::optional("aggressive", "boolean", "When true, cleanup also stops processes that a leftover runtime started outside its own process group"),
+            ParamSpec::optional("dry_run", "boolean", "When true, preview cleanup matches without killing anything"),
+        ]).output(
+            labby_primitives::action::schema_for::<super::types::GatewayCleanupView>),
+    ActionSpec::new("gateway.public_urls.get", "Read the resolved canonical public URL pair (app and MCP gateway). \
                        Merges LABBY_PUBLIC_URL / LABBY_MCP_GATEWAY_URL env vars over config.toml \
-                       [public_urls] section and the legacy [auth].public_url field.",
-        destructive: false,
-        requires_admin: true,
-        returns: "{app: string?, mcp_gateway: string?, effective_mcp_gateway: string?}",
-        output_schema: Some(labby_primitives::action::schema_for::<GatewayPublicUrlsResultSchema>),
-        params: &[],
-    },
+                       [public_urls] section and the legacy [auth].public_url field.", "{app: string?, mcp_gateway: string?, effective_mcp_gateway: string?}").admin().output(labby_primitives::action::schema_for::<GatewayPublicUrlsResultSchema>),
 ];
 
 #[cfg(test)]

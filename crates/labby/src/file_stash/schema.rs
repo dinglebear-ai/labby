@@ -9,36 +9,25 @@ const V4_FINGERPRINT: &str = "labby-file-stash-v4-expiry-links";
 const V5_FINGERPRINT: &str = "labby-file-stash-v5-artifacts";
 const V6_FINGERPRINT: &str = "labby-file-stash-v6-replace-text";
 pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<()> {
-    let found: i64 = connection
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(FileStashStoreError::sqlite)?;
+    let found: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > SCHEMA_VERSION {
         return Err(FileStashStoreError::NewerSchema(found));
     }
     if found == 0 {
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(FileStashStoreError::sqlite)?;
-        tx.execute_batch(SCHEMA)
-            .map_err(FileStashStoreError::sqlite)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        tx.execute_batch(SCHEMA)?;
         for step in [MIGRATE_V4_TO_V5, MIGRATE_V5_TO_V6, MIGRATE_V6_TO_V7] {
-            tx.execute_batch(step)
-                .map_err(FileStashStoreError::sqlite)?;
+            tx.execute_batch(step)?;
         }
         tx.execute(
             "INSERT INTO stash_metadata VALUES(1,?1,?2,?3,unixepoch())",
             params![SCHEMA_VERSION, SCHEMA_FINGERPRINT, snapshot_id],
-        )
-        .map_err(FileStashStoreError::sqlite)?;
-        tx.pragma_update(None, "application_id", APPLICATION_ID)
-            .map_err(FileStashStoreError::sqlite)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(FileStashStoreError::sqlite)?;
-        tx.commit().map_err(FileStashStoreError::sqlite)?;
+        )?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
     } else if found < SCHEMA_VERSION {
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .map_err(FileStashStoreError::sqlite)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Exclusive)?;
         match found {
             2 => validate_generation(&tx, snapshot_id, 2, V2_FINGERPRINT)?,
             3 => validate_generation(&tx, snapshot_id, 3, V3_FINGERPRINT)?,
@@ -58,19 +47,16 @@ pub(super) fn migrate(connection: &mut Connection, snapshot_id: &str) -> Result<
             (6, MIGRATE_V6_TO_V7),
         ] {
             if found <= from {
-                tx.execute_batch(step)
-                    .map_err(FileStashStoreError::sqlite)?;
+                tx.execute_batch(step)?;
             }
         }
         tx.execute(
             "UPDATE stash_metadata SET schema_version=?1,schema_fingerprint=?2,updated_at=unixepoch() WHERE singleton=1",
             params![SCHEMA_VERSION, SCHEMA_FINGERPRINT],
-        )
-        .map_err(FileStashStoreError::sqlite)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(FileStashStoreError::sqlite)?;
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         validate(&tx, snapshot_id)?;
-        tx.commit().map_err(FileStashStoreError::sqlite)?;
+        tx.commit()?;
     }
     validate(connection, snapshot_id)
 }
@@ -83,13 +69,11 @@ fn validate_generation(
     version: i64,
     fingerprint: &str,
 ) -> Result<()> {
-    let app: i64 = c
-        .query_row("PRAGMA application_id", [], |r| r.get(0))
-        .map_err(FileStashStoreError::sqlite)?;
+    let app: i64 = c.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     if app != APPLICATION_ID {
         return Err(FileStashStoreError::Corrupt);
     }
-    let m:(i64,String,String)=c.query_row("SELECT schema_version,schema_fingerprint,snapshot_id FROM stash_metadata WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(FileStashStoreError::sqlite)?;
+    let m:(i64,String,String)=c.query_row("SELECT schema_version,schema_fingerprint,snapshot_id FROM stash_metadata WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if m.0 != version || m.1 != fingerprint {
         return Err(FileStashStoreError::Corrupt);
     }
@@ -99,9 +83,7 @@ fn validate_generation(
     // Full integrity_check at open: File Stash metadata is small and a
     // missed index corruption would otherwise surface as inconsistent
     // listings rather than a Blocked(Corrupt) verdict.
-    let check: String = c
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-        .map_err(FileStashStoreError::sqlite)?;
+    let check: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if check == "ok" {
         Ok(())
     } else {

@@ -3,14 +3,12 @@ use super::*;
 #[cfg(feature = "gateway")]
 #[test]
 fn skills_oauth_subject_respects_transport_and_verified_scope() {
-    let auth = |scopes: &[&str]| labby_auth::auth_context::AuthContext {
-        sub: "reader".to_owned(),
-        actor_key: None,
-        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-        issuer: "test".to_owned(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
+    let auth = |scopes: &[&str]| {
+        labby_auth::auth_context::AuthContext::new(
+            "reader",
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            "test",
+        )
     };
     let shared = crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
     assert_eq!(

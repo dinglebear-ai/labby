@@ -16,8 +16,7 @@ Regenerate the checked-in client packages with `python3 scripts/generate-native-
 | Runtime tools and actions | Owning shared action metadata, MCP `permanent_tools.rs`, and shared schema/description builders |
 
 `skills/` contains direct relative compatibility symlinks to `.apm/skills`; preserve
-them. `claude/`, `codex/`, `agent-skills/`, and the other client target directories
-are generated, including hidden native-client files. Do not fix them independently
+them. `claude/` and `codex/` are generated, including hidden native-client files. Do not fix them independently
 or edit installed user caches. `plugins/install-labby/skills/install-labby` is also
 generated from this canonical source; follow that package's guide when regenerating.
 

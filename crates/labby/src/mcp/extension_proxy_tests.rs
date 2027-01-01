@@ -206,21 +206,11 @@ async fn fixture(pooled: bool) -> Fixture {
 impl Fixture {
     fn server(&self, route_scope: McpRouteScope, relay_session_id: u64) -> LabMcpServer {
         LabMcpServer {
-            installation_id: None,
-            registry: Arc::new(crate::registry::build_default_registry()),
-            access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
             gateway_manager: Some(Arc::clone(&self.manager)),
             peers: Arc::clone(&self.peers),
-            code_mode_app_state: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            client_registry: Default::default(),
-            transport_label: "test",
             route_scope,
             relay_session_id,
-            noted_caller: Default::default(),
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..LabMcpServer::for_test()
         }
     }
 }
@@ -275,15 +265,11 @@ async fn call_as(
         let (mut parts, ()) = axum::http::Request::new(()).into_parts();
         parts
             .extensions
-            .insert(labby_auth::auth_context::AuthContext {
-                sub: "reader".to_owned(),
-                actor_key: None,
-                scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-                issuer: "local".to_owned(),
-                via_session: false,
-                csrf_token: None,
-                email: None,
-            });
+            .insert(labby_auth::auth_context::AuthContext::new(
+                "reader",
+                scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+                "local",
+            ));
         context.extensions.insert(parts);
     }
     context.meta = RequestMetaObject::new();

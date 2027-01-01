@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use super::{A2UI_EXTENSION_ID, Renderer, catalogs, data_message, layout_messages, replacing};
 use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
 use crate::dispatch::upstream::pool::UpstreamPool;
-use crate::mcp::route_scope::McpRouteScope;
 use crate::mcp::server::LabMcpServer;
 
 fn capabilities(value: Value) -> ClientCapabilities {
@@ -358,21 +357,8 @@ async fn labby_with(
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
     let server = LabMcpServer {
-        installation_id: None,
-        registry: Arc::new(crate::registry::build_default_registry()),
-        access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
         gateway_manager: Some(manager),
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
-        transport_label: "test",
-        route_scope: McpRouteScope::Root,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client) = tokio::io::duplex(1024 * 1024);
     let running = rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(
@@ -404,13 +390,12 @@ fn client(
     parts
         .extensions
         .insert(labby_auth::auth_context::AuthContext {
-            sub: "admin".to_owned(),
-            actor_key: None,
-            scopes: vec!["lab:admin".to_owned()],
-            issuer: "https://lab.example.com".to_owned(),
             via_session: true,
-            csrf_token: None,
-            email: None,
+            ..labby_auth::auth_context::AuthContext::new(
+                "admin",
+                vec!["lab:admin".to_owned()],
+                "https://lab.example.com",
+            )
         });
     context.extensions.insert(parts);
     context.meta = RequestMetaObject::new();

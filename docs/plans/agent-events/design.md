@@ -1,3 +1,7 @@
+---
+status: "historical-plan"
+---
+
 # Agent Event Delivery Design
 
 Status: historical design for the first, webhook-only release. Labby now

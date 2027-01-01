@@ -23,18 +23,16 @@ const FOLDER_BYTES: usize = 120;
 const NAME_BYTES: usize = 170;
 
 pub(super) const WATCH_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "folder",
-        ty: "string",
-        required: true,
-        description: "Folder to watch, with the folders inside it; an empty string watches files in no folder",
-    },
-    ParamSpec {
-        name: "valid_for_seconds",
-        ty: "integer",
-        required: false,
-        description: "How long the watch lasts, from 1 to 86400; defaults to 3600",
-    },
+    ParamSpec::required(
+        "folder",
+        "string",
+        "Folder to watch, with the folders inside it; an empty string watches files in no folder",
+    ),
+    ParamSpec::optional(
+        "valid_for_seconds",
+        "integer",
+        "How long the watch lasts, from 1 to 86400; defaults to 3600",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

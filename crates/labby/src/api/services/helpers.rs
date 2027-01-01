@@ -344,29 +344,10 @@ mod tests {
     // ── Fixtures ─────────────────────────────────────────────────────────────
 
     const ACTIONS: &[ActionSpec] = &[
-        ActionSpec {
-            name: "safe.read",
-            description: "A non-destructive read action",
-            destructive: false,
-            requires_admin: false,
-            returns: "Value",
-            output_schema: None,
-            params: &[],
-        },
-        ActionSpec {
-            name: "danger.delete",
-            description: "A destructive delete action",
-            destructive: true,
-            requires_admin: false,
-            returns: "void",
-            output_schema: None,
-            params: &[ParamSpec {
-                name: "id",
-                ty: "string",
-                required: true,
-                description: "Resource ID",
-            }],
-        },
+        ActionSpec::new("safe.read", "A non-destructive read action", "Value"),
+        ActionSpec::new("danger.delete", "A destructive delete action", "void")
+            .destructive()
+            .params(&[ParamSpec::required("id", "string", "Resource ID")]),
     ];
 
     fn make_req(action: &str, params: Value) -> ActionRequest {

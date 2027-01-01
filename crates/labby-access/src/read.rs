@@ -6,7 +6,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use super::domain::{ProjectRole, TeamRole, validate_loadout_name};
 use super::error::{AccessStoreError, AccessStoreResult};
-use super::store::map_sqlite_error;
 
 /// Redacted access facts suitable for project selection UI and policy assembly.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,9 +48,7 @@ pub(super) fn session_authority(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
 ) -> AccessStoreResult<SessionAuthoritySnapshot> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let principal = resolve_principal(&transaction, identity)?;
     let authority_generation = global_revision(&transaction)?;
     let platform_administrator = transaction
@@ -59,33 +56,29 @@ pub(super) fn session_authority(
             "SELECT EXISTS(SELECT 1 FROM platform_administrators WHERE principal_id=?1 AND status='active')",
             [&principal.id],
             |row| row.get::<_, bool>(0),
-        )
-        .map_err(map_sqlite_error)?;
+        )?;
 
     let mut teams = Vec::new();
     {
-        let mut statement = transaction
-            .prepare(
-                "SELECT tm.team_id,tm.role,g.membership_epoch,g.policy_epoch
+        let mut statement = transaction.prepare(
+            "SELECT tm.team_id,tm.role,g.membership_epoch,g.policy_epoch
              FROM team_memberships tm JOIN groups g
                ON g.organization_id=tm.organization_id AND g.group_id=tm.team_id
              WHERE tm.organization_id=?1 AND tm.principal_id=?2
                AND tm.status='active' AND g.status='active'
              ORDER BY tm.team_id COLLATE BINARY",
-            )
-            .map_err(map_sqlite_error)?;
-        let rows = statement
-            .query_map(params![principal.organization_id, principal.id], |row| {
+        )?;
+        let rows =
+            statement.query_map(params![principal.organization_id, principal.id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
                 ))
-            })
-            .map_err(map_sqlite_error)?;
+            })?;
         for row in rows {
-            let (id, role, membership_epoch, policy_epoch) = row.map_err(map_sqlite_error)?;
+            let (id, role, membership_epoch, policy_epoch) = row?;
             teams.push((
                 id,
                 TeamRole::from_persisted(&role).ok_or(AccessStoreError::MalformedVocabulary)?,
@@ -111,14 +104,13 @@ pub(super) fn session_authority(
                  AND g.status='active' AND a.status='active' AND p.status='active'
              ) SELECT project_id,MAX(CASE role WHEN 'owner' THEN 4 WHEN 'admin' THEN 3 WHEN 'member' THEN 2 WHEN 'viewer' THEN 1 ELSE 0 END)
                FROM candidates GROUP BY project_id ORDER BY project_id COLLATE BINARY",
-        ).map_err(map_sqlite_error)?;
+        )?;
         let rows = statement
             .query_map(params![principal.organization_id, principal.id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(map_sqlite_error)?;
+            })?;
         for row in rows {
-            let (id, rank) = row.map_err(map_sqlite_error)?;
+            let (id, rank) = row?;
             let role = match rank {
                 4 => ProjectRole::Owner,
                 3 => ProjectRole::Admin,
@@ -157,7 +149,7 @@ pub(super) fn session_authority(
             ProjectRole::Viewer => RoleTemplate::ProjectViewer,
         });
     }
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(SessionAuthoritySnapshot {
         principal_id: principal.id,
         organization_id: principal.organization_id,
@@ -196,11 +188,9 @@ pub(super) fn resolve_principal_id(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
 ) -> AccessStoreResult<super::AccessPrincipalId> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let principal = resolve_principal(&transaction, identity)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(super::AccessPrincipalId(principal.id))
 }
 
@@ -208,14 +198,11 @@ pub(super) fn list_accessible_projects(
     connection: &mut Connection,
     identity: &VerifiedIdentity,
 ) -> AccessStoreResult<Vec<AccessibleProjectSnapshot>> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let revision = global_revision(&transaction)?;
     let principal = resolve_principal(&transaction, identity)?;
-    let mut statement = transaction
-        .prepare(
-            "SELECT p.project_id, m.role, l.loadout_name, m.status, p.status, o.status
+    let mut statement = transaction.prepare(
+        "SELECT p.project_id, m.role, l.loadout_name, m.status, p.status, o.status
              FROM project_memberships m
              JOIN projects p
                ON p.organization_id=m.organization_id AND p.project_id=m.project_id
@@ -224,24 +211,20 @@ pub(super) fn list_accessible_projects(
                ON l.organization_id=p.organization_id AND l.project_id=p.project_id
              WHERE m.organization_id=?1 AND m.principal_id=?2
              ORDER BY p.project_id COLLATE BINARY",
-        )
-        .map_err(map_sqlite_error)?;
-    let rows = statement
-        .query_map(params![principal.organization_id, principal.id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })
-        .map_err(map_sqlite_error)?;
+    )?;
+    let rows = statement.query_map(params![principal.organization_id, principal.id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
     let mut projects = Vec::new();
     for row in rows {
-        let (project_id, role, loadout_name, membership_status, project_status, org_status) =
-            row.map_err(map_sqlite_error)?;
+        let (project_id, role, loadout_name, membership_status, project_status, org_status) = row?;
         if !known_status(&membership_status)
             || !known_status(&project_status)
             || !known_status(&org_status)
@@ -268,7 +251,7 @@ pub(super) fn list_accessible_projects(
         });
     }
     drop(statement);
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(projects)
 }
 
@@ -280,11 +263,9 @@ pub(super) fn select_project(
     if project_id.is_empty() {
         return Err(AccessStoreError::ProjectAccessUnavailable);
     }
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let snapshot = select_project_in_transaction(&transaction, identity, project_id)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(snapshot)
 }
 
@@ -322,8 +303,7 @@ pub(super) fn select_project_in_transaction(
                 ))
             },
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
     if !known_status(&row.2) || !known_status(&row.3) || !known_status(&row.4) {
         return Err(AccessStoreError::MalformedVocabulary);
@@ -382,8 +362,7 @@ pub(super) fn select_project_membership_in_transaction(
                 ))
             },
         )
-        .optional()
-        .map_err(map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
     if !known_status(&row.1) || !known_status(&row.2) || !known_status(&row.3) {
         return Err(AccessStoreError::MalformedVocabulary);
@@ -401,13 +380,11 @@ pub(super) fn select_project_membership_in_transaction(
 }
 
 fn global_revision(transaction: &Transaction<'_>) -> AccessStoreResult<u64> {
-    let revision = transaction
-        .query_row(
-            "SELECT global_revision FROM access_metadata WHERE singleton=1",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let revision = transaction.query_row(
+        "SELECT global_revision FROM access_metadata WHERE singleton=1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
     u64::try_from(revision).map_err(|_| AccessStoreError::MalformedVocabulary)
 }
 
@@ -435,28 +412,26 @@ pub(super) fn resolve_principal(
          JOIN organizations o ON o.organization_id=p.organization_id
          WHERE {predicate}"
     );
-    let mut statement = transaction.prepare(&sql).map_err(map_sqlite_error)?;
-    let mut rows = statement
-        .query(params![first, second])
-        .map_err(map_sqlite_error)?;
-    let Some(row) = rows.next().map_err(map_sqlite_error)? else {
+    let mut statement = transaction.prepare(&sql)?;
+    let mut rows = statement.query(params![first, second])?;
+    let Some(row) = rows.next()? else {
         return Err(AccessStoreError::IdentityUnavailable);
     };
-    let link_status: String = row.get(2).map_err(map_sqlite_error)?;
-    let principal_kind: String = row.get(3).map_err(map_sqlite_error)?;
-    let principal_status: String = row.get(4).map_err(map_sqlite_error)?;
-    let organization_status: String = row.get(5).map_err(map_sqlite_error)?;
-    let verification_generation: i64 = row.get(6).map_err(map_sqlite_error)?;
-    let link_generation: i64 = row.get(7).map_err(map_sqlite_error)?;
+    let link_status: String = row.get(2)?;
+    let principal_kind: String = row.get(3)?;
+    let principal_status: String = row.get(4)?;
+    let organization_status: String = row.get(5)?;
+    let verification_generation: i64 = row.get(6)?;
+    let link_generation: i64 = row.get(7)?;
     let resolved = ResolvedPrincipal {
-        id: row.get(0).map_err(map_sqlite_error)?,
-        organization_id: row.get(1).map_err(map_sqlite_error)?,
+        id: row.get(0)?,
+        organization_id: row.get(1)?,
         link_generation: u64::try_from(link_generation)
             .map_err(|_| AccessStoreError::MalformedVocabulary)?,
         verification_generation: u64::try_from(verification_generation)
             .map_err(|_| AccessStoreError::MalformedVocabulary)?,
     };
-    if rows.next().map_err(map_sqlite_error)?.is_some() {
+    if rows.next()?.is_some() {
         return Err(AccessStoreError::MalformedVocabulary);
     }
     if !matches!(link_status.as_str(), "active" | "revoked")

@@ -2,15 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use std::path::Path;
-
 use crate::skills::{
     SKILL_MD_FILE, SkillEntry, SkillResource, ValidatedSkill, first_party_skill_uri,
     parse_skill_md_frontmatter, validate_skill_entry_detailed,
 };
 
-use super::local_io::SnapshotFile;
-use super::model::ArtifactRecord;
 use super::model::{ArtifactInterchange, ArtifactProvenance};
 use super::provider::ArtifactAcquisition;
 use super::skill::interchange_from_validated_skill;
@@ -89,73 +85,6 @@ impl ArtifactStore {
             })
             .collect::<Result<Vec<_>, _>>()?;
         materialize_logical_skill(name, files, Default::default())
-    }
-
-    /// Persist the exact retained bytes as a new immutable Skill revision.
-    ///
-    /// `expected_revision_id=None` creates a new Artifact; `Some` is a head CAS for save.
-    pub fn persist_materialized_skill(
-        &self,
-        mut materialized: MaterializedSkill,
-        expected_revision_id: Option<&str>,
-    ) -> Result<ArtifactRecord, ArtifactError> {
-        let artifact_id = materialized.interchange.descriptor.id.clone();
-        let _lock = self.lock(&artifact_id)?;
-        let existing = self.read_record_optional(&artifact_id)?;
-        match (existing.as_ref(), expected_revision_id) {
-            (None, None) => {}
-            (Some(record), Some(expected)) if record.current_revision_id == expected => {}
-            (None, Some(_)) => return Err(ArtifactError::NotFound("record")),
-            (Some(_), None) => return Err(ArtifactError::Conflict("artifact_exists")),
-            (Some(_), Some(_)) => return Err(ArtifactError::Conflict("revision_changed")),
-        }
-        if let Some(record) = &existing {
-            materialized.interchange.revision.parent_revision_id =
-                Some(record.current_revision_id.clone());
-        }
-        let root = first_party_skill_uri(&materialized.interchange.descriptor.name, "");
-        let files = materialized
-            .resources
-            .into_iter()
-            .map(|(uri, bytes)| {
-                let path = uri
-                    .strip_prefix(&root)
-                    .ok_or_else(|| logical_error(&uri, "uri_root"))?;
-                Ok(SnapshotFile {
-                    path: path.to_owned(),
-                    bytes,
-                    unix_mode: None,
-                })
-            })
-            .collect::<Result<Vec<_>, ArtifactError>>()?;
-        let revision = materialized.interchange.revision;
-        self.persist_revision(&artifact_id, &revision, &files)?;
-        self.materialize_workspace(&artifact_id, &files)?;
-        let mut revision_ids = existing
-            .as_ref()
-            .map_or_else(Vec::new, |record| record.revision_ids.clone());
-        if !revision_ids.contains(&revision.id) {
-            revision_ids.push(revision.id.clone());
-        }
-        let record = ArtifactRecord {
-            schema_version: 1,
-            descriptor: materialized.interchange.descriptor,
-            current_revision_id: revision.id,
-            revision_ids,
-            provenance: materialized.interchange.provenance,
-            license: materialized.interchange.license,
-            lineage: existing.as_ref().map_or_else(
-                || materialized.interchange.lineage,
-                |record| record.lineage.clone(),
-            ),
-            publication: existing.as_ref().map_or_else(
-                || materialized.interchange.publication,
-                |record| record.publication.clone(),
-            ),
-        };
-        record.validate()?;
-        self.persist_record(&record)?;
-        Ok(record)
     }
 }
 
@@ -267,47 +196,6 @@ fn materialize_skill_bytes(
     })
 }
 
-/// Import a Skill from operator-trusted private staging.
-///
-/// The staging directory must not be concurrently writable by an untrusted
-/// principal. The snapshot reader rejects links, hardlinks, special files, and
-/// replacement races; callers must still establish this ownership boundary.
-pub fn materialize_skill_from_trusted_staging(
-    name: &str,
-    source: &Path,
-    provenance: ArtifactProvenance,
-) -> Result<MaterializedSkill, ArtifactError> {
-    let files = super::local_io::snapshot_local_path(source)?
-        .into_iter()
-        .map(|file| (file.path, file.bytes))
-        .collect();
-    materialize_skill_bytes(name, files, provenance)
-}
-
-/// Reconstruct acquired bytes through the same canonical logical-file path.
-pub fn materialize_acquired_skill(
-    acquisition: &ArtifactAcquisition,
-) -> Result<MaterializedSkill, ArtifactError> {
-    acquisition.validate()?;
-    if acquisition.interchange.descriptor.kind != "skill" {
-        return Err(invalid("artifact_kind", "not_skill"));
-    }
-    let files = acquisition
-        .files
-        .iter()
-        .map(|file| (file.path.clone(), file.bytes.clone()))
-        .collect();
-    let result = materialize_skill_bytes(
-        &acquisition.interchange.descriptor.name,
-        files,
-        acquisition.interchange.provenance.clone(),
-    )?;
-    if result.interchange != acquisition.interchange {
-        return Err(ArtifactError::Conflict("skill_artifact_not_canonical"));
-    }
-    Ok(result)
-}
-
 /// Consume an acquisition and reuse its payload allocations in the canonical result.
 pub fn materialize_acquired_skill_owned(
     acquisition: ArtifactAcquisition,
@@ -401,7 +289,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let acquired = materialize_acquired_skill(&acquisition).unwrap();
+        let acquired = materialize_acquired_skill_owned(acquisition).unwrap();
         assert_eq!(authored, acquired);
     }
 
@@ -421,36 +309,6 @@ mod tests {
             result.resources["skill://labby/demo/references/REF.md"].as_ptr(),
             pointer
         );
-    }
-
-    #[test]
-    fn exact_materialized_bytes_persist_with_head_cas() {
-        let root = tempfile::tempdir().unwrap();
-        let store = ArtifactStore::new(root.path()).unwrap();
-        let first =
-            materialize_logical_skill("demo", files(), ArtifactProvenance::default()).unwrap();
-        let record = store.persist_materialized_skill(first, None).unwrap();
-        let first_revision = record.current_revision_id.clone();
-        assert!(
-            store
-                .revision(&record.descriptor.id, &first_revision)
-                .is_ok()
-        );
-
-        let mut changed = files();
-        changed[1].content = "changed reference\n".to_owned();
-        let second =
-            materialize_logical_skill("demo", changed, ArtifactProvenance::default()).unwrap();
-        let record = store
-            .persist_materialized_skill(second, Some(&first_revision))
-            .unwrap();
-        assert_ne!(record.current_revision_id, first_revision);
-        let stale =
-            materialize_logical_skill("demo", files(), ArtifactProvenance::default()).unwrap();
-        assert!(matches!(
-            store.persist_materialized_skill(stale, Some(&first_revision)),
-            Err(ArtifactError::Conflict("revision_changed"))
-        ));
     }
 
     #[cfg(target_os = "linux")]
@@ -535,7 +393,7 @@ mod tests {
                 bytes: b"tampered".to_vec(),
             })
             .collect();
-        assert!(materialize_acquired_skill(&acquisition).is_err());
+        assert!(materialize_acquired_skill_owned(acquisition).is_err());
     }
 
     #[test]
@@ -598,7 +456,7 @@ mod tests {
                 .collect(),
         };
         assert!(matches!(
-            materialize_acquired_skill(&acquisition).unwrap_err(),
+            materialize_acquired_skill_owned(acquisition).unwrap_err(),
             ArtifactError::Conflict("skill_artifact_not_canonical")
         ));
     }

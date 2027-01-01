@@ -6,7 +6,6 @@ use super::error::{AccessStoreError, AccessStoreResult};
 use super::read::{
     resolve_principal, select_project_in_transaction, select_project_membership_in_transaction,
 };
-use super::store::map_sqlite_error;
 
 /// Exact request facts for one Project-scoped authorization decision.
 ///
@@ -86,9 +85,7 @@ pub(super) fn authorize(
     connection: &mut Connection,
     input: &AuthorizeProjectInput,
 ) -> AccessStoreResult<ProjectPermissionSnapshot> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let selected = select_project_in_transaction(&transaction, &input.identity, &input.project_id)
         .map_err(collapse_denial)?;
     if !selected.role.permissions().contains(&input.permission) {
@@ -108,7 +105,7 @@ pub(super) fn authorize(
         project_policy_epoch: selected.project_policy_epoch,
         assignment_generation: selected.assignment_generation,
     };
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(snapshot)
 }
 
@@ -118,12 +115,10 @@ pub(super) fn authorize_library(
     project_id: &str,
     permission: Permission,
 ) -> AccessStoreResult<LibraryAccessSnapshot> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let snapshot =
         authorize_library_in_transaction(&transaction, identity, project_id, permission)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(snapshot)
 }
 
@@ -134,14 +129,12 @@ pub(super) fn authorize_library_in_transaction(
     permission: Permission,
 ) -> AccessStoreResult<LibraryAccessSnapshot> {
     let principal = resolve_principal(transaction, identity).map_err(collapse_denial)?;
-    let is_platform_admin = transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM platform_administrators
+    let is_platform_admin = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM platform_administrators
              WHERE principal_id=?1 AND status='active')",
-            params![principal.id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        params![principal.id],
+        |row| row.get(0),
+    )?;
     let selected = if is_platform_admin {
         let (organization_id, global_revision) = transaction
             .query_row(
@@ -152,8 +145,7 @@ pub(super) fn authorize_library_in_transaction(
                 [project_id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
-            .optional()
-            .map_err(map_sqlite_error)?
+            .optional()?
             .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
         super::read::ProjectMembershipSnapshot {
             principal_id: principal.id,
@@ -171,17 +163,16 @@ pub(super) fn authorize_library_in_transaction(
         selected
     };
     let (team_ids, team_management_ids) = {
-        let mut statement = transaction
-            .prepare(if is_platform_admin {
-                "SELECT assignment.team_id, 'owner'
+        let mut statement = transaction.prepare(if is_platform_admin {
+            "SELECT assignment.team_id, 'owner'
                  FROM team_project_assignments assignment
                  JOIN groups g ON g.organization_id=assignment.organization_id
                    AND g.group_id=assignment.team_id
                  WHERE assignment.organization_id=?1 AND assignment.status='active'
                    AND assignment.project_id=?3 AND g.status='active'
                  ORDER BY assignment.team_id"
-            } else {
-                "SELECT tm.team_id, tm.role
+        } else {
+            "SELECT tm.team_id, tm.role
                  FROM team_memberships tm
                  JOIN groups g
                    ON g.organization_id=tm.organization_id AND g.group_id=tm.team_id
@@ -192,8 +183,7 @@ pub(super) fn authorize_library_in_transaction(
                    AND tm.status='active' AND g.status='active'
                    AND assignment.status='active' AND assignment.project_id=?3
                  ORDER BY tm.team_id"
-            })
-            .map_err(map_sqlite_error)?;
+        })?;
         statement
             .query_map(
                 params![
@@ -202,10 +192,8 @@ pub(super) fn authorize_library_in_transaction(
                     selected.project_id
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .map_err(map_sqlite_error)?
-            .collect::<Result<Vec<(String, String)>, _>>()
-            .map_err(map_sqlite_error)?
+            )?
+            .collect::<Result<Vec<(String, String)>, _>>()?
             .into_iter()
             .fold(
                 (Vec::new(), Vec::new()),
@@ -240,11 +228,9 @@ pub(super) fn authorize_management_without_loadout(
     identity: &VerifiedIdentity,
     project_id: &str,
 ) -> AccessStoreResult<()> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     super::loadout::resolve_project_manager(&transaction, identity, project_id)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(())
 }
 

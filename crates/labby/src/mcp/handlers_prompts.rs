@@ -1091,7 +1091,6 @@ mod tests {
 
     use super::*;
     use crate::mcp::route_scope::McpRouteScope;
-    use crate::registry::build_default_registry;
 
     fn complete_prompt(response: GetPromptResponse) -> rmcp::model::GetPromptResult {
         match response {
@@ -1160,23 +1159,8 @@ mod tests {
 
     fn prompt_test_server(route_scope: McpRouteScope) -> LabMcpServer {
         LabMcpServer {
-            installation_id: None,
-            registry: Arc::new(build_default_registry()),
-            access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
-            #[cfg(feature = "gateway")]
-            gateway_manager: None,
-            peers: Default::default(),
-            code_mode_app_state: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            #[cfg(feature = "gateway")]
-            client_registry: Default::default(),
-            transport_label: "test",
             route_scope,
-            relay_session_id: 0,
-            noted_caller: Default::default(),
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..LabMcpServer::for_test()
         }
     }
 

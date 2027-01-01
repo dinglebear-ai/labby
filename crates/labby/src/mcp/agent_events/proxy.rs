@@ -613,15 +613,7 @@ mod tests {
             serde_json::from_value(json!({"name": "ci", "url": "https://ci.example/mcp"}))
                 .expect("shared-credential upstream config");
         assert!(shared.oauth.is_none());
-        let caller = |scope: &str| AuthContext {
-            sub: "caller".to_owned(),
-            actor_key: None,
-            scopes: vec![scope.to_owned()],
-            issuer: "local".to_owned(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let caller = |scope: &str| AuthContext::new("caller", vec![scope.to_owned()], "local");
         let reader = caller("lab:read");
         let operator = caller("lab");
         let admin_caller = caller("lab:admin");

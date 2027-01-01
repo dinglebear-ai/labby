@@ -202,31 +202,11 @@ mod tests {
 
     fn test_oauth_upstream(credential: UpstreamOauthCredentialSource) -> UpstreamConfig {
         UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "calendar".to_string(),
             url: Some("https://calendar.example.com/mcp".to_string()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            command: None,
-            args: Vec::new(),
-            bearer_token_env: None,
-            env: Default::default(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
             oauth: Some(UpstreamOauthConfig {
                 mode: UpstreamOauthMode::AuthorizationCodePkce,
                 registration: UpstreamOauthRegistration::Dynamic,
@@ -235,8 +215,7 @@ mod tests {
                 additional_endpoint_origins: vec![],
                 prefer_client_metadata_document: None,
             }),
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         }
     }
 

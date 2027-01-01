@@ -586,15 +586,11 @@ async fn people_are_found_by_an_administrator_only() {
             .body(Body::from(body))
             .unwrap();
         if let Some(scope) = scope {
-            request.extensions_mut().insert(AuthContext {
-                sub: "owner".into(),
-                actor_key: None,
-                scopes: vec![scope.into()],
-                issuer: "https://accounts.google.com".into(),
-                via_session: false,
-                csrf_token: None,
-                email: None,
-            });
+            request.extensions_mut().insert(AuthContext::new(
+                "owner",
+                vec![scope.into()],
+                "https://accounts.google.com",
+            ));
         }
         let response = router.clone().oneshot(request).await.unwrap();
         let actual = response.status();

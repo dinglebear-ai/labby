@@ -577,21 +577,10 @@ mod tests {
             .seed_config_unchecked_for_tests(config.to_gateway_config())
             .await;
         LabMcpServer {
-            installation_id: None,
-            registry: Arc::new(crate::registry::build_default_registry()),
-            access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
             code_mode_app_state: manager.code_mode_app_state(),
             gateway_manager: Some(manager),
-            peers: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            client_registry: Default::default(),
-            transport_label: "test",
             route_scope,
-            relay_session_id: 0,
-            noted_caller: Default::default(),
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..LabMcpServer::for_test()
         }
     }
 

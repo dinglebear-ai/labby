@@ -155,8 +155,7 @@ async fn expiry_revoked_membership_and_wrong_installation_fail_closed() {
             c.execute(
                 "UPDATE access_audit SET metadata_json=?1 WHERE action='access.owner_link.prepare'",
                 [metadata],
-            )
-            .map_err(map_sqlite_error)?;
+            )?;
             Ok(())
         })
         .await

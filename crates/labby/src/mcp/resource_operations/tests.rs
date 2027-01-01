@@ -27,23 +27,10 @@ fn server(
     stash: crate::file_stash::FileStashRuntime,
 ) -> LabMcpServer {
     LabMcpServer {
-        noted_caller: Default::default(),
-        registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime: Arc::new(access),
-        installation_id: None,
         file_stash_runtime: Arc::new(stash),
-        #[cfg(feature = "gateway")]
-        gateway_manager: None,
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        #[cfg(feature = "gateway")]
-        client_registry: Default::default(),
         transport_label: "http",
-        route_scope: McpRouteScope::Root,
-        relay_session_id: 0,
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     }
 }
 
@@ -127,15 +114,11 @@ impl Stash {
         parts.extensions.insert(self.identity.clone());
         parts
             .extensions
-            .insert(labby_auth::auth_context::AuthContext {
-                sub: "owner".into(),
-                issuer: "https://accounts.google.com".into(),
-                scopes: vec![scope.into()],
-                actor_key: None,
-                email: None,
-                via_session: false,
-                csrf_token: None,
-            });
+            .insert(labby_auth::auth_context::AuthContext::new(
+                "owner",
+                vec![scope.into()],
+                "https://accounts.google.com",
+            ));
         context.extensions.insert(parts);
         context
     }
