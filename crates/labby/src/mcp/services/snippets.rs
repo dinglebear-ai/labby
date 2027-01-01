@@ -76,6 +76,7 @@ impl LabMcpServer {
         let (execution_caller, execution_scope, _request_grants) = self
             .mcp_code_mode_caller(context, false, execution_scope)
             .await;
+        let native_token = execution_scope.request_native_context().map(str::to_owned);
         let dispatch_context = crate::dispatch::snippets::dispatch::SnippetDispatchContext {
             actor_key: actor_key.map(ToOwned::to_owned),
             authenticated_principal,
@@ -97,7 +98,7 @@ impl LabMcpServer {
         let result = result.map_err(anyhow::Error::from);
         let elapsed_ms = start.elapsed().as_millis();
         let input_tokens = estimate_tokens_args(args);
-        let (result, outcome) = format_dispatch_result(
+        let (mut result, outcome) = format_dispatch_result(
             result,
             service,
             action,
@@ -107,6 +108,13 @@ impl LabMcpServer {
             input_tokens,
         );
         self.trace_dispatch_outcome(context, service, action, elapsed_ms, outcome);
+        // What a snippet looked at comes beside its result, as for `codemode`.
+        if let Some(token) = &native_token
+            && result.is_error != Some(true)
+        {
+            let pictures = crate::mcp::codemode_native::take_pictures(token);
+            result.content.extend(pictures);
+        }
         Ok(result)
     }
 }

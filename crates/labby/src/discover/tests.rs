@@ -139,6 +139,10 @@ fn what_a_maker_sets_is_shown_and_may_not_change_the_program() {
         "npm_config_registry",
         "UV_INDEX_URL",
         "NODE_OPTIONS",
+        "BUN_OPTIONS",
+        "DOTNET_STARTUP_HOOKS",
+        "GIT_EXEC_PATH",
+        "PIPX_DEFAULT_PYTHON",
         "PYTHONPATH",
     ] {
         for key in ["value", "default"] {

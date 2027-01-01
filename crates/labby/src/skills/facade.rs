@@ -367,20 +367,26 @@ impl SkillRegistryContext {
     /// access remain the same immutable request snapshot.
     #[cfg(any(all(feature = "gateway", feature = "skills"), test))]
     pub(crate) fn narrowed_to_upstreams(&self, allowed: Option<&BTreeSet<String>>) -> Self {
-        let mut narrowed = self.clone();
         // A route's own list of skills is already exact, and it can name a skill
         // of a server whose tools the run may not use.
-        if let Some(allowed) = allowed
-            && self.scope.only_skills.is_none()
-        {
-            narrowed.scope.allowed_upstreams = Some(
-                allowed
-                    .iter()
-                    .filter(|name| self.scope.allows_upstream(name))
-                    .cloned()
-                    .collect(),
-            );
+        match allowed {
+            Some(allowed) if self.scope.only_skills.is_none() => self.asking_only(allowed),
+            _ => self.clone(),
         }
+    }
+
+    /// Ask no server but `servers` for its skills, also not for a skill that the
+    /// route lists by itself.
+    #[cfg(any(all(feature = "gateway", feature = "skills"), test))]
+    pub(crate) fn asking_only(&self, servers: &BTreeSet<String>) -> Self {
+        let mut narrowed = self.clone();
+        narrowed.scope.allowed_upstreams = Some(
+            servers
+                .iter()
+                .filter(|name| self.scope.allows_upstream(name))
+                .cloned()
+                .collect(),
+        );
         narrowed
     }
 

@@ -224,3 +224,26 @@ fn a_database_with_two_names_is_put_back_once() {
     assert_eq!(fs::read(alias.join("auth.db")).unwrap(), b"old");
     assert!(!folder.join("auth.db-wal").exists());
 }
+
+#[test]
+fn what_lies_in_a_folder_that_could_not_be_read_is_left_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("root");
+    write(root.join("a.db"), "old", 0o600);
+    take(&root, "one", &[]).unwrap();
+    // As when the folder was there then and closed to Labby. A test that runs
+    // as root can read every folder.
+    let at = root.join(FOLDER).join(LIST);
+    let mut list = read(&root.join(FOLDER)).unwrap().unwrap();
+    list.unread.insert(root.join("closed"));
+    fs::write(at, serde_json::to_vec(&list).unwrap()).unwrap();
+    write(root.join("closed/deep/b.db"), "theirs", 0o600);
+    symlink("b.db", root.join("closed/deep/link")).unwrap();
+    fs::create_dir(root.join("closed/empty")).unwrap();
+    let theirs = all(&root.join("closed"));
+    write(root.join("closed-not/c.db"), "new", 0o600);
+
+    assert!(put_back(&root, "one").unwrap());
+    assert_eq!(all(&root.join("closed")), theirs);
+    assert!(!root.join("closed-not").exists());
+}
