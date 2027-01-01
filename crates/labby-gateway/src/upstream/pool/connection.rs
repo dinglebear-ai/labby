@@ -593,7 +593,8 @@ impl UpstreamPool {
         // bounded text is retained: OAuth failures can quote upstream error
         // bodies and must never carry token material into a view.
         match &result {
-            Ok(_) => {
+            Ok((_, tools)) => {
+                self.known_subject_tools.remember(&key, tools);
                 self.subject_connect_errors.write().await.remove(&key);
             }
             Err(error) => {

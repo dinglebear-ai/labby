@@ -444,6 +444,8 @@ pub(crate) struct UpstreamTrace {
     pub(crate) outcome: UpstreamOutcome,
     pub(crate) upstream: Option<String>,
     pub(crate) oauth_subject: Option<String>,
+    /// Set when the call was not run because this server wants a sign-in.
+    pub(crate) sign_in: Option<crate::mcp::sign_in::SignInNeeded>,
 }
 
 /// The result for a files retry whose outcome is unknown. The draft requires

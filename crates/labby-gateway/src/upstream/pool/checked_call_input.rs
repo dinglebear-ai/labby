@@ -126,6 +126,7 @@ fn retry_outcome_unknown(error: &CapabilityCallError) -> bool {
         }
         CapabilityCallError::QueueSaturated { .. }
         | CapabilityCallError::RateLimited { .. }
+        | CapabilityCallError::SignInRequired { .. }
         | CapabilityCallError::NotExposed { .. } => false,
         _ => true,
     }

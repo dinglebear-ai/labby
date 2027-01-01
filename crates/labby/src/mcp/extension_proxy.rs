@@ -91,6 +91,12 @@ fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallErro
             message.clone(),
             Some(json!({ "upstream": upstream, "method": method, "kind": "rate_limited" })),
         ),
+        CapabilityCallError::SignInRequired { .. } => ErrorData::internal_error(
+            format!(
+                "upstream {upstream} needs a new sign-in, so extension request {method} was not sent. Call one of that server's tools to get the sign-in link or the steps, then try this again"
+            ),
+            Some(json!({ "upstream": upstream, "method": method, "kind": "oauth_needs_reauth" })),
+        ),
         other => ErrorData::internal_error(
             format!("upstream {upstream} extension request {method} failed: {other}"),
             data,

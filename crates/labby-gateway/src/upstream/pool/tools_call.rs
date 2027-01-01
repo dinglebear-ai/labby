@@ -394,6 +394,7 @@ impl UpstreamPool {
             .map_err(|error| {
                 let message = error.to_string();
                 self.rate_limited_connect_error(config, subject, &message)
+                    .or_else(|| super::sign_in_required::sign_in_connect_error(&error))
                     .unwrap_or(CapabilityCallError::Transport { message })
             })?;
         let timeout_ms = self.request_timeout.as_millis();
@@ -443,6 +444,7 @@ impl UpstreamPool {
             .map_err(|error| {
                 let message = error.to_string();
                 self.rate_limited_connect_error(config, subject, &message)
+                    .or_else(|| super::sign_in_required::sign_in_connect_error(&error))
                     .unwrap_or(CapabilityCallError::Transport { message })
             })?;
         let timeout_ms = self.request_timeout.as_millis();

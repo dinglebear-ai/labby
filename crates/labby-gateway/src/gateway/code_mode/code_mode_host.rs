@@ -42,6 +42,7 @@ use labby_runtime::gateway_config::{CodeModeSearchConfig, CodeModeSearchKind};
 use labby_runtime::lab_home;
 
 use super::search;
+use super::sign_in;
 use super::tool_error::{completed_tool_error, upstream_tool_safety};
 use super::validate_code_mode_params_against_schema;
 
@@ -440,37 +441,19 @@ impl LinkCall {
     }
 }
 
-impl CodeModeHost for GatewayManager {
-    async fn list_tools(
-        &self,
-        caller: &CodeModeCaller,
-        surface: CodeModeSurface,
-        scope: &ToolScope,
-        include_snippets: bool,
-        use_cache: bool,
-    ) -> Result<ToolsRender, ToolError> {
-        self.code_mode_catalog_for_caller(caller, surface, scope, include_snippets, use_cache, true)
-            .await
-    }
-
-    async fn catalog_proxy_cache(
-        &self,
-        render: &ToolsRender,
-    ) -> Option<Arc<labby_codemode::host::CatalogProxyCache>> {
-        self.cached_catalog_render(&render.fingerprint)
-            .await
-            .filter(|cache| Arc::ptr_eq(&cache.entries, &render.entries))
-            .map(|cache| cache.proxy_sources)
-    }
-
-    async fn call_tool(
+impl GatewayManager {
+    /// One attempt at a script's tool call. CALLED receives the configured
+    /// server it goes to, once that is known.
+    #[allow(clippy::too_many_arguments)]
+    async fn call_tool_once(
         &self,
         id: &str,
         params: Value,
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
-        ctx: labby_codemode::ExecCtx,
+        ctx: &labby_codemode::ExecCtx,
+        called: &mut Option<String>,
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
         let (upstream, tool) =
             labby_codemode::split_namespaced_id(id).ok_or_else(|| ToolError::Sdk {
@@ -502,7 +485,7 @@ impl CodeModeHost for GatewayManager {
                     caller,
                     surface,
                     scope,
-                    &ctx,
+                    ctx,
                 )
                 .await
                 .map_err(|error| *error);
@@ -510,13 +493,14 @@ impl CodeModeHost for GatewayManager {
 
         if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
             return self
-                .call_core_provider(tool, params, caller, surface, scope, ctx)
+                .call_core_provider(tool, params, caller, surface, scope, ctx.clone())
                 .await
                 .map_err(|error| *error);
         }
         if let Some(link) = linked::snippet_call_link(upstream) {
+            *called = Some(link.to_owned());
             return self
-                .call_linked_snippet(link, tool, params, caller, surface, scope, &ctx)
+                .call_linked_snippet(link, tool, params, caller, surface, scope, ctx)
                 .await
                 .map_err(Into::into);
         }
@@ -530,9 +514,11 @@ impl CodeModeHost for GatewayManager {
             .await
         {
             Ok(upstream) => {
+                *called = Some(upstream.clone());
                 let resolved = self
                     .resolve_code_mode_upstream_tool(&upstream, tool, Some(&owner), oauth_subject)
-                    .await?;
+                    .await
+                    .map_err(sign_in::readiness_error)?;
                 (upstream, resolved, None)
             }
             Err(not_local) => {
@@ -542,6 +528,7 @@ impl CodeModeHost for GatewayManager {
                 (target.link, target.tool, Some(target.id))
             }
         };
+        *called = Some(upstream.clone());
         let upstream = upstream.as_str();
         let tool_name = upstream_tool.tool.name.to_string();
         let tool = tool_name.as_str();
@@ -680,6 +667,94 @@ impl CodeModeHost for GatewayManager {
             outcome.ui = Some(ui);
         }
         Ok(outcome)
+    }
+}
+
+impl CodeModeHost for GatewayManager {
+    async fn list_tools(
+        &self,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        include_snippets: bool,
+        use_cache: bool,
+    ) -> Result<ToolsRender, ToolError> {
+        self.code_mode_catalog_for_caller(caller, surface, scope, include_snippets, use_cache, true)
+            .await
+    }
+
+    async fn catalog_proxy_cache(
+        &self,
+        render: &ToolsRender,
+    ) -> Option<Arc<labby_codemode::host::CatalogProxyCache>> {
+        self.cached_catalog_render(&render.fingerprint)
+            .await
+            .filter(|cache| Arc::ptr_eq(&cache.entries, &render.entries))
+            .map(|cache| cache.proxy_sources)
+    }
+
+    async fn call_tool(
+        &self,
+        id: &str,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<ToolCallOutcome, CodeModeCallError> {
+        let mut upstream = None;
+        let error = match self
+            .call_tool_once(
+                id,
+                params.clone(),
+                caller,
+                surface,
+                scope,
+                &ctx,
+                &mut upstream,
+            )
+            .await
+        {
+            Err(error) if sign_in::wants_sign_in(&error) => error,
+            answered => return answered,
+        };
+        let (Some(upstream), Some(subject)) = (upstream, oauth_subject(caller)) else {
+            return Err(error);
+        };
+        let help = self
+            .sign_in_help(&upstream, subject, caller.is_admin())
+            .await;
+        let outcome = self.sign_in_during_run(&help, &ctx).await;
+        tracing::info!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "upstream.sign_in",
+            upstream = %upstream,
+            outcome = ?outcome,
+            "a Code Mode call needed a new upstream sign-in"
+        );
+        if outcome != sign_in::RunSignIn::Done {
+            return Err(sign_in::explained(error, &help, &upstream, outcome));
+        }
+        match self
+            .call_tool_once(id, params, caller, surface, scope, &ctx, &mut None)
+            .await
+        {
+            // Once is enough: a server that refuses a fresh sign-in would
+            // send the person round in circles.
+            Err(error) if sign_in::wants_sign_in(&error) => {
+                let help = self
+                    .sign_in_help(&upstream, subject, caller.is_admin())
+                    .await;
+                Err(sign_in::explained(
+                    error,
+                    &help,
+                    &upstream,
+                    sign_in::RunSignIn::Open,
+                ))
+            }
+            answered => answered,
+        }
     }
 
     async fn list_resources(
@@ -1828,7 +1903,8 @@ impl GatewayManager {
                 Some(&owner),
                 oauth_subject,
             )
-            .await?;
+            .await
+            .map_err(|error| sign_in::readiness_error(error).into_contract_tool_error())?;
         let contract_hash = CapabilityContract::execution_hash_from_upstream_tool(&tool)?;
         let input_prefix = format!("cm{}", ctx.seq);
         let outcome = self
@@ -1944,7 +2020,7 @@ impl GatewayManager {
             None => self
                 .resolve_code_mode_upstream_tool(upstream, tool, Some(owner), oauth_subject)
                 .await
-                .map_err(CodeModeCallError::from)?,
+                .map_err(sign_in::readiness_error)?,
         };
         let previewed_contract_hash =
             CapabilityContract::execution_hash_from_upstream_tool(&previewed_tool)
@@ -1964,7 +2040,7 @@ impl GatewayManager {
         }
         self.ensure_upstream_tool_runtime_ready(upstream, Some(owner), oauth_subject)
             .await
-            .map_err(CodeModeCallError::from)?;
+            .map_err(sign_in::readiness_error)?;
         // A failed restart keeps the tools but no connection: connect again. If
         // that fails too, the call below says so (`not_connected` and this
         // error, or `rate_limited` during a hold). An OAuth upstream's own
@@ -2367,12 +2443,28 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
             "auth_required", "An authenticated subject is required to connect to this upstream.",
         ).with_tool(id.to_string()),
         CheckedToolCallError::Connect(error) => {
-            if let Some(auth) = error.downcast_ref::<labby_auth::upstream::types::OauthError>() {
-                CodeModeCallError::new(auth.kind(), labby_runtime::agent_error::sanitize_error_text(
-                    &auth.to_string(), MAX_UPSTREAM_MCP_MESSAGE_CHARS,
-                )).with_tool(id.to_string()).with_side_effects(CodeModeSideEffectRisk::NoneExpected)
+            let sign_in = crate::upstream::pool::sign_in_required::connect_needs_sign_in(&error);
+            let auth = error.downcast_ref::<labby_auth::upstream::types::OauthError>();
+            if auth.is_none() && !sign_in {
+                return upstream_not_connected_call_error(id);
+            }
+            let (kind, text) = auth.map_or_else(
+                || ("oauth_needs_reauth", error.to_string()),
+                |auth| (auth.kind(), auth.to_string()),
+            );
+            let error = CodeModeCallError::new(
+                kind,
+                labby_runtime::agent_error::sanitize_error_text(
+                    &text,
+                    MAX_UPSTREAM_MCP_MESSAGE_CHARS,
+                ),
+            )
+            .with_tool(id.to_string())
+            .with_side_effects(CodeModeSideEffectRisk::NoneExpected);
+            if sign_in {
+                sign_in::mark(error)
             } else {
-                upstream_not_connected_call_error(id)
+                error
             }
         }
         CheckedToolCallError::AuthorityChangedAfterDispatch => CodeModeCallError::new(
@@ -2399,6 +2491,9 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
                     ),
                 )
                 .with_tool(id.to_string()),
+                CapabilityCallError::SignInRequired { .. } => sign_in::mark(
+                    CodeModeCallError::new(kind, message).with_tool(id.to_string()),
+                ),
                 _ => CodeModeCallError::upstream_transport_classified(
                     id.to_string(),
                     kind,
@@ -2602,6 +2697,7 @@ fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str
         // the `queue_saturated` outcome the pool already logs/records.
         CapabilityCallError::QueueSaturated { message } => ("queue_saturated", message.clone()),
         CapabilityCallError::RateLimited { message } => ("rate_limited", message.clone()),
+        CapabilityCallError::SignInRequired { message } => ("oauth_needs_reauth", message.clone()),
         CapabilityCallError::ResponseTooLarge { message } => {
             ("response_too_large", message.clone())
         }

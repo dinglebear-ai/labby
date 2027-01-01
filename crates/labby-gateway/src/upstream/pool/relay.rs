@@ -1860,6 +1860,9 @@ impl UpstreamPool {
                     kind,
                     started.elapsed().as_millis(),
                 );
+                if subject.is_some() && super::sign_in_required::request_needs_sign_in(&error) {
+                    return Some(Err(super::CapabilityCallError::SignInRequired { message }));
+                }
                 Some(Err(
                     super::capability_call::capability_error_with_passthrough(
                         super::capability_call::upstream_error_passthrough(&error),
@@ -3041,7 +3044,11 @@ impl UpstreamPool {
                     )
                     .await;
                 }
-                return Err(self.rate_limited_connect_error(config, hold_subject, &error_text));
+                return Err(self
+                    .rate_limited_connect_error(config, hold_subject, &error_text)
+                    .or_else(|| {
+                        subject.and_then(|_| super::sign_in_required::sign_in_connect_error(&error))
+                    }));
             }
         };
         self.settle_held_connect(config, hold_subject, hold_epoch, None);
@@ -3065,7 +3072,9 @@ impl UpstreamPool {
                 .await;
                 conn.shutdown(&config.name, "relay.cancellation_sender.error")
                     .await;
-                return Err(None);
+                return Err(
+                    subject.and_then(|_| super::sign_in_required::sign_in_connect_error(&error))
+                );
             }
         };
         let peer = conn.peer.clone();

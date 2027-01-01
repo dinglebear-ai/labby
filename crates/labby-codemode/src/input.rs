@@ -264,6 +264,19 @@ impl RunInput {
         self.broker.request_input(requests).await
     }
 
+    /// Keep the run's budget paused while a person finishes something they
+    /// agreed to outside the app, until the guard drops.
+    #[must_use]
+    pub fn pause(&self) -> ClockPause {
+        self.clock.pause()
+    }
+
+    /// Whether both handles belong to one run.
+    #[must_use]
+    pub fn same_run(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.clock, &other.clock)
+    }
+
     /// Client capabilities the host may advertise upstream for this run.
     #[must_use]
     pub fn client_capabilities(&self) -> Option<Value> {

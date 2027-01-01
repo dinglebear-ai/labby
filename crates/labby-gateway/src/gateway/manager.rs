@@ -201,6 +201,8 @@ pub struct GatewayManager {
         Option<Arc<dyn crate::gateway::code_mode::native::CodeModeNativeProvider>>,
     /// Exact https origins a personal OAuth callback may return the browser to.
     pub(super) personal_oauth_return_origins: Arc<Vec<String>>,
+    /// Links that wait for a person to sign in to an upstream again.
+    pub(super) sign_in_links: Arc<super::sign_in::SignInLinks>,
     pub(super) agent_executions: Arc<AgentExecutionStore>,
     pub(super) agent_execution_cancellations:
         Arc<dashmap::DashMap<String, tokio_util::sync::CancellationToken>>,

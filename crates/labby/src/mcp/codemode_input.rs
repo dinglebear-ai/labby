@@ -24,7 +24,10 @@ use labby_codemode::{
     CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses,
 };
 use rmcp::ErrorData;
-use rmcp::model::{CallToolResponse, InputRequest, InputRequests, InputResponses, JsonObject};
+use rmcp::model::{
+    CallToolResponse, ElicitationCapability, InputRequest, InputRequests, InputResponses,
+    JsonObject,
+};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
@@ -65,6 +68,7 @@ impl CodeModeInputBroker for ChannelInputBroker {
         requests: CodeModeInputRequests,
     ) -> BoxFuture<'_, Result<CodeModeInputResponses, CodeModeInputError>> {
         Box::pin(async move {
+            self.check_shown(&requests)?;
             let (reply, answer) = oneshot::channel();
             self.asks
                 .try_send(InputAsk { requests, reply })
@@ -87,8 +91,38 @@ impl CodeModeInputBroker for ChannelInputBroker {
     }
 }
 
-/// Build a broker when the caller can answer form elicitation on the
-/// 2026-07-28 protocol, the only way Labby's stateless transports can ask.
+impl ChannelInputBroker {
+    /// Refuse a question in a form the caller's app said it cannot show. One
+    /// of them would otherwise end a run that has others to ask.
+    fn check_shown(&self, requests: &CodeModeInputRequests) -> Result<(), CodeModeInputError> {
+        let elicitation = self
+            .capabilities
+            .get("elicitation")
+            .and_then(|value| serde_json::from_value::<ElicitationCapability>(value.clone()).ok())
+            .unwrap_or_default();
+        for request in requests.values() {
+            let link = request
+                .pointer("/params/mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| mode == "url");
+            let shown = if link {
+                elicitation.supports_url()
+            } else {
+                elicitation.supports_form()
+            };
+            if !shown {
+                let what = if link { "links" } else { "forms" };
+                return Err(CodeModeInputError::Unavailable(format!(
+                    "the calling app cannot show {what}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Build a broker when the caller can answer elicitation, as a form or a link,
+/// on the 2026-07-28 protocol, the only way Labby's stateless transports can ask.
 pub(crate) fn broker_for(
     context: &RequestContext<RoleServer>,
     max_wait: Duration,
@@ -101,7 +135,7 @@ pub(crate) fn broker_for(
         .meta
         .client_capabilities()
         .and_then(|capabilities| capabilities.elicitation)
-        .filter(rmcp::model::ElicitationCapability::supports_form)?;
+        .filter(|elicitation| elicitation.supports_form() || elicitation.supports_url())?;
     if !modern {
         return None;
     }

@@ -20,6 +20,7 @@ mod oauth_subject_tests;
 mod reconstruction_tests;
 mod resources;
 pub(crate) mod search;
+pub(crate) mod sign_in;
 pub mod skills;
 mod tool_error;
 

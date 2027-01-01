@@ -134,6 +134,7 @@ mod relay_cancellation_tests;
 mod resources_exposure_tests;
 mod resources_list;
 mod resources_read;
+pub(crate) mod sign_in_required;
 mod skills;
 mod skills_exposure;
 mod skills_read;
@@ -538,6 +539,9 @@ pub struct UpstreamPool {
     /// evicted. Identity-scoped views read it so an OAuth upstream whose
     /// subject cannot connect shows why instead of an empty `last_error`.
     subject_connect_errors: Arc<RwLock<HashMap<(String, String), SubjectConnectErrorEntry>>>,
+    /// Outlives `subject_connections`, so a bare tool name still finds the
+    /// upstream its caller has to sign in to again.
+    known_subject_tools: Arc<sign_in_required::KnownSubjectTools>,
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
@@ -890,6 +894,7 @@ impl UpstreamPool {
             lifecycle_tasks: TaskTracker::new(),
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
+            known_subject_tools: Arc::default(),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),
