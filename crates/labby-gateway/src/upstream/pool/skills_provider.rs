@@ -115,40 +115,6 @@ impl SepSkillProvider {
             .map(|skill| SkillProviderEntry::from_validated(self.id.clone(), skill))
     }
 
-    /// Resolve a target and its ownership catalog under one operation deadline.
-    /// Cold direct retrieval overlaps enumeration; no target is admitted before
-    /// catalog-wide collisions and lifecycle invalidation have been checked.
-    pub async fn get_with_catalog(
-        &self,
-        request: &SkillGetRequest,
-    ) -> Result<(SkillGetResult, SkillDiscoverResult), SkillProviderError> {
-        let started = std::time::Instant::now();
-        let (get, (snapshot, source)) = self.get_target(request).await?;
-        let exposed = self.pool.apply_skill_exposure(
-            &self.config,
-            &snapshot,
-            self.subject.as_deref(),
-            source,
-        );
-        let catalog = SkillDiscoverResult {
-            skills: exposed
-                .skills
-                .into_iter()
-                .map(|skill| SkillProviderEntry::from_validated(self.id.clone(), skill))
-                .collect(),
-            source: exposed.source,
-            cache_age: (exposed.source == SkillDiscoverySource::Cached)
-                .then(|| Duration::from_secs(exposed.age_secs)),
-            ttl: exposed.ttl_ms.map(Duration::from_millis),
-            excluded_count: exposed.excluded_count,
-            truncated: exposed.truncated,
-        };
-        tracing::debug!(surface = "dispatch", service = "skills", action = "get", upstream = %self.config.name,
-            source = ?catalog.source, catalog_items = catalog.skills.len(), elapsed_ms = started.elapsed().as_millis(),
-            "completed targeted Skill retrieval with ownership catalog");
-        Ok((get, catalog))
-    }
-
     async fn get_target(
         &self,
         request: &SkillGetRequest,

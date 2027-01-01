@@ -345,7 +345,6 @@ fn one_catalog_can_hold_every_object_member_name() {
 #[test]
 fn upstreams_never_replace_a_built_in_helper() {
     let discovery = generate_discovery_js(&[], 0.5, &[]).expect("discovery");
-    let sandbox = crate::sandbox::javascript();
     let runtime = crate::js::Runtime::new(crate::js::Config::default()).expect("runtime");
     let eval = |script: String| -> serde_json::Value {
         let json: String = runtime
@@ -355,12 +354,12 @@ fn upstreams_never_replace_a_built_in_helper() {
         serde_json::from_str(&json).expect("json")
     };
     let built_ins: Vec<String> = serde_json::from_value(eval(format!(
-        "globalThis.callTool = (id) => id;\n{sandbox}\n{discovery}\n\
+        "globalThis.callTool = (id) => id;\n{discovery}\n\
          globalThis.before = Object.assign({{}}, codemode);\n\
          JSON.stringify(Object.keys(codemode));"
     )))
     .expect("names");
-    for known in ["search", "describe", "batch", "sandbox"] {
+    for known in ["search", "describe", "batch"] {
         assert!(built_ins.contains(&known.to_owned()), "{built_ins:?}");
     }
 

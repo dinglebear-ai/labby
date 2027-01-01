@@ -8,8 +8,6 @@ pub(crate) use labby_runtime::{env_non_empty, lab_home};
 use crate::error::ToolError;
 use crate::lab_action_unknown_tool_hint;
 
-use super::types::CatalogDescriptor;
-
 /// Replace the user's home-directory prefix with literal `~` so paths embedded
 /// in logs/responses don't leak the OS username. Self-contained copy of the
 /// host helper.
@@ -43,14 +41,4 @@ pub(crate) fn lab_action_unknown_tool() -> ToolError {
             lab_action_unknown_tool_hint()
         ),
     }
-}
-
-/// Serialized byte size of a catalog (host render-size accounting).
-pub fn serialized_catalog_size(entries: &[CatalogDescriptor]) -> Result<usize, ToolError> {
-    serde_json::to_vec(entries)
-        .map(|bytes| bytes.len())
-        .map_err(|err| ToolError::Sdk {
-            sdk_kind: "internal_error".to_string(),
-            message: format!("failed to serialize Code Mode catalog: {err}"),
-        })
 }

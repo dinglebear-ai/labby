@@ -15,31 +15,6 @@ const SIGN_IN_TABLES: [&str; 6] = [
 ];
 
 impl SqliteStore {
-    pub async fn upsert_verified_inbound_identity(
-        &self,
-        issuer: &str,
-        subject: &str,
-        email: &str,
-        verified_at: i64,
-    ) -> Result<(), AuthError> {
-        let issuer = issuer.to_string();
-        let subject = subject.to_string();
-        let email = crate::util::normalize_email(email);
-        self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO inbound_verified_identities
-                   (identity_issuer, subject, email, provider_generation, verified_at)
-                 SELECT ?1, ?2, ?3, generation, ?4 FROM inbound_identity_provider WHERE singleton = 1
-                 ON CONFLICT(identity_issuer, subject, provider_generation) DO UPDATE SET
-                   email = excluded.email, verified_at = excluded.verified_at",
-                params![issuer, subject, email, verified_at],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
-        })
-        .await
-    }
-
     pub async fn upsert_bound_verified_inbound_identity(
         &self,
         subject: &str,

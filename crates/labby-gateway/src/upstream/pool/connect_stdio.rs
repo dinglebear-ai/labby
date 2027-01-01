@@ -628,10 +628,6 @@ fn resolve_stdio_program(program: &std::ffi::OsStr) -> anyhow::Result<PathBuf> {
     )
 }
 
-fn ensure_not_protected_sandbox_path(path: &std::path::Path) -> anyhow::Result<()> {
-    ensure_not_protected_sandbox_path_against(path, protected_sandbox_roots())
-}
-
 fn protected_sandbox_roots() -> Vec<PathBuf> {
     [std::env::var_os("LABBY_HOME"), std::env::var_os("HOME")]
         .into_iter()

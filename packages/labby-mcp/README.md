@@ -552,8 +552,7 @@ diagnostics. `--quiet` suppresses console logs but never hides the actual error.
 > Registry browser, and device/fleet runtimes. Those products have been deleted
 > from source, manifests, packaging, and CI — not merely feature-gated.
 > `scripts/check-retired-features.sh` guards against reintroduction, and the
-> historical designs are archived under
-> [docs/archive/retired-labby](./docs/archive/retired-labby/). Plugin
+> historical designs remain in [Git history](https://github.com/dinglebear-ai/labby/tree/3fdf9b8b3/docs/archive/retired-labby). Plugin
 > marketplace assets now live in the separate
 > [dendrite](https://github.com/dinglebear-ai/dendrite) repo.
 
@@ -702,7 +701,6 @@ revision are maintained in [Cargo.toml](./Cargo.toml);
 | Path | Role |
 | --- | --- |
 | [crates/labby-primitives](./crates/labby-primitives) | Workspace dependency-leaf crate: `ActionSpec`/`ParamSpec`, `PluginMeta`/`EnvVar`/`Category`, `UiSchema`, static SSRF checks. |
-| [crates/labby-apis](./crates/labby-apis) | Pure SDK contracts for core HTTP behavior, setup, doctor, and Artifact control; no ambient product configuration. |
 | [crates/labby-auth](./crates/labby-auth) | OAuth/JWT/session middleware, route support, and upstream OAuth runtime. |
 | [crates/labby-runtime](./crates/labby-runtime) | Surface-neutral contracts and helpers: `ToolError`, gateway config DTOs, dispatch helpers, redaction, path safety, and security helpers. |
 | [crates/labby-codemode](./crates/labby-codemode) | Client-neutral Code Mode runner kernel, broker, result shaping, snippets, and TypeScript descriptor generation. |
@@ -723,7 +721,7 @@ revision are maintained in [Cargo.toml](./Cargo.toml);
 Shared operations belong in the owning extracted runtime or product dispatch.
 `labby-gateway` owns upstream discovery, routing, OAuth lifecycle, and the
 gateway Code Mode host; `labby-codemode` owns the host-neutral kernel.
-`labby-apis` remains a pure SDK boundary. Product adapters under
+Product adapters under
 `crates/labby/src` translate input, caller context, and output without duplicating
 authorization, validation, or operation semantics. See
 [Architecture](./docs/ARCH.md) and [Dispatch](./docs/dev/DISPATCH.md).

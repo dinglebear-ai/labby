@@ -18,7 +18,7 @@ pub(super) static LEGACY_ENCRYPTION_SNAPSHOT_HOOK: std::sync::LazyLock<
     std::sync::Mutex<Option<EncryptionSnapshotHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
-fn normalize_scopes(scopes: &[String]) -> Vec<String> {
+pub(super) fn normalize_scopes(scopes: &[String]) -> Vec<String> {
     merge_google_scopes(&[], scopes)
 }
 
@@ -52,7 +52,7 @@ fn google_token_context(subject: &str, client_id: &str, token_kind: &str) -> Vec
         .into_bytes()
 }
 
-fn encrypt_google_token(
+pub(super) fn encrypt_google_token(
     key: Option<&crate::at_rest::TokenEncryptionKey>,
     value: &str,
     subject: &str,
@@ -338,100 +338,6 @@ impl SqliteStore {
             )
             .map(|count| count.max(0) as u64)
             .map_err(sqlite_error)
-        })
-        .await
-    }
-
-    /// Persist a verified Google token bundle in the central broker row.
-    ///
-    /// Both access and refresh tokens are encrypted at rest. Every successful
-    /// write advances `generation`, which makes terminal invalidation safe when
-    /// refreshes and scope upgrades race.
-    pub async fn upsert_google_provider_token_bundle(
-        &self,
-        update: GoogleProviderCredentialUpdate,
-    ) -> Result<(), AuthError> {
-        let GoogleProviderCredentialUpdate {
-            subject,
-            email,
-            client_id,
-            granted_scopes,
-            access_token,
-            refresh_token,
-            token_received_at,
-            access_token_expires_at,
-            issuer,
-            refreshed,
-            scope_upgraded,
-        } = update;
-        let email = email
-            .map(|value| value.trim().to_ascii_lowercase())
-            .filter(|value| !value.is_empty());
-        let granted_scopes = normalize_scopes(&granted_scopes);
-        let granted_scopes_json = serde_json::to_string(&granted_scopes)
-            .map_err(|error| AuthError::Storage(format!("serialize Google scopes: {error}")))?;
-        let encrypted_access_token = encrypt_google_token(
-            self.enc_key.as_deref(),
-            &access_token,
-            &subject,
-            &client_id,
-            "access",
-        )?;
-        let encrypted_refresh_token = encrypt_google_token(
-            self.enc_key.as_deref(),
-            &refresh_token,
-            &subject,
-            &client_id,
-            "refresh",
-        )?;
-        let now = crate::util::now_unix();
-        let refreshed = i64::from(refreshed);
-        let scope_upgraded = i64::from(scope_upgraded);
-
-        self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO google_provider_credentials (
-                    subject, email, client_id, granted_scopes_json, access_token,
-                    refresh_token, token_received_at, access_token_expires_at, issuer,
-                    last_refresh_at, last_scope_upgrade_at, generation, created_at, updated_at
-                 ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                    CASE WHEN ?10 != 0 THEN ?12 ELSE NULL END,
-                    CASE WHEN ?11 != 0 THEN ?12 ELSE NULL END,
-                    1, ?12, ?12
-                 )
-                 ON CONFLICT(subject) DO UPDATE SET
-                    email = COALESCE(excluded.email, google_provider_credentials.email),
-                    client_id = excluded.client_id,
-                    granted_scopes_json = excluded.granted_scopes_json,
-                    access_token = excluded.access_token,
-                    refresh_token = excluded.refresh_token,
-                    token_received_at = excluded.token_received_at,
-                    access_token_expires_at = excluded.access_token_expires_at,
-                    issuer = COALESCE(excluded.issuer, google_provider_credentials.issuer),
-                    last_refresh_at = CASE WHEN ?10 != 0 THEN ?12
-                        ELSE google_provider_credentials.last_refresh_at END,
-                    last_scope_upgrade_at = CASE WHEN ?11 != 0 THEN ?12
-                        ELSE google_provider_credentials.last_scope_upgrade_at END,
-                    generation = google_provider_credentials.generation + 1,
-                    updated_at = ?12",
-                params![
-                    subject,
-                    email,
-                    client_id,
-                    granted_scopes_json,
-                    encrypted_access_token,
-                    encrypted_refresh_token,
-                    token_received_at,
-                    access_token_expires_at,
-                    issuer,
-                    refreshed,
-                    scope_upgraded,
-                    now,
-                ],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
         })
         .await
     }

@@ -480,25 +480,6 @@ impl AccessStore {
         }).await
     }
 
-    pub(crate) async fn tombstone_access_artifact(
-        &self,
-        installation_id: String,
-        kind: String,
-        public_id: String,
-        digest: [u8; 32],
-        generation: i64,
-        reason: String,
-        now: i64,
-    ) -> AccessStoreResult<MutationOutcome> {
-        self.tombstone_access_artifacts(
-            installation_id,
-            vec![(kind, public_id, digest, generation)],
-            reason,
-            now,
-        )
-        .await
-    }
-
     pub(crate) async fn tombstone_access_artifacts(
         &self,
         installation_id: String,
@@ -1110,7 +1091,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn issue_revoke_and_tombstone_are_generation_bound_and_terminal() {
+    async fn issue_and_revoke_are_generation_bound_and_terminal() {
         let (_directory, store) = store().await;
         store.activate_bootstrap_proof(activation()).await.unwrap();
         store.consume_bootstrap_proof(consumption()).await.unwrap();
@@ -1144,25 +1125,6 @@ mod tests {
         assert!(
             store
                 .introspect_project_credential("credential-2".into(), 1, 41)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        store
-            .tombstone_access_artifact(
-                "installation-1".into(),
-                "credential".into(),
-                "credential-1".into(),
-                [5; 32],
-                1,
-                "cleanup".into(),
-                50,
-            )
-            .await
-            .unwrap();
-        assert!(
-            store
-                .introspect_project_credential("credential-1".into(), 1, 51)
                 .await
                 .unwrap()
                 .is_none()

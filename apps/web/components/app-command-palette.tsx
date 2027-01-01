@@ -39,7 +39,6 @@ import {
   DialogPortal,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Kbd, KbdGroup } from '@/components/ui/kbd'
 import { ActionConfirmationDialog } from '@/components/action-confirmation-dialog'
 import { REMOVE_GATEWAY_CONFIRM_LABEL, removeGatewayDescription } from '@/components/gateway/gateway-confirmations'
 import { PaletteAddServer } from '@/components/palette/palette-add-server'
@@ -138,10 +137,6 @@ const SEARCH_DEBOUNCE_MS = 200
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function isMacOS(): boolean {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
-}
-
 /**
  * Where a catalog service takes its actions: `/v1/{service}`, except the access
  * service, whose dispatch route is nested (docs/services/ACCESS.md).
@@ -168,35 +163,6 @@ function parseInstanceLabels(description: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && s.length <= 64)
-}
-
-
-
-// ── Public components ─────────────────────────────────────────────────────────
-
-export function AppCommandPaletteTrigger() {
-  const modKey = isMacOS() ? '⌘' : 'Ctrl'
-  return (
-    <button
-      type="button"
-      onClick={() => window.dispatchEvent(new Event(OPEN_COMMAND_PALETTE_EVENT))}
-      className="hidden min-w-[220px] items-center justify-between gap-3 rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface px-3 py-1.5 text-left text-xs text-aurora-text-muted transition hover:border-aurora-border-strong hover:bg-aurora-hover-bg hover:text-aurora-text-primary md:flex"
-      aria-label="Open command palette"
-    >
-      <span className="inline-flex items-center gap-2">
-        <Search className="size-3.5" />
-        Search or jump...
-      </span>
-      <KbdGroup>
-        <Kbd className="border border-aurora-border-default bg-aurora-panel-medium text-[10px] text-aurora-text-muted">
-          {modKey}
-        </Kbd>
-        <Kbd className="border border-aurora-border-default bg-aurora-panel-medium text-[10px] text-aurora-text-muted">
-          K
-        </Kbd>
-      </KbdGroup>
-    </button>
-  )
 }
 
 export interface AppCommandPaletteProps { initialOpen?: boolean }

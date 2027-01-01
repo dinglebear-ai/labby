@@ -1065,7 +1065,6 @@ fn invalid_protected_route(
 // Some entries are only referenced from tests after the gateway runtime moved to
 // `labby-gateway`; keep them as the public `labby::config` surface and silence the
 // bin-target unused-import lint.
-#[allow(unused_imports)]
 pub use labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX;
 pub use labby_runtime::gateway_config::{
     CodeModeConfig, CodeModeResultShapePolicy, ConfigError, GatewayConfig, GatewayImportMode,
@@ -1079,7 +1078,6 @@ pub use labby_runtime::gateway_config::{
 // Re-exported for the public `labby::config` API surface (consumed by the
 // `upstream_oauth` integration test); not referenced within the binary build,
 // so silence the bin-target unused-import lint.
-#[allow(unused_imports)]
 pub use labby_runtime::gateway_config::canonicalize_upstream_url;
 
 /// Table/json formatting defaults.

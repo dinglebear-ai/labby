@@ -72,18 +72,6 @@ export function successRatePercent(total: number, failed: number): number | null
   return Math.round((ok / total) * 100)
 }
 
-/**
- * Stable identity of the current server-warning set. Changes whenever a
- * warning is added or removed, so a dismissed banner re-surfaces on new
- * warnings rather than staying hidden forever.
- */
-export function warningsSignature(gateways: Gateway[]): string {
-  return gateways
-    .flatMap((gateway) => gateway.warnings.map((warning) => `${gateway.id}:${warning.code}`))
-    .sort()
-    .join('|')
-}
-
 /** Compact relative time: `now`, `45s`, `12m`, `3h`, `5d` ago. */
 export function formatRelativeTime(ts: number, now: number = Date.now()): string {
   const diff = Math.max(0, now - ts)

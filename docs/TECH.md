@@ -74,7 +74,6 @@ The current Rust workspace is composed of:
 
 - `labby` — product binary and surface composition
 - `labby-agent-host` — AHP host driving ACP coding agents under the owner's accounts
-- `labby-apis` — small shared API/core contracts for doctor and setup
 - `labby-auth` — inbound and upstream OAuth/authentication primitives
 - `labby-browser` — surface-neutral browser bridge runtime and persistence
 - `labby-codemode` — Code Mode runtime contracts and snippet support
@@ -88,12 +87,11 @@ The current Rust workspace is composed of:
 - `labby-js-heap` — memory limit of the Code Mode engine
 - `xtask` — repository automation
 
-The root workspace has 15 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
+The root workspace has 14 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
 
 ## Feature Gating
 
-`labby` owns product feature slices. `labby-apis` has no product feature matrix
-and keeps only empty compatibility aggregates plus test utilities.
+`labby` owns product feature slices.
 
 Current `labby` rules:
 
@@ -206,7 +204,6 @@ uploads both Rustdoc trees as the `rustdoc-html` artifact for inspection.
 Useful scoped checks:
 
 ```bash
-cargo test -p labby-apis
 cargo nextest run -p labby --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc -p labby-runtime --all-features --no-deps --document-private-items
 ```

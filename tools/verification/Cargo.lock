@@ -491,7 +491,6 @@ dependencies = [
  "serde",
  "serde_json",
  "verify-core",
- "verify-scenario",
 ]
 
 [[package]]

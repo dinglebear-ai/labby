@@ -8,7 +8,6 @@
 //! holds is lent as the access token of the hour. See
 //! `docs/design/AGENT_HOST_RELAY.md`.
 
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension as _, Row, TransactionBehavior, params};
@@ -750,13 +749,6 @@ impl Accounts {
             _ if record.account.chatgpt => self.chatgpt_version(record).0,
             _ => String::new(),
         }
-    }
-
-    /// The accounts `owner` shares.
-    pub async fn shared_ids(&self, owner: &OwnerId) -> Result<HashSet<AccountId>> {
-        let accounts = self.list(owner, None).await?;
-        let shared = accounts.into_iter().filter(|account| account.shared);
-        Ok(shared.map(|account| account.id).collect())
     }
 
     /// `account`, if the machine's owner shares it. One they do not share

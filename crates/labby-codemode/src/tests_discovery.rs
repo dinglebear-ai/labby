@@ -230,33 +230,6 @@ fn catalog_kind_is_source_neutral_and_extensible() {
 }
 
 #[test]
-fn generic_search_and_describe_cover_future_catalog_kinds() {
-    let entries = vec![
-        tool("github", "issues", "catalog capability"),
-        capability(CodeModeCatalogKind::Resource, "github", "readme"),
-        capability(CodeModeCatalogKind::Prompt, "github", "review"),
-        capability(CodeModeCatalogKind::Skill, "labby", "adversarial_review"),
-        capability(CodeModeCatalogKind::Subagent, "labby", "reviewer"),
-    ];
-
-    let response =
-        search_visible_catalog(&entries, &ToolScope::default(), "catalog capability", 50).unwrap();
-    assert_eq!(response.total, 5);
-    assert_eq!(response.results.len(), 5);
-
-    let skill = describe_visible_catalog(
-        &entries,
-        &ToolScope::default(),
-        "skill.labby.adversarial_review",
-    )
-    .unwrap();
-    assert_eq!(skill.id, "skill::labby::adversarial_review");
-    assert_eq!(skill.kind, CodeModeCatalogKind::Skill);
-    assert_eq!(skill.typescript, None);
-    assert_eq!(skill.typescript_omitted, None);
-}
-
-#[test]
 fn progressive_disclosure_helpers_preserve_retrieval_identity() {
     let resource = CatalogDescriptor::metadata(
         CodeModeCatalogKind::Resource,

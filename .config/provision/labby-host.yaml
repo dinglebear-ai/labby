@@ -24,7 +24,6 @@ packages:
         - python3
         - zsh
         - ffmpeg
-        - libcap-ng0
 
 actions:
   - action: |-

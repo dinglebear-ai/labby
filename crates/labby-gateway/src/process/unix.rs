@@ -59,24 +59,6 @@ pub fn pid_is_alive(pid: u32) -> bool {
     matches!(send_signal(pid, None), Ok(()) | Err(Errno::EPERM))
 }
 
-#[cfg(target_os = "linux")]
-pub fn read_cmdline(pid: u32) -> Option<String> {
-    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    if raw.is_empty() {
-        return None;
-    }
-    let parts: Vec<String> = raw
-        .split(|byte| *byte == 0)
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| String::from_utf8_lossy(segment).into_owned())
-        .collect();
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
-}
-
 #[cfg(unix)]
 pub fn process_group_id(pid: u32) -> Option<u32> {
     if pid == 0 {

@@ -6,7 +6,6 @@ import {
   aggregateToolsFromGateways,
   filterGateways,
   filterTools,
-  gatewayMatchesCodeModeSearch,
   matchesGatewayStatusFacet,
   sortToolRows,
   type ToolInventoryRow,
@@ -206,8 +205,6 @@ test('servers and their tools are found by every name the console shows for the 
     assert.deepEqual(result.map((gateway) => gateway.id), ['named'], search)
     const tools = filterTools(aggregateToolsFromGateways([named, disconnectedGateway]), { search, gatewayIds: [], exposure: 'all', transport: [] })
     assert.deepEqual(tools.map((row) => row.toolName), ['gateway', 'unifi'], search)
-    assert.equal(gatewayMatchesCodeModeSearch(named, search), true, search)
-    assert.equal(gatewayMatchesCodeModeSearch(disconnectedGateway, search), false, search)
   }
 })
 

@@ -13,7 +13,6 @@ test('includes canonical markdown and excludes non-product documentation', () =>
   assert.equal(shouldIncludeDoc('README.md'), true)
   assert.equal(shouldIncludeDoc('services/GATEWAY.md'), true)
   assert.equal(shouldIncludeDoc('generated/action-catalog.md'), true)
-  assert.equal(shouldIncludeDoc('archive/README.md'), false)
   assert.equal(shouldIncludeDoc('sessions/2026-09-15.md'), false)
   assert.equal(shouldIncludeDoc('superpowers/research.md'), false)
   assert.equal(shouldIncludeDoc('CLAUDE.md'), false)

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 
 import { mockGateways } from '../api/mock-data.ts'
 import {
-  buildGatewayDocsSnapshot,
   buildGatewaySettingsSnapshot,
 } from './admin-insights.ts'
 
@@ -31,16 +30,4 @@ test('buildGatewaySettingsSnapshot reports browser session mode when a token exi
 
   assert.equal(snapshot.authModeLabel, 'Browser session')
   assert.equal(snapshot.runtimeLabel, 'Live control plane')
-})
-
-test('buildGatewayDocsSnapshot derives operator-facing guidance from the current fleet', () => {
-  const docs = buildGatewayDocsSnapshot(mockGateways, 4)
-
-  assert.equal(docs.totalGateways, 5)
-  assert.equal(docs.connectedGateways, 4)
-  assert.equal(docs.warningCount, 3)
-  assert.equal(docs.httpGateways, 2)
-  assert.equal(docs.stdioGateways, 3)
-  assert.equal(docs.supportedServices, 4)
-  assert.equal(docs.exposedTools, 24)
 })

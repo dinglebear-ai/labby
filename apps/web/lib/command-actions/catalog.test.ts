@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fetchCatalog } from './catalog'
+import { fetchCatalog } from './catalog-fetch'
 
 test('catalog fetch retains action normalization and optional service defaults', async () => {
   const original = globalThis.fetch

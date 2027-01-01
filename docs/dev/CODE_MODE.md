@@ -1321,8 +1321,8 @@ additional per-call confirmation or pause step on top of that. Concretely:
 - **CLI:** Code Mode execution is operator-driven and always execute-capable,
   so destructive upstream calls are permitted unconditionally.
 
-Code Mode keeps a best-effort **append-only step journal** and read-only notebook
-projection for each `codemode.step(name, fn)` boundary (owner-scoped and
+Code Mode keeps a best-effort **append-only step journal**
+for each `codemode.step(name, fn)` boundary (owner-scoped and
 redacted at rest). The callback executes in the current run; current runtime
 code never reads an older journal row to resume or replay it. Persistence is
 detached after the response, so a successful Code Mode response is not proof
@@ -1453,15 +1453,6 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
     (default `100`).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — cap on simultaneous ephemeral overflow
     runners (default `64`, which is also the maximum).
-
-### Experimental disposable workloads
-
-The optional `codemode-microsandbox` product feature adds
-`codemode.sandbox.run()` for operator-profiled guest workloads. It uses the
-local Rust SDK, inline file projection, bounded resources, and the existing
-unscoped local-provider authorization. This is separate from runner isolation.
-See the [sandbox spike](../design/CODEMODE_SANDBOX_SPIKE.md) for setup, verified
-behavior, and production gaps. It is disabled by default.
 
 ### Microsandbox runner isolation (opt in)
 

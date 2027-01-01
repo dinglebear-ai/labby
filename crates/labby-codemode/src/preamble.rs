@@ -126,7 +126,6 @@ const CODEMODE_TOP_LEVEL_RESERVED: &[&str] = &[
     "getSkill",
     "readSkill",
     "run",
-    "sandbox",
     "step",
     "batch",
 ];

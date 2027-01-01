@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Run one shard of the workspace or gateway-only test suite.
+# Run one shard of the workspace test suite.
 #
 # `archive` (CI's precompiled suites) executes a prebuilt nextest archive from
 # NEXTEST_ARCHIVE and compiles nothing, so every shard can partition the
 # tests in its archive. It extracts into the checkout so compile-time paths such as
 # CARGO_BIN_EXE_* and CARGO_MANIFEST_DIR stay valid.
 #
-# The compiling suites (`all-features`, `gateway-only`) select a small Cargo
+# The compiling suite (`all-features`) selects a small Cargo
 # target set first: nextest compiles every selected target before applying
 # test filters, so a hash partition over the whole workspace would still link
 # all of `crates/labby/tests` on every runner.
@@ -28,7 +28,7 @@ unit_shards=4
 harness_dedup='not test(live_labby::) | binary(=live_process_harness)'
 
 usage() {
-  echo "usage: $0 <unit-1..${unit_shards}|labby-int-1..${labby_integration_shards}|crates|migrations> [all-features|gateway-only|archive]" >&2
+  echo "usage: $0 <unit-1..${unit_shards}|labby-int-1..${labby_integration_shards}|crates|migrations> [all-features|archive]" >&2
   echo "       $0 <crates-unit-1..${unit_shards}|route-tools> archive" >&2
   echo "       $0 doctests" >&2
   exit 64
@@ -109,10 +109,6 @@ case "$suite" in
   all-features)
     common=(--all-features --locked --profile ci)
     unit_packages=(--workspace)
-    ;;
-  gateway-only)
-    common=(--no-default-features --features "gateway,proxy-testkit" --locked --profile ci)
-    unit_packages=(-p labby)
     ;;
   *) usage ;;
 esac

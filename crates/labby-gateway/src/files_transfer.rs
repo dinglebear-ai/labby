@@ -122,12 +122,6 @@ impl ResolvedTarget {
         &self.method
     }
 
-    /// Whether the original target sends the file as a multipart form.
-    #[must_use]
-    pub fn is_form(&self) -> bool {
-        self.form.is_some()
-    }
-
     /// The `Content-Type` the target asks for, when it lists one.
     #[must_use]
     pub fn content_type(&self) -> Option<&HeaderValue> {

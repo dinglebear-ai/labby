@@ -1,4 +1,4 @@
-import type { Gateway, DiscoveredTool } from '@/lib/types/gateway'
+import type { Gateway } from '@/lib/types/gateway'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
 import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 
@@ -57,13 +57,6 @@ export function matchesGatewayStatusFacet(
 /** Every name the console shows for a server: its identifier, that identifier spelled out, and its label. */
 function gatewaySearchNames(gateway: Pick<Gateway, 'name' | 'display_name'>): string[] {
   return [gateway.name, gatewayDisplayName(gateway.name), gateway.display_name ?? '']
-}
-
-function toolMatchesSearch(tool: DiscoveredTool, gateway: Gateway, search: string): boolean {
-  const normalizedSearch = search.trim().toLowerCase()
-  if (!normalizedSearch) return true
-  const haystack = [tool.name, tool.description ?? '', ...gatewaySearchNames(gateway)].join(' ').toLowerCase()
-  return haystack.includes(normalizedSearch)
 }
 
 export function aggregateToolsFromGateways(gateways: Gateway[]): ToolInventoryRow[] {
@@ -147,9 +140,4 @@ export function filterTools(rows: ToolInventoryRow[], state: ToolFilterState): T
 
 export function sortToolRows(rows: ToolInventoryRow[]): ToolInventoryRow[] {
   return [...rows].sort((a, b) => a.toolName.localeCompare(b.toolName, undefined, { sensitivity: 'base' }))
-}
-
-export function gatewayMatchesCodeModeSearch(gateway: Gateway, search: string): boolean {
-  if (!search.trim()) return true
-  return gateway.discovery.tools.some((tool) => toolMatchesSearch(tool, gateway, search))
 }

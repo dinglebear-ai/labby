@@ -354,30 +354,6 @@ impl UpstreamPool {
         }
     }
 
-    /// Filter out upstream tools whose names collide with built-in service tools.
-    ///
-    /// Built-in lab services permanently take precedence. Upstream tools with
-    /// colliding names are dropped with a warning.
-    pub async fn filter_collisions(&self, builtin_names: &[&str]) {
-        let mut catalog = self.catalog_write().await;
-        for entry in catalog.values_mut() {
-            let collisions: Vec<String> = entry
-                .tools
-                .keys()
-                .filter(|name| builtin_names.contains(&name.as_str()))
-                .cloned()
-                .collect();
-            for name in &collisions {
-                tracing::warn!(
-                    upstream = %entry.name,
-                    tool = %name,
-                    "upstream tool name collides with built-in service — rejecting upstream tool"
-                );
-                entry.tools.remove(name);
-            }
-        }
-    }
-
     /// Get the number of connected upstreams.
     pub async fn upstream_count(&self) -> usize {
         self.catalog.read().await.len()

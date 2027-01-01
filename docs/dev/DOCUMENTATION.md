@@ -204,7 +204,7 @@ independently.
 ## In-app documentation viewer
 
 The web UI build runs `apps/web/scripts/sync-docs.mjs`, which copies `docs/`
-into the export without `archive/`, `sessions/`, `superpowers/` and instruction
+into the export without `sessions/`, `superpowers/` and instruction
 files. The `/docs` page shows one of those files, named by `?doc=` with a path
 below `docs/`. Without `?doc=` it opens `README.md`; a path the build does not
 hold is reported as a missing document.
@@ -227,7 +227,7 @@ trees. A normal documentation audit must not edit, move, retire, or link-audit
 them. Explicitly approved PR changes require the maintainer-applied
 `protected-docs-approved` label under the protected-docs workflow.
 
-`docs/archive/` is historical. `docs/references/` is an untracked external
+`docs/references/` is an untracked external
 reference cache. Plans and feature packets are not implemented fact; maintained
 ones may still receive link checks, but should point back to current contracts
 when completed. Preserve their historical evidence rather than silently

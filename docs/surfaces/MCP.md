@@ -640,8 +640,8 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
 
 Finding servers, skills and plugins is the [`discover`](../services/DISCOVER.md)
 tool. The MCP server does not expose ACP, Marketplace, Registry-browser, Fleet/node,
-Deploy-product, or old Agent Artifact Manager tools. Historical contracts are
-preserved only under [../archive/retired-labby](../archive/retired-labby/).
+Deploy-product, or old Agent Artifact Manager tools. Historical contracts
+remain only in Git history.
 
 On Linux, File Stash uses the ordinary one-tool service shape for
 bounded metadata operations and exposes authorized file reads as

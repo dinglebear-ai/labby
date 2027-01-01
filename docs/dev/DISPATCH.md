@@ -39,22 +39,10 @@ This prevents:
 The product adapters call shared dispatch or the owning extracted runtime:
 
 - `labby-primitives`, `labby-runtime`, `labby-gateway`, `labby-codemode`, and `labby-auth`
-- `labby-apis` where pure SDK/HTTP contracts are needed
 - `crates/labby/src/dispatch`
 - `crates/labby/src/cli`
 - `crates/labby/src/mcp`
 - `crates/labby/src/api`
-
-### `labby-apis`
-
-`labby-apis` owns:
-
-- pure setup, doctor, and provider-neutral Artifact control contracts
-- shared HTTP primitives, request/response types, and SDK error taxonomy
-
-It does not own product-surface dispatch or the upstream MCP gateway. The latter
-lives in `labby-gateway`; services need not introduce an SDK client when their
-operation is owned by a local or extracted runtime.
 
 ### `crates/labby/src/dispatch`
 
@@ -268,8 +256,7 @@ Surface adapters receive `ToolError` directly and handle it for their transport:
 - API: the local `ApiError` wrapper implements `IntoResponse` and maps `kind()`
   to HTTP status while preserving the recovery envelope
 
-`ToolError` must not be constructed or pattern-matched inside `labby-apis`. Its
-definition lives in `labby-runtime/src/error.rs` and product dispatch re-exports it.
+The definition of `ToolError` lives in `labby-runtime/src/error.rs` and product dispatch re-exports it.
 
 The canonical shared error vocabulary remains defined by [ERRORS.md](./ERRORS.md).
 

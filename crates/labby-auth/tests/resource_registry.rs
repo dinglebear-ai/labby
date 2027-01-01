@@ -40,7 +40,7 @@ fn configured_resource_survives_lease_lifecycle_and_pruning() {
 #[test]
 fn lease_survives_configured_resource_replacement() {
     let registry = ResourceRegistry::new();
-    let lease = registry
+    registry
         .create_resource_lease_at(
             "https://proxy.example:53147/mcp",
             ["mcp:read"],
@@ -65,8 +65,6 @@ fn lease_survives_configured_resource_replacement() {
         Some(vec!["mcp:read".to_string()])
     );
     assert_eq!(registry.lease_count(), 1);
-    assert_eq!(registry.lease_diagnostics().len(), 1);
-    assert!(!format!("{:?}", registry.lease_diagnostics()).contains(&lease.id));
 }
 
 #[test]

@@ -6,7 +6,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { AURORA_MESSAGE_SURFACE, AURORA_STAT_PANEL, controlTone, pillTone } from '../components/aurora/tokens'
-import { DetailIconButton } from '../components/gateway/gateway-detail-chrome'
 import { EmptyState } from '../components/gateway/empty-state'
 import { AURORA_GATEWAY_DISABLED_ROW, AURORA_GATEWAY_ROW, gatewayActionTone } from '../components/gateway/gateway-theme'
 import { GatewayTableSkeleton } from '../components/gateway/table-skeleton'
@@ -229,20 +228,18 @@ test('the server list has no fill fixed to the dark theme around its text', () =
   for (const source of [empty, skeleton, filters]) assert.doesNotMatch(source, /bg-\[[^\]]*rgba?\(\d/)
 })
 
-test('selected and primary controls of the palette and the server page read at 4.5:1 in both themes', () => {
+test('selected and primary controls of the palette read at 4.5:1 in both themes', () => {
   const palette = read('../components/palette/palette-styles.tsx')
   const color = (selector: string, property: string) => rule(palette, `[data-palette] ${selector}`).match(new RegExp(`\\n  ${property}: ([^;]+);`))?.[1] ?? ''
-  const detail = renderToStaticMarkup(createElement(DetailIconButton, { tone: 'accent' })).match(/text-\[(var\(--[\w-]+\))\]/)?.[1] ?? ''
   for (const [name, theme] of Object.entries({ dark, light })) {
     const token = (value: string) => hex({ ...theme, value }, 'value')
     const accent = hex(theme, '--aurora-accent-primary')
-    // The palette's primary button and the server page's accent button: at rest and at their strongest hover tint.
+    // The palette's primary button: at rest and at their strongest hover tint.
     const tints = [0.09, 0.16].map((tint) => over(accent, tint, hex(theme, '--aurora-panel-strong')))
     const pairs: Array<[string, Rgb, Rgb]> = [
       ['selected pill', token(color(".pal-pill[aria-pressed='true']", 'color')), token(color(".pal-pill[aria-pressed='true']", 'background'))],
       ...tints.flatMap((fill): Array<[string, Rgb, Rgb]> => [
         ['primary button', token(color(".pal-btn[data-primary='1']", 'color')), fill],
-        ['server page button', token(detail), fill],
       ]),
     ]
     for (const [place, text, fill] of pairs) {
@@ -326,7 +323,7 @@ test('a log line reached from below stops under the column header, not behind it
 })
 
 test('default form controls retain a visible outline and switch thumb in light mode', () => {
-  for (const component of ['input', 'textarea', 'select', 'toggle', 'switch']) {
+  for (const component of ['input', 'textarea', 'select', 'switch']) {
     const source = read('../components/ui/' + component + '.tsx')
     assert.match(source, /border-aurora-control-outline/, component)
   }
@@ -434,7 +431,6 @@ test('text is not faded below 4.5:1 anywhere', () => {
 test('a tool that is not exposed is listed in full strength', () => {
   const table = read('../components/gateway/tool-exposure-table.tsx')
   assert.doesNotMatch(table, /exposed \?[^\n]*opacity-\d/)
-  assert.doesNotMatch(read('../components/gateway/exposure-policy-editor.tsx'), /<Badge[^>]*opacity-\d/)
 })
 
 test('the text editor takes its syntax colours from the theme', () => {

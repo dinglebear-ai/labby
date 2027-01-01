@@ -41,15 +41,13 @@ runs:
         # Toolchain prerequisites shared by every Rust job. Deliberately no GTK,
         # WebKit, or other GUI packages: no job builds a GUI, and they do not
         # exist on every runner image, so requiring them fails jobs in setup.
-        packages="build-essential lld pkg-config libssl-dev libdbus-1-dev libcap-ng-dev"
+        packages="build-essential lld pkg-config libssl-dev libdbus-1-dev"
         need_install=false
         command -v cc >/dev/null 2>&1 || need_install=true
         command -v ld.lld >/dev/null 2>&1 || need_install=true
         command -v pkg-config >/dev/null 2>&1 || need_install=true
         pkg-config --exists openssl 2>/dev/null || need_install=true
         pkg-config --exists dbus-1 2>/dev/null || need_install=true
-        # Optional Microsandbox SDK all-feature builds link cap-ng on Linux.
-        pkg-config --exists libcap-ng 2>/dev/null || need_install=true
         if [ "$need_install" = false ]; then
           exit 0
         fi
