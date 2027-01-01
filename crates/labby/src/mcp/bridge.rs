@@ -61,6 +61,7 @@ use rmcp::service::{
 };
 use rmcp::{ClientHandler, ErrorData, RoleClient, RoleServer, ServerHandler};
 
+use labby_gateway::upstream::pool::is_task_acknowledgement;
 use labby_runtime::agent_error::AgentErrorContext;
 
 use crate::mcp::agent_error::internal as internal_agent_error;
@@ -1079,16 +1080,17 @@ impl ServerHandler for BridgeServerHandler {
         request: UpdateTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        match self
+        let result = self
             .forward_request(
                 ClientRequest::UpdateTaskRequest(UpdateTaskRequest::new(request)),
                 &context,
                 "update_task",
             )
-            .await?
-        {
-            ServerResult::TaskAckResult(_) | ServerResult::EmptyResult(_) => Ok(()),
-            _ => Err(unexpected_response("update_task")),
+            .await?;
+        if is_task_acknowledgement(&result) {
+            Ok(())
+        } else {
+            Err(unexpected_response("update_task"))
         }
     }
 
@@ -1097,16 +1099,17 @@ impl ServerHandler for BridgeServerHandler {
         request: CancelTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
-        match self
+        let result = self
             .forward_request(
                 ClientRequest::CancelTaskRequest(CancelTaskRequest::new(request)),
                 &context,
                 "cancel_task",
             )
-            .await?
-        {
-            ServerResult::TaskAckResult(_) | ServerResult::EmptyResult(_) => Ok(()),
-            _ => Err(unexpected_response("cancel_task")),
+            .await?;
+        if is_task_acknowledgement(&result) {
+            Ok(())
+        } else {
+            Err(unexpected_response("cancel_task"))
         }
     }
 

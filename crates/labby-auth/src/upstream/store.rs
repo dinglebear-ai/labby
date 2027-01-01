@@ -445,6 +445,8 @@ impl StateStore for SqliteStateStore {
                 expected_issuer,
                 require_issuer,
                 requested_scopes: state.requested_scopes,
+                token_endpoint: state.token_endpoint,
+                redirect_uri: state.redirect_uri,
                 created_at,
                 expires_at: created_at.saturating_add(STATE_TTL_SECS),
             };
@@ -499,6 +501,8 @@ impl StateStore for SqliteStateStore {
                 );
                 state.created_at = created_at;
                 state.requested_scopes = r.requested_scopes;
+                state.token_endpoint = r.token_endpoint;
+                state.redirect_uri = r.redirect_uri;
                 Ok(Some(state))
             })
             .unwrap_or(Ok(None))
@@ -660,10 +664,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorization_state_round_trips_issuer_requirement_and_requested_scopes() {
+    async fn authorization_state_round_trips_everything_rmcp_checks() {
         let store = make_state_store(temp_store().await, "acme", "alice");
         let csrf = "issuer-bound-state";
-        let state = StoredAuthorizationState::new_with_expected_issuer(
+        let mut state = StoredAuthorizationState::new_with_expected_issuer(
             &PkceCodeVerifier::new("verifier-value".to_string()),
             &CsrfToken::new(csrf.to_string()),
             Some("https://auth.example/tenant".to_string()),
@@ -671,8 +675,14 @@ mod tests {
         )
         .with_requested_scopes(vec!["mcp:read".to_string(), "mcp:write".to_string()]);
 
+        state.token_endpoint = Some("https://auth.example/token".to_string());
+        state.redirect_uri = Some("https://lab.example/callback".to_string());
+        // The next field rmcp adds must fail here, not at someone's sign-in.
+        let saved = serde_json::to_value(&state).unwrap();
+
         store.save(csrf, state).await.unwrap();
         let loaded = store.load(csrf).await.unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), saved);
         assert_eq!(
             loaded.expected_issuer.as_deref(),
             Some("https://auth.example/tenant")
@@ -696,6 +706,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: true,
                 requested_scopes: vec!["mcp:read".to_string()],
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now,
                 expires_at: now + 300,
             })
@@ -734,6 +746,8 @@ mod tests {
             expected_issuer: None,
             require_issuer: false,
             requested_scopes: Vec::new(),
+            token_endpoint: None,
+            redirect_uri: None,
             created_at: now - 400,
             expires_at: now - 1, // already expired
         };
