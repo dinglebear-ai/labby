@@ -80,3 +80,20 @@ fn support_needs_the_form_mode() {
     assert!(!declares(json!({})));
     assert!(!supported(&ClientCapabilities::default()));
 }
+
+/// Its client declared forms, not links to open.
+#[test]
+fn a_link_to_open_is_not_a_form_whatever_its_meta_says() {
+    let asked: ElicitRequest = serde_json::from_value(json!({
+        "method": "elicitation/create",
+        "params": {
+            "mode": "url",
+            "message": "Open",
+            "url": "https://example.com",
+            "elicitationId": "1",
+            "_meta": { (ELICITATION_EXTENSION): { "requestedSchema": schema() } }
+        }
+    }))
+    .expect("request");
+    assert!(!is_extended(&asked));
+}

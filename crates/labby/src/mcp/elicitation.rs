@@ -25,6 +25,8 @@ struct PendingConfirmation {
     binding: String,
     owner: String,
     expires: Instant,
+    /// It was asked with a button. The setting can change before the answer.
+    button: bool,
 }
 
 fn pending_confirmations() -> &'static Mutex<HashMap<String, PendingConfirmation>> {
@@ -170,7 +172,7 @@ fn button_form(_: String, _: &str) -> Option<ElicitRequest> {
     None
 }
 
-/// Whether the caller can put a question to a person.
+/// Whether the client shows forms of the core protocol.
 pub(crate) fn supports_confirmation(request: &CallToolRequestParams) -> bool {
     request
         .meta
@@ -197,7 +199,16 @@ fn ask(
     binding: &str,
     owner: &str,
 ) -> DestructiveConfirmation {
-    if !supports_confirmation(request) {
+    let asks_with_button = button.is_some();
+    // An older client declares only the extension when it shows its forms.
+    let older = || {
+        request
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.protocol_version())
+            .is_none_or(|version| version < rmcp::model::ProtocolVersion::V_2026_07_28)
+    };
+    if !supports_confirmation(request) && !(asks_with_button && older()) {
         return DestructiveConfirmation::NotAsked;
     }
 
@@ -241,7 +252,7 @@ fn ask(
         let accepted = answer.is_some_and(|result| {
             result.action == ElicitationAction::Accept
                 && result.content.as_ref().is_some_and(|content| {
-                    if button.is_some() {
+                    if pending.button {
                         content.get(BUTTON_PROPERTY).and_then(Value::as_str) == Some(BUTTON_YES)
                     } else {
                         content.get("confirm").and_then(Value::as_bool) == Some(true)
@@ -293,6 +304,7 @@ fn ask(
             binding: binding.to_owned(),
             owner: owner.to_owned(),
             expires: now + CONFIRMATION_TTL,
+            button: asks_with_button,
         },
     );
     let mut result = InputRequiredResult::from_input_requests(requests);

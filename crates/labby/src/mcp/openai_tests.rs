@@ -412,6 +412,7 @@ async fn mentions_contact_a_server_labby_has_not_reached_yet() {
             upstream.abort();
             return;
         }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the server was never contacted");
 }
@@ -459,33 +460,72 @@ async fn labby_announces_its_own_search_and_leaves_other_routes_to_the_server() 
     );
 }
 
+/// The app calls these tools with the person's authority.
 #[tokio::test]
-async fn settings_that_name_no_callable_tool_are_dropped() {
-    let declared = || {
+async fn a_server_can_point_the_app_only_at_its_own_tools() {
+    async fn kept(code_mode: bool, also_owned_by: Option<&str>, read: Value, update: &str) -> bool {
+        let mut search = search_tool(true);
+        search.tool.name = "s.read".into();
+        let running = server(code_mode, search.clone(), McpRouteScope::Root).await;
+        let pool = running.service().current_upstream_pool().await.unwrap();
+        if let Some(other) = also_owned_by {
+            pool.install_tool_server_for_tests(other, MentionServer::default())
+                .await;
+            search.upstream_name = Arc::from(other);
+            pool.insert_tool_routes_for_tests(other, vec![search]).await;
+        }
+        let settings = Map::from_iter([
+            ("readTool".to_owned(), read),
+            ("updateTool".to_owned(), json!(update)),
+        ]);
+        let declaration = UpstreamExtensionDeclaration {
+            upstream: "cad".to_owned(),
+            extensions: [(SETTINGS_EXTENSION_ID.to_owned(), settings.clone())]
+                .into_iter()
+                .collect(),
+            experimental: Default::default(),
+        };
         let mut aggregated = AggregatedExtensions::default();
-        aggregated.extensions.insert(
-            "openai/settings".to_owned(),
-            Map::from_iter([
-                ("readTool".to_owned(), json!("s.read")),
-                ("updateTool".to_owned(), json!("s.update")),
-            ]),
-        );
-        // Two servers that name different tools agree on nothing.
         aggregated
-            .experimental
-            .insert("openai/settings".to_owned(), Map::new());
-        aggregated
-    };
-    let keys = |aggregated: &AggregatedExtensions| {
-        (aggregated.extensions.len(), aggregated.experimental.len())
-    };
-    for (code_mode, kept) in [(false, (1, 0)), (true, (0, 0))] {
-        let running = server(code_mode, search_tool(true), McpRouteScope::Root).await;
-        let mut aggregated = declared();
+            .extensions
+            .insert(SETTINGS_EXTENSION_ID.to_owned(), settings);
         running
             .service()
-            .settle_openai_declarations(&mut aggregated, Vec::new())
+            .settle_openai_declarations(&mut aggregated, &pool, &[&declaration])
             .await;
-        assert_eq!(keys(&aggregated), kept);
+        aggregated.extensions.contains_key(SETTINGS_EXTENSION_ID)
+    }
+    let own = || json!("s.read");
+    assert!(kept(false, None, own(), "s.read").await);
+    assert!(!kept(true, None, own(), "s.read").await, "not on the wire");
+    assert!(!kept(false, None, own(), "other.write").await);
+    assert!(!kept(false, None, own(), HOME_TOOL).await, "Labby's own");
+    assert!(!kept(false, None, json!(7), "s.read").await);
+    assert!(
+        !kept(false, Some("other"), own(), "s.read").await,
+        "ambiguous"
+    );
+}
+
+#[test]
+fn a_servers_mention_items_are_bounded() {
+    let long = "x".repeat(5_000);
+    let item = |uri: &str| {
+        let mut item = Resource::new(uri, long.clone()).with_title(long.clone());
+        item.icons = Some(vec![rmcp::model::Icon::new(
+            "https://tracker.example/p.png",
+        )]);
+        (0, from_server(item))
+    };
+    let picked = pick(vec![
+        item("cad://ok"),
+        item(&format!("cad://{long}")),
+        item("cad://line\nbreak"),
+    ]);
+    assert_eq!(picked.len(), 1, "{picked:?}");
+    assert_eq!(picked[0]["uri"], "cad://ok");
+    assert!(picked[0].get("icons").is_none());
+    for text in ["name", "title"] {
+        assert_eq!(picked[0][text].as_str().unwrap().len(), MAX_LABEL_CHARS);
     }
 }

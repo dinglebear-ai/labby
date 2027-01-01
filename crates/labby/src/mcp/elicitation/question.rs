@@ -93,3 +93,48 @@ fn accepting_a_button_form_without_its_button_is_not_a_yes() {
         assert!(matches!(ask(&request), DestructiveConfirmation::Refused));
     }
 }
+
+/// openai/mcp-extensions: an older client declares only the extension, a
+/// 2026-07-28 one declares both.
+#[cfg(feature = "gateway")]
+#[test]
+fn only_an_older_client_gets_a_button_from_the_extension_alone() {
+    let mut request = chatgpt_request("stash.delete");
+    let mut capabilities = request
+        .meta
+        .as_ref()
+        .unwrap()
+        .client_capabilities()
+        .unwrap();
+    capabilities.elicitation = None;
+    let ask = |request: &_| destructive_confirmation(request, "Sure?", "older", "chatgpt");
+    let meta = request.meta.as_mut().unwrap();
+    meta.set_client_capabilities(capabilities.clone());
+    assert!(matches!(ask(&request), DestructiveConfirmation::NotAsked));
+    let mut older = RequestMetaObject::new();
+    older.set_client_capabilities(capabilities);
+    request.meta = Some(older);
+    assert!(matches!(
+        ask(&request),
+        DestructiveConfirmation::InputRequired(_)
+    ));
+}
+
+/// The setting can change between the question and the answer.
+#[cfg(feature = "gateway")]
+#[test]
+fn an_answer_is_read_as_the_form_that_was_shown() {
+    let asked = chatgpt_request("stash.delete");
+    let ask = |request: &_| destructive_confirmation(request, "Sure?", "switched", "chatgpt");
+    let DestructiveConfirmation::InputRequired(result) = ask(&asked) else {
+        panic!("expected input_required");
+    };
+    let mut answer = elicitation_request();
+    answer.arguments = asked.arguments;
+    answer.request_state = result.request_state;
+    answer.input_responses = Some(BTreeMap::from([(
+        "destructive_confirmation".to_owned(),
+        json!({ "action": "accept", "content": { "decision": "yes" } }),
+    )]));
+    assert!(matches!(ask(&answer), DestructiveConfirmation::Proceed));
+}

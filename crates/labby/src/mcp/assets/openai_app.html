@@ -96,7 +96,9 @@ tr:last-child td{border-bottom:0}
 <script>
 (()=>{
 "use strict";
-const MAX_SHOWN=2_000_000,MAX_TABLE_ROWS=1000;
+const MAX_SHOWN=2_000_000,MAX_TABLE_ROWS=1000,MAX_TABLE_COLUMNS=100;
+// Past these, a crafted file could keep the formatting busy for minutes.
+const MAX_MARKDOWN=300_000,MAX_LINE=10_000,MAX_JSON_DEPTH=100;
 const $=id=>document.getElementById(id);
 const host=window.LabbyAppHost;
 let capabilities={},context={},generation=0,nextCursor=null,current=null,started=false,canGoHome=false;
@@ -104,7 +106,8 @@ let capabilities={},context={},generation=0,nextCursor=null,current=null,started
 function el(tag,props,...children){
   const node=document.createElement(tag);
   for(const [key,value] of Object.entries(props||{}))if(value!=null)key==="class"?node.className=value:node[key]=value;
-  node.append(...children.filter(child=>child!=null));
+  // One at a time: a long file has more children than a call takes arguments.
+  for(const child of children.flat())if(child!=null)node.append(child);
   return node;
 }
 function say(node,text,bad){node.textContent=text||"";node.classList.toggle("bad",!!bad)}
@@ -191,10 +194,11 @@ function showHome(answer,append){
     $("servers").replaceChildren(...answer.servers.map(serverRow));
     $("servers-part").hidden=!answer.servers.length;
   }
-  say($("status"),"");
+  say($("status"),answer.servers_error?"Your servers could not be listed. "+answer.servers_error:"",!!answer.servers_error);
 }
 async function refresh(append){
   const turn=++generation,query=$("search").value.trim();
+  started=canGoHome=true;
   const args={};
   // A cursor belongs to the search it came from.
   if(!append){nextCursor=null;$("more").hidden=true}
@@ -301,7 +305,8 @@ function show(file){
   if(file.text==null){body.replaceChildren(el("p",{class:"empty",textContent:"Labby can't show this type of file."}));return}
   let text=file.text;
   if(text.length>MAX_SHOWN){text=text.slice(0,MAX_SHOWN);say($("viewer-status"),"Showing the first "+size(MAX_SHOWN)+" of this file.")}
-  const view=file.raw?null:render(kind(file),text);
+  let view=null;
+  try{if(!file.raw)view=render(kind(file),text)}catch(_){/* Show its source. */}
   $("raw").hidden=!view&&!file.raw;
   $("raw").setAttribute("aria-pressed",String(file.raw));
   body.replaceChildren(view||(text?el("pre",{class:"wrap",textContent:text}):el("p",{class:"empty",textContent:"This file is empty."})));
@@ -309,17 +314,33 @@ function show(file){
 /** The richer view of a file, or null to show its source. */
 function render(type,text){
   if(!text.trim())return null;
-  if(type==="markdown")return markdown(text);
+  if(type==="markdown"){
+    if(text.length<=MAX_MARKDOWN)return markdown(text);
+    say($("viewer-status"),"This file is too long to format, so this is its source.");return null;
+  }
   if(type==="csv"||type==="tsv")return grid(parseTable(text,type==="csv"?",":"\t"));
-  try{
-    if(type==="json")return pretty(JSON.parse(text));
-    if(type==="jsonl"){
-      const lines=text.split("\n").filter(line=>line.trim()),shown=lines.slice(0,MAX_TABLE_ROWS).map(line=>pretty(JSON.parse(line)));
-      if(lines.length>shown.length)say($("viewer-status"),"Showing the first "+shown.length+" lines.");
-      return el("div",null,...shown);
-    }
-  }catch(_){/* Not valid JSON: the source says more than an error would. */}
+  // Not valid JSON throws, and the source says more than an error would.
+  if(type==="json")return deep(text)?null:pretty(JSON.parse(text));
+  if(type==="jsonl"){
+    const lines=text.split("\n").filter(line=>line.trim()),first=lines.slice(0,MAX_TABLE_ROWS);
+    if(first.some(deep))return null;
+    const shown=first.map(line=>pretty(JSON.parse(line)));
+    if(lines.length>shown.length)say($("viewer-status"),"Showing the first "+shown.length+" lines.");
+    return el("div",null,shown);
+  }
   return null;
+}
+/** Whether brackets nest so deep that indenting them would swell the file. */
+function deep(text){
+  let depth=0,quoted=false;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(quoted){if(c==="\\")i++;else if(c==='"')quoted=false}
+    else if(c==='"')quoted=true;
+    else if(c==="["||c==="{"){if(++depth>MAX_JSON_DEPTH)return true}
+    else if(c==="]"||c==="}")depth--;
+  }
+  return false;
 }
 function pretty(value){return el("pre",{textContent:JSON.stringify(value,null,2)})}
 function parseTable(text,separator){
@@ -336,18 +357,22 @@ function parseTable(text,separator){
   return rows;
 }
 function grid(rows){
-  if(rows.length>MAX_TABLE_ROWS){rows=rows.slice(0,MAX_TABLE_ROWS);say($("viewer-status"),"Showing the first "+MAX_TABLE_ROWS+" rows.")}
   return table(rows.map(row=>row.map(cell=>[document.createTextNode(cell)])));
 }
 function table(rows){
-  const [head,...rest]=rows;
+  const wide=rows.some(row=>row.length>MAX_TABLE_COLUMNS),long=rows.length>MAX_TABLE_ROWS;
+  if(long)rows=rows.slice(0,MAX_TABLE_ROWS);
+  if(wide)rows=rows.map(row=>row.slice(0,MAX_TABLE_COLUMNS));
+  if(long||wide)say($("viewer-status"),"Showing the first "+[long?MAX_TABLE_ROWS+" rows":null,wide?MAX_TABLE_COLUMNS+" columns":null].filter(Boolean).join(" and ")+".");
+  const head=rows[0]||[],rest=rows.slice(1);
   return el("div",{class:"scroll",tabIndex:0},el("table",null,
-    el("thead",null,el("tr",null,...head.map(cell=>el("th",null,...cell)))),
-    el("tbody",null,...rest.map(row=>el("tr",null,...row.map(cell=>el("td",null,...cell)))))));
+    el("thead",null,el("tr",null,head.map(cell=>el("th",null,cell)))),
+    el("tbody",null,rest.map(row=>el("tr",null,row.map(cell=>el("td",null,cell)))))));
 }
 
 /* ---- Markdown: built from nodes, never from HTML ---- */
 function inline(text){
+  if(text.length>MAX_LINE)return [text];
   const out=[],rule=/(`+)([\s\S]+?)\1(?!`)|!?\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\s](?:[^*]*[^*\s])?)\*|(?<![\w])_([^_\s](?:[^_]*[^_\s])?)_(?![\w])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\\([\\`*_{}\[\]()#+.!~|>-])/g;
   let last=0,found;
   while((found=rule.exec(text))){
@@ -356,9 +381,9 @@ function inline(text){
     const [all,,code,label,target,strong,strong2,struck,em,em2,url,escaped]=found;
     if(code!=null)out.push(el("code",{textContent:code.trim()||code}));
     else if(target!=null)out.push(link(target,inline(label||target)));
-    else if(strong||strong2)out.push(el("strong",null,...inline(strong||strong2)));
-    else if(struck)out.push(el("del",null,...inline(struck)));
-    else if(em||em2)out.push(el("em",null,...inline(em||em2)));
+    else if(strong||strong2)out.push(el("strong",null,inline(strong||strong2)));
+    else if(struck)out.push(el("del",null,inline(struck)));
+    else if(em||em2)out.push(el("em",null,inline(em||em2)));
     else if(url)out.push(link(url,[url]));
     else out.push(escaped!=null?escaped:all);
   }
@@ -372,28 +397,29 @@ function link(target,children){
   return node;
 }
 const LIST=/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
-function cells(line){return line.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(cell=>inline(cell.trim().replace(/\\\|/g,"|")))}
+function cells(line){if(line.length>MAX_LINE)return [[line]];return line.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(cell=>inline(cell.trim().replace(/\\\|/g,"|")))}
 function markdown(text){
   let lines=text.replace(/\r\n?/g,"\n").split("\n");
   if(lines[0]==="---"){const end=lines.indexOf("---",1);if(end>0)lines=lines.slice(end+1)}
-  return el("div",{class:"md"},...blocks(lines,0));
+  return el("div",{class:"md"},blocks(lines,0));
 }
 function blocks(lines,depth){
   const out=[];let i=0;
   while(i<lines.length){
     const line=lines[i];let found;
     if(!line.trim()){i++;continue}
+    if(line.length>MAX_LINE||(lines[i+1]||"").length>MAX_LINE&&line.includes("|")){out.push(el("pre",{class:"wrap",textContent:line}));i++;continue}
     if((found=/^ {0,3}(`{3,}|~{3,})/.exec(line))){
       const fence=found[1],code=[];i++;
       while(i<lines.length&&!lines[i].trim().startsWith(fence))code.push(lines[i++]);
       i++;out.push(el("pre",null,el("code",{textContent:code.join("\n")})));continue;
     }
-    if((found=/^ {0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(line))){out.push(el("h"+found[1].length,null,...inline(found[2])));i++;continue}
+    if((found=/^ {0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(line))){out.push(el("h"+found[1].length,null,inline(found[2])));i++;continue}
     if(/^ {0,3}([-*_])(\s*\1){2,}\s*$/.test(line)){out.push(el("hr"));i++;continue}
     if(/^ {0,3}>/.test(line)&&depth<8){
       const quote=[];
       while(i<lines.length&&/^ {0,3}>/.test(lines[i]))quote.push(lines[i++].replace(/^ {0,3}> ?/,""));
-      out.push(el("blockquote",null,...blocks(quote,depth+1)));continue;
+      out.push(el("blockquote",null,blocks(quote,depth+1)));continue;
     }
     if(line.includes("|")&&/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i+1]||"")){
       const rows=[cells(line)];i+=2;
@@ -412,14 +438,14 @@ function blocks(lines,depth){
         // A tight item needs no paragraph of its own.
         if(children[0]&&children[0].tagName==="P")children.splice(0,1,...children[0].childNodes);
         if(task)children.unshift(el("input",{type:"checkbox",checked:task[1]!==" ",disabled:true})," ");
-        list.append(el("li",null,...children));
+        list.append(el("li",null,children));
         while(i<lines.length&&!lines[i].trim()&&LIST.test(lines[i+1]||""))i++;
       }
       out.push(list);continue;
     }
     const paragraph=[line.trim()];i++;
     while(i<lines.length&&lines[i].trim()&&!/^ {0,3}(#{1,6}\s|>|`{3,}|~{3,})/.test(lines[i])&&!LIST.test(lines[i]))paragraph.push(lines[i++].trim());
-    out.push(el("p",null,...inline(paragraph.join("\n"))));
+    out.push(el("p",null,inline(paragraph.join("\n"))));
   }
   return out;
 }

@@ -17,8 +17,10 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use futures::StreamExt as _;
+use labby_gateway::upstream::pool::UpstreamPool;
 use labby_gateway::upstream::pool::extensions::{
-    AggregatedExtensions, MENTIONS_EXTENSION_ID, MentionSource,
+    AggregatedExtensions, MENTIONS_EXTENSION_ID, MentionSource, UpstreamExtensionDeclaration,
 };
 use labby_gateway::upstream::pool::linked_wire::{marked_via, pass_on};
 use labby_runtime::mcp_extensions::{McpExtension, enabled};
@@ -39,9 +41,13 @@ use crate::mcp::handlers_resources::{
     openai_app_resource, openai_app_uri,
 };
 use crate::mcp::native_metadata::tool_icon;
+use crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name;
 use crate::mcp::route_scope::McpRouteScope;
 use crate::mcp::server::LabMcpServer;
 use crate::registry::ToolRegistry;
+
+/// The plugin page of a server, which names the tools that read and change it.
+const SETTINGS_EXTENSION_ID: &str = "openai/settings";
 
 pub(crate) const HOME_TOOL: &str = "labby_home";
 pub(crate) const OPEN_FILE_TOOL: &str = "labby_open_file";
@@ -64,6 +70,9 @@ const VIEWED_EXTENSIONS: &[&str] = &[
 
 const HOME_PAGE_SIZE: usize = 30;
 const MAX_MENTIONS: usize = 20;
+/// Most items one server's own search adds.
+const MAX_MENTIONS_PER_SERVER: usize = MAX_MENTIONS / 2;
+const MAX_MENTION_URI_BYTES: usize = 4096;
 /// Longest text a mention item or an opened file's name carries.
 const MAX_LABEL_CHARS: usize = 200;
 const MAX_FILE_NAME_BYTES: usize = 1024;
@@ -71,6 +80,8 @@ const MAX_FILE_URI_BYTES: usize = 8192;
 const MAX_QUERY_BYTES: usize = 1024;
 /// The composer asks on each keystroke, so a slow server is left out.
 const UPSTREAM_MENTION_TIMEOUT: Duration = Duration::from_secs(2);
+/// Servers asked at once.
+const MENTION_SEARCHES: usize = 16;
 /// How long an answer waits for servers that are still connecting.
 const MENTION_WARM_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -246,10 +257,36 @@ fn opened_file(arguments: &JsonObject) -> Result<Value, ToolError> {
             message: "must not be empty".into(),
         })
     };
-    Ok(json!({ "file": {
-        "name": required("name", MAX_FILE_NAME_BYTES)?,
-        "resourceUri": required("resourceUri", MAX_FILE_URI_BYTES)?,
-    }}))
+    let name = required("name", MAX_FILE_NAME_BYTES)?;
+    required("resourceUri", MAX_FILE_URI_BYTES)?;
+    // The address is the app's own, so it goes back exactly as it came.
+    Ok(json!({ "file": { "name": name, "resourceUri": file["resourceUri"] } }))
+}
+
+/// The tools an OpenAI declaration tells the app to call, empty when it leaves
+/// one out. `None` for any other declaration.
+fn named_tools<'a>(key: &str, settings: &'a JsonObject) -> Option<Vec<&'a str>> {
+    let names: &[&str] = match key {
+        MENTIONS_EXTENSION_ID => &["searchTool"],
+        SETTINGS_EXTENSION_ID => &["readTool", "updateTool"],
+        _ => return None,
+    };
+    Some(
+        names
+            .iter()
+            .map(|name| settings.get(*name)?.as_str())
+            .collect::<Option<_>>()
+            .unwrap_or_default(),
+    )
+}
+
+/// What a connected server's item may carry into the composer. Its texts are
+/// shown for a moment, its pictures would be fetched from anywhere.
+fn from_server(mut item: Resource) -> Resource {
+    item.icons = None;
+    item.annotations = None;
+    item.mime_type = item.mime_type.filter(|kind| kind.len() <= MAX_LABEL_CHARS);
+    item
 }
 
 /// How well `resource` answers `query`: 0 is best, `None` is no match.
@@ -284,13 +321,18 @@ fn pick(candidates: Vec<(u8, Resource)>) -> Vec<Value> {
     let mut seen = HashSet::new();
     candidates
         .into_iter()
-        .filter(|(_, resource)| seen.insert(resource.uri.clone()))
+        .filter(|(_, resource)| {
+            resource.uri.len() <= MAX_MENTION_URI_BYTES
+                && !resource.uri.contains(char::is_control)
+                && seen.insert(resource.uri.clone())
+        })
         .take(MAX_MENTIONS)
         .filter_map(|(_, mut resource)| {
+            let short = |text: String| text.chars().take(MAX_LABEL_CHARS).collect::<String>();
             resource.meta = None;
-            resource.description = resource
-                .description
-                .map(|text| text.chars().take(MAX_LABEL_CHARS).collect());
+            resource.name = short(resource.name);
+            resource.title = resource.title.map(short);
+            resource.description = resource.description.map(short);
             serde_json::to_value(ContentBlock::ResourceLink(resource)).ok()
         })
         .collect()
@@ -298,42 +340,93 @@ fn pick(candidates: Vec<(u8, Resource)>) -> Vec<Value> {
 
 impl LabMcpServer {
     /// Keep what connected servers declare of OpenAI's extensions only where
-    /// the app can act on it: those settings name tools the app calls, and
-    /// behind Code Mode a server's tools are not on the wire.
+    /// the app can act on it: those settings name tools the app calls with the
+    /// person's authority, so each must be the declaring server's own, and on
+    /// the wire. Behind Code Mode none is.
     ///
     /// On a route that does not serve Labby's own search, the one server that
     /// offers @-mentions keeps doing so.
     pub(super) async fn settle_openai_declarations(
         &self,
         aggregated: &mut AggregatedExtensions,
-        sources: Vec<MentionSource>,
+        pool: &UpstreamPool,
+        declarations: &[&UpstreamExtensionDeclaration],
     ) {
         if !enabled(McpExtension::OpenAi) {
+            // As without the extension, except for a tool of a linked Labby
+            // whose name this one reserves and so never lists.
+            let reachable = |key: &String, settings: &mut JsonObject| {
+                named_tools(key, settings).is_none_or(|tools| {
+                    !tools
+                        .iter()
+                        .any(|tool| is_reserved_non_upstream_tool_name(tool))
+                })
+            };
+            aggregated.extensions.retain(reachable);
+            aggregated.experimental.retain(reachable);
             return;
         }
-        let hidden = self.code_mode_visibility().await.hides_raw_tools();
-        if let [only] = sources.as_slice()
-            && !served_on(&self.registry, &self.route_scope)
+        // Servers that agree on the names would still share one app page, so
+        // only a server that is alone in declaring it keeps its settings.
+        aggregated.extensions.remove(SETTINGS_EXTENSION_ID);
+        aggregated.experimental.remove(SETTINGS_EXTENSION_ID);
+        if self.code_mode_visibility().await.hides_raw_tools() {
+            return;
+        }
+        let mut declaring = declarations.iter().filter_map(|declaration| {
+            let settings = declaration
+                .extensions
+                .get(SETTINGS_EXTENSION_ID)
+                .or_else(|| declaration.experimental.get(SETTINGS_EXTENSION_ID))?;
+            Some((&declaration.upstream, settings))
+        });
+        if let (Some((upstream, settings)), None) = (declaring.next(), declaring.next())
+            && let Some(tools) = named_tools(SETTINGS_EXTENSION_ID, settings)
+            && self.lists_own_tools(pool, upstream, &tools).await
         {
+            aggregated
+                .extensions
+                .insert(SETTINGS_EXTENSION_ID.to_owned(), settings.clone());
+        }
+        if served_on(&self.registry, &self.route_scope) {
+            return;
+        }
+        let mut offering = Vec::new();
+        for source in pool.upstream_mention_sources().await {
+            if self
+                .lists_own_tools(pool, &source.upstream, &[&source.search_tool])
+                .await
+            {
+                offering.push(source);
+            }
+        }
+        if let [only] = offering.as_slice() {
             aggregated
                 .extensions
                 .insert(MENTIONS_EXTENSION_ID.to_owned(), only.settings.clone());
         }
-        let usable = |key: &str, settings: &JsonObject| {
-            let tools: &[&str] = match key {
-                MENTIONS_EXTENSION_ID => &["searchTool"],
-                "openai/settings" => &["readTool", "updateTool"],
-                _ => return true,
-            };
-            // Servers that disagree on a tool's name leave it out.
-            !hidden && tools.iter().all(|tool| settings.contains_key(*tool))
-        };
-        aggregated
-            .extensions
-            .retain(|key, settings| usable(key, settings));
-        aggregated
-            .experimental
-            .retain(|key, settings| usable(key, settings));
+    }
+
+    /// Whether a call of each of `tools` on this route reaches `upstream`.
+    async fn lists_own_tools(&self, pool: &UpstreamPool, upstream: &str, tools: &[&str]) -> bool {
+        if tools.is_empty()
+            || !self.route_scope.exposes_tools()
+            || !self.route_scope.allows_upstream(upstream)
+            || !self.route_team_credential_valid(upstream).await
+        {
+            return false;
+        }
+        for tool in tools {
+            let mut owners = pool.find_tool_candidates(tool).await;
+            owners.retain(|(owner, _)| self.route_scope.allows_upstream(owner));
+            if is_reserved_non_upstream_tool_name(tool)
+                || self.registry.service(tool).is_some()
+                || !matches!(owners.as_slice(), [(owner, _)] if owner == upstream)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether this caller may use the extension on this route.
@@ -437,11 +530,17 @@ impl LabMcpServer {
         } else {
             None
         };
+        let (servers, servers_error) = match servers {
+            Some(Ok(servers)) => (Some(servers), None),
+            Some(Err(error)) => (None, Some(error.user_message().to_owned())),
+            None => (None, None),
+        };
         Ok(json!({
             "files": files,
             "next_cursor": next_cursor,
             "files_error": files_error,
             "servers": servers,
+            "servers_error": servers_error,
         }))
     }
 
@@ -449,28 +548,31 @@ impl LabMcpServer {
     async fn openai_home_servers(
         &self,
         context: &RequestContext<RoleServer>,
-    ) -> Option<Vec<Value>> {
+    ) -> Option<Result<Vec<Value>, ToolError>> {
         if !admin_app_resources_visible(auth_context_from_extensions(&context.extensions))
             || self.gateway_manager.is_none()
             || !self.route_scope.allows_service("gateway")
         {
             return None;
         }
-        let rows = self.gateway_status_rows(context, false).await.ok()?;
-        Some(
-            rows.as_array()?
-                .iter()
-                .filter(|row| row["source"] == "custom_gateway")
-                .map(|row| {
-                    json!({
-                        "name": row["name"],
-                        "enabled": row["enabled"],
-                        "connected": row["connected"],
-                        "warnings": row["warnings"].as_array().map_or(0, Vec::len),
-                    })
+        let rows = match self.gateway_status_rows(context, false).await {
+            Ok(rows) => rows,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(Ok(rows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["source"] == "custom_gateway")
+            .map(|row| {
+                json!({
+                    "name": row["name"],
+                    "enabled": row["enabled"],
+                    "connected": row["connected"],
+                    "warnings": row["warnings"].as_array().map_or(0, Vec::len),
                 })
-                .collect(),
-        )
+            })
+            .collect()))
     }
 
     async fn openai_mentions(
@@ -494,13 +596,8 @@ impl LabMcpServer {
         );
         let mut candidates = Vec::new();
         // The Stash and each server already matched their own answers.
-        candidates.extend(
-            files
-                .into_iter()
-                .map(|file| (rank(&file, &folded).unwrap_or(2), file)),
-        );
-        let answered = u8::from(!query.is_empty());
-        candidates.extend(answers.into_iter().map(|item| (answered, item)));
+        let matched = files.into_iter().chain(answers);
+        candidates.extend(matched.map(|item| (rank(&item, &folded).unwrap_or(2), item)));
         let listed = skills.into_iter().chain(resources);
         candidates.extend(listed.filter_map(|item| Some((rank(&item, &folded)?, item))));
         Ok(json!({ "items": pick(candidates) }))
@@ -566,6 +663,9 @@ impl LabMcpServer {
                 &marked_via(Some(&context.meta)),
             )
             .await;
+        if !opening && !pool.mention_warm_up_due(&here) {
+            return;
+        }
         manager
             .warm_resource_upstreams(
                 &pool,
@@ -597,7 +697,7 @@ impl LabMcpServer {
                 (!listed.native_uri.starts_with("ui://")
                     && !is_lab_owned_ui_resource_uri(&listed.native_uri)
                     && pass_on(&mut listed.resource.meta, &via))
-                .then_some(listed.resource)
+                .then(|| from_server(listed.resource))
             })
             .collect()
     }
@@ -637,30 +737,31 @@ impl LabMcpServer {
                     }
                     let call = CallToolRequestParams::new(search_tool)
                         .with_arguments(Map::from_iter([("query".to_owned(), json!(query))]));
-                    match tokio::time::timeout(
-                        UPSTREAM_MENTION_TIMEOUT,
-                        pool.call_tool(&upstream, call),
-                    )
-                    .await
-                    {
-                        Ok(Some(Ok(result))) => {
-                            let mut items = Vec::new();
-                            for mut link in mention_links(result) {
-                                // Offer only what Labby would then read.
-                                if pool.serves_resource(&upstream, &link.uri).await {
-                                    link.uri = format!("lab://upstream/{upstream}/{}", link.uri);
-                                    items.push(link);
-                                }
-                            }
-                            items
+                    let Some(result) = pool
+                        .search_mentions(&upstream, call, UPSTREAM_MENTION_TIMEOUT)
+                        .await
+                    else {
+                        return Vec::new();
+                    };
+                    let mut items = Vec::new();
+                    for mut link in mention_links(result) {
+                        // Offer only what Labby would then read.
+                        if pool.serves_resource(&upstream, &link.uri).await {
+                            link.uri = format!("lab://upstream/{upstream}/{}", link.uri);
+                            items.push(from_server(link));
                         }
-                        _ => Vec::new(),
                     }
+                    items
                 }
             },
         );
-        futures::future::join_all(searches)
+        let answers = futures::stream::iter(searches)
+            .buffered(MENTION_SEARCHES)
+            .collect::<Vec<_>>();
+        // Servers whose turn never came are left out, like slow ones.
+        tokio::time::timeout(UPSTREAM_MENTION_TIMEOUT * 2, answers)
             .await
+            .unwrap_or_default()
             .into_iter()
             .flatten()
             .collect()
@@ -680,7 +781,7 @@ fn mention_links(result: CallToolResult) -> Vec<Resource> {
     };
     items
         .into_iter()
-        .take(MAX_MENTIONS)
+        .take(MAX_MENTIONS_PER_SERVER)
         .filter_map(|item| serde_json::from_value::<ContentBlock>(item).ok())
         .filter_map(|item| match item {
             ContentBlock::ResourceLink(link) => Some(link),

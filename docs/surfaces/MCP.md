@@ -593,7 +593,7 @@ enabled = false
 | --- | --- |
 | Sidebar and tab | `labby_home` has a `global` and a `thread` entry point. Its page lists the caller's Stash files, searches them, and shows administrators which servers are connected. `/files/<file id>` is a deep link to one file. |
 | File viewer | `labby_open_file` has a `file` entry point for `.md`, `.markdown`, `.json`, `.jsonl`, `.ndjson`, `.csv`, `.tsv`, `.log`, `.toml`, `.yaml` and `.yml`. The page reads the file through ChatGPT, so its contents never reach Labby. It opens Stash files the same way, and only shows files: it does not edit them. |
-| @-mentions | Labby announces `openai/mentions` with the search tool `labby_mentions`. It finds Stash files, Labby's skills, the resources Labby already knows of connected servers, and what servers with an `openai/mentions` search of their own answer within two seconds. It contacts servers Labby has not reached yet, and offers only what Labby would then read. It leaves out servers the caller signs in to personally, and asks no linked Labby to search. |
+| @-mentions | Labby announces `openai/mentions` with the search tool `labby_mentions`. It finds Stash files, Labby's skills, the resources Labby already knows of connected servers, and what servers with an `openai/mentions` search of their own answer within two seconds. It contacts servers Labby has not reached yet, and offers only what Labby would then read. It leaves out servers the caller signs in to personally, and asks no linked Labby to search. A server that is too slow is left out for 30 seconds. |
 | Richer forms | Where the client declares `openai/elicitation`, Labby's own confirmation is a button named after the action instead of a box to tick. |
 | Icons | Each of Labby's tools has its own icon, in every client and whatever the setting. |
 
@@ -610,9 +610,10 @@ For connected servers:
 - Extended forms pass through in both protocol generations. Labby turns
   `openai/elicitation/create` into the 2026-07-28 form and back.
 - `openai/settings` and a server's own `openai/mentions` name tools that ChatGPT
-  calls directly. Labby announces them only where it lists that server's tools,
-  so not behind Code Mode. On a route without Labby's own search, the one server
-  that offers mentions keeps its announcement.
+  calls directly with the person's authority. Labby announces them only for one
+  server, and only when every named tool is that server's own and listed on the
+  route, so not behind Code Mode. A server's mentions are announced only on a
+  route without Labby's own search.
 
 Inside Code Mode, a connected server can ask with an extended form. A sidebar
 page, a file viewer and @-mentions start in the app's own interface, so a script

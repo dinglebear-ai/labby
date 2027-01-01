@@ -31,6 +31,13 @@ pub fn supported(capabilities: &ClientCapabilities) -> bool {
 
 /// The extended schema `request` carries, if any.
 fn schema_of(request: &ElicitRequest) -> Option<&Value> {
+    // A link to open is not a form, whatever its `_meta` says.
+    if !matches!(
+        request.params,
+        ElicitRequestParams::FormElicitationParams { .. }
+    ) {
+        return None;
+    }
     // rmcp moves a received request's `_meta` into its extensions.
     let metas = [
         request.params.meta().map(|meta| &meta.0.0),

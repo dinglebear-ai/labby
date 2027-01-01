@@ -544,11 +544,6 @@ impl UpstreamPool {
         .await
     }
 
-    /// Whether `resource_uri` (bare, upstream-native) is exposed by the cached
-    /// `expose_resources` policy for `upstream_name`.
-    ///
-    /// Returns `false` when the upstream has no catalog entry: without a known
-    /// policy there is nothing authorizing the read.
     /// Whether a read of `resource_uri` from `upstream_name` would be passed
     /// on: the server's resources are served and its policy exposes this one.
     pub async fn serves_resource(&self, upstream_name: &str, resource_uri: &str) -> bool {
@@ -558,6 +553,11 @@ impl UpstreamPool {
         })
     }
 
+    /// Whether `resource_uri` (bare, upstream-native) is exposed by the cached
+    /// `expose_resources` policy for `upstream_name`.
+    ///
+    /// Returns `false` when the upstream has no catalog entry: without a known
+    /// policy there is nothing authorizing the read.
     async fn resource_uri_is_exposed(&self, upstream_name: &str, resource_uri: &str) -> bool {
         let catalog = self.catalog.read().await;
         catalog
