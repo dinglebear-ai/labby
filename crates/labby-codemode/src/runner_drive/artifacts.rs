@@ -75,32 +75,45 @@ impl<H: CodeModeHost> KeepWith<'_, '_, H> {
         caller: &CodeModeCaller,
         scope: &ToolScope,
     ) -> Option<Value> {
-        let shown = self.broker.artifact_saved.as_ref().and_then(|saved| {
-            let may_keep = choice != crate::StashChoice::No;
-            saved(root, &receipt.path, &receipt.content_type, may_keep)
-        });
-        // The chat keeps what it shows, so another copy would only be in the way.
-        if let (Some(id), crate::StashChoice::Unsaid) = (shown, &choice) {
-            return Some(json!({
-                "artifact_id": id,
-                "message": "kept with this chat; find the file with stash.list {artifact_id}",
-            }));
-        }
-        self.broker
+        // The chat keeps what it shows, unless the script said where it goes:
+        // then that is the one copy, with the end that the script gave it.
+        let unsaid = choice == crate::StashChoice::Unsaid;
+        let in_chat = self
+            .broker
+            .artifact_saved
+            .as_ref()
+            .and_then(|saved| saved(root, &receipt.path, &receipt.content_type, unsaid));
+        let (path, kind) = (&receipt.path, &receipt.content_type);
+        let mut artifacts =
+            crate::file_handles::RunArtifacts::new(root.to_owned(), caller.clone(), scope.clone());
+        // Where callers share a subject, nobody can open an artifact by ID. The
+        // run that wrote it can still hand it on.
+        let written = (receipt.artifact_id.is_none() && (!unsaid || in_chat.is_some()))
+            .then(|| artifacts.hand_on(path, kind, &receipt.sha256));
+        let id = written.or(receipt.artifact_id.as_deref());
+        let kept = self
+            .broker
             .keep_artifact(
-                receipt.artifact_id.as_deref(),
-                &receipt.path,
-                &receipt.content_type,
+                in_chat.clone(),
+                id,
+                path,
+                kind,
                 choice,
                 self.surface,
                 scope,
-                crate::file_handles::RunArtifacts::new(
-                    root.to_owned(),
-                    caller.clone(),
-                    scope.clone(),
-                ),
+                artifacts,
             )
-            .await
+            .await;
+        let Some(id) = in_chat else {
+            return kept;
+        };
+        // The chat saves it beside the run, so it may not be there yet.
+        let file = kept.filter(|kept| kept.get("file_id").is_some());
+        let mut answer = file.unwrap_or_else(|| {
+            json!({"message": "the chat keeps this if it fits the Stash; find the file with stash.list {artifact_id}"})
+        });
+        answer["artifact_id"] = id.into();
+        Some(answer)
     }
 }
 

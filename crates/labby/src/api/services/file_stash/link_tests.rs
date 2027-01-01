@@ -200,6 +200,32 @@ async fn a_link_takes_no_more_than_it_was_made_for() {
 }
 
 #[tokio::test]
+async fn text_that_came_through_a_link_can_be_read_as_text() {
+    let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+    for (name, body, kind) in [
+        ("notes.md", &b"# Caf\xc3\xa9"[..], "text/markdown"),
+        ("bad.md", b"\xff\xfe", "application/octet-stream"),
+        ("empty.txt", b"", "text/plain"),
+    ] {
+        let params = serde_json::json!({"filename": name});
+        let up = path(&link(&router, "stash.upload_link", params).await);
+        let sent = send(&router, "PUT", &up, body).await;
+        assert_eq!(sent.status(), StatusCode::CREATED, "{name}");
+        let found = service.list(&principal, None, None).await.unwrap();
+        let file = found.files.iter().find(|file| file.display_name == name);
+        let file = file.unwrap();
+        assert_eq!(file.content_type, kind, "{name}");
+        assert_eq!(file.size_bytes, body.len() as u64);
+        if name == "notes.md" {
+            let params = serde_json::json!({"uri": file.uri});
+            let text = link(&router, "stash.read_text", params).await;
+            assert!(text.to_string().contains("# Caf\u{e9}"), "{text}");
+        }
+    }
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_download_that_sends_nothing_gives_the_link_back() {
     let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
     let file = service

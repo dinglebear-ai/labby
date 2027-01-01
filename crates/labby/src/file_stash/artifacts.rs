@@ -200,7 +200,7 @@ fn free_name(c: &Connection, upload: &Upload<'_>) -> Result<(String, String)> {
     }
 }
 
-fn numbered(name: &str, number: u32) -> String {
+pub(super) fn numbered(name: &str, number: u32) -> String {
     if number == 1 {
         return name.to_owned();
     }

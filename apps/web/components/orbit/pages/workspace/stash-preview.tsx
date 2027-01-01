@@ -38,13 +38,23 @@ export function shownAs(file: StashFile): Shown | undefined {
 
 /**
  * A saved page may hold any script. Its frame has no origin, so it reaches
- * neither this session nor Labby, and this policy lets it call nothing else,
- * as for a page behind a public link.
+ * neither this session nor Labby. As for a page behind a public link, this
+ * policy lets it load pictures, fonts, styles and chart libraries over https
+ * but make no other request.
  */
 const PAGE_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; form-action 'none'; base-uri 'none'"
 
-export function framedPage(html: string): string {
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PAGE_POLICY}">${html}`
+const SANDBOX = 'allow-scripts allow-popups allow-popups-to-escape-sandbox'
+
+const attribute = (value: string) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+
+/**
+ * The page in a second frame: a policy on a page does not stop it from sending
+ * its own frame to another site, but the policy of the document around it does.
+ */
+export function framedPage(html: string, title = ''): string {
+  const policy = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PAGE_POLICY}">`
+  return `${policy}<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style><iframe title="${attribute(title)}" sandbox="${SANDBOX}" referrerpolicy="no-referrer" srcdoc="${attribute(policy + html)}"></iframe>`
 }
 
 let working = 0
@@ -156,6 +166,6 @@ function Written({ file, page }: { file: StashFile; page: boolean }) {
   }, [id])
   if (failed) return <p role="alert" className="text-sm text-aurora-text-muted">This file could not be read. Download it instead.</p>
   if (text === undefined) return <p role="status" className="text-sm text-aurora-text-muted">Loading the file…</p>
-  if (page) return <iframe title={file.display_name} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" srcDoc={framedPage(text)} className="h-[65vh] w-full rounded-aurora-1 border border-aurora-border-default bg-white" />
+  if (page) return <iframe title={file.display_name} sandbox={SANDBOX} referrerPolicy="no-referrer" srcDoc={framedPage(text, file.display_name)} className="h-[65vh] w-full rounded-aurora-1 border border-aurora-border-default bg-white" />
   return <pre tabIndex={0} aria-label={`Contents of ${file.display_name}`} className="aurora-scrollbar max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-aurora-1 border border-aurora-border-default bg-aurora-control-surface p-3 text-xs text-aurora-text-primary [overflow-wrap:anywhere]">{text}</pre>
 }

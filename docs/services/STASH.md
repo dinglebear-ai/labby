@@ -135,7 +135,12 @@ agent of theirs can use it.
   a hosted agent shows in its chat goes to `agents/artifacts`.
 - **How long it stays.** 30 days, and a new version starts them again. Moving a file
   out of `agents` keeps it, and so does `{ stash: { folder } }` while writing. A file
-  saved there without a lifetime stays as well, and its new versions do not start one.
+  saved there without a lifetime stays as well.
+- **What it may change.** An artifact written to the same path again is the next version
+  of its file. Nobody asked for that save, though, so it never changes a file that is
+  shared, has a public link, is off for agents, or was made to stay. It gets a name of
+  its own then, such as `report (2).html`. A save with a `folder` does change the file
+  that it names, as any save does.
 - **What does not.** Copies that Labby keeps of large tool results, anything from a
   connection bound to a Team or to a Loadout that lists its files, and a write with
   `{ stash: false }`.
@@ -283,8 +288,8 @@ of base64 inside a text document. It takes exactly one source:
   host. The bytes never pass through the script or the model. It works only for
   a call made through `labby::stash` inside Code Mode, and opens only artifacts
   the caller owns.
-- `data`: the file as standard base64, with or without line breaks and a `data:`
-  prefix. It is for a program that has the bytes. An agent sends a file from a disk
+- `data`: the whole file as base64 with its padding, with or without line breaks and a
+  `data:` prefix. It is for a program that has the bytes. An agent sends a file from a disk
   with [`stash.upload_link`](#one-time-links) instead.
 
 ```js
@@ -299,7 +304,8 @@ await writeArtifact("week.html", html, { contentType: "text/html", stash: { fold
 
 `stash.save_text` is for text. A whole PNG, JPEG, GIF, WebP, PDF, or ZIP file given to
 it as base64 is stored as that file, and the answer has `converted_from: "base64"`. Its
-name gets the ending of its kind. `keep_base64: true` stores the text as it is. What
+name gets the ending of its kind; if that makes it the name of another file, the save
+answers `conflict` and changes nothing. `keep_base64: true` stores the text as it is. What
 looks like one part of a file in base64 stays text, since parts cannot be joined
 safely, and the answer's `hint` names the better way.
 
@@ -482,6 +488,8 @@ authority, so treat the address like a password:
   `HEAD` does not use it up;
 - it works for 10 minutes, or `valid_for_seconds` from 60 to 3,600;
 - it reaches the one file or the one filename and folder it was made for;
+- a `.md` or `.txt` file of at most 512 KiB that is UTF-8 is stored as text, so
+  `stash.read_text` can read it;
 - using it checks again that its owner is active. Deleting the file deletes its
   links;
 - one owner can hold 1,000 unused links.
@@ -735,8 +743,9 @@ Where Labby has a public address, each file's metadata and the answer to an uplo
 `<address>/stash/?file=<id>`, with `&team=<id>` for a Team's file. It opens the file on
 the Stash page for a person who is signed in and may read it. It grants nothing by
 itself, unlike a [one-time](#one-time-links) or [public](#public-links) link. The page
-shows pictures, text, and HTML; HTML runs in a frame without an origin that can reach
-neither Labby nor the session.
+shows pictures, text, and HTML. HTML runs in a frame without an origin that can reach
+neither Labby nor the session, and cannot send itself to another site. As behind a public
+link, it may load pictures, fonts, styles, and scripts over https.
 
 ## Operations and metadata
 

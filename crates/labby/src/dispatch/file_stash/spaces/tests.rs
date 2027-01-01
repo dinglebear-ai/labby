@@ -101,17 +101,55 @@ async fn the_agents_space_is_listed_apart_and_moving_out_of_it_keeps_a_file() {
     assert!(move_to("reports").await.get("expires_at").is_none());
 
     let owner = PrincipalId::for_test("owner");
-    for (folder, name, stays) in [
-        ("agents", "TOP.md", true),
-        ("agents", "none.md", false),
-        ("reports", "made.md", true),
+    let soon = desk.save("soon.md", "agents/claude", Some(3600)).await;
+    desk.save("soon (2).md", "agents/claude", None).await;
+    let name_for = async |folder: &str, name: &str| {
+        desk.agents
+            .unasked_name(&owner, folder, name)
+            .await
+            .unwrap()
+    };
+    for (folder, name, given) in [
+        ("agents", "TOP.md", "TOP (2).md"),
+        ("agents", "none.md", "none.md"),
+        ("reports", "made.md", "made (2).md"),
+        ("agents/claude", "soon.md", "soon.md"),
     ] {
-        let found = desk.agents.stays(&owner, folder, name).await.unwrap();
-        assert_eq!(found, stays, "{name}");
+        assert_eq!(name_for(folder, name).await, given);
     }
-    desk.save("soon.md", "agents/claude", Some(3600)).await;
-    let soon = desk.agents.stays(&owner, "agents/claude", "soon.md").await;
-    assert!(!soon.unwrap());
+    // One that is off for agents, and the next name is taken by one that stays.
+    let id = soon["file_id"].as_str().unwrap();
+    let person = FileStashService::new(
+        Arc::clone(&desk.runtime),
+        Arc::new(AccessRuntime::blocked_unavailable()),
+        50,
+        128,
+    );
+    let params = json!({"file_id": id, "allowed": false});
+    let allowed = async { Ok::<_, ToolError>(()) };
+    dispatch_with_final_check(
+        &person,
+        &owner,
+        "api",
+        "stash.set_agent_access",
+        params,
+        None,
+        allowed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(name_for("agents/claude", "soon.md").await, "soon (3).md");
+
+    // One that somebody can read.
+    let shown = desk.save("shown.md", "agents/claude", Some(3600)).await;
+    assert_eq!(name_for("agents/claude", "shown.md").await, "shown.md");
+    let id = shown["file_id"].as_str().unwrap();
+    let reader = PrincipalId::for_test("reader");
+    person
+        .create_grant_validated(&owner, id, &reader)
+        .await
+        .unwrap();
+    assert_eq!(name_for("agents/claude", "shown.md").await, "shown (2).md");
     desk.runtime.shutdown().await;
 }
 
@@ -165,6 +203,13 @@ async fn a_picture_pasted_as_base64_text_is_saved_as_the_picture() {
     assert_eq!(file["content_type"], "image/png");
     assert_eq!(file["size_bytes"], png.len());
     assert_eq!(file["folder"], "f");
+
+    // Its real name can be another file's, which nobody asked to change.
+    let again = json!({"filename": "shot.txt", "content": encoded, "folder": "f"});
+    let taken = desk.ask("owner", "stash.save_text", again).await;
+    let taken = taken.unwrap_err();
+    assert_eq!(taken.kind(), "conflict");
+    assert!(taken.user_message().contains("`shot.png`"), "{taken:?}");
 
     // Left alone when told so, and a part of a file is never taken for one.
     let kept = json!({"filename": "a.txt", "content": encoded, "keep_base64": true});

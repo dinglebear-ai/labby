@@ -73,33 +73,22 @@ impl FileStashService {
         .await
     }
 
-    /// Whether this folder has a file of this name that stays for good, so that
-    /// a new version of it must not start to run out.
+    /// The name to keep an agent's output by when nobody asked to save it, so
+    /// that it changes no file that others can open or that was made to stay.
     #[cfg(feature = "gateway")]
-    pub(crate) async fn stays(
+    pub(crate) async fn unasked_name(
         &self,
         principal: &PrincipalId,
         folder: &str,
         name: &str,
-    ) -> Result<bool, ToolError> {
-        let key = search_key(name);
-        let mut cursor = None;
-        loop {
-            let page = self
-                .list_in_folder(principal, Some(name), cursor.as_deref(), None, Some(folder))
-                .await?;
-            if let Some(file) = page
-                .files
-                .iter()
-                .find(|file| file.owned && search_key(&file.display_name) == key)
-            {
-                return Ok(file.expires_at.is_none());
-            }
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                return Ok(false);
-            }
-        }
+    ) -> Result<String, ToolError> {
+        let folder = normalize_folder(folder)?;
+        let (name, _) = normalize_name(name)?;
+        let (store, _) = self.stores().await?;
+        store
+            .unasked_name(principal.as_str().to_owned(), folder, name)
+            .await
+            .map_err(map_error)
     }
 
     /// Give each file in `answer` the address that opens it in Labby, for a

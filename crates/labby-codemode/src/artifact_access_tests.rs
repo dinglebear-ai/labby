@@ -448,14 +448,33 @@ async fn listing_reports_omitted_runs_and_receipts() {
     assert!(scan_listing(store.path()).await.unwrap().incomplete);
     let other_store = tempfile::tempdir().unwrap();
     for index in 0..1001 {
-        std::fs::create_dir(
-            other_store
-                .path()
-                .join(Ulid::from(index as u128).to_string()),
-        )
-        .unwrap();
+        run_with(other_store.path(), index, &["a.json"]);
     }
     assert!(scan_listing(other_store.path()).await.unwrap().incomplete);
+}
+
+fn run_with(store: &Path, run: u128, names: &[&str]) {
+    let metadata = store.join(Ulid::from(run).to_string()).join(METADATA_DIR);
+    std::fs::create_dir_all(&metadata).unwrap();
+    for name in names {
+        std::fs::write(metadata.join(name), b"{}").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn runs_of_automatic_copies_do_not_push_others_out_of_the_listing() {
+    let store = tempfile::tempdir().unwrap();
+    let owner = "a".repeat(64);
+    let copy = format!("a{AUTOMATIC_ENDING}");
+    run_with(store.path(), 0, &["a.json", &owner]);
+    run_with(store.path(), 1, &["a.json", &owner, DELIBERATE_MARKER]);
+    for run in 2..1003 {
+        run_with(store.path(), run, &["a.json", &copy, &owner]);
+    }
+    let listing = scan_listing(store.path()).await.unwrap();
+    assert_eq!(listing.owners[&owner].deliberate.len(), 2);
+    assert_eq!(listing.owners[&owner].automatic.len(), 1000);
+    assert!(!listing.incomplete && listing.automatic_incomplete);
 }
 
 #[path = "artifact_access_owner_tests.rs"]

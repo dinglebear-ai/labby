@@ -35,7 +35,7 @@ async fn fixture() -> Fixture {
     access.bootstrap_owner(owner.unwrap()).await.unwrap();
     let stash = directory.path().join("stash");
     let runtime = crate::file_stash::FileStashRuntime::initialize(stash).await;
-    let runtime = Arc::new(runtime);
+    let runtime = Arc::new(runtime.with_public_url(Some("https://labby.example/")));
     let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
         directory.path().join("config.toml"),
         crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
@@ -147,6 +147,7 @@ async fn keep(
         path: path.into(),
         content_type: "text/html".into(),
         choice,
+        in_chat: None,
     };
     let provider = crate::mcp::codemode_native::CanonicalNativeProvider;
     provider.keep_artifact(token, keep, artifacts.clone()).await
@@ -178,11 +179,25 @@ async fn what_an_agent_makes_is_in_its_own_part_of_the_stash() {
     assert_eq!(file["version_count"], 1);
     assert_eq!(file["saved_by"], "test-client");
 
-    // One that was made to stay does not start to run out.
+    // Nobody asked to change one that was made to stay.
     let stays = json!({"filename":"plan.html","folder":"agents/test-client","data":"AAAA"});
     fixture.call("stash.save_file", stays).await;
     let plan = keep("plan.html", "<p>", StashChoice::Unsaid).await;
-    assert!(plan.get("expires_at").is_none(), "{plan}");
+    assert_eq!(plan["display_name"], "plan (2).html");
+    assert!(plan["expires_at"].is_i64(), "{plan}");
+    let again = keep("plan.html", "<p>", StashChoice::Unsaid).await;
+    assert_eq!(again["file_id"], plan["file_id"]);
+
+    // Nor one that others can open.
+    let link = json!({"file_id": first["file_id"]});
+    fixture.call("stash.public_links.create", link).await;
+    let third = keep("reports/week.html", "<p>3", StashChoice::Unsaid).await;
+    assert_eq!(third["display_name"], "week (2).html");
+
+    // A name too long to search for is kept too.
+    let long = format!("{}.html", "n".repeat(200));
+    let long = keep(&long, "<p>", StashChoice::Unsaid).await;
+    assert!(long["file_id"].is_string(), "{long}");
 
     let choice = |folder: Option<&str>, expires_in_seconds| StashChoice::Yes {
         folder: folder.map(str::to_owned),

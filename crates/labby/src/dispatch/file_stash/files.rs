@@ -141,6 +141,15 @@ pub(crate) fn stored_type(named: Option<&str>, filename: &str) -> Result<String,
     })
 }
 
+/// The document type that `filename` stands for, if a file of this size can be
+/// one.
+pub(super) fn document_type(filename: &str, size: u64) -> Option<String> {
+    mime_guess::from_path(filename)
+        .first_raw()
+        .and_then(media_type)
+        .filter(|named| documents::is_document_type(named) && size <= MAX_DOCUMENT_BYTES as u64)
+}
+
 /// The type an HTTP upload declares, if it says anything about the file. The
 /// two form types are what clients send when nobody chose a type.
 pub(crate) fn uploaded_type(header: Option<&str>) -> Option<String> {
@@ -219,8 +228,8 @@ impl FileStashService {
     ) -> Result<FileView, ToolError> {
         // Tools wrap base64 in lines, and browsers put `data:` before it.
         let bytes = encoded::bare(data)
-            .and_then(|data| encoded::decode(&data))
-            .ok_or_else(|| invalid_because("data", "must be base64"))?;
+            .and_then(|data| encoded::decode_given(&data))
+            .ok_or_else(|| invalid_because("data", "must be whole base64, with its padding"))?;
         self.save_bytes(principal, filename, &bytes, content_type, filing)
             .await
     }

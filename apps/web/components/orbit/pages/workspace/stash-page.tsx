@@ -373,8 +373,9 @@ export function StashPage() {
 
   const closePreview = () => {
     setPreviewTarget(undefined)
-    // The address keeps naming a file only while that file is open.
-    if (linkedFile(window.location.search)) window.history.replaceState(window.history.state, '', window.location.pathname)
+    // The address keeps naming a file only while that file is open. It can also
+    // name one in another workspace that is still to be opened.
+    if (previewTarget && linkedFile(window.location.search)?.id === previewTarget.file_id) window.history.replaceState(window.history.state, '', window.location.pathname)
   }
 
   const setAgentAccess = async (file: StashFile) => {

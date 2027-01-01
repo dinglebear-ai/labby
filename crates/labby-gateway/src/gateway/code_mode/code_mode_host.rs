@@ -1414,7 +1414,7 @@ impl GatewayManager {
         artifacts: &labby_codemode::file_handles::RunArtifacts,
     ) {
         /// Together, as the tool's own answer waits for them.
-        const LONGEST: Duration = Duration::from_secs(10);
+        const LONGEST: Duration = Duration::from_secs(3);
         let extension = crate::upstream::pool::extensions::FILES_EXTENSION_ID;
         let Some(saved) = outcome
             .full_result
@@ -1446,6 +1446,7 @@ impl GatewayManager {
                 path,
                 content_type,
                 choice: labby_codemode::StashChoice::Unsaid,
+                in_chat: None,
             };
             let kept = tokio::time::timeout_at(
                 deadline,

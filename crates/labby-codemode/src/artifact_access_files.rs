@@ -14,7 +14,6 @@ use labby_runtime::path_safety::reject_existing_symlink_ancestors;
 /// An owned artifact's file, located and size-checked for the host.
 pub(crate) struct OpenedFile {
     pub(crate) path: PathBuf,
-    pub(crate) size: u64,
     pub(crate) sha256_hex: String,
     pub(crate) content_type: String,
 }
@@ -39,7 +38,6 @@ pub(crate) async fn opened_file(
     }
     Ok(OpenedFile {
         path: file,
-        size: metadata.len(),
         sha256_hex: record.receipt.sha256,
         content_type: record.receipt.content_type,
     })

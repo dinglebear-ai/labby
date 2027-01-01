@@ -383,11 +383,32 @@ async fn dispatch_at(
     )
 }
 
+/// Whether a run's metadata names an artifact that is not an automatic copy.
+/// Runs from before the marker tell it by their records alone.
+fn holds_deliberate(metadata: &Path) -> bool {
+    if metadata.join(DELIBERATE_MARKER).exists() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(metadata) else {
+        return false;
+    };
+    let (mut records, mut copies) = (0_usize, 0_usize);
+    for name in entries.flatten().map(|entry| entry.file_name()) {
+        let name = name.to_string_lossy();
+        records += usize::from(name.ends_with(".json"));
+        copies += usize::from(name.ends_with(AUTOMATIC_ENDING));
+    }
+    records > copies
+}
+
 async fn scan_listing(store: &Path) -> Result<cache::Listing, ToolError> {
     let root = store.to_owned();
     let (mut owners, legacy, (incomplete, automatic_incomplete)) =
         tokio::task::spawn_blocking(move || {
+            // Runs of automatic copies must not push the others out.
             let mut runs = std::collections::BTreeSet::new();
+            let mut automatic_runs = std::collections::BTreeSet::new();
+            let mut automatic_incomplete = false;
             let mut owners = std::collections::BTreeMap::<String, cache::Owned>::new();
             let mut legacy = Vec::new();
             let mut incomplete = false;
@@ -405,17 +426,22 @@ async fn scan_listing(store: &Path) -> Result<cache::Listing, ToolError> {
                     .to_str()
                     .and_then(|s| Ulid::from_string(s).ok())
                 {
-                    runs.insert(run);
-                    if runs.len() > 1000 {
-                        runs.pop_first();
-                        incomplete = true;
+                    let (group, cut) = if holds_deliberate(&dir.path().join(METADATA_DIR)) {
+                        (&mut runs, &mut incomplete)
+                    } else {
+                        (&mut automatic_runs, &mut automatic_incomplete)
+                    };
+                    group.insert(run);
+                    if group.len() > 1000 {
+                        group.pop_first();
+                        *cut = true;
                     }
                 }
             }
             // Automatic artifacts are many, so they must not use up what the
             // others are counted against.
             let (mut deliberate, mut automatic) = (1000usize, 1000usize);
-            let mut automatic_incomplete = false;
+            runs.append(&mut automatic_runs);
             for run in runs.into_iter().rev() {
                 let path = root.join(run.to_string()).join(METADATA_DIR);
                 if reject_existing_symlink_ancestors(&root, &path).is_err() {

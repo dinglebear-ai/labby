@@ -1,3 +1,5 @@
+#[cfg(feature = "gateway")]
+mod places;
 mod public_links;
 mod text;
 pub(super) mod versions;

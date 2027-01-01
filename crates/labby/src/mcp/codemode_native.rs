@@ -352,6 +352,9 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
             let asked = keep.choice != labby_codemode::StashChoice::Unsaid;
             let kept = async {
                 let native = stash_request(token).await?;
+                if let Some(id) = &keep.in_chat {
+                    return native.server.chat_artifact(id, &native.context).await;
+                }
                 let place = native.server.artifact_place(&keep, &native.context).await?;
                 let Some(params) = place else {
                     return Ok(None);

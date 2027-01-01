@@ -12,6 +12,7 @@ use crate::{CodeModeSurface, ToolScope};
 
 /// Longest that keeping a copy may hold up the script that saved the artifact.
 const KEEP_TIMEOUT: Duration = Duration::from_secs(10);
+const UNASKED_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What a script said about the Stash when it saved an artifact.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,11 +33,15 @@ pub enum StashChoice {
 /// An artifact to copy to the host's Stash.
 #[derive(Debug, Clone)]
 pub struct ArtifactToKeep {
+    /// What [`RunArtifacts::open`] opens it by.
     pub artifact_id: String,
     /// Where the run saved it, such as `reports/week.html`.
     pub path: String,
     pub content_type: String,
     pub choice: StashChoice,
+    /// The ID that the chat of a hosted agent keeps it by already. The host then
+    /// only says where that copy is.
+    pub in_chat: Option<String>,
 }
 
 impl StashChoice {
@@ -100,6 +105,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
     /// it was not to be kept, or nobody asked and the host has no place for it.
     pub(crate) async fn keep_artifact(
         &self,
+        in_chat: Option<String>,
         artifact_id: Option<&str>,
         path: &str,
         content_type: &str,
@@ -125,19 +131,21 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
             path: path.to_owned(),
             content_type: content_type.to_owned(),
             choice,
+            in_chat,
         };
-        let kept = tokio::time::timeout(
-            KEEP_TIMEOUT,
-            host.keep_artifact(keep, surface, scope, artifacts),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(ToolError::Sdk {
+        // Nothing else in the run goes on meanwhile, so what nobody asked for
+        // gets less time.
+        let longest = if asked { KEEP_TIMEOUT } else { UNASKED_TIMEOUT };
+        let kept =
+            tokio::time::timeout(longest, host.keep_artifact(keep, surface, scope, artifacts))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ToolError::Sdk {
                 sdk_kind: "timeout".into(),
                 message: "the Stash took too long; look for the file there before saving it again"
                     .into(),
             })
-        });
+                });
         match kept {
             Ok(kept) => kept,
             Err(error) => {

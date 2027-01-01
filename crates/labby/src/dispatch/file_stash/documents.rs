@@ -252,10 +252,23 @@ impl FileStashService {
             && content.len() <= MAX_DOCUMENT_BYTES
             && let Some(found) = encoded::whole_file(content)
         {
-            let (filename, content_type) = found.named(filename);
+            let (name, content_type) = found.named(filename);
+            // The caller named another file, so this one is not theirs to change.
+            let renamed = name != filename.trim();
+            let filing = UploadMetadata {
+                replace: filing.replace && !renamed,
+                ..filing
+            };
             let file = self
-                .save_bytes(principal, &filename, &found.bytes, content_type, filing)
-                .await?;
+                .save_bytes(principal, &name, &found.bytes, content_type, filing)
+                .await
+                .map_err(|error| match error.kind() {
+                    "conflict" if renamed => service_error(
+                        "conflict",
+                        &format!("This base64 is a file, so its name would be `{name}`, which is taken. Save it by that name to make it the next version of that file, or choose another"),
+                    ),
+                    _ => error,
+                })?;
             return Ok(FileView {
                 converted_from: Some("base64"),
                 ..file
