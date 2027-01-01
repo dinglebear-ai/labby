@@ -22,7 +22,7 @@ pub fn before_start() {
     let Ok(root) = super::root() else { return };
     // Tracing is not set up yet.
     match at(&root, &unit) {
-        Ok(Start::Go) => {}
+        Ok(Start::Go) => super::running::watch_trial(root, &unit),
         Ok(Start::Again(record)) => {
             eprintln!("labby: did not start with the changed settings; the old ones are back");
             again(&record);
@@ -32,6 +32,11 @@ pub fn before_start() {
 }
 
 pub(super) fn at(root: &Path, own_unit: &str) -> anyhow::Result<Start> {
+    // The lock makes a file, which nobody needs who never changed a setting.
+    if record::read(root)?.is_none() {
+        return Ok(Start::Go);
+    }
+    let _lock = record::lock(root)?;
     let Some(mut record) = record::read(root)? else {
         return Ok(Start::Go);
     };
@@ -52,7 +57,7 @@ pub(super) fn at(root: &Path, own_unit: &str) -> anyhow::Result<Start> {
     Ok(Start::Go)
 }
 
-/// Put the old values back, and say why.
+/// Put the old values back, and say why. The caller holds the lock.
 pub(super) fn undo(root: &Path, record: &mut Record, why: &str) -> anyhow::Result<()> {
     let put_back = record.put_back(root);
     // Also when that failed: another try would fail as well, forever.

@@ -239,3 +239,62 @@ fn a_value_from_outside_is_the_one_that_is_tried() {
         });
     });
 }
+
+/// A typing error that was never used is no name of Labby's.
+#[test]
+fn only_the_address_in_use_stays_allowed() {
+    const NAMES: &str = "LABBY_MCP_ALLOWED_HOSTS";
+    let home = Home::new();
+    let before = home.text(".env");
+    let address = |value| home.change(&[], vec![env("LABBY_PUBLIC_URL", value)]);
+
+    address("https://mistyped.example");
+    assert!(home.text(".env").contains(&format!("{NAMES}=old.example")));
+    address("https://new.example");
+    assert!(!home.text(".env").contains("mistyped"));
+    assert!(home.text(".env").contains(&format!("{NAMES}=old.example")));
+    address("https://old.example");
+    assert_eq!(home.text(".env").trim_end(), before.trim_end());
+    assert_eq!(home.phase(), None, "nothing waits");
+
+    // Names that somebody added in the meantime stay.
+    address("https://new.example");
+    home.change(&[], vec![env(NAMES, "old.example,mine.example")]);
+    address("https://old.example");
+    assert!(home.text(".env").contains("mine.example"));
+}
+
+#[test]
+fn a_trial_that_nobody_confirms_is_taken_back() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+    let id = record::read(home.root()).unwrap().unwrap().id;
+    let leaving = AtomicBool::new(false);
+    assert!(!running::take_back(home.root(), "another", &leaving));
+    assert!(!leaving.load(Ordering::Acquire));
+
+    assert!(running::take_back(home.root(), &id, &leaving));
+    assert!(leaving.load(Ordering::Acquire));
+    assert!(home.text(".env").contains("PORT=8765"));
+    assert!(matches!(home.phase(), Some(Phase::Undone { .. })));
+    assert!(!running::take_back(home.root(), &id, &leaving), "only once");
+}
+
+/// A save that is half done and a start must not mix.
+#[test]
+fn a_start_waits_for_a_save() {
+    let home = Home::new();
+    home.change(&[], vec![env("LABBY_MCP_HTTP_PORT", "9000")]);
+    running::begin_trial(home.root(), UNIT.into()).unwrap();
+    let saving = lock(home.root()).unwrap();
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| start::at(home.root(), UNIT).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!start.is_finished());
+        drop(saving);
+        assert_eq!(start.join().unwrap(), Start::Go);
+    });
+}

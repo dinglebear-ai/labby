@@ -21,6 +21,11 @@ const PATIENCE: Duration = Duration::from_mins(30);
 const ANSWERED: Duration = Duration::from_millis(500);
 
 static RUNNING: OnceLock<Running> = OnceLock::new();
+/// When the trial that this process is on ends.
+static TRIAL_ENDS: OnceLock<Instant> = OnceLock::new();
+/// This process stops for its settings. Set under the lock of the record, and
+/// what is saved after it would never be tried out.
+static LEAVING: AtomicBool = AtomicBool::new(false);
 
 /// The server that this process runs.
 pub(crate) struct Running {
@@ -41,7 +46,7 @@ struct Progress {
 }
 
 impl Running {
-    /// Tell which server runs, and begin the trial if there is one.
+    /// Tell which server runs.
     pub(crate) fn announce(door: Arc<Door>, bound: Option<SocketAddr>) {
         let running = RUNNING.get_or_init(|| Self {
             door,
@@ -53,14 +58,13 @@ impl Running {
         let Ok(root) = super::root() else { return };
         match (record::read(&root), own_unit()) {
             (Ok(Some(record)), Some(own)) if on_trial(&record, &own) => {
-                let given = given(&record);
-                running.progress().ends = Some(Instant::now() + given);
+                let ends = TRIAL_ENDS.get().copied();
+                running.progress().ends = ends;
                 tracing::info!(
                     settings = ?record.names(),
-                    seconds = given.as_secs(),
+                    seconds = ends.map(|ends| ends.saturating_duration_since(Instant::now()).as_secs()),
                     "restarted with changed settings; the old ones return unless this is confirmed"
                 );
-                tokio::spawn(running.try_out(root, record.id, given));
             }
             // Started by hand, by a container or by launchd, after which the saved
             // values hold. With systemd, `before_start` has seen to that.
@@ -80,29 +84,6 @@ impl Running {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn try_out(&self, root: std::path::PathBuf, id: String, given: Duration) {
-        tokio::time::sleep(given).await;
-        // Under the lock, so that it is either confirmed or undone.
-        let mut progress = self.progress();
-        let mut record = match record::read(&root) {
-            Ok(Some(record)) if record.id == id && matches!(record.phase, Phase::Trying { .. }) => {
-                record
-            }
-            _ => return,
-        };
-        tracing::warn!("nobody reached Labby with the changed settings; the old ones return");
-        if let Err(error) = super::start::undo(
-            &root,
-            &mut record,
-            "Nobody could reach Labby with them in time.",
-        ) {
-            tracing::error!(error = %format!("{error:#}"), "cannot put the old settings back");
-        }
-        progress.phase = Some(RestartPhase::Restarting);
-        progress.ends = None;
-        self.stop.cancel();
-    }
-
     /// Wait until nothing runs, then stop.
     async fn restart(&self, root: std::path::PathBuf, unit: String) {
         tokio::time::sleep(ANSWERED).await;
@@ -118,7 +99,11 @@ impl Running {
         let begun = if update_under_way(&root) {
             Err(anyhow::anyhow!("an update of Labby is under way"))
         } else {
-            begin_trial(&root, unit)
+            record::lock(&root).and_then(|_lock| {
+                begin_trial(&root, unit)?;
+                LEAVING.store(true, Ordering::Release);
+                Ok(())
+            })
         };
         match begun {
             Ok(()) => {
@@ -165,9 +150,70 @@ impl Running {
     }
 }
 
+/// Put the old values back when the trial of this process is over, if it is on
+/// one. The clock runs in a thread of its own and from the very start, because
+/// the new values may keep Labby from ever serving, or hang its runtime.
+pub(super) fn watch_trial(root: std::path::PathBuf, own: &str) {
+    let record = match record::read(&root) {
+        Ok(Some(record)) if on_trial(&record, own) => record,
+        _ => return,
+    };
+    let given = given(&record);
+    TRIAL_ENDS.get_or_init(|| Instant::now() + given);
+    let watch = std::thread::Builder::new()
+        .name("settings-trial".into())
+        .spawn(move || {
+            std::thread::sleep(given);
+            trial_is_over(&root, &record.id);
+        });
+    if let Err(error) = watch {
+        eprintln!("labby: cannot watch over the changed settings: {error}");
+    }
+}
+
+fn trial_is_over(root: &Path, id: &str) {
+    let Some(running) = RUNNING.get() else {
+        if take_back(root, id, &LEAVING) {
+            eprintln!("labby: does not serve with the changed settings; the old ones are back");
+            std::process::exit(super::AGAIN.into());
+        }
+        return;
+    };
+    let mut progress = running.progress();
+    if take_back(root, id, &LEAVING) {
+        progress.phase = Some(RestartPhase::Restarting);
+        progress.ends = None;
+        running.stop.cancel();
+    }
+}
+
+/// Undo the trial `id`, unless it was confirmed. Whether Labby has to restart.
+pub(super) fn take_back(root: &Path, id: &str, leaving: &AtomicBool) -> bool {
+    // A save that is refused during the trial holds the lock only briefly.
+    let locked = (0..6).find_map(|_| record::lock(root).ok());
+    if locked.is_none() {
+        tracing::error!("cannot lock the settings change; the old settings return without it");
+    }
+    let mut record = match record::read(root) {
+        Ok(Some(record)) if record.id == id && matches!(record.phase, Phase::Trying { .. }) => {
+            record
+        }
+        _ => return false,
+    };
+    tracing::warn!("nobody reached Labby with the changed settings; the old ones return");
+    let why = "Nobody could reach Labby with them in time.";
+    if let Err(error) = super::start::undo(root, &mut record, why) {
+        tracing::error!(error = %format!("{error:#}"), "cannot put the old settings back");
+    }
+    leaving.store(true, Ordering::Release);
+    true
+}
+
 /// Nothing waits for a restart anymore. A trial is the unit's that is on it.
 pub(super) fn started_unsupervised(root: &Path, record: &Record) -> anyhow::Result<()> {
-    if record.phase == Phase::Saved {
+    let _lock = record::lock(root)?;
+    // Not one that was saved since this server began.
+    if record.phase == Phase::Saved && record::read(root)?.as_ref() == Some(record) {
         record::remove(root)?;
     }
     Ok(())
@@ -191,6 +237,7 @@ fn given(record: &Record) -> Duration {
     }
 }
 
+/// The caller holds the lock.
 pub(super) fn begin_trial(root: &Path, unit: String) -> anyhow::Result<()> {
     if let Some(mut record) = record::read(root)?
         && record.phase == Phase::Saved
@@ -244,6 +291,10 @@ pub(crate) fn exit_code() -> std::process::ExitCode {
 }
 
 pub(super) fn start_trial_over(root: &Path, own: &str) -> anyhow::Result<()> {
+    if record::read(root)?.is_none() {
+        return Ok(());
+    }
+    let _lock = record::lock(root)?;
     if let Some(mut record) = record::read(root)?
         && let Phase::Trying { unit, started } = &mut record.phase
         && unit == own
@@ -392,6 +443,7 @@ pub(in crate::dispatch::setup) fn confirm(id: &str) -> Result<SettingsRestartSta
     let root = super::root()?;
     {
         let mut progress = RUNNING.get().map(Running::progress);
+        let _lock = record::lock(&root).map_err(internal)?;
         let found = record::read(&root).map_err(internal)?;
         match found {
             Some(record) if record.id == id && record.phase != Phase::Saved => {
@@ -411,8 +463,15 @@ pub(in crate::dispatch::setup) fn confirm(id: &str) -> Result<SettingsRestartSta
     state()
 }
 
-/// Refuse a change while it is unclear which values stay.
+/// Refuse a change while it is unclear which values stay. Before a write, the
+/// caller holds the lock.
 pub(in crate::dispatch::setup) fn changeable(root: &Path) -> Result<(), ToolError> {
+    if LEAVING.load(Ordering::Acquire) {
+        return Err(ToolError::Conflict {
+            message: "Labby is restarting for its settings; try again after it".into(),
+            existing_id: "settings.restart".into(),
+        });
+    }
     match record::read(root).map_err(internal)? {
         Some(Record {
             phase: Phase::Trying { .. },

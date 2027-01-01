@@ -56,7 +56,8 @@ Labby can restart itself when it is the main process of a systemd service with
    by itself whenever it connects.
 5. Without that, the old values return after 3 minutes, or after 10 when the web
    address or a sign-in setting changed, as people have to sign in again then.
-   Labby restarts once more.
+   Labby restarts once more. The clock runs from the start of the process, so
+   one that hangs before it serves is undone too.
 6. If the process on trial ends by itself, such as because the port was taken in
    the meantime, the next one puts the old values back before it reads any
    setting, and starts over with them in the same process.
@@ -65,13 +66,19 @@ Settings can't be changed during the trial. Someone else's restart in the
 `saved` phase takes the new values without a trial; a stop in good order during
 the trial begins the trial again.
 
+`settings-restart.json.lock` is held from the look at the record until what
+follows from it is written, by a save, the restart, the undo and the
+confirmation, and also by a save from the command line.
+
 ## What a save checks
 
 - A new host or port is tried first. One that is taken, needs root, or is not an
   address of the machine is refused.
-- A new web address keeps the old host in `LABBY_MCP_ALLOWED_HOSTS`, so that
+- A new web address keeps the host that Labby runs with in `LABBY_MCP_ALLOWED_HOSTS`, so that
   whoever still uses it, above all the client that made the change, isn't turned
-  away. Remove it later if it should stop working.
+  away. Remove it later if it should stop working. An address that was saved but
+  never used isn't kept, and taking the change back before the restart takes the
+  name back too.
 
 Labby can't change a reverse proxy, a tunnel or the redirect address at the
 sign-in provider. If they still point at the old values, nobody gets in and the

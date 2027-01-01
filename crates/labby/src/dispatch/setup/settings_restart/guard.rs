@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::record::{Change, Place, Remembered};
+use super::record::{Change, Phase, Place, Record, Remembered};
 use crate::config::{ConfigScalarPatch, ConfigScalarValue, LabConfig};
 use crate::dispatch::error::ToolError;
 use crate::dispatch::setup::settings::{self, in_dotenv};
@@ -22,7 +22,8 @@ pub(in crate::dispatch::setup) struct Files<'a> {
 }
 
 /// Refuse a change that could only lock people out, have Labby go on answering
-/// to the address it had, and remember what holds now.
+/// to the address it had, and remember what holds now. The caller holds the
+/// lock until the change is written.
 pub(in crate::dispatch::setup) fn before_write(
     files: &Files<'_>,
     config: &[ConfigScalarPatch],
@@ -30,7 +31,15 @@ pub(in crate::dispatch::setup) fn before_write(
 ) -> Result<Remembered, ToolError> {
     let root = files.env_path.parent().unwrap_or(Path::new("."));
     super::changeable(root)?;
-    let after = After { files, config, env };
+    let saved = super::record::read(root)
+        .map_err(super::internal)?
+        .filter(|record| record.phase == Phase::Saved);
+    let after = After {
+        files,
+        config,
+        env,
+        saved: saved.as_ref(),
+    };
     if after.changes(HOST, "mcp.host") || after.changes(PORT, "mcp.port") {
         let host = after.value(HOST, "mcp.host")?;
         let port = after
@@ -40,10 +49,7 @@ pub(in crate::dispatch::setup) fn before_write(
     }
     if let Some(names) = names_with_old_address(&after)? {
         env.retain(|change| change.name != ALLOWED_HOSTS);
-        env.push(in_dotenv::Change {
-            name: ALLOWED_HOSTS.into(),
-            value: Some(names),
-        });
+        env.push(names);
     }
     let waits = settings::waits_for_restart(files.env_path)?;
     let explicit = settings::explicit_config_paths(&files.config_path.to_string_lossy())?;
@@ -90,12 +96,41 @@ struct After<'a> {
     files: &'a Files<'a>,
     config: &'a [ConfigScalarPatch],
     env: &'a [in_dotenv::Change],
+    /// What was saved since Labby started.
+    saved: Option<&'a Record>,
 }
 
 impl After<'_> {
     fn changes(&self, variable: &str, key: &str) -> bool {
         self.env.iter().any(|change| change.name == variable)
             || self.config.iter().any(|patch| patch.path == key)
+    }
+
+    /// The value that Labby runs with, whatever was saved since it started.
+    fn running(&self, variable: &str, key: &str) -> Result<Option<String>, ToolError> {
+        use crate::dispatch::helpers::env_set_outside_dotenv;
+
+        let before = |place, name| self.saved.and_then(|record| record.old(place, name));
+        let in_env = before(Place::Dotenv, variable);
+        let in_config = before(Place::ConfigToml, key);
+        if env_set_outside_dotenv(variable) || in_env.is_none() && in_config.is_none() {
+            return self.old(variable, key);
+        }
+        let held = match in_env {
+            Some(old) => old.cloned().and_then(text),
+            None => settings::env_file_value_by_name(self.files.env_path, variable)?,
+        };
+        Ok(held.filter(|value| !value.is_empty()).or_else(|| {
+            in_config.map_or_else(
+                || {
+                    text(crate::config::config_json_value_for_path(
+                        self.files.config,
+                        key,
+                    ))
+                },
+                |old| old.cloned().and_then(text),
+            )
+        }))
     }
 
     /// The value now.
@@ -146,7 +181,9 @@ fn text(value: Value) -> Option<String> {
 
 /// The names Labby is to answer to when its address changes: who still uses the
 /// old one would be turned away otherwise, the app that made the change first.
-fn names_with_old_address(after: &After<'_>) -> Result<Option<String>, ToolError> {
+/// Only the address that Labby runs with counts, not one that was saved by
+/// mistake and never used. Its name goes again when the change is taken back.
+fn names_with_old_address(after: &After<'_>) -> Result<Option<in_dotenv::Change>, ToolError> {
     const KEY: &str = "public_urls.app";
     if !after.changes(PUBLIC_URL, KEY)
         || crate::dispatch::helpers::env_set_outside_dotenv(ALLOWED_HOSTS)
@@ -159,23 +196,44 @@ fn names_with_old_address(after: &After<'_>) -> Result<Option<String>, ToolError
             .host_str()
             .map(str::to_owned)
     };
-    let Some(old) = host(after.old(PUBLIC_URL, KEY)?) else {
+    let Some(old) = host(after.running(PUBLIC_URL, KEY)?) else {
         return Ok(None);
     };
     let names = after
         .value(ALLOWED_HOSTS, "mcp.allowed_hosts")?
         .unwrap_or_default();
     let known = |name: &str| name.trim().eq_ignore_ascii_case(&old);
-    if host(after.value(PUBLIC_URL, KEY)?).is_some_and(|new| known(&new))
-        || names.split(',').any(known)
-    {
+    let change = |value| in_dotenv::Change {
+        name: ALLOWED_HOSTS.into(),
+        value,
+    };
+    if host(after.value(PUBLIC_URL, KEY)?).is_some_and(|new| known(&new)) {
+        let before = after
+            .saved
+            .filter(|_| !after.changes(ALLOWED_HOSTS, "mcp.allowed_hosts"))
+            .and_then(|record| record.old(Place::Dotenv, ALLOWED_HOSTS));
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        // Unless somebody has changed the names as well.
+        let named = after
+            .running(ALLOWED_HOSTS, "mcp.allowed_hosts")?
+            .unwrap_or_default();
+        let only_added = names == with_name(&named, &old);
+        return Ok(only_added.then(|| change(before.cloned().and_then(text))));
+    }
+    if names.split(',').any(known) {
         return Ok(None);
     }
-    Ok(Some(if names.trim().is_empty() {
-        old
+    Ok(Some(change(Some(with_name(&names, &old)))))
+}
+
+fn with_name(names: &str, name: &str) -> String {
+    if names.trim().is_empty() {
+        name.to_owned()
     } else {
-        format!("{names},{old}")
-    }))
+        format!("{names},{name}")
+    }
 }
 
 #[cfg(test)]
@@ -185,5 +243,11 @@ pub(super) fn value_after(
     key: &str,
 ) -> Result<Option<String>, ToolError> {
     let (config, env) = (&[], &[]);
-    After { files, config, env }.value(variable, key)
+    After {
+        files,
+        config,
+        env,
+        saved: None,
+    }
+    .value(variable, key)
 }

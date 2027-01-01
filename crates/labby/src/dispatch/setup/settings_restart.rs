@@ -25,6 +25,7 @@ mod running;
 mod start;
 
 pub(super) use guard::{Files, before_write};
+pub(super) use record::lock;
 use record::{Place, remember};
 pub(crate) use running::{Running, exit_code, requested};
 use running::{changeable, check_listen};

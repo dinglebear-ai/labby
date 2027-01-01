@@ -51,6 +51,14 @@ pub(super) struct Record {
 }
 
 impl Record {
+    /// What a changed setting was before: `None` if it is not among them.
+    pub(super) fn old(&self, place: Place, name: &str) -> Option<Option<&Value>> {
+        self.changes
+            .iter()
+            .find(|change| change.place == place && change.name == name)
+            .map(|change| change.old.as_ref())
+    }
+
     pub(super) fn names(&self) -> Vec<String> {
         self.changes
             .iter()
@@ -82,6 +90,17 @@ impl Record {
         }
         Ok(())
     }
+}
+
+/// Held from a look at the record until what follows from it is written, so that
+/// a save, a restart, an undo and a confirmation never mix. Other programs wait
+/// as well: a save can come from the command line.
+pub(in crate::dispatch::setup) fn lock(
+    root: &Path,
+) -> Result<crate::config::host_write::HostConfigLock> {
+    const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+    crate::config::host_write::HostConfigLock::acquire_with_timeout(&root.join(FILE), LONGEST_WAIT)
+        .context("another change of the settings is under way")
 }
 
 pub(super) fn read(root: &Path) -> Result<Option<Record>> {

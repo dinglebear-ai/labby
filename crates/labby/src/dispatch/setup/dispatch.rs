@@ -446,8 +446,13 @@ fn write_settings(
     expected: &[crate::config::ExpectedConfigScalar],
     in_env: &mut Vec<super::settings::in_dotenv::Change>,
 ) -> Result<crate::config::ConfigPatchOutcome, ToolError> {
-    use super::settings_restart::{Files, before_write};
+    use super::settings_restart::{Files, before_write, lock};
 
+    let root = env.parent().unwrap_or(std::path::Path::new("."));
+    let _lock = lock(root).map_err(|error| ToolError::Conflict {
+        message: format!("{error:#}"),
+        existing_id: "settings.restart".into(),
+    })?;
     // Before config.toml is written, too: both change, or neither.
     if !in_env.is_empty() && snapshot_mtime(env) != seen {
         return Err(map_merge_err(env_merge::MergeError::WriteConflict {
@@ -486,7 +491,7 @@ fn write_settings(
     // An error can also come after a file was replaced, and then there is
     // something to take back.
     if written.is_err() && on_disk() == before {
-        remembered.forget(env.parent().unwrap_or(std::path::Path::new(".")));
+        remembered.forget(root);
     }
     written
 }
