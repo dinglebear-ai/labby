@@ -17,6 +17,7 @@
 //! `labby_gateway::upstream::pool::extensions`.
 
 use futures::StreamExt as _;
+use labby_gateway::upstream::pool::a2ui::{A2UI_EXTENSION_ID, advertised_settings};
 use labby_gateway::upstream::pool::extensions::{
     ExtensionRoute, UPSTREAM_META_KEY, UpstreamExtensionDeclaration, aggregate_extensions,
     is_reserved_method, merge_missing, resolve_extension_route,
@@ -149,36 +150,44 @@ impl LabMcpServer {
     }
 
     /// Add the extension and experimental keys the caller's visible upstreams
-    /// declare. Labby's own entries are never replaced.
+    /// declare, and Labby's A2UI entry. Labby's own entries are never replaced.
     pub(crate) async fn merge_upstream_extensions(
         &self,
         capabilities: &mut ServerCapabilities,
         context: &RequestContext<RoleServer>,
     ) {
-        let Some(pool) = self.extension_pool().await else {
-            return;
+        let pool = self.extension_pool().await;
+        let declarations = match &pool {
+            Some(pool) => self.caller_extension_declarations(pool, context).await.0,
+            None => Vec::new(),
         };
-        let (declarations, _) = self.caller_extension_declarations(&pool, context).await;
         let mut aggregated = aggregate_extensions(&declarations, |_| true);
         // Files is the one passed-through extension Labby takes part in, so
         // its entry is Labby's own reading of every visible upstream's
         // settings rather than the generic agreed-settings union.
         aggregated.extensions.remove(FILES_EXTENSION_ID);
         let shown = declarations.iter().collect::<Vec<_>>();
-        self.settle_openai_declarations(&mut aggregated, &pool, &shown)
-            .await;
+        if let Some(pool) = &pool {
+            self.settle_openai_declarations(&mut aggregated, pool, &shown)
+                .await;
+        }
         let files = advertised_files_settings(
             declarations
                 .iter()
                 .filter_map(|declaration| declaration.extensions.get(FILES_EXTENSION_ID)),
         );
+        // A2UI is Labby's own extension too, and its catalog lists add up.
+        aggregated.extensions.remove(A2UI_EXTENSION_ID);
+        let a2ui = self.a2ui_settings(&declarations).await;
         merge_missing(&mut capabilities.extensions, aggregated.extensions);
         merge_missing(&mut capabilities.experimental, aggregated.experimental);
-        if let Some(files) = files {
-            capabilities
-                .extensions
-                .get_or_insert_with(Default::default)
-                .insert(FILES_EXTENSION_ID.to_owned(), files);
+        for (key, settings) in [(FILES_EXTENSION_ID, files), (A2UI_EXTENSION_ID, a2ui)] {
+            if let Some(settings) = settings {
+                capabilities
+                    .extensions
+                    .get_or_insert_with(Default::default)
+                    .insert(key.to_owned(), settings);
+            }
         }
     }
 
@@ -256,6 +265,30 @@ impl LabMcpServer {
             learned = learned => declarations.extend(learned),
         }
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
+    }
+
+    /// What Labby says about A2UI to this caller: its own catalogs where it can
+    /// reach the `a2ui` service, and those of the visible upstreams whose UI the
+    /// operator trusts.
+    async fn a2ui_settings(
+        &self,
+        declarations: &[UpstreamExtensionDeclaration],
+    ) -> Option<rmcp::model::JsonObject> {
+        let own = if self.service_visible_on_mcp(crate::dispatch::a2ui::META.name) {
+            Some(crate::a2ui::catalogs::Catalogs::load().await.ids())
+        } else {
+            None
+        };
+        let mut trusted = Vec::new();
+        for declaration in declarations {
+            if let Some(settings) = declaration.extensions.get(A2UI_EXTENSION_ID)
+                && let Some(manager) = &self.gateway_manager
+                && manager.trusts_upstream_ui(&declaration.upstream).await
+            {
+                trusted.push(settings);
+            }
+        }
+        advertised_settings(own.as_deref(), trusted)
     }
 
     /// Route a request whose method Labby does not own to the exposed upstream

@@ -102,6 +102,7 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
         .input
         .clone()
         .map(|broker| crate::input::RunInput::new(broker, Arc::clone(&clock)));
+    let a2ui_client = broker.a2ui_client.clone();
     let run_progress = broker.progress.clone();
     pending_tool_calls.push(Box::pin(async move {
         let start_ms = execution_start.elapsed().as_millis();
@@ -127,6 +128,7 @@ pub(super) fn enqueue_tool_call<'a, H: CodeModeHost>(
             trace_context,
             step_ordinal: None,
             input,
+            a2ui_client,
             progress,
             artifacts: Some(crate::file_handles::RunArtifacts::new(
                 artifact_root.clone(),
@@ -248,6 +250,7 @@ pub(super) fn enqueue_local_provider_call<'a, H: CodeModeHost>(
             trace_context,
             step_ordinal: None,
             input,
+            a2ui_client: None,
             progress: None,
             artifacts: None,
             labels: broker.labels.clone(),

@@ -531,6 +531,10 @@ fn build_v1_router(
             }
         }
         #[cfg(feature = "gateway")]
+        if state.enabled_services.contains("a2ui") {
+            v1 = v1.nest("/a2ui", services::a2ui::routes(state.clone()));
+        }
+        #[cfg(feature = "gateway")]
         if state.enabled_services.contains("discover") {
             v1 = v1.nest("/discover", services::discover::routes(state.clone()));
         }
@@ -1615,9 +1619,9 @@ mod tests {
         }
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
-            name @ ("access" | "artifacts" | "browser" | "discover" | "doctor" | "gateway"
-            | "memory" | "oauth_relay" | "server_logs" | "setup" | "skill_sources"
-            | "snippets") => service_dispatch_path(name),
+            name @ ("a2ui" | "access" | "artifacts" | "browser" | "discover" | "doctor"
+            | "gateway" | "memory" | "oauth_relay" | "server_logs" | "setup"
+            | "skill_sources" | "snippets") => service_dispatch_path(name),
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),

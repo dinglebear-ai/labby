@@ -1,3 +1,5 @@
+#[cfg(feature = "gateway")]
+pub mod a2ui;
 pub(crate) mod access;
 pub(crate) mod access_bootstrap;
 pub(crate) mod access_errors;

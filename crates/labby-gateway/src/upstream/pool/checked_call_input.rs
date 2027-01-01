@@ -268,6 +268,7 @@ pub(super) async fn call_tool_with_input(
         input.and_then(|(input, _)| request_meta(input)),
         files.map(|files| files.files),
     );
+    let meta = super::a2ui::with_client_settings(meta, params.meta.as_ref());
     let takes_task = code_mode_tasks::offers_tasks(peer);
     let meta = if takes_task {
         Some(code_mode_tasks::with_tasks_declaration(meta))

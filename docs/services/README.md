@@ -4,6 +4,7 @@ This directory documents Labby's current first-party product services. The gener
 
 | Service | Documentation |
 | --- | --- |
+| `a2ui` | [A2UI.md](./A2UI.md) |
 | `access`, owner bootstrap | [ACCESS.md](./ACCESS.md) |
 | agent host (`/v1/agent-host`, in development) | [AGENT_HOST.md](./AGENT_HOST.md) |
 | `artifacts` | [SKILLS.md](./SKILLS.md) |

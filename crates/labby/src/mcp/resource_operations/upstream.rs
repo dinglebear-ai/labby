@@ -21,8 +21,8 @@ use crate::mcp::context::{
     auth_context_from_extensions, code_mode_read_scope_allowed, tool_execute_scope_allowed,
 };
 use crate::mcp::extension_proxy::extension_call_error;
-use crate::mcp::handlers_resources::is_ui_resource_uri;
 use crate::mcp::server::LabMcpServer;
+use labby_gateway::upstream::pool::is_native_ui_uri;
 
 /// Labby's own keys in `_meta`. A server that sets one would speak for Labby, for
 /// example by naming a file of the person's Stash.
@@ -97,7 +97,7 @@ impl LabMcpServer {
             || (method.changes() && !self.route_scope.exposes_tools())
             || !self.route_scope.allows_upstream(name)
             || !self.route_team_credential_valid(name).await
-            || is_ui_resource_uri(native)
+            || is_native_ui_uri(native)
         {
             return refuse(ResourceOpError::NotFound);
         }
@@ -219,9 +219,10 @@ impl LabMcpServer {
             if let Some(Value::Array(children)) = result.get_mut(list) {
                 // An answer must not show what a read would refuse.
                 children.retain(|child| {
-                    child.get("uri").and_then(Value::as_str).is_some_and(|uri| {
-                        resource_exposed(&policy, uri) && !is_ui_resource_uri(uri)
-                    })
+                    child
+                        .get("uri")
+                        .and_then(Value::as_str)
+                        .is_some_and(|uri| resource_exposed(&policy, uri) && !is_native_ui_uri(uri))
                 });
             }
         }

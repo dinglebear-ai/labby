@@ -71,10 +71,14 @@ use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::pagination::{
     CatalogSnapshotCollector, PageCollector, error_kind as pagination_error_kind, invalid_cursor,
 };
-use crate::mcp::runtime::catalog_snapshot_audience;
 #[cfg(any(feature = "gateway", test))]
-use crate::mcp::runtime::{ResourceProvenance, ResourceTemplateProvenance};
+use crate::mcp::runtime::ResourceProvenance;
+#[cfg(feature = "gateway")]
+use crate::mcp::runtime::ResourceTemplateProvenance;
+use crate::mcp::runtime::catalog_snapshot_audience;
 use crate::mcp::server::LabMcpServer;
+#[cfg(feature = "gateway")]
+use labby_gateway::upstream::pool::is_native_ui_uri;
 
 /// Bind resource pages to the caller and current Skills catalog visibility.
 /// Templates and prompts keep their separate, caller-only snapshot audiences.
@@ -237,13 +241,13 @@ fn classify_regular_upstream_resource_templates(
     })
 }
 
-#[cfg(any(feature = "gateway", test))]
+#[cfg(feature = "gateway")]
 fn classify_regular_upstream_resource_templates_with(
     provenance: &[ResourceTemplateProvenance],
     mut allows: impl FnMut(&str, &str) -> Option<bool>,
 ) -> (usize, usize) {
     provenance.iter().fold((0, 0), |(checked, denied), row| {
-        if is_ui_resource_uri(&row.native_uri_template) {
+        if is_native_ui_uri(&row.native_uri_template) {
             return (checked, denied);
         }
         match allows(&row.upstream, &row.native_uri_template) {
@@ -253,14 +257,8 @@ fn classify_regular_upstream_resource_templates_with(
     })
 }
 
-#[cfg(any(feature = "gateway", test))]
-pub(super) fn is_ui_resource_uri(uri: &str) -> bool {
-    uri.get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ui://"))
-}
-
-/// True for `ui://` URIs reserved for Labby's own apps. Upstreams can never
-/// list, bind, or serve these, including lookalike spellings of the host.
+/// True for `ui://` and `a2ui://` URIs reserved for Labby's own apps. Upstreams
+/// can never list, bind, or serve these, including lookalike spellings of the host.
 #[cfg(feature = "gateway")]
 pub(super) fn is_lab_owned_ui_resource_uri(uri: &str) -> bool {
     labby_gateway::upstream::pool::is_reserved_labby_ui_uri(uri)
@@ -1189,7 +1187,7 @@ impl LabMcpServer {
                     {
                         continue;
                     }
-                    if !is_ui_resource_uri(&listed.native_uri) {
+                    if !is_native_ui_uri(&listed.native_uri) {
                         regular_resource_provenance.push(ResourceProvenance {
                             upstream: listed.upstream_name.clone(),
                             native_uri: listed.native_uri.clone(),
@@ -1982,13 +1980,14 @@ impl LabMcpServer {
             return Ok(result.into());
         }
         // Any other `ui://` is an upstream MCP Apps (mcp-ui) widget resource
-        // (referenced by a tool result's `_meta.ui.resourceUri`): reverse-look-up
+        // (referenced by a tool result's `_meta.ui.resourceUri`), and `a2ui://`
+        // is an upstream's A2UI layout: reverse-look-up
         // the owning upstream peer via the pool and forward the read under the
         // native `ui://` URI. These widgets are surfaced through the Code Mode
         // synthetic surface, so gate them behind the same read scope as Lab's own
         // Code Mode app resources rather than leaving them ungated.
         #[cfg(feature = "gateway")]
-        if is_ui_resource_uri(&uri) {
+        if is_native_ui_uri(&uri) {
             if is_lab_owned_ui_resource_uri(&uri) {
                 return Err(unknown_resource_error(&uri, true));
             }
@@ -2002,7 +2001,7 @@ impl LabMcpServer {
             }
             if let Some(pool) = self.current_upstream_pool().await {
                 return self
-                    .read_upstream_ui_resource_impl(&pool, request, &subject, start, &context)
+                    .read_upstream_ui_resource_impl(&pool, request, None, &subject, start, &context)
                     .await;
             }
             return Err(unknown_resource_error(&uri, true));
@@ -3889,6 +3888,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "gateway")]
     #[test]
     fn regular_template_shadow_uses_exact_provenance_and_skips_ui() {
         let candidates = [
@@ -3937,9 +3937,6 @@ mod tests {
             }
         });
         assert_eq!(classified, (2, 1));
-        assert!(is_ui_resource_uri("ui://widget/app"));
-        assert!(is_ui_resource_uri("UI://widget/app"));
-        assert!(!is_ui_resource_uri("file:///widget"));
         #[cfg(feature = "gateway")]
         for (uri, reserved) in [
             ("ui://lab/server-logs/viewer", true),

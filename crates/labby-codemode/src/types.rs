@@ -26,7 +26,7 @@ pub(crate) use super::namespace_alias::{CodeModeToolId, CodeModeToolRef};
 pub use super::namespace_alias::{namespaced_tool_id, split_namespaced_id};
 use super::shape::CodeModeResultShapeMetadata;
 use super::trace::CodeModeExecutedCallSchema;
-pub use super::trace::{CodeModeExecutedCall, UiLink};
+pub use super::trace::{A2uiSurface, CodeModeExecutedCall, UiLink};
 use crate::CodeModeCallError;
 use crate::error::ToolError;
 use schemars::JsonSchema;
@@ -50,8 +50,9 @@ pub struct CodeModeExecutionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_shaping: Option<CodeModeResultShapeMetadata>,
     /// Captured mcp-ui widget link (last-wins across the run). The MCP boundary
-    /// attaches this as `_meta.ui` on the returned `CallToolResult` so the host
-    /// renders the native widget. `None` when no widget-bearing call ran.
+    /// attaches this as `_meta.ui` (MCP Apps) or `_meta["org.a2ui/ui"]` (A2UI) on
+    /// the returned `CallToolResult` so the host renders it. `None` when no call
+    /// that carries UI ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiLink>,
     /// Metadata for every host-brokered call attempted during execution.

@@ -660,6 +660,20 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
 
     #[cfg(feature = "gateway")]
     {
+        let meta = crate::dispatch::a2ui::META;
+        reg.register(RegisteredService {
+            name: meta.name,
+            description: meta.description,
+            category: category_slug(meta.category),
+            kind: registered_service_kind(meta.name, meta.category),
+            status: "available",
+            actions: crate::dispatch::a2ui::ACTIONS,
+            dispatch: dispatch_fn!(crate::dispatch::a2ui::dispatch),
+        });
+    }
+
+    #[cfg(feature = "gateway")]
+    {
         let meta = crate::dispatch::discover::META;
         reg.register(RegisteredService {
             name: meta.name,
@@ -1005,6 +1019,8 @@ mod tests {
             s.insert(crate::dispatch::skill_sources::META.name);
             #[cfg(feature = "gateway")]
             s.insert(crate::dispatch::discover::META.name);
+            #[cfg(feature = "gateway")]
+            s.insert(crate::dispatch::a2ui::META.name);
             s.insert(crate::dispatch::doctor::META.name); // always-on
             s.insert(crate::dispatch::memory::META.name); // always-on
             s.insert(crate::dispatch::oauth_relay::META.name); // always-on

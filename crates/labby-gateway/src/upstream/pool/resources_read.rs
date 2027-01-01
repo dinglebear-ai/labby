@@ -30,6 +30,7 @@ use super::helpers::{
     estimate_resource_response_size, max_response_bytes, normalize_resource_result_uri,
     redact_resource_uri_for_logging, upstream_transport,
 };
+use super::native_ui;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(crate) enum ExactResourceReadError {
@@ -271,7 +272,7 @@ impl UpstreamPool {
         if !is_resource_enabled {
             return None;
         }
-        if let Some(refusal) = ui_widget_read_refusal(upstream_name, &params.uri, proxy_apps) {
+        if let Some(refusal) = native_ui::read_refusal(upstream_name, &params.uri, proxy_apps) {
             return Some(Err(refusal));
         }
 
@@ -320,7 +321,7 @@ impl UpstreamPool {
     ) -> Option<Result<ReadResourceResult, CapabilityCallError>> {
         let start = Instant::now();
         let redacted_uri = redact_resource_uri_for_logging(uri);
-        if super::tools::is_reserved_labby_ui_uri(uri) {
+        if native_ui::is_reserved_labby_ui_uri(uri) {
             tracing::warn!(
                 surface = "dispatch",
                 service = "upstream.pool",
@@ -354,7 +355,7 @@ impl UpstreamPool {
                         .is_some_and(|entry| eligible(name, entry))
                 })
                 .collect::<Vec<_>>();
-            let authority = ui_uri_authority(uri);
+            let authority = native_ui::authority(uri);
             match owners.as_slice() {
                 [name] => Some(((*name).clone(), "cached_resource_uri")),
                 [] => authority
@@ -596,14 +597,14 @@ impl UpstreamPool {
         let prefix = format!("lab://upstream/{}/", config.name);
         params.uri = if let Some(uri) = gateway_uri.strip_prefix(&prefix) {
             uri.to_string()
-        } else if gateway_uri.starts_with("ui://") {
+        } else if native_ui::is_native_ui_uri(&gateway_uri) {
             gateway_uri.clone()
         } else {
             return Err(CapabilityCallError::Other {
                 message: "resource uri does not match upstream".to_string(),
             });
         };
-        if let Some(refusal) = ui_widget_read_refusal(&config.name, &params.uri, config.proxy_apps)
+        if let Some(refusal) = native_ui::read_refusal(&config.name, &params.uri, config.proxy_apps)
         {
             return Err(refusal);
         }
@@ -680,38 +681,6 @@ impl UpstreamPool {
         .await
         .map(|result| normalize_resource_result_uri(result, &gateway_uri))
     }
-}
-
-/// Refuse an upstream-native `ui://` widget read unless the upstream's MCP
-/// Apps are trusted (`proxy_apps`) and the host is not reserved for Labby.
-///
-/// Every read path applies this to the bare upstream URI: the native
-/// reverse lookup, `lab://upstream/<name>/ui://…`, the OAuth subject path,
-/// and relays. Non-`ui://` resources pass through untouched.
-pub(super) fn ui_widget_read_refusal(
-    upstream: &str,
-    uri: &str,
-    proxy_apps: bool,
-) -> Option<CapabilityCallError> {
-    if !super::catalog_publication::is_ui_resource_uri(uri) {
-        return None;
-    }
-    if super::tools::is_reserved_labby_ui_uri(uri) {
-        return Some(CapabilityCallError::NotExposed {
-            message: format!("`ui://` host of `{uri}` is reserved for Labby"),
-        });
-    }
-    (!proxy_apps).then(|| CapabilityCallError::NotExposed {
-        message: format!(
-            "MCP App widgets from upstream `{upstream}` are not trusted (`proxy_apps = false`)"
-        ),
-    })
-}
-
-fn ui_uri_authority(uri: &str) -> Option<&str> {
-    let rest = uri.strip_prefix("ui://")?;
-    let authority = rest.split('/').next()?;
-    (!authority.is_empty()).then_some(authority)
 }
 
 #[cfg(test)]
@@ -1284,10 +1253,10 @@ mod tests {
 
     #[test]
     fn widget_read_refusal_only_applies_to_ui_uris() {
-        assert!(super::ui_widget_read_refusal("a", "file:///x", false).is_none());
-        assert!(super::ui_widget_read_refusal("a", "ui://a/w", true).is_none());
-        assert!(super::ui_widget_read_refusal("a", "UI://a/w", false).is_some());
-        assert!(super::ui_widget_read_refusal("a", "ui://Lab:1/w", true).is_some());
+        assert!(super::native_ui::read_refusal("a", "file:///x", false).is_none());
+        assert!(super::native_ui::read_refusal("a", "ui://a/w", true).is_none());
+        assert!(super::native_ui::read_refusal("a", "UI://a/w", false).is_some());
+        assert!(super::native_ui::read_refusal("a", "ui://Lab:1/w", true).is_some());
     }
 
     #[tokio::test]

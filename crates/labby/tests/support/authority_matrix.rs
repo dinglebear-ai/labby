@@ -128,7 +128,7 @@ pub(crate) fn classify_labby(action: &CatalogAction) -> Option<AuthorityClassifi
         "browser" | "snippets" => (ResourceFamily::Gateway, USER_OWNED, true),
         "memory" => (ResourceFamily::Memory, &[OwnerKind::Personal][..], false),
         "stash" => (ResourceFamily::Stash, USER_OWNED, false),
-        "discover" | "doctor" | "lab_admin" | "oauth_relay" | "server_logs" | "setup"
+        "a2ui" | "discover" | "doctor" | "lab_admin" | "oauth_relay" | "server_logs" | "setup"
         | "skill_sources" => (ResourceFamily::Platform, INSTALLATION, false),
         _ => return None,
     };

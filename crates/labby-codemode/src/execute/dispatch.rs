@@ -7,10 +7,10 @@ fn labels_on() -> bool {
 }
 
 /// Whose labels a resource carries: the connected server's that serves it, or
-/// Labby's for its own. Any server may serve a `ui://` address, whatever name is
-/// in it.
+/// Labby's for its own. Any server may serve a `ui://` or `a2ui://` address,
+/// whatever name is in it.
 fn resource_source(uri: &str) -> LabelSource {
-    if uri.starts_with("ui://") {
+    if uri.starts_with("ui://") || uri.starts_with("a2ui://") {
         return LabelSource::Unknown;
     }
     uri.strip_prefix("lab://upstream/")

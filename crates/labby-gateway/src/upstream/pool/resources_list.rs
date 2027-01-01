@@ -38,7 +38,7 @@ use super::capability_call::{
 };
 use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
-use super::catalog_publication::{ResourceSnapshotColdSet, is_ui_resource_uri};
+use super::catalog_publication::ResourceSnapshotColdSet;
 use super::entries::{
     health_str, log_exposure_filter, resolve_exposure_policy,
     resolve_request_resource_exposure_policy, resource_exposed,
@@ -53,6 +53,7 @@ use super::logging::{
     UpstreamRequestLog, is_capability_unsupported, log_upstream_capability_skipped,
     log_upstream_request_error, log_upstream_request_finish, log_upstream_request_start,
 };
+use super::native_ui::is_native_ui_uri;
 use super::tools::MAX_UPSTREAM_RESOURCES;
 
 /// Wall-clock cap for one upstream's catalog listing on the connect path.
@@ -99,7 +100,7 @@ pub(super) fn catalog_listing_timeout(request_timeout: Duration) -> Duration {
 
 pub(super) fn rewrite_resource_template(template: &mut ResourceTemplate, upstream_name: &str) {
     template.name = format!("{upstream_name}/{}", template.name);
-    if !template.uri_template.starts_with("ui://") {
+    if !is_native_ui_uri(&template.uri_template) {
         template.uri_template = format!("lab://upstream/{upstream_name}/{}", template.uri_template);
     }
 }
@@ -438,7 +439,7 @@ impl UpstreamPool {
         let mut listed = Vec::new();
         for (upstream_name, mut resource) in self.cached_upstream_resources_allowed(allowed).await {
             let native_uri = resource.uri.clone();
-            if !is_ui_resource_uri(&resource.uri) {
+            if !is_native_ui_uri(&resource.uri) {
                 rewrite_resource_uri(&mut resource, &upstream_name);
             }
             listed.push(ListedUpstreamResource {
@@ -721,7 +722,7 @@ impl UpstreamPool {
                     let mut exposed_count = 0usize;
                     for mut resource in upstream_resources {
                         if !resource_exposed(&policy, bare_upstream_resource_uri(&resource.uri))
-                            || (!proxy_apps && is_ui_resource_uri(&resource.uri))
+                            || (!proxy_apps && is_native_ui_uri(&resource.uri))
                         {
                             hidden_count += 1;
                             continue;
@@ -733,7 +734,7 @@ impl UpstreamPool {
                         // Rewriting to the `lab://upstream/{name}/…` gateway form
                         // would break that reference, so skip the rewrite here.
                         let native_uri = resource.uri.clone();
-                        if !is_ui_resource_uri(&resource.uri) {
+                        if !is_native_ui_uri(&resource.uri) {
                             rewrite_resource_uri(&mut resource, &name);
                         }
                         resources.push(ListedUpstreamResource {
@@ -1348,7 +1349,7 @@ impl UpstreamPool {
                 // MCP App widgets downstream.
                 let result = result.map(|mut resources| {
                     if !config.proxy_apps {
-                        resources.retain(|resource| !is_ui_resource_uri(&resource.uri));
+                        resources.retain(|resource| !is_native_ui_uri(&resource.uri));
                     }
                     resources
                 });
@@ -1396,7 +1397,7 @@ fn aggregate_subject_resources(
                         );
                         break;
                     }
-                    if !is_ui_resource_uri(&resource.uri) {
+                    if !is_native_ui_uri(&resource.uri) {
                         rewrite_resource_uri(&mut resource, &name);
                     }
                     let resource_bytes =
