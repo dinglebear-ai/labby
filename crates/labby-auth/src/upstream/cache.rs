@@ -117,6 +117,8 @@ pub struct OauthClientCache {
     scoped_epochs: Arc<std::sync::Mutex<ScopedEpochs>>,
     /// Optional host-owned interactive reauthorization hook.
     reauth_handler: Option<OauthReauthHandler>,
+    /// Sign-ins that stopped working, for whoever announces them.
+    expired_sign_ins: super::expired_sign_ins::ExpiredSignIns,
 }
 
 const MAX_BUILD_LOCKS: usize = 2_048;
@@ -138,6 +140,7 @@ impl OauthClientCache {
             lifecycle_epoch: Arc::new(AtomicU64::new(0)),
             scoped_epochs: Arc::new(std::sync::Mutex::new(ScopedEpochs::new())),
             reauth_handler: None,
+            expired_sign_ins: super::expired_sign_ins::ExpiredSignIns::default(),
         }
     }
 
@@ -273,6 +276,35 @@ impl OauthClientCache {
         }
     }
 
+    /// Sign-ins that worked once and now need the person again. See
+    /// [`super::expired_sign_ins::ExpiredSignIns`] for what counts.
+    #[must_use]
+    pub const fn expired_sign_ins(&self) -> &super::expired_sign_ins::ExpiredSignIns {
+        &self.expired_sign_ins
+    }
+
+    /// Note whether building a client for `subject` worked. Only a sign-in
+    /// that left a stored credential behind can have expired: without one the
+    /// person never signed in, or the rejection was noted when it was removed.
+    async fn note_sign_in<T>(
+        &self,
+        manager: &UpstreamOauthManager,
+        upstream: &str,
+        subject: &str,
+        result: &Result<T, OauthError>,
+    ) {
+        match result {
+            Ok(_) => self.expired_sign_ins.works(upstream, subject),
+            Err(OauthError::NeedsReauth(_))
+                if !manager.is_unattended()
+                    && matches!(manager.credential_row(subject).await, Ok(Some(_))) =>
+            {
+                self.expired_sign_ins.expired(upstream, Some(subject));
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Install a host-owned interactive reauthorization hook.
     ///
     /// The hook is invoked only after the normal credential load/refresh path
@@ -359,7 +391,10 @@ impl OauthClientCache {
                             self.refresh_rejection_handler(config, &subject_owned)
                                 .await?,
                         );
-                    let auth_client = match manager.build_auth_client(&subject_owned).await {
+                    let built = manager.build_auth_client(&subject_owned).await;
+                    self.note_sign_in(&manager, &upstream_name, &subject_owned, &built)
+                        .await;
+                    let auth_client = match built {
                         Err(OauthError::NeedsReauth(reason)) => {
                             if manager.is_unattended() {
                                 return Err(OauthError::NeedsReauth(reason));
@@ -424,7 +459,10 @@ impl OauthClientCache {
             .with_grant_publication_policy(self.invalidation_barrier(), lifecycle_epoch.clone())
             .with_refresh_rejection_handler(self.refresh_rejection_handler(config, subject).await?);
         let Some(handler) = self.reauth_handler.clone() else {
-            let client = manager.build_auth_client_with(subject, http_client).await?;
+            let built = manager.build_auth_client_with(subject, http_client).await;
+            self.note_sign_in(&manager, &config.name, subject, &built)
+                .await;
+            let client = built?;
             self.ensure_epoch_current(&lifecycle_epoch).await?;
             return Ok(client);
         };
@@ -674,6 +712,13 @@ impl OauthClientCache {
             ));
         }
         let pending = Arc::clone(&self.evicted_clients);
+        // A machine credential that is refused is renewed without a person.
+        let attended = managers
+            .iter()
+            .filter(|manager| !manager.is_unattended())
+            .map(|manager| manager.upstream_config().name.clone())
+            .collect::<std::collections::HashSet<_>>();
+        let expired_sign_ins = self.expired_sign_ins.clone();
         Ok(Arc::new(move |provider| {
             if provider != expected_provider {
                 return;
@@ -694,6 +739,9 @@ impl OauthClientCache {
                     })
                 {
                     continue;
+                }
+                if attended.contains(upstream) {
+                    expired_sign_ins.expired(upstream, subject.as_deref());
                 }
                 pending.push_back(PendingOAuthInvalidation {
                     upstream: upstream.clone(),

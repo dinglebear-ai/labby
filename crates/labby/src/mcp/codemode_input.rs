@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use crate::mcp::codemode_input_inline::{self, InlineInput, RunFuture, run_with_inline_input};
+use crate::mcp::run_alert::RunAlert;
 use crate::mcp::server::LabMcpServer;
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -222,11 +223,13 @@ impl LabMcpServer {
         let input = wait
             .filter(|_| self.caller_can_resume(&context))
             .and_then(|wait| broker_for(&context, wait).map(|found| (found, wait)));
+        let alert = RunAlert::new(self, &context);
         if promote_after.is_none() && input.is_none() {
-            return self
+            let result = self
                 .call_tool_codemode_impl(&service, &args, &context)
-                .await
-                .map(Into::into);
+                .await;
+            alert.ended(&result, context.ct.is_cancelled());
+            return result.map(Into::into);
         }
         // The run owns its own cancellation. Before promotion or parking a
         // request cancel is forwarded to it; after that only tasks/cancel, an
@@ -245,9 +248,11 @@ impl LabMcpServer {
         });
         let server = self.clone();
         let run = async move {
-            server
+            let result = server
                 .call_tool_codemode_impl(&service, &args, &run_context)
-                .await
+                .await;
+            alert.ended(&result, run_context.ct.is_cancelled());
+            result
         };
         if let Some(after) = promote_after {
             return self

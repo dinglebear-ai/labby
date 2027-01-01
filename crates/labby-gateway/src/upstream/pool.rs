@@ -148,6 +148,8 @@ pub(crate) use skills_exposure::{SkillExposureDecision, SkillExposureReason};
 mod capability_observation;
 mod scoped_inventory;
 mod scoped_summary;
+mod server_health;
+pub use server_health::{ServerHealth, ServerHealthObservation};
 mod skills_cache;
 #[cfg(feature = "skills")]
 mod skills_discovery;

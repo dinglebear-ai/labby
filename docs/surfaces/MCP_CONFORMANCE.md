@@ -506,7 +506,7 @@ it fails. The current entries fall into six groups:
 
 | Group | Why the check cannot pass here |
 |---|---|
-| Labby's own event type | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
+| Labby's own event types | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
 | Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
 | Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |

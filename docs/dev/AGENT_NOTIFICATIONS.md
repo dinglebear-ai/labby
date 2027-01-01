@@ -1,7 +1,7 @@
 ---
 title: "Agent Notifications"
 created: "2026-10-02"
-updated: "2026-12-31"
+updated: "2027-01-01"
 ---
 
 # Agent Notifications
@@ -74,7 +74,8 @@ The `labby mcp` stdio bridge relays `events/list`, `events/poll` and
 `events/stream` to the live daemon; it has no public callback, so webhook
 subscribe and unsubscribe there return `-32026` (`deliveryMode: webhook`).
 
-`events/list` describes `labby.notification.created` and the delivery modes
+`events/list` describes `labby.notification.created`, the
+[alerts about Labby itself](#alerts-about-labby-itself), and the delivery modes
 the calling transport can use: `push`, `poll` and, on HTTP, `webhook`. All
 three read the same inbox, which Labby derives from the authenticated caller,
 so arguments such as `source` only filter it and cannot select someone else's
@@ -230,6 +231,105 @@ after considering it. A successful stdio write does not acknowledge the notice.
 
 These options deliver existing notices. Scheduling scripts, running tools on a
 timer, and watching CI or logs are separate producer features.
+
+## Alerts about Labby itself
+
+Labby sends these events when something happens to it. Each is an event type of
+its own beside `labby.notification.created`, so a client asks for just the ones
+it wants with `events/poll`, `events/stream` or `events/subscribe`. They take
+no `arguments`.
+
+| Event | When | `data`, beside `message` |
+| --- | --- | --- |
+| `labby.server.down` | A connected server has not answered for a minute, or dropped out three times in ten minutes | `servers` (each `name`, `reason`, `since`), `total` |
+| `labby.server.up` | A server reported down answers again and has stayed up | `servers` (each `name`, `down_since`), `total` |
+| `labby.sign_in.expired` | The caller's sign-in to a server no longer works and cannot be renewed | `servers` (each `name`), `total` |
+| `labby.run.finished` | A Code Mode run of the caller's that took 30 seconds or longer ended | `outcome` (`succeeded`, `failed`, `cancelled`), `elapsed_ms`, and `execution_id` if the result has one |
+
+`reason` is a stable error kind such as `timeout` or `connection_refused`, or
+`unstable` for a server that keeps dropping out. Alerts carry no error text and
+no sign-in link. A list names at most 32 servers; `total` counts them all. The
+event's `timestamp` is when Labby noticed, also when it is delivered later.
+
+### Servers that drop in and out
+
+Labby looks at what it knows of every server each 30 seconds. Changes of one kind found in one
+look make one alert, so an outage that takes ten servers down sends one. An
+outage is announced once. The server then has to stay up before it counts as
+back: one minute after a single drop, twice as long for every further drop in
+the last hour, and 30 minutes at most. Until then nothing more is sent. What
+was announced is kept in `LABBY_HOME/agent-notifications/alerts.json`, so a
+restart neither repeats an alert nor loses the news that a server is back.
+
+A failed call on a live connection and a rate limit are not outages. Turning a
+server off or removing it is not one either. A shared server that refuses
+Labby's own key or token counts as down, with `reason: "auth_failed"`, because
+nobody can use it until that is fixed.
+
+A shared server is watched once it was used after Labby started. With
+`gateway.auto_reconnect` its probe says whether it answers. Without, Labby asks
+it every minute, or 30 seconds in doubt, as long as anyone follows
+`labby.server.down` or `labby.server.up`; an HTTP server that is back is then
+also connected again. A server that Labby runs as a local process is asked but
+never started again for this, so its return shows when it is next used.
+
+A server with per-person sign-in is watched separately for each person, and only
+after they used it. While such a server is down Labby tries that person's
+connection again, every 30 seconds at first and every five minutes once it was
+announced, for two people per server at a time. When many
+people use one dead server, the last of them hear minutes later. A sign-in
+provider that cannot be reached counts as an outage of the server. If the
+person's sign-in turns out not to work, Labby can no longer tell whether the
+server answers: it says nothing more about it until the person signs in again.
+An outage that Labby can no longer check is forgotten after seven days.
+
+### Who gets what
+
+An alert is delivered into the inboxes that asked for its type, and names only
+servers their caller may see: the route's scope, Team credentials and the
+caller's scopes apply when the alert is made. An outage or expired sign-in of
+one person's own connection goes only to that person. A finished run goes only
+to the person or credential that started it, whichever client they follow it
+in.
+
+Only a client that registered with `notification_inbox: true` also finds alerts
+in its Code Mode results. Polling, streaming or subscribing to a type does not
+add them there.
+
+| A reader | keeps getting alerts |
+| --- | --- |
+| that polls | for 6 hours after its last poll |
+| with an open stream | while it is open, and for 6 hours after |
+| with a webhook | until the subscription expires |
+| that registered with `notification_inbox: true` | for 24 hours: `labby.server.down`, `labby.server.up` and `labby.sign_in.expired` only |
+| on a Claude Code channel | while the channel is open, for the same three types |
+
+Labby keeps this list in memory. After a restart a client that polls or streams
+with its last cursor, or refreshes its webhook, gets what it missed since the
+restart. A Code Mode inbox has to register again.
+
+An alert can be read for six hours. An inbox keeps the newest 32 for replay, and
+eight of them unacknowledged; older ones count as acknowledged, which ends their
+webhook retries. They do not use up the room for other notices, but share its
+sequence, so a batch can be marked `truncated` when only alerts are gone.
+Delivery is best effort: a run that Labby's own shutdown ends is not told. No
+other producer may use one of these names as its `source`, and the
+`labby.notification.created` type never includes alerts.
+
+### Where it does not work
+
+- Default, Unix and protected subset routes offer no Events, so no alerts. A
+  Code Mode inbox registered there can still get them.
+- `labby mcp` without a daemon has no Events. A Claude Code channel gets alerts
+  only when its `labby mcp` connects to a running daemon, and up to 30 seconds
+  late.
+- A server that nobody used since Labby started is not watched.
+- Labby notices an expired sign-in the next time it uses it, not at the moment
+  it expires. A token that the server revoked early while Labby still counts it
+  as valid is not announced.
+- Machine credentials that Labby renews without a person are not announced.
+- An upstream's own events pass through under `{upstream}/{name}` as before.
+  Labby does not turn them into alerts.
 
 ## Private session messages
 
@@ -391,6 +491,13 @@ source paths, aliases, generated clients, and regeneration checks.
 The stash producer lives in
 [`dispatch/file_stash/watch.rs`](../../crates/labby/src/dispatch/file_stash/watch.rs);
 its watch list is in [`file_stash/watches.rs`](../../crates/labby/src/file_stash/watches.rs).
+
+[`agent_events/alerts.rs`](../../crates/labby/src/dispatch/agent_events/alerts.rs)
+words and delivers the alerts about Labby itself; its `tracker` decides when an
+outage is worth one. Server health comes from the gateway's
+[`server_health.rs`](../../crates/labby-gateway/src/upstream/pool/server_health.rs),
+expired sign-ins from
+[`expired_sign_ins.rs`](../../crates/labby-auth/src/upstream/expired_sign_ins.rs).
 
 ## Qualification and release
 

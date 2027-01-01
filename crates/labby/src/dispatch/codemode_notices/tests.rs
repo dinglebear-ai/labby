@@ -889,10 +889,26 @@ fn typed_message_reference_fits_notice_budget() {
     input.source = "labby.messages".into();
     input.message = "\"".repeat(160);
     let mut admission = admit_notice_targets(&tx, std::slice::from_ref(&inbox.id)).unwrap();
-    let stored =
-        insert_notice_in(&tx, &mut admission, "session", &input, 1001, Some(&msg)).unwrap();
+    let stored = insert_notice_in(
+        &tx,
+        &mut admission,
+        "session",
+        &input,
+        1001,
+        Some(&msg),
+        None,
+    )
+    .unwrap();
     assert!(matches!(
-        insert_notice_in(&tx, &mut admission, "session", &input, 1001, Some(&msg)),
+        insert_notice_in(
+            &tx,
+            &mut admission,
+            "session",
+            &input,
+            1001,
+            Some(&msg),
+            None
+        ),
         Err(NoticeError::Invalid)
     ));
     tx.commit().unwrap();

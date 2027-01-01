@@ -9,7 +9,7 @@
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::super::codemode_notices::NoticeError;
-use super::types::{EVENT_NAME, EventError, EventFilter, timestamp};
+use super::types::{EventError, EventFilter, EventKind, timestamp};
 
 const CURSOR_PREFIX: &str = "lbe1";
 pub(crate) const DEFAULT_MAX_EVENTS: u32 = 50;
@@ -70,6 +70,13 @@ pub(crate) struct ReplayRequest {
     pub(super) filter: EventFilter,
 }
 
+impl ReplayRequest {
+    /// The type of event this reads, and whether its reader had read before.
+    pub(crate) fn wants(&self) -> (EventKind, bool) {
+        (self.filter.event, self.cursor.is_some())
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct ReplayBatch {
     pub events: Vec<serde_json::Value>,
@@ -100,17 +107,26 @@ pub(crate) fn event_body(
     created: i64,
     expires: i64,
     message_id: Option<&str>,
+    alert: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, NoticeError> {
-    let mut data = serde_json::json!({
-        "id": notice_id, "source": source, "level": level,
-        "message": message, "expires_at_unix_ms": expires
-    });
+    let kind = EventKind::of_source(source);
+    let mut data = match (kind, alert) {
+        (EventKind::Alert(_), Some(alert)) => {
+            let mut data = alert.clone();
+            data["message"] = message.into();
+            data
+        }
+        _ => serde_json::json!({
+            "id": notice_id, "source": source, "level": level,
+            "message": message, "expires_at_unix_ms": expires
+        }),
+    };
     if let Some(message_id) = message_id {
         data["message_id"] = serde_json::Value::String(message_id.to_owned());
     }
     Ok(serde_json::json!({
         "eventId": notice_id,
-        "name": EVENT_NAME,
+        "name": kind.name(),
         "timestamp": timestamp(created)?,
         "cursor": EventCursor::new(inbox_id, seq).encode(),
         "data": data
@@ -126,6 +142,8 @@ struct Row {
     created: i64,
     expires: i64,
     message_id: Option<String>,
+    /// What an alert is about, kept as the fifth field of the stored payload.
+    alert: Option<serde_json::Value>,
 }
 
 /// The current head of an inbox's log, or `NotFound` for a missing inbox.
@@ -142,7 +160,8 @@ pub(crate) fn head(db: &Connection, inbox_id: &str, now: i64) -> Result<i64, Not
 fn matches(filter: &EventFilter, row: &Row) -> bool {
     // One inbox holds either ordinary notices or message references; the
     // filter still checks, so a misrouted row is never delivered.
-    filter.session_messages == row.message_id.is_some()
+    filter.event == EventKind::of_source(&row.source)
+        && filter.session_messages == row.message_id.is_some()
         && filter
             .source
             .as_deref()
@@ -177,7 +196,7 @@ pub(crate) fn read(
     };
     let rows = {
         let mut query = db.prepare(
-            "SELECT seq,id,source,level,message,created,expires,message_id FROM agent_notices
+            "SELECT seq,id,source,level,message,created,expires,message_id,json_extract(payload,'$[4]') FROM agent_notices
              WHERE inbox_id=?1 AND seq>?2 AND seq<=?3 AND expires>?4 ORDER BY seq",
         )?;
         query
@@ -191,6 +210,9 @@ pub(crate) fn read(
                     created: r.get(5)?,
                     expires: r.get(6)?,
                     message_id: r.get(7)?,
+                    alert: r
+                        .get::<_, Option<String>>(8)?
+                        .and_then(|alert| serde_json::from_str(&alert).ok()),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -230,6 +252,7 @@ pub(crate) fn read(
             row.created,
             row.expires,
             row.message_id.as_deref(),
+            row.alert.as_ref(),
         )?);
     }
     Ok(ReplayBatch {
@@ -251,7 +274,8 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE agent_inboxes (id TEXT PRIMARY KEY, expires INTEGER, last_seq INTEGER);
              CREATE TABLE agent_notices (id TEXT PRIMARY KEY, inbox_id TEXT, seq INTEGER,
-                source TEXT, level TEXT, message TEXT, created INTEGER, expires INTEGER, message_id TEXT);
+                source TEXT, level TEXT, message TEXT, created INTEGER, expires INTEGER, message_id TEXT,
+                payload TEXT NOT NULL DEFAULT '[]');
              INSERT INTO agent_inboxes VALUES('inbox_A', 10000, 0);",
         )
         .unwrap();
@@ -267,7 +291,7 @@ mod tests {
             )
             .unwrap();
         db.execute(
-            "INSERT INTO agent_notices VALUES(?1,'inbox_A',?2,?3,'info','m',?4,?5,NULL)",
+            "INSERT INTO agent_notices VALUES(?1,'inbox_A',?2,?3,'info','m',?4,?5,NULL,'[]')",
             params![format!("notice_{seq}"), seq, source, created, expires],
         )
         .unwrap();

@@ -16,7 +16,7 @@ use super::super::{
     codemode_notices::{NoticeConsumer, NoticeError, NoticeRecipient, now_ms, register_in},
 };
 use super::replay::{ReplayBatch, ReplayRequest, read};
-use super::types::EventError;
+use super::types::{EventError, EventKind};
 use super::{AgentEvents, EventAuthorizer, recheck_authority};
 
 const MAX_STREAMS: usize = 256;
@@ -222,6 +222,9 @@ impl AgentEvents {
                         recheck_authority(check.as_ref(), &mut authority_misses).await
                     {
                         return self.terminate(sink, error.into()).await;
+                    }
+                    if let EventKind::Alert(kind) = request.wants().0 {
+                        self.renew_alerts(&inbox, kind);
                     }
                     // A heartbeat also sweeps for anything a wakeup missed,
                     // so its cursor never skips an undelivered event.

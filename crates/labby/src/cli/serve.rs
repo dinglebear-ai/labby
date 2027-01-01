@@ -1832,6 +1832,25 @@ async fn run_http(
         }
     };
     #[cfg(feature = "gateway")]
+    let alert_watcher =
+        agent_events
+            .clone()
+            .zip(code_mode_shutdown.clone())
+            .map(|(events, manager)| {
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let guard = cancel.clone().drop_guard();
+                let door = Arc::clone(&door);
+                let watcher = tokio::spawn(async move {
+                    // Until an update hands over, the old process still watches.
+                    tokio::select! {
+                        () = cancel.cancelled() => return,
+                        () = door.released() => {}
+                    }
+                    events.watch_gateway(manager, cancel).await;
+                });
+                (guard, watcher)
+            });
+    #[cfg(feature = "gateway")]
     let event_worker = agent_events
         .filter(|events| events.webhooks_enabled())
         .map(|events| {
@@ -1855,6 +1874,11 @@ async fn run_http(
     } else {
         hosted_listener.await
     };
+    #[cfg(feature = "gateway")]
+    if let Some((guard, watcher)) = alert_watcher {
+        drop(guard);
+        watcher.await.context("join the alert watcher")?;
+    }
     #[cfg(feature = "gateway")]
     if let Some((guard, worker)) = event_worker {
         drop(guard);
@@ -3358,6 +3382,13 @@ async fn run_stdio_bridge(
     } else {
         (None, None)
     };
+    // Ends with this function, as the channel does.
+    let _channel_alerts = channel.as_ref().map(|channel| {
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(crate::mcp::channel_alerts::relay(
+            service.peer().clone(),
+            Arc::clone(channel),
+        )))
+    });
     let handler = BridgeServerHandler::new(service)
         .with_local_messages(messages.clone())
         .with_stdio_channel(channel.clone(), code_mode.response_envelope_max_bytes())
