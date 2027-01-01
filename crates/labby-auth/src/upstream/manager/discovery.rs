@@ -17,6 +17,117 @@ pub(super) struct ProtectedResourceMetadata {
     pub(super) authorization_server: Option<String>,
     #[serde(default)]
     pub(super) authorization_servers: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) dpop_signing_alg_values_supported: Option<serde_json::Value>,
+}
+
+/// Whether an advertised algorithm list names one that Labby signs proofs with.
+pub(super) fn takes_labby_proofs(algorithms: Option<&serde_json::Value>) -> bool {
+    algorithms
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|algorithms| {
+            algorithms
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|name| crate::dpop::SIGNING_ALGORITHMS.contains(&name))
+        })
+}
+
+/// Whether the server at `upstream_url` says that it takes bound tokens, in its
+/// metadata or with a `DPoP` challenge. An answer that cannot be had is a no.
+pub(super) async fn resource_takes_dpop(upstream_url: &str) -> bool {
+    let Ok(upstream) = url::Url::parse(upstream_url) else {
+        return false;
+    };
+    let Ok(client) = TrustedOriginOAuthHttpClient::new(upstream_url) else {
+        return false;
+    };
+    let look = async {
+        for candidate in protected_resource_metadata_candidates(&upstream) {
+            if let Some(answer) = advertises_dpop(&client, candidate).await {
+                return answer;
+            }
+        }
+        // Without an answer there, ask for its challenge. That may point to
+        // the metadata as well.
+        let Ok(response) = client.get(upstream.clone()).await else {
+            return false;
+        };
+        if response.status() != oauth2::http::StatusCode::UNAUTHORIZED {
+            return false;
+        }
+        let challenges: Vec<&str> = response
+            .headers()
+            .get_all(oauth2::http::header::WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(scope_upgrade::authentication_challenges)
+            .flatten()
+            .collect();
+        if challenges
+            .iter()
+            .any(|challenge| challenge_takes_labby_proofs(challenge))
+        {
+            return true;
+        }
+        let named = challenges.iter().find_map(|challenge| {
+            let (_, rest) = challenge.split_once("resource_metadata=\"")?;
+            url::Url::parse(rest.split_once('"')?.0).ok()
+        });
+        match named {
+            Some(named) => advertises_dpop(&client, named).await.unwrap_or(false),
+            None => false,
+        }
+    };
+    tokio::time::timeout(OAUTH_METADATA_DISCOVERY_TIMEOUT, look)
+        .await
+        .unwrap_or(false)
+}
+
+/// Whether one challenge is a `DPoP` one that names no algorithms or Labby's.
+pub(super) fn challenge_takes_labby_proofs(challenge: &str) -> bool {
+    let (scheme, parameters) = challenge
+        .split_once(char::is_whitespace)
+        .unwrap_or((challenge, ""));
+    scheme.eq_ignore_ascii_case("DPoP")
+        && parameters
+            .split_once("algs=\"")
+            .is_none_or(|(_, algorithms)| {
+                algorithms
+                    .split('"')
+                    .next()
+                    .unwrap_or_default()
+                    .split_ascii_whitespace()
+                    .any(|name| crate::dpop::SIGNING_ALGORITHMS.contains(&name))
+            })
+}
+
+/// What the metadata document at `address` says; `None` when there is none or
+/// it does not mention DPoP.
+async fn advertises_dpop(client: &TrustedOriginOAuthHttpClient, address: url::Url) -> Option<bool> {
+    let metadata = fetch_metadata::<ProtectedResourceMetadata>(
+        client,
+        address,
+        "protected-resource",
+        &mut None,
+    )
+    .await
+    .ok()??;
+    metadata
+        .dpop_signing_alg_values_supported
+        .map(|algorithms| takes_labby_proofs(Some(&algorithms)))
+}
+
+/// Bind the authorization code to the key as well (RFC 9449 section 10).
+pub(super) fn bound_authorization_url(
+    authorization_url: &str,
+    key: &ProofKey,
+) -> Result<String, OauthError> {
+    let mut url = url::Url::parse(authorization_url)
+        .map_err(|error| OauthError::Internal(format!("parse authorization url: {error}")))?;
+    url.query_pairs_mut()
+        .append_pair("dpop_jkt", &key.thumbprint());
+    Ok(url.into())
 }
 
 /// Fetch published OAuth metadata without applying rmcp's discovery-URL

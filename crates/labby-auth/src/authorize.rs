@@ -26,6 +26,7 @@ static CALLBACK_CAS_RESUME: std::sync::LazyLock<tokio::sync::Semaphore> =
 use crate::error::AuthError;
 use crate::google::{AuthorizeUrlRequest, merge_google_scopes};
 use crate::session::{append_set_cookie, build_browser_session_cookie};
+use crate::sqlite::dpop::DpopBoundStep;
 use crate::state::AuthState;
 use crate::types::{
     AuthorizationCodeRow, AuthorizationRequestRow, AuthorizeQuery, CallbackQuery,
@@ -168,6 +169,19 @@ pub async fn authorize(
         );
     }
 
+    let dpop_jkt = query
+        .dpop_jkt
+        .as_deref()
+        .filter(|jkt| !jkt.is_empty() && crate::dpop::enabled());
+    if dpop_jkt.is_some_and(|jkt| !crate::dpop::is_thumbprint(jkt)) {
+        return response::authorization_error_redirect(
+            &state,
+            &query,
+            "invalid_request",
+            AuthError::Validation("dpop_jkt must be a SHA-256 JWK thumbprint".to_string()),
+        );
+    }
+
     let native_callback_endpoint = crate::metadata::native_callback_endpoint(&state);
     let is_native = query.redirect_uri == native_callback_endpoint;
     let accepts_native_start = headers
@@ -220,6 +234,16 @@ pub async fn authorize(
             state.pending_admission(remote_ip(addr)),
         )
         .await?;
+    if let Some(jkt) = dpop_jkt {
+        state
+            .store
+            .bind_dpop_step(
+                DpopBoundStep::Request(&request_state),
+                jkt,
+                now_unix() + AUTH_REQUEST_TTL_SECS,
+            )
+            .await?;
+    }
 
     let allowed_emails = state.resolve_allowed_emails().await?;
     // Google's refresh credential belongs to the Google account and Labby's
@@ -1008,6 +1032,21 @@ async fn finish_local_authorization(
     let client_id = request.client_id.clone();
     let resource = request.resource.clone();
     let scope = request.scope.clone();
+    if let Some(jkt) = state
+        .store
+        .dpop_step_key(DpopBoundStep::Request(&request.state))
+        .await?
+    {
+        let code_expires_at = expires_at(
+            now_unix(),
+            state.config.auth_code_ttl,
+            &format!("{}_AUTH_CODE_TTL_SECS", state.config.env_prefix),
+        )?;
+        state
+            .store
+            .bind_dpop_step(DpopBoundStep::Code(&auth_code), &jkt, code_expires_at)
+            .await?;
+    }
     state
         .store
         .insert_bound_auth_code(
@@ -1885,6 +1924,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -2459,6 +2499,7 @@ pub mod tests {
                     token_endpoint_auth_methods: Vec::new(),
                     jwks: None,
                     jwks_uri: None,
+                    dpop_bound_access_tokens: false,
                 },
                 now_unix() + 60,
             ),
@@ -2556,6 +2597,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -2703,6 +2745,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -3730,6 +3773,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -3838,6 +3882,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -4228,6 +4273,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -4345,6 +4391,7 @@ pub mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -4628,6 +4675,7 @@ pub mod tests {
                     token_endpoint_auth_methods: Vec::new(),
                     jwks: None,
                     jwks_uri: None,
+                    dpop_bound_access_tokens: false,
                 })
                 .await
                 .unwrap();

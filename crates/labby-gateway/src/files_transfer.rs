@@ -35,8 +35,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::{Stream, StreamExt, TryStreamExt};
 use reqwest::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap,
-    HeaderName, HeaderValue, RANGE,
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, RANGE,
 };
 use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
@@ -733,11 +733,7 @@ pub async fn upload(
     }
     headers.insert(CONTENT_LENGTH, HeaderValue::from(total));
     if let Some(token) = target.bearer.as_deref() {
-        let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-            TransferError::Refused("Labby's upstream credential is not a valid header")
-        })?;
-        value.set_sensitive(true);
-        headers.insert(AUTHORIZATION, value);
+        headers.extend(credential_headers(token, &target.method, &target.url)?);
     }
     let response = client
         .request(target.method.clone(), target.url.clone())
@@ -783,6 +779,19 @@ const PASSED_DOWNLOAD_HEADERS: &[HeaderName] = &[
     reqwest::header::LAST_MODIFIED,
 ];
 
+/// The upstream's token for one transfer request. A token tied to Labby's key
+/// (DPoP) comes with a proof for this address. A transfer follows no redirect
+/// and is not sent again, so a server that asks for a new nonce refuses it.
+fn credential_headers(
+    token: &str,
+    method: &Method,
+    url: &url::Url,
+) -> Result<HeaderMap, TransferError> {
+    labby_auth::upstream::dpop::credential_headers(token, method.as_str(), url).ok_or(
+        TransferError::Refused("Labby's upstream credential is not a valid header"),
+    )
+}
+
 /// Start a `GET` to a download target. `range` passes a caller's `Range`
 /// header through; Labby asks for the bytes as stored (`identity`).
 ///
@@ -805,11 +814,7 @@ pub async fn open_download(
         headers.insert(RANGE, range.clone());
     }
     if let Some(token) = target.bearer.as_deref() {
-        let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-            TransferError::Refused("Labby's upstream credential is not a valid header")
-        })?;
-        value.set_sensitive(true);
-        headers.insert(AUTHORIZATION, value);
+        headers.extend(credential_headers(token, &Method::GET, &target.url)?);
     }
     let response = client
         .get(target.url.clone())

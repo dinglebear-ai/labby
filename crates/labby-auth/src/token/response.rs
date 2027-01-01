@@ -17,6 +17,7 @@ impl TokenEndpointError {
         match self {
             Self::Auth(AuthError::InvalidGrant(_)) => "invalid_grant",
             Self::Auth(AuthError::InvalidScope(_)) => "invalid_scope",
+            Self::Auth(AuthError::InvalidDpopProof(_)) => "invalid_dpop_proof",
             Self::Auth(AuthError::OauthNeedsReauth(_)) => "oauth_needs_reauth",
             Self::UnsupportedGrantType(_) => "unsupported_grant_type",
             Self::Auth(AuthError::AuthFailed(_) | AuthError::InvalidAccessToken) => {
@@ -46,7 +47,10 @@ impl TokenEndpointError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Auth(
-                AuthError::InvalidGrant(_) | AuthError::InvalidScope(_) | AuthError::Validation(_),
+                AuthError::InvalidGrant(_)
+                | AuthError::InvalidScope(_)
+                | AuthError::InvalidDpopProof(_)
+                | AuthError::Validation(_),
             )
             | Self::UnsupportedGrantType(_) => StatusCode::BAD_REQUEST,
             Self::Auth(

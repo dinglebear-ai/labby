@@ -228,7 +228,7 @@ saved `.env` still reloads. Deleting the file while Labby runs applies nothing, 
 | --- | --- |
 | `[[upstream]]`, pending and tombstoned imports | `[mcp]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
 | `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]` |
-| `[code_mode]`, `[mcp_apps]` | `[log]` other than `filter`, `[local_logs]` |
+| `[code_mode]`, `[mcp_apps]`, `[mcp.extensions]` | `[log]` other than `filter`, `[local_logs]` |
 | `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | `[services]` other than `built_in_upstream_apis_enabled` |
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
@@ -263,6 +263,11 @@ environment is an external override and stays authoritative until restart.
   [files extension](../surfaces/MCP.md#files-extension-sep-3635) relay
   (`[mcp.files]`). **Settings → Surfaces → Allowed hosts** in the web UI edits
   `allowed_hosts`, one host per line or separated by commas.
+- `[mcp.extensions.dpop]`: `enabled = true` turns on the experimental
+  [tokens tied to the client](./OAUTH.md#tokens-tied-to-the-client-dpop) for
+  clients that sign in to Labby, and
+  [for Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
+  Off by default.
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.

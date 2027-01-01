@@ -69,6 +69,7 @@ async fn tools(resource: &str, scope: &str) -> Vec<String> {
             identity_issuer: None,
             identity_credential_id: None,
             grant_family: None,
+            cnf: None,
         })
         .unwrap();
     let app = build_http_router(

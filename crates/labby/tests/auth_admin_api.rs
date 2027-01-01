@@ -250,6 +250,7 @@ impl Harness {
                 identity_issuer: Some("https://accounts.google.com".to_string()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap()
     }
@@ -567,6 +568,7 @@ async fn delete_allowed_email_revokes_subject_session_and_refresh_grants() {
             token_endpoint_auth_methods: Vec::new(),
             jwks: None,
             jwks_uri: None,
+            dpop_bound_access_tokens: false,
         })
         .await
         .unwrap();

@@ -42,6 +42,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::RwLock;
 use tracing::info;
 
+use crate::dpop::ProofKey;
 use crate::google::GoogleProvider;
 use crate::sqlite::SqliteStore;
 use crate::types::UpstreamOauthCredentialRow;
@@ -49,6 +50,7 @@ use crate::upstream::encryption::EncryptionKey;
 use crate::upstream::google_store::GoogleProviderCredentialStore;
 use crate::upstream::http_client::{
     TrustedOriginOAuthHttpClient, authorization_manager_for_upstream,
+    authorization_manager_with_client,
 };
 use crate::upstream::refresh::{RefreshFailureCache, RefreshLocks};
 use crate::upstream::store::{SqliteCredentialStore, SqliteStateStore};
@@ -64,8 +66,8 @@ const GOOGLE_PROVIDER_ISSUER: &str = "https://accounts.google.com";
 static SHARED_GOOGLE_REFRESH_FLIGHTS: OnceLock<Arc<RefreshLocks>> = OnceLock::new();
 
 use discovery::{
-    DynamicClientRegistrationUse, configured_endpoint_origin_matches, extract_state_param,
-    google_offline_access_url, url_origin,
+    DynamicClientRegistrationUse, bound_authorization_url, configured_endpoint_origin_matches,
+    extract_state_param, google_offline_access_url, takes_labby_proofs, url_origin,
 };
 #[cfg(test)]
 use discovery::{
@@ -137,6 +139,10 @@ pub struct UpstreamOauthManager {
     refresh_rejection_handler: Option<OauthRefreshRejectionHandler>,
     grant_publication_policy: Option<GrantPublicationPolicy>,
     scope_challenges: Arc<scope_upgrade::ScopeUpgradeChallenges>,
+    /// Whether the last look at the server found that it and its authorization
+    /// server both take DPoP. A sign-in asks at its start and again at its end,
+    /// and both must come to the same answer.
+    takes_dpop: Arc<std::sync::Mutex<Option<bool>>>,
 }
 
 fn verify_team_metadata(
@@ -195,6 +201,7 @@ impl UpstreamOauthManager {
             refresh_rejection_handler: None,
             grant_publication_policy: None,
             scope_challenges: Arc::new(scope_upgrade::ScopeUpgradeChallenges::default()),
+            takes_dpop: Arc::default(),
         }
     }
 
@@ -460,6 +467,7 @@ impl UpstreamOauthManager {
                 "upstream oauth: S256 PKCE verification failed"
             );
         })?;
+        let grant_key = Box::pin(self.new_grant_key(&metadata, subject, true)).await;
         manager.set_metadata(metadata);
         if select_initial_scopes {
             scopes_owned = manager.select_initial_scopes(&[]).await;
@@ -501,6 +509,10 @@ impl UpstreamOauthManager {
             .authorization_url_with_scope_challenge(&manager, subject, &scopes)
             .await?;
         let authorization_url = google_offline_access_url(&authorization_url)?;
+        let authorization_url = match &grant_key {
+            Some(key) => bound_authorization_url(&authorization_url, key)?,
+            None => authorization_url,
+        };
 
         let _csrf = extract_state_param(&authorization_url).ok_or_else(|| {
             tracing::warn!(
@@ -1277,7 +1289,9 @@ impl UpstreamOauthManager {
         let scopes_owned = self.effective_scopes()?;
         let scopes: Vec<&str> = scopes_owned.iter().map(String::as_str).collect();
 
-        let mut manager = authorization_manager_for_upstream(upstream_url.as_str()).await?;
+        let client = Arc::new(TrustedOriginOAuthHttpClient::new(upstream_url.as_str())?);
+        let mut manager =
+            authorization_manager_with_client(upstream_url.as_str(), Arc::clone(&client)).await?;
         if let Some(expected) = expected_issuer {
             if !url::Url::parse(upstream_url.as_str())
                 .is_ok_and(|url| url.origin() == expected.origin())
@@ -1303,6 +1317,11 @@ impl UpstreamOauthManager {
             verify_team_metadata(expected, &metadata)?;
         }
         Self::verify_s256(&metadata.code_challenge_methods_supported)?;
+        if dynamic_registration_use == DynamicClientRegistrationUse::CompleteAuthorization
+            && let Some(key) = Box::pin(self.new_grant_key(&metadata, subject, false)).await
+        {
+            client.bind_grants_to(key);
+        }
         manager.set_metadata(metadata);
 
         let client_cfg = self
@@ -1531,6 +1550,52 @@ impl UpstreamOauthManager {
             }
         }
         mapped
+    }
+
+    /// The key to bind a new grant to (DPoP), if the setting is on and both the
+    /// server and its authorization server take the kind of proof Labby makes.
+    /// Everywhere else the grant is a bearer one, as without the setting.
+    async fn new_grant_key(
+        &self,
+        metadata: &AuthorizationMetadata,
+        subject: &str,
+        look_again: bool,
+    ) -> Option<Arc<ProofKey>> {
+        if !crate::dpop::enabled()
+            || self.oauth_config().ok()?.credential.is_google_provider()
+            || !takes_labby_proofs(
+                metadata
+                    .additional_fields
+                    .get("dpop_signing_alg_values_supported"),
+            )
+        {
+            return None;
+        }
+        let known = *self
+            .takes_dpop
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let takes_dpop = match known.filter(|_| !look_again) {
+            Some(known) => known,
+            None => {
+                let found =
+                    discovery::resource_takes_dpop(self.upstream_url().ok()?.as_str()).await;
+                *self
+                    .takes_dpop
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(found);
+                found
+            }
+        };
+        if !takes_dpop {
+            return None;
+        }
+        info!(
+            upstream = %self.upstream.name,
+            subject_id = %crate::util::fingerprint(subject),
+            "upstream oauth: server takes DPoP, asking for a token tied to Labby's key"
+        );
+        crate::upstream::dpop::key_for(&self.key, &self.upstream.name, subject)
     }
 
     fn oauth_config(
@@ -2093,6 +2158,7 @@ mod url_tests {
     #[test]
     fn authorization_server_list_is_deduplicated_and_bounded() {
         let duplicate = ProtectedResourceMetadata {
+            dpop_signing_alg_values_supported: None,
             resource: None,
             authorization_server: Some("https://auth.example".to_string()),
             authorization_servers: Some(vec!["https://auth.example".to_string()]),
@@ -2100,6 +2166,7 @@ mod url_tests {
         assert_eq!(bounded_authorization_servers(duplicate).unwrap().len(), 1);
 
         let excessive = ProtectedResourceMetadata {
+            dpop_signing_alg_values_supported: None,
             resource: None,
             authorization_server: None,
             authorization_servers: Some(

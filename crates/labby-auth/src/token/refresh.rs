@@ -273,6 +273,7 @@ impl Drop for RefreshClaimLease {
 pub(super) async fn refresh_token_grant(
     state: AuthState,
     request: TokenRequest,
+    proof: &TokenRequestProof,
 ) -> Result<TokenResponse, AuthError> {
     let requested_resource = request
         .resource
@@ -283,7 +284,7 @@ pub(super) async fn refresh_token_grant(
         .transpose()?;
     let client_id = require_field(request.client_id, "client_id")?;
     let refresh_token = require_field(request.refresh_token, "refresh_token")?;
-    authenticate_oauth_client(
+    let client = authenticate_oauth_client(
         &state,
         &client_id,
         request.client_secret.as_deref(),
@@ -305,6 +306,7 @@ pub(super) async fn refresh_token_grant(
             refresh_token_id = %secret_diagnostic_id("oauth.refresh_token.v1", &refresh_token),
             "oauth refresh_token retry reused the prior rotated response"
         );
+        require_replayed_key(&response, proof)?;
         return Ok(response);
     }
     let refresh_token_id = secret_diagnostic_id("oauth.refresh_token.v1", &refresh_token);
@@ -336,6 +338,7 @@ pub(super) async fn refresh_token_grant(
             )
             .await?
             {
+                require_replayed_key(&response, proof)?;
                 return Ok(response);
             }
             debug!(
@@ -381,6 +384,7 @@ pub(super) async fn refresh_token_grant(
                 claim_elapsed_ms,
                 "oauth concurrent refresh reused the prior rotated response"
             );
+            require_replayed_key(&response, proof)?;
             return Ok(response);
         }
         debug!(
@@ -404,6 +408,8 @@ pub(super) async fn refresh_token_grant(
         &refresh_token_id,
         requested_resource,
         stored,
+        &client,
+        proof,
     );
     tokio::pin!(operation);
     tokio::pin!(claim_lost);
@@ -423,6 +429,20 @@ pub(super) async fn refresh_token_grant(
         claim_lease.release().await?;
     }
     result
+}
+
+/// A rotated response that is tied to a key goes only to the holder of that key.
+fn require_replayed_key(
+    response: &TokenResponse,
+    proof: &TokenRequestProof,
+) -> Result<(), AuthError> {
+    let claims = jsonwebtoken::dangerous::insecure_decode::<AccessClaims>(&response.access_token)
+        .map_err(|_| AuthError::Storage("stored refresh response is unreadable".into()))?
+        .claims;
+    if let Some(bound) = claims.cnf {
+        proof.key(Some(&bound.jkt), true)?;
+    }
+    Ok(())
 }
 
 pub(super) async fn claim_refresh_token(
@@ -667,6 +687,8 @@ async fn complete_claimed_refresh(
     refresh_token_id: &str,
     requested_resource: Option<String>,
     stored: crate::types::ProviderBound<RefreshTokenRow>,
+    client: &AuthenticatedClient,
+    proof: &TokenRequestProof,
 ) -> Result<TokenResponse, AuthError> {
     if stored.binding != state.inbound_provider_binding() {
         return Err(AuthError::InvalidGrant(
@@ -686,6 +708,8 @@ async fn complete_claimed_refresh(
             "client_id does not match the refresh token".to_string(),
         ));
     }
+    let bound = state.store.refresh_token_dpop_key(refresh_token).await?;
+    let key = proof.key(bound.as_deref(), client.requires_dpop)?;
     let stored_resource = if stored.resource.trim().is_empty() {
         crate::metadata::canonical_resource_url(state)
     } else {
@@ -705,6 +729,15 @@ async fn complete_claimed_refresh(
         ));
     }
 
+    // Rotation hands the key on. A client that starts to send proofs gets its
+    // refresh token tied to its key from here on.
+    if let Some(key) = key.as_deref().filter(|_| client.public && bound.is_none()) {
+        state
+            .store
+            .bind_refresh_token_dpop_key(refresh_token, key)
+            .await?;
+    }
+
     if state.inbound_provider.kind().keeps_verified_identity() {
         return complete_local_policy_refresh(
             state,
@@ -714,6 +747,7 @@ async fn complete_claimed_refresh(
             stored,
             stored_resource,
             provider_binding,
+            key,
         )
         .await;
     }
@@ -780,6 +814,7 @@ async fn complete_claimed_refresh(
         Some(replacement_refresh_token),
         state.store.refresh_grant_family(refresh_token).await?,
         TokenIdentity::ExternalIssuer(state.inbound_provider.issuer().to_string()),
+        key,
     )?;
     let response_ttl = i64::try_from(response.expires_in).unwrap_or(i64::MAX);
     let replay_expires_at = now.saturating_add(REFRESH_REPLAY_GRACE_SECONDS.min(response_ttl));
@@ -920,6 +955,7 @@ async fn complete_local_policy_refresh(
     stored: RefreshTokenRow,
     stored_resource: String,
     provider_binding: crate::types::ProviderBinding,
+    key: Option<String>,
 ) -> Result<TokenResponse, AuthError> {
     let identity_ttl = state
         .config
@@ -995,6 +1031,7 @@ async fn complete_local_policy_refresh(
         Some(replacement_refresh_token),
         state.store.refresh_grant_family(refresh_token).await?,
         TokenIdentity::ExternalIssuer(provider_binding.identity_issuer.clone()),
+        key,
     )?;
     let replay_expires_at = now.saturating_add(
         REFRESH_REPLAY_GRACE_SECONDS.min(i64::try_from(response.expires_in).unwrap_or(i64::MAX)),

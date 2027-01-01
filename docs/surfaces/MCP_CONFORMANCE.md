@@ -351,10 +351,13 @@ and reporting both implementations separately.
 The fork is stock 3.16.0 plus two transport patches and one
 `subscriptions/listen` filter patch, so its conformance client
 fails `auth/wif-jwt-bearer` like stock does. Labby builds workload JWT-bearer
-grants itself in `machine_jwt_bearer.rs`. DPoP stays out because Labby never
-enables `auth-dpop`.
+grants itself in `machine_jwt_bearer.rs`. Labby also does DPoP itself, for both
+directions, in `labby-auth`'s `dpop.rs` and `upstream/dpop.rs`, so the SDK client
+keeps failing `auth/dpop` and `auth/dpop-nonce`. Those scenarios test the SDK,
+not Labby; see [DPoP](../runtime/OAUTH.md#tokens-tied-to-the-client-dpop).
 Labby exposes workload grants through its existing unattended, caller-scoped
-credential lifecycle. Labby's gateway OAuth client remains a bearer client. These outbound
+credential lifecycle. Labby's gateway OAuth client is a bearer client unless the experimental DPoP
+setting is on. These outbound
 fixtures do not qualify Labby's inbound authorization server.
 
 ### Authorization requirement denominator

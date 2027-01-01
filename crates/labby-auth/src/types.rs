@@ -26,6 +26,9 @@ pub struct AuthorizationServerMetadata {
     pub token_endpoint_auth_methods_supported: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub token_endpoint_auth_signing_alg_values_supported: Vec<String>,
+    /// Left out unless the DPoP extension is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_signing_alg_values_supported: Option<Vec<String>>,
     pub authorization_response_iss_parameter_supported: bool,
     pub client_id_metadata_document_supported: bool,
     /// Labby extension: the kind of provider people sign in with, so that a
@@ -119,11 +122,18 @@ pub struct ProtectedResourceMetadata {
     pub authorization_servers: Vec<String>,
     pub scopes_supported: Vec<String>,
     pub bearer_methods_supported: Vec<String>,
+    /// Left out unless the DPoP extension is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_signing_alg_values_supported: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
 pub struct ClientRegistrationRequest {
     pub redirect_uris: Vec<String>,
+    /// The client always uses DPoP (RFC 9449 section 5.2). Read only while the
+    /// DPoP extension is on, and as loosely typed as any ignored member.
+    #[serde(default)]
+    pub dpop_bound_access_tokens: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
@@ -131,6 +141,8 @@ pub struct ClientRegistrationResponse {
     pub client_id: String,
     pub redirect_uris: Vec<String>,
     pub token_endpoint_auth_method: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dpop_bound_access_tokens: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
@@ -146,6 +158,10 @@ pub struct AuthorizeQuery {
     pub scope: String,
     pub code_challenge: String,
     pub code_challenge_method: String,
+    /// Thumbprint of the DPoP key the code must be redeemed with (RFC 9449
+    /// section 10).
+    #[serde(default)]
+    pub dpop_jkt: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
@@ -241,6 +257,10 @@ pub struct RegisteredClient {
     /// shared SSRF preflight.
     #[serde(default)]
     pub jwks_uri: Option<String>,
+    /// The client always uses DPoP, so a token request without a proof is not
+    /// its own (RFC 9449 section 5.2).
+    #[serde(default)]
+    pub dpop_bound_access_tokens: bool,
 }
 
 fn default_token_endpoint_auth_method() -> String {

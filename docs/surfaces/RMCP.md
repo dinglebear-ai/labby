@@ -64,7 +64,8 @@ like any other credential removal. Google provider upstreams pin
 
 Upstream now covers what the 3.9.0 fork used to patch: the `events` capability
 lives in `ServerCapabilities::extra`. DPoP was dropped
-because Labby never enables `auth-dpop`.
+from the fork because Labby did not use it. Labby's own DPoP support is built on
+rmcp's HTTP client traits and needs no fork change.
 
 Upstream's Origin fixes are [PR #1192](https://github.com/modelcontextprotocol/rust-sdk/pull/1192)
 and [PR #1270](https://github.com/modelcontextprotocol/rust-sdk/pull/1270).

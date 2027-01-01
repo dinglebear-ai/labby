@@ -160,17 +160,12 @@ fn peer_request(
     for (header, value) in headers {
         request.headers_mut().insert(header, value);
     }
-    let mut value =
-        reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-            ToolError::Sdk {
-                sdk_kind: "upstream_credential_invalid".to_string(),
-                message: format!("upstream `{name}`'s bearer token is not a valid header value"),
-            }
+    let credential = labby_auth::upstream::dpop::credential_headers(token, "GET", &address)
+        .ok_or_else(|| ToolError::Sdk {
+            sdk_kind: "upstream_credential_invalid".to_string(),
+            message: format!("upstream `{name}`'s bearer token is not a valid header value"),
         })?;
-    value.set_sensitive(true);
-    request
-        .headers_mut()
-        .insert(reqwest::header::AUTHORIZATION, value);
+    request.headers_mut().extend(credential);
     Ok(request)
 }
 

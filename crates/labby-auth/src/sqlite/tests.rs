@@ -747,6 +747,7 @@ async fn offline_auth_recovery_set_restores_real_schema_ciphertext_and_signing_k
             identity_issuer: Some("https://accounts.google.com".to_string()),
             identity_credential_id: Some("backup-subject".to_string()),
             grant_family: None,
+            cnf: None,
         })
         .unwrap();
 
@@ -2142,6 +2143,7 @@ async fn v15_backfills_google_and_provider_switch_revokes_old_generation() {
             token_endpoint_auth_methods: Vec::new(),
             jwks: None,
             jwks_uri: None,
+            dpop_bound_access_tokens: false,
         })
         .await
         .unwrap();
@@ -2419,6 +2421,7 @@ async fn registered_client_survives_reopen_and_token_cleanup() {
         token_endpoint_auth_methods: Vec::new(),
         jwks: None,
         jwks_uri: None,
+        dpop_bound_access_tokens: false,
     };
     store.register_client(client.clone()).await.unwrap();
     let mut expired = sample_refresh_token(&client.client_id, "expired-client-token");
@@ -2704,6 +2707,7 @@ async fn register_test_client(store: &SqliteStore, client_id: &str) {
             token_endpoint_auth_methods: Vec::new(),
             jwks: None,
             jwks_uri: None,
+            dpop_bound_access_tokens: false,
         })
         .await
         .unwrap();

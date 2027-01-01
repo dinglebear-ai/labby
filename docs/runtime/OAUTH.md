@@ -1315,6 +1315,58 @@ JWKS reads reject redirects, non-HTTPS URLs, private/loopback DNS results, and
 oversized CIMD responses; successful documents are cached according to
 `Cache-Control: max-age`.
 
+### Tokens tied to the client (DPoP)
+
+Experimental, and off by default. [DPoP](https://www.rfc-editor.org/rfc/rfc9449.html)
+ties a token to a key that only the client has: each request carries a fresh
+signature (a proof), so a stolen token alone is useless. Labby follows the
+[MCP profile](https://github.com/modelcontextprotocol/ext-auth/blob/main/specification/experimental/dpop.mdx)
+at the revision recorded in `labby_runtime::mcp_extensions`.
+
+```toml
+[mcp.extensions.dpop]
+enabled = true
+```
+
+Saving `config.toml` applies it without a restart. The setting covers both
+directions; for Labby as a client of connected servers, see
+[UPSTREAM.md](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
+
+While it is on:
+
+- Both metadata documents carry `dpop_signing_alg_values_supported: ["ES256"]`,
+  and a 401 that carries a `Bearer` challenge has a second `DPoP` one.
+- A client that sends a `DPoP` proof to `/token` gets a token with `cnf.jkt` and
+  `token_type: DPoP`, and its refresh token needs the same key from then on.
+  `dpop_jkt` on `/authorize` ties the code as well.
+- A client that sends no proof gets the same bearer tokens as before. Labby never
+  sets `dpop_bound_access_tokens_required`. A client registered with
+  `dpop_bound_access_tokens: true` gets no bearer tokens.
+
+A bound token is accepted only with `Authorization: DPoP <token>` and one
+`DPoP` header whose proof names the method, the address, and the token, is at
+most five minutes old, and was not used before. As a bearer it gets a 401 with
+`invalid_token`; a bad proof gets a 401 with `invalid_dpop_proof`.
+
+Turning the setting off stops the advertising and new bindings. Tokens and
+grants that are already bound keep needing their proof, so turning it off never
+makes one a bearer token.
+
+Limits:
+
+- The setting does nothing for the static bearer token, product credentials,
+  browser sessions and stdio, which have no token to tie.
+- A proof is for one hop. Labby cannot pass a caller's proof on to a connected
+  server; it uses its own sign-in there.
+- Used proofs are remembered in memory, per process. Labby does not ask for
+  nonces.
+- The session-message bridge takes its token outside the `Authorization`
+  header, and an agent host connection checks a machine client again with the
+  headers it opened with. Neither can carry a new proof, so a bound token is
+  refused there.
+- Behind a reverse proxy the proof's address must be the public one, so
+  `LABBY_PUBLIC_URL` must be right.
+
 ### Auth Failure Semantics
 
 Labby distinguishes unauthenticated callers from internal auth outages.

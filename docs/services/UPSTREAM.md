@@ -540,6 +540,36 @@ labby server auth logout chrome-devtools
   The broker shares only that subject-bound credential and lifecycle; it does
   not expose provider tokens to callers.
 
+### Tokens tied to Labby (DPoP)
+
+Experimental, and off by default. With `[mcp.extensions.dpop] enabled = true`, a
+new sign-in to a connected server asks for a token tied to a key that only this
+Labby has, if the server and its authorization server both take `ES256` proofs.
+The authorization server says so in `dpop_signing_alg_values_supported`; the
+server says so in the same field of its protected-resource metadata or with a
+`DPoP` challenge.
+Anywhere else, and if the authorization server answers with a bearer token after
+all, the sign-in is a bearer one as before. An existing sign-in keeps its kind
+until the next sign-in.
+
+- Each upstream and subject has its own key, derived from
+  `LABBY_OAUTH_ENCRYPTION_KEY`. Nothing more is stored. Changing that
+  variable loses the stored tokens and their keys together.
+- Labby signs each request that carries such a token: MCP calls, Code Mode
+  calls, file transfers, OpenAPI operations with `oauth_upstream`, protected
+  routes, linked Labbys and the signed-in CLI. It never sends one as a bearer.
+- A server may ask for its nonce; Labby then sends the refused request once
+  more. An upload or a WebSocket handshake cannot be sent again, so it uses the
+  last nonce that server gave and fails if the server wants a newer one. The
+  CLI's MCP connection and the sign-in identity lookup do not answer nonce
+  requests.
+- It works with interactive sign-in and with `client_credentials`. Central
+  Google credentials, `enterprise_managed` and `workload_identity_federation`
+  stay bearer.
+- An OpenAPI operation that uses such a token needs an API that takes DPoP too.
+- Turning the setting off affects new sign-ins only. A bound credential keeps
+  its key. To get a bearer token again, turn it off and sign in again.
+
 ### Per-`(upstream, subject)` Client Cache
 
 The gateway maintains a `DashMap<(upstream_name, subject), AuthClient>`
