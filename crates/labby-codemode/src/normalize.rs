@@ -147,7 +147,9 @@ fn split_prologue_export_default<'a>(
 }
 
 fn wrap_loose_code_as_async_arrow(code: &str, script: &Script<'_>) -> String {
-    if let Some(call) = call_to_uncalled_entry(script) {
+    if !ends_with_answer(code, script)
+        && let Some(call) = call_to_uncalled_entry(script)
+    {
         return format!("async () => {{\n{code}\n{call}\n}}");
     }
     // Declarations are hoisted, so they may as well follow the answer.
@@ -179,6 +181,18 @@ fn wrap_loose_code_as_async_arrow(code: &str, script: &Script<'_>) -> String {
         }
     }
     format!("async () => {{\n{body}}}")
+}
+
+/// Whether the script ends with an expression of its own to return. A function
+/// it also holds was then not forgotten, and running it could change things.
+fn ends_with_answer(code: &str, script: &Script<'_>) -> bool {
+    script.statements.last().is_some_and(|last| {
+        if is_function_declaration(script, last) || !is_returnable_expression(script, last) {
+            return false;
+        }
+        let answer = Script::read(&code[script.start_of(last)..script.end_of(last)]);
+        !is_nameless_function(&answer) && !is_arrow(&answer)
+    })
 }
 
 /// The call that a script forgot: it defines a function to run, mentions it

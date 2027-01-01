@@ -106,3 +106,23 @@ async fn a_public_url_in_a_draft_is_checked_too() {
     let saved = std::fs::read_to_string(&env).unwrap();
     assert!(saved.contains(PUBLIC_URL), "{saved}");
 }
+
+/// A variable set outside `.env` wins at the next start, so the value in the
+/// file cannot stop it.
+#[test]
+fn a_public_url_that_the_next_start_ignores_is_not_checked() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = temp.path().join(".env");
+    std::fs::write(&env, format!("{OAUTH}LABBY_PUBLIC_URL={PUBLIC_URL}\n")).unwrap();
+    let config: crate::config::LabConfig =
+        toml::from_str(&format!("[public_urls]\napp = \"{PUBLIC_URL}\"\n")).unwrap();
+    let changes = [DraftEntry {
+        key: "LABBY_PUBLIC_URL".to_owned(),
+        value: "http://lab.example.com".to_owned(),
+    }];
+    let check =
+        || super::super::settings::ensure_sign_in_still_starts((&config, &config), &env, &changes);
+    assert!(check().is_err());
+    let outside = std::collections::BTreeSet::from(["LABBY_PUBLIC_URL".to_owned()]);
+    crate::dispatch::helpers::with_env_keys_set_outside_dotenv(outside, check).unwrap();
+}

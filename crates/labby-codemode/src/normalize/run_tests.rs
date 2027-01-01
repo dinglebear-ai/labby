@@ -252,3 +252,16 @@ fn a_source_at_the_size_limit_made_of_export_default_is_normalized() {
         assert!(normalized.starts_with("async () =>"), "{part}");
     }
 }
+
+#[test]
+fn a_script_that_ends_with_an_answer_does_not_run_an_unused_entry_function() {
+    for main in [
+        "const main = async () => { await write('main'); return 'main'; };",
+        "async function main() { await write('main'); return 'main'; }",
+    ] {
+        assert_runs(
+            &format!("{main}\nawait write('ran');\n'done'"),
+            json!("done"),
+        );
+    }
+}

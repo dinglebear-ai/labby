@@ -195,3 +195,26 @@ async fn a_slow_change_of_tools_is_announced() {
     assert!(change.diff.tools_changed);
     assert_eq!(tool_names(&pool).await, ["new"]);
 }
+
+/// The same for servers a caller signs in to, whatever their order in the
+/// configuration.
+#[tokio::test]
+async fn a_shared_name_of_signed_in_servers_runs_where_it_is_listed() {
+    let upstreams =
+        ["zeta", "alpha"].map(|name| fixture_oauth_upstream(name, "http://unused.invalid/mcp"));
+    let (manager, pool) = raw_manager(upstreams.to_vec(), 100).await;
+    for upstream in &upstreams {
+        let tool = rmcp::model::Tool::new("ping", "ping", Arc::new(serde_json::Map::new()));
+        pool.install_test_subject_tools_for_upstream(upstream, "alice", vec![tool])
+            .await;
+    }
+    let listed = pool
+        .cached_subject_scoped_tools_bounded(&upstreams, "alice", 10)
+        .await;
+    let (owner, _) = manager
+        .resolve_raw_upstream_tool("ping", None, Some("alice"))
+        .await
+        .expect("a listed name can be called");
+    assert_eq!(listed[0].0, "alpha");
+    assert_eq!(owner, listed[0].0);
+}

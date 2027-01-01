@@ -726,10 +726,11 @@ impl GatewayManager {
         };
         if let Some(subject) = oauth_subject {
             let private = visible.filter(|upstream| upstream.oauth.is_some());
-            matches.extend(
-                pool.cached_subject_tool_candidates(private, subject, &selector.tool_name)
-                    .await,
-            );
+            let mut private = pool
+                .cached_subject_tool_candidates(private, subject, &selector.tool_name)
+                .await;
+            private.sort_by(|(left, _), (right, _)| left.cmp(right));
+            matches.extend(private);
         }
 
         // Before the first tools/list, a bare call can still have exactly one

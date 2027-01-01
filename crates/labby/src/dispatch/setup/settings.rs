@@ -1748,6 +1748,7 @@ pub(super) fn ensure_sign_in_still_starts(
     env.extend(
         changes
             .iter()
+            .filter(|entry| !crate::dispatch::helpers::env_set_outside_dotenv(&entry.key))
             .map(|entry| (entry.key.clone(), entry.value.clone())),
     );
     crate::config::resolve_auth_for_config_with_env(config.1, env)
