@@ -95,6 +95,13 @@ pub(crate) struct GatewayLoadoutPatch {
     pub upstreams: Option<Vec<String>>,
     #[serde(default)]
     pub services: Option<Vec<String>>,
+    /// Absent leaves the list alone; `null` holds every skill again.
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub skills: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub snippets: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub files: Option<Option<Vec<String>>>,
     #[serde(default)]
     pub expose_code_mode: Option<bool>,
     #[serde(default)]

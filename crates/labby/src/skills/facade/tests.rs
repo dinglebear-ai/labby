@@ -1301,3 +1301,112 @@ async fn first_party_only_context_records_nothing_and_never_panics() {
     )
     .await;
 }
+
+#[tokio::test]
+#[cfg(all(feature = "gateway", feature = "proxy-testkit"))]
+async fn a_route_that_lists_its_skills_has_those_and_no_others() {
+    use crate::skills::registry::{FirstPartyGenerationManager, GenerationLimits};
+    use labby_gateway::gateway::manager::GatewayRuntimeHandle;
+    use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
+    use serde_json::json;
+    let entries = ["wanted", "other"].map(|name| {
+        let uri = format!("skill://native/{name}/SKILL.md");
+        json!({"uri": uri, "frontmatter": {"name": name, "description": "about triage"},
+            "resources": [{"uri": uri, "digest": ResourceDigest::of_bytes(b"body").to_wire(), "size": 4}]})
+    });
+    let pool = Arc::new(UpstreamPool::new());
+    pool.insert_scripted_skills_server_for_tests(
+        "up",
+        json!({"resultType": "complete", "skills": entries, "ttlMs": 30000}),
+        json!({}),
+        std::collections::HashMap::new(),
+    )
+    .await;
+    let runtime = GatewayRuntimeHandle::default();
+    runtime.swap(Some(pool)).await;
+    let gateway = Arc::new(
+        crate::dispatch::gateway::config_store::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ),
+    );
+    let up: UpstreamConfig =
+        serde_json::from_value(json!({"name": "up", "command": "true", "proxy_skills": true}))
+            .unwrap();
+    gateway
+        .seed_config_unchecked_for_tests(GatewayConfig {
+            upstream: vec![up],
+            ..GatewayConfig::default()
+        })
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    for name in ["mine", "hidden"] {
+        let dir = root.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("---\nname: {name}\ndescription: about triage\n---\n\n{name}\n");
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        std::fs::write(dir.join("notes.md"), "notes").unwrap();
+    }
+    let generation =
+        FirstPartyGenerationManager::new(root.path().to_path_buf(), GenerationLimits::default())
+            .generation();
+    let (mine, wanted) = (
+        "skill://labby/mine/SKILL.md",
+        "skill://up/skill/native/wanted/SKILL.md",
+    );
+    // The route selects no server, so `up` is there for the listed skill only.
+    let context = |only: Option<&[&str]>| {
+        let scope = SkillCallerScope::restricted([], Some("alice".into()), ToolAccess::Direct);
+        SkillRegistryContext::from_generation_with_manager(
+            Arc::clone(&generation),
+            Arc::clone(&gateway),
+            scope,
+        )
+        .with_only_skills(only.map(|only| only.iter().map(|uri| (*uri).to_string()).collect()))
+    };
+    let uris = |listing: SkillsListResult| {
+        listing
+            .skills
+            .into_iter()
+            .map(|entry| entry.uri)
+            .collect::<BTreeSet<_>>()
+    };
+    let both = BTreeSet::from([mine.to_string(), wanted.to_string()]);
+
+    let held = context(Some(&[mine, wanted]));
+    assert_eq!(uris(list_visible_skills(&held).await), both);
+    // A cap on the results is not spent on what the list leaves out.
+    assert_eq!(
+        uris(list_visible_skills_bounded(&held, Some(1)).await),
+        both
+    );
+    let found = search_visible_skills_bounded(&held, "triage", 5, |_| {}).await;
+    assert_eq!(uris(found), both);
+    let narrowed = held.narrowed_to_upstreams(Some(&BTreeSet::new()));
+    assert_eq!(uris(list_visible_skills(&narrowed).await), both);
+    let page = list_visible_skills_page(&held, None).await.unwrap();
+    let origins = page.meta.as_ref().unwrap()[aggregate::SKILL_ORIGINS_META_KEY].clone();
+    assert_eq!(origins["up"], json!([]), "its tools are not in reach");
+
+    for uri in [mine, wanted, "skill://labby/mine/notes.md"] {
+        let found = resolve_visible_skill(&held, uri).await.unwrap();
+        assert!(found.is_some(), "{uri}");
+    }
+    assert!(
+        read_visible_skill_file(&held, "skill://labby/mine/notes.md")
+            .await
+            .is_ok()
+    );
+    for uri in [
+        "skill://labby/hidden/SKILL.md",
+        "skill://labby/hidden/notes.md",
+        "skill://up/skill/native/other/SKILL.md",
+    ] {
+        assert!(resolve_visible_skill(&held, uri).await.unwrap().is_none());
+        let refused = read_visible_skill_file(&held, uri).await.unwrap_err();
+        assert_eq!(refused.kind(), "not_found", "{uri}");
+    }
+    assert!(uris(list_visible_skills(&context(Some(&[]))).await).is_empty());
+    let all = uris(list_visible_skills(&context(None)).await);
+    assert!(all.contains("skill://labby/hidden/SKILL.md") && !all.contains(wanted));
+}

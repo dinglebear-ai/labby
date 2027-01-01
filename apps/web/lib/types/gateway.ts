@@ -332,6 +332,12 @@ export interface GatewayLoadout {
   expose_resources: boolean
   expose_prompts: boolean
   expose_skills: boolean
+  /** `skill://` URIs. When set, the only skills the loadout holds; [] holds none. */
+  skills?: string[] | null
+  /** Snippet names. When set, the only snippets the loadout holds. */
+  snippets?: string[] | null
+  /** File Stash file IDs. When set, the only files the loadout holds. */
+  files?: string[] | null
   restart_required?: boolean
   pending_operation?: 'add' | 'update' | 'remove' | null
   runtime_present?: boolean
@@ -357,6 +363,10 @@ export interface GatewayLoadoutPatch {
   expose_resources?: boolean
   expose_prompts?: boolean
   expose_skills?: boolean
+  /** null clears the list, so the loadout is no longer held to single items. */
+  skills?: string[] | null
+  snippets?: string[] | null
+  files?: string[] | null
 }
 
 export interface ProtectedGatewaySubsetTarget {

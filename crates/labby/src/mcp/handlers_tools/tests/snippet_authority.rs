@@ -54,6 +54,13 @@ pub(super) fn isolated_case(name: &str, flag: &str) -> Option<std::path::PathBuf
 }
 
 fn team_route(binding_generation: Option<u64>) -> McpRouteScope {
+    team_route_with(binding_generation, None)
+}
+
+fn team_route_with(
+    binding_generation: Option<u64>,
+    snippets: Option<Vec<String>>,
+) -> McpRouteScope {
     let route = ProtectedMcpRouteConfig {
         name: "snippet-team-route".into(),
         enabled: true,
@@ -77,6 +84,7 @@ fn team_route(binding_generation: Option<u64>) -> McpRouteScope {
             .map(|_| vec!["shared".into()])
             .unwrap_or_default(),
         services: vec!["snippets".into()],
+        snippets,
         expose_code_mode: true,
         credential_bindings: binding_generation
             .map(|generation| {
@@ -367,4 +375,78 @@ fn creating_a_snippet_needs_the_callers_own_scope() {
                 }
             }
         });
+}
+
+#[test]
+fn a_loadout_that_lists_its_snippets_has_those_and_no_others() {
+    let Some(home) = isolated_case(
+        "mcp::handlers_tools::tests::snippet_authority::a_loadout_that_lists_its_snippets_has_those_and_no_others",
+        "LABBY_LOADOUT_SNIPPETS_TEST_CHILD",
+    ) else {
+        return;
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        for (name, answer) in [("held", 7), ("other", 8)] {
+            let body = format!("---\nname: {name}\ndescription: Answers\n---\n```js\nasync () => ({{ok: true, answer: {answer}}})\n```");
+            crate::dispatch::snippets::store::create_user_snippet(&home, name, &body, None, false)
+                .unwrap();
+        }
+        let route = team_route_with(None, Some(vec!["held".into()]));
+        let server = test_server(
+            crate::registry::build_default_registry(),
+            Some(manager(&home, vec![]).await),
+            route,
+        );
+        let (transport, _client) = tokio::io::duplex(256 * 1024);
+        let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
+            server, transport, None,
+        );
+        let call = |action: &'static str, params: Value| {
+            native_call(running.service(), running.peer().clone(), "alice", action, params)
+        };
+        let listed = data(&call("snippets.list", json!({})).await);
+        let names = listed["snippets"].as_array().unwrap().iter();
+        assert_eq!(names.map(|it| &it["name"]).collect::<Vec<_>>(), ["held"]);
+        data(&call("snippets.get", json!({"name": "held"})).await);
+        data(&call("snippets.exec", json!({"name": "held"})).await);
+        for action in ["snippets.get", "snippets.exec", "snippets.preview"] {
+            denied(&call(action, json!({"name": "other"})).await, "not_found");
+        }
+        let own_source = json!({"name": "held", "body": "async () => 1"});
+        denied(&call("snippets.exec", own_source).await, "forbidden");
+
+        let code = r#"async () => {
+            const refused = await codemode.run("other", {}).catch((error) => String(error));
+            const found = await codemode.search({query: "answers", kinds: ["snippet"]});
+            return {held: await codemode.run("held", {}), refused, found: JSON.stringify(found)};
+        }"#;
+        let mut context = scoped_context(running.peer().clone(), &["lab"]);
+        let parts = context
+            .extensions
+            .get_mut::<axum::http::request::Parts>()
+            .unwrap();
+        let auth = parts
+            .extensions
+            .get_mut::<labby_auth::auth_context::AuthContext>()
+            .unwrap();
+        auth.sub = "alice".into();
+        let arguments = json!({"code": code}).as_object().unwrap().clone();
+        let request = CallToolRequestParams::new(CODE_MODE_TOOL_NAME).with_arguments(arguments);
+        let answer = Box::pin(running.service().call_tool_impl(request, context))
+            .await
+            .unwrap();
+        let answer = serde_json::to_value(answer).unwrap();
+        let result = &answer["structuredContent"]["result"];
+        assert_eq!(result["held"]["answer"], 7, "{answer}");
+        assert!(
+            result["refused"].as_str().unwrap().contains("not one this connection holds"),
+            "{answer}"
+        );
+        let found = result["found"].as_str().unwrap();
+        assert!(found.contains("held") && !found.contains("other"), "{answer}");
+    });
 }

@@ -156,7 +156,7 @@ impl FileStashService {
         let (store, blobs) = self.stores().await?;
         let reserved = if metadata.replace {
             blobs
-                .reserve_replacing(principal, name, key, bytes, self.reader)
+                .reserve_replacing(principal, name, key, bytes, self.reader.clone())
                 .await
         } else {
             blobs.reserve(principal, name, key, bytes).await
@@ -335,7 +335,12 @@ impl FileStashService {
         let after = cursor.map(normalize_folder).transpose()?;
         let (store, _) = self.stores().await?;
         let mut rows = store
-            .list_folders(principal.as_str().to_owned(), after, limit + 1, self.reader)
+            .list_folders(
+                principal.as_str().to_owned(),
+                after,
+                limit + 1,
+                self.reader.clone(),
+            )
             .await
             .map_err(map_error)?;
         let next_cursor = if rows.len() > limit {

@@ -578,8 +578,9 @@ call, result, and artifact budgets. Server instructions include a nonblocking
 snapshot of current execution limits; read the resource to refresh that snapshot.
 
 Snippet execution is admin/trusted-local only. Route-scoped Code Mode catalogs do
-not expose user snippets, and host-side snippet resolution repeats the permission
-check because discovery is not a security boundary.
+not expose user snippets, except the ones the route's Loadout lists in
+[`snippets`](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items). Host-side snippet
+resolution repeats the permission check because discovery is not a security boundary.
 
 Successful Code Mode executions return an `execution_id`. Admin callers can
 promote the live process's retained source into a user snippet through the
