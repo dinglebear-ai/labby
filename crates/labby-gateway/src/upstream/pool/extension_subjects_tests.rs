@@ -163,6 +163,7 @@ fn listening_clients_share_a_limited_number_of_connections() {
         }
         assert!(relays.take(&person.to_string()).is_none());
     }
+    assert_eq!(held.len(), MAX_LISTENER_RELAYS);
     assert!(relays.take("late").is_none());
     held.pop();
     assert!(relays.take("late").is_some());

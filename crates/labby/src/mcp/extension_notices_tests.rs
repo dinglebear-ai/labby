@@ -370,8 +370,10 @@ fn with_foo() -> ClientCapabilities {
 
 impl Fixture {
     async fn configure(&self, upstreams: Vec<crate::config::UpstreamConfig>) {
-        let mut config = crate::config::LabConfig::default();
-        config.upstream = upstreams;
+        let config = crate::config::LabConfig {
+            upstream: upstreams,
+            ..Default::default()
+        };
         self.manager
             .seed_config_unchecked_for_tests(config.to_gateway_config())
             .await;
@@ -694,9 +696,9 @@ async fn a_server_no_longer_shared_goes_silent() {
     assert_eq!(sender(&hears(&mut bob_hears).await), Some(json!(SHARED)));
 
     let mut configs = fixture.manager.current_config().await.upstream;
-    configs
-        .iter_mut()
-        .for_each(|config| config.share_with_members = false);
+    for config in &mut configs {
+        config.share_with_members = false;
+    }
     fixture.configure(configs).await;
     fixture.shared.send(("nobody".to_owned(), CHANGED)).unwrap();
     hears_nothing(&mut bob_hears).await;
