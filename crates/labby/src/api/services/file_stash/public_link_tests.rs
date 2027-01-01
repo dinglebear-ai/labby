@@ -201,8 +201,21 @@ async fn a_password_is_asked_for_and_guesses_run_out() {
     for part in [format!("Path={path};"), "HttpOnly".into(), "Secure".into()] {
         assert!(set.contains(&part), "{set}");
     }
+    assert_eq!(
+        right.headers()[header::LOCATION],
+        format!("https://labby.example{path}")
+    );
     let mine = cookies(&right);
     assert_eq!(world.status(&path, &mine).await, StatusCode::OK);
+    // The form goes back to the address it is on, so a download stays one.
+    let saving = format!("{path}?download=1");
+    let saving = world
+        .send("POST", &saving, "", "password=open+sesame")
+        .await;
+    assert_eq!(
+        saving.headers()[header::LOCATION],
+        format!("https://labby.example{path}?download=1")
+    );
     // The cookie of one link opens no other.
     let other = world
         .link("b.html", serde_json::json!({"password":"open sesame"}))
@@ -285,6 +298,10 @@ async fn a_domain_limit_needs_a_sign_in_and_nothing_else_gets_past_it() {
     let asked = text(asked).await;
     assert!(asked.contains(&format!("https://labby.example{path}/sign-in")));
     assert!(!asked.contains("type=\"password\""));
+    let saving = world
+        .send("GET", &format!("{path}?download=1"), "", "")
+        .await;
+    assert!(text(saving).await.contains("/sign-in?download=1\""));
     // The password alone does not help, nor does a made-up proof.
     let skipped = world.send("POST", &path, "", "password=open+sesame").await;
     assert_eq!(skipped.status(), StatusCode::FORBIDDEN);

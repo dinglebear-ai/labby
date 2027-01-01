@@ -283,7 +283,7 @@ impl FileStashService {
             .public_links(
                 owner.as_str().to_owned(),
                 file_id.map(str::to_owned),
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map_err(map_error)?

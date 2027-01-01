@@ -550,14 +550,14 @@ async fn a_domain_limited_stash_link_opens_only_for_an_account_the_domain_runs()
         assert_eq!(get("/s/plan", "").await.status(), StatusCode::FORBIDDEN);
         // The owner's own Labby session is no way around the limit either.
         assert_eq!(get("/s/plan", &owner).await.status(), StatusCode::FORBIDDEN);
-        let start = get("/s/plan/sign-in", "").await;
+        let start = get("/s/plan/sign-in?download=1", "").await;
         let nonce = cookies(&start);
         let (back, callback) = through_google(&start).await;
         assert_eq!(cookies(&back), "", "a visitor gets no Labby session");
         let back = next(&back);
         let back = back.strip_prefix(PUBLIC).unwrap();
         if hosted.is_none() {
-            assert_eq!(back, "/s/plan?refused=1");
+            assert_eq!(back, "/s/plan?refused=1&download=1");
             let refused = get(back, &nonce).await;
             assert_eq!(refused.status(), StatusCode::FORBIDDEN);
             assert!(refused.text().await.unwrap().contains("Try another one"));
@@ -567,7 +567,9 @@ async fn a_domain_limited_stash_link_opens_only_for_an_account_the_domain_runs()
         }
         // Someone who only saw the address cannot use it.
         assert_eq!(cookies(&get(back, "").await), "");
-        let welcomed = cookies(&get(back, &nonce).await);
+        let welcomed = get(back, &nonce).await;
+        assert_eq!(next(&welcomed), format!("{PUBLIC}/s/plan?download=1"));
+        let welcomed = cookies(&welcomed);
         let domain = welcomed.split("; ").next().unwrap();
         assert!(domain.starts_with("labby_share_domain="));
         let opened = get("/s/plan", domain).await;

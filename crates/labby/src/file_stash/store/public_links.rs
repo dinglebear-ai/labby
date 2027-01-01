@@ -1,7 +1,9 @@
 //! Links that open a file for whoever has the address, as often as they like,
 //! until their owner turns them off or one of their limits is reached.
 
-use super::{FileStashStore, FileStashStoreError, LIVE, Reader, Result, map_constraint, unix_now};
+use super::{
+    FileStashStore, FileStashStoreError, LIVE, Reader, Result, map_constraint, unix_now, visible_to,
+};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use sha2::Sha256;
@@ -90,10 +92,10 @@ impl FileStashStore {
     ) -> Result<Vec<PublicLink>> {
         self.with_read_connection(move |connection| {
             let mut statement = connection
-                .prepare(&format!("SELECT {LINK_COLUMNS} FROM {LINK_ROWS} AND l.owner_principal_id=?1 AND (?2 IS NULL OR l.file_id=?2) AND (?3=0 OR f.agent_access=1) ORDER BY l.created_at DESC,l.link_id DESC"))
+                .prepare(&format!("SELECT {LINK_COLUMNS} FROM {LINK_ROWS} AND l.owner_principal_id=?1 AND (?2 IS NULL OR l.file_id=?2) AND {visible_f} ORDER BY l.created_at DESC,l.link_id DESC",visible_f=visible_to("f.",3)))
                 .map_err(FileStashStoreError::sqlite)?;
             let rows = statement
-                .query_map(params![owner, file_id, reader.is_agent()], from_row)
+                .query_map(params![owner, file_id, reader.filter()], from_row)
                 .map_err(FileStashStoreError::sqlite)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(FileStashStoreError::sqlite)

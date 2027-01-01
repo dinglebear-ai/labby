@@ -1,0 +1,59 @@
+/* The look of the Labby app's own login screen: a form on the page, a picture on the sunset ground beside it. */
+:root{color-scheme:dark light;--page:#0d1c2f;--strong:#edf5fc;--body:#dfeaf4;--muted:#bbcde0;--field:#132336;--edge:#85a7c9b3;--rose:#f9a8c4;--rose-lit:#fbc4d6;--on-rose:#0d1c2f;--warn:#d2b07a;--violet-light:#6b4bd85c;--rose-light:#c93d7030;--ring:#f9a8c466}
+@media (prefers-color-scheme:light){:root{--page:#e6f2fb;--strong:#171e25;--body:#26313a;--muted:#4c6070;--field:#fff;--edge:#415466b3;--rose:#9e3a62;--rose-lit:#8a2f54;--on-rose:#fff;--warn:#6f530c;--violet-light:#6b4bd82e;--rose-light:#f9a8c44d;--ring:#9e3a6259}}
+*{box-sizing:border-box}
+html{height:100%;-webkit-text-size-adjust:100%;background:var(--page)}
+body{margin:0;min-height:100%;min-height:100dvh;display:grid;grid-template-rows:auto 1fr;color:var(--body);font:400 15px/23px "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:radial-gradient(460px 300px at 8% 0,var(--violet-light),#0000),radial-gradient(520px 320px at 46% 0,var(--rose-light),#0000),var(--page)}
+::selection{background:var(--rose);color:var(--on-rose)}
+main{display:flex;justify-content:center;padding:32px 24px 40px}
+.step{width:100%;max-width:380px;animation:come .34s cubic-bezier(.16,1,.3,1) both}
+h1{margin:0;color:var(--strong);font-size:28px;line-height:34px;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+.says{margin:10px 0 0;color:var(--muted);text-wrap:pretty}
+form{margin:0}
+label{display:block;margin:26px 0 7px;font-size:13px;line-height:18px;font-weight:600}
+input{display:block;width:100%;height:48px;padding:0 14px;font:inherit;font-size:16px;color:var(--strong);caret-color:var(--rose);background:var(--field);border:1px solid var(--edge);border-radius:8px;outline:0}
+input:focus{border-color:var(--rose);box-shadow:0 0 0 3px var(--ring)}
+.problem{display:flex;gap:8px;margin:12px 0 0;color:var(--warn);font-size:14px;line-height:20px}
+.problem svg{flex:none;margin-top:2px}
+.go{display:flex;align-items:center;justify-content:center;width:100%;height:48px;margin:26px 0 0;border:0;border-radius:8px;font:600 15px/1 "IBM Plex Sans",system-ui,sans-serif;text-decoration:none;color:var(--on-rose);background:var(--rose);box-shadow:inset 0 1px #ffffff40,0 2px 6px #0003;cursor:pointer;-webkit-tap-highlight-color:#0000;transition:background .15s,transform .15s}
+input~.go,.problem~.go{margin-top:14px}
+.go:hover{background:var(--rose-lit)}
+.go:active{transform:scale(.985)}
+.go:focus-visible{outline:2px solid var(--strong);outline-offset:3px}
+.picture{position:relative;display:grid;place-items:center;height:clamp(200px,36svh,320px);margin:10px 10px 0;border-radius:14px;overflow:hidden;background:linear-gradient(45deg,#f7a07f00,#f7a07fd9),linear-gradient(140deg,#5a3a9c,#d2527f)}
+.picture>svg{width:100%;height:100%;padding:14px 0 10px;overflow:visible}
+.brand{position:absolute;z-index:1;left:20px;top:16px;color:#fff;font-size:17px;line-height:24px;font-weight:600;letter-spacing:-.01em}
+.paper{filter:drop-shadow(0 12px 18px #1a103259)}
+.inside{filter:blur(2px)}
+.tile{filter:drop-shadow(0 14px 20px #1a103280)}
+.paper,.tile{transform-box:view-box;transform-origin:220px 190px}
+.left{transform:translate(-92px,8px) rotate(-12deg);animation:left .62s cubic-bezier(.16,1,.3,1) backwards}
+.right{transform:translate(92px,8px) rotate(12deg);animation:right .62s cubic-bezier(.16,1,.3,1) backwards}
+.tile{animation:tile .5s .16s cubic-bezier(.16,1,.3,1) backwards}
+.wrong .tile{animation:no .42s .1s ease-in-out}
+/* The link opens nothing: the colour goes, and only where the papers were is left. */
+.ended .picture{background:linear-gradient(45deg,#f7a07f00,#f7a07f1f),linear-gradient(140deg,#2f3168,#74407f)}
+.ended .paper{filter:none}
+.ended .inside{display:none}
+.ended .sheet{fill:#ffffff0f;stroke:#ffffff80;stroke-width:1.5;stroke-dasharray:7 7}
+.ended .tile{filter:drop-shadow(0 14px 20px #0d082080)}
+.ended .ground{fill:url(#grey)}
+.waits .picture{background:linear-gradient(45deg,#f7a07f00,#f7a07f1f),linear-gradient(140deg,#2f3168,#74407f)}
+@keyframes come{from{opacity:0;transform:translateY(10px)}}
+@keyframes left{from{opacity:0;transform:none}}
+@keyframes right{from{opacity:0;transform:none}}
+@keyframes tile{from{opacity:0;transform:scale(.72)}}
+@keyframes no{20%,60%{transform:translateX(-7px)}40%,80%{transform:translateX(7px)}}
+@media (min-width:900px){
+body{grid-template:1fr/48fr 52fr}
+main{align-items:center;padding:32px 24px;order:-1}
+.step{padding-bottom:4vh}
+h1{font-size:32px;line-height:38px}
+input,.go{height:44px}
+.picture{height:auto;min-height:480px;margin:10px}
+.picture>svg{width:min(88%,600px);height:auto;padding:0}
+.brand{left:24px;top:20px}
+}
+/* A phone on its side: the keyboard leaves no room for a picture. */
+@media (max-width:899px) and (max-height:480px){.picture{display:none}body{grid-template-rows:1fr}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

@@ -52,12 +52,12 @@ async fn an_address_opens_one_file_until_it_ends_and_is_then_free_again() {
     let (_temp, store) = store().await;
     let file = stored(&store, "owner", "", "a.png", None).await;
     let other = stored(&store, "other", "", "b.png", None).await;
-    let person = Reader::Person;
+    let person = || Reader::Person;
     assert!(matches!(
-        create(&store, "owner", &other, person, link("plan")).await,
+        create(&store, "owner", &other, person(), link("plan")).await,
         Err(FileStashStoreError::NotFound)
     ));
-    let made = create(&store, "owner", &file, person, link("plan"))
+    let made = create(&store, "owner", &file, person(), link("plan"))
         .await
         .unwrap();
     assert_eq!(
@@ -66,7 +66,7 @@ async fn an_address_opens_one_file_until_it_ends_and_is_then_free_again() {
     );
     // The address is taken for everyone.
     assert!(matches!(
-        create(&store, "other", &other, person, link("plan")).await,
+        create(&store, "other", &other, person(), link("plan")).await,
         Err(FileStashStoreError::Conflict)
     ));
     let revoke = |owner: &str| {
@@ -83,10 +83,12 @@ async fn an_address_opens_one_file_until_it_ends_and_is_then_free_again() {
         valid_for_seconds: Some(60),
         ..link("plan")
     };
-    create(&store, "owner", &file, person, short).await.unwrap();
+    create(&store, "owner", &file, person(), short)
+        .await
+        .unwrap();
     run(&store, "UPDATE public_links SET expires_at=unixepoch()").await;
     assert!(store.public_link("plan".into()).await.is_err());
-    create(&store, "owner", &file, person, link("plan"))
+    create(&store, "owner", &file, person(), link("plan"))
         .await
         .unwrap();
     // It ends with its file, before the file is reclaimed.
@@ -120,13 +122,21 @@ async fn an_agent_neither_sees_nor_makes_links_of_a_file_that_is_off() {
     create(&store, "owner", &file, Reader::Person, link("mine"))
         .await
         .unwrap();
+    // A loadout's list of files holds for their links too.
+    for (held, seen) in [(file.clone(), 1), ("another".into(), 0)] {
+        let holds = Reader::loadout(&[held].into());
+        let links = store.public_links("owner".into(), None, holds.clone());
+        assert_eq!(links.await.unwrap().len(), seen);
+        let made = create(&store, "owner", &file, holds, link("held")).await;
+        assert_eq!(made.is_ok(), seen == 1);
+    }
     let off = MetadataMutation::SetAgentAccess { allowed: false };
     store
         .mutate_metadata("owner".into(), file.clone(), off)
         .await
         .unwrap();
     let links = |reader| store.public_links("owner".into(), None, reader);
-    assert_eq!(links(Reader::Person).await.unwrap().len(), 1);
+    assert_eq!(links(Reader::Person).await.unwrap().len(), 2);
     assert_eq!(links(Reader::Agent).await.unwrap().len(), 0);
     assert!(
         create(&store, "owner", &file, Reader::Agent, link("agents"))

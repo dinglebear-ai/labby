@@ -1,13 +1,23 @@
 //! What a stranger sees before a shared file opens. No scripts, and nothing
-//! about the file or its owner.
+//! about the file or its owner. See `shared/README.md` for the look.
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
-use super::{CSS, escape_into};
+use super::escape_into;
 
-const FORM_CSS: &str = "form{display:grid;gap:12px;margin:0}label{display:grid;gap:6px}input{box-sizing:border-box;width:100%;min-height:44px;padding:10px 12px;font:inherit;font-size:16px;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 45%,transparent);border-radius:10px}input:focus-visible{outline:2px solid currentColor;outline-offset:2px}[role=alert]{font-weight:600}";
-const FILE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg>"#;
+const FONTS: &str = include_str!("shared/fonts.css");
+const PAGE: &str = include_str!("shared/page.css");
+const PAPERS: &str = include_str!("shared/papers.svg");
+
+const LOCK: &str =
+    r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#;
+const PERSON: &str =
+    r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#;
+const TICKET: &str = r#"<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2M13 17v2M13 11v2"/>"#;
+const NO_LINK: &str = r#"<path d="M9 17H7A5 5 0 0 1 7 7M15 7h2a5 5 0 0 1 4 8M8 12h4M2 2l20 20"/>"#;
+const CLOCK: &str = r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#;
+const WARNING: &str = r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"/></svg>"#;
 
 /// The one step a visitor has to take next.
 #[derive(Clone, Copy, Debug)]
@@ -18,6 +28,17 @@ pub enum SharedFileGate<'a> {
     Open { password: bool },
 }
 
+/// Why there is nothing to open, for the picture beside the words.
+#[derive(Clone, Copy, Debug)]
+pub enum SharedFileNotice {
+    /// The link opens nothing, now or later.
+    Ended,
+    /// Too many wrong passwords.
+    Locked,
+    /// It may work in a moment.
+    Busy,
+}
+
 /// Ask for a step. `problem` says why the one before did not work.
 pub fn shared_file_gate(
     status: StatusCode,
@@ -25,50 +46,84 @@ pub fn shared_file_gate(
     problem: Option<&str>,
     gate: SharedFileGate<'_>,
 ) -> Response {
-    let mut step = String::new();
+    let mut why = String::new();
     if let Some(problem) = problem {
-        step.push_str(r#"<p class="aurora-text-body" role="alert">"#);
-        escape_into(problem, &mut step);
-        step.push_str("</p>");
+        why.push_str(r#"<p class="problem" id="problem" role="alert">"#);
+        why.push_str(WARNING);
+        why.push_str("<span>");
+        escape_into(problem, &mut why);
+        why.push_str("</span></p>");
     }
-    match gate {
+    let mut step = String::new();
+    let icon = match gate {
         SharedFileGate::SignIn { href } => {
-            step.push_str(r#"<a href=""#);
+            step.push_str(&why);
+            step.push_str(r#"<a class="go" href=""#);
             escape_into(href, &mut step);
-            step.push_str(r#"" class="aurora-btn aurora-btn--aurora aurora-btn--lg aurora-btn--block">Sign in</a>"#);
+            step.push_str(r#"">Sign in</a>"#);
+            PERSON
         }
         SharedFileGate::Open { password } => {
             step.push_str(r#"<form method="post">"#);
             if password {
-                step.push_str(r#"<label><span class="aurora-text-label">Password</span><input type="password" name="password" autocomplete="off" maxlength="256" required autofocus></label>"#);
+                step.push_str(r#"<label for="password">Password</label><input id="password" type="password" name="password" autocomplete="off" maxlength="256" required autofocus"#);
+                if problem.is_some() {
+                    step.push_str(r#" aria-invalid="true" aria-describedby="problem""#);
+                }
+                step.push('>');
             }
-            step.push_str(r#"<button type="submit" class="aurora-btn aurora-btn--aurora aurora-btn--lg aurora-btn--block">Open file</button></form>"#);
+            step.push_str(&why);
+            step.push_str(r#"<button class="go" type="submit">Open file</button></form>"#);
+            if password { LOCK } else { TICKET }
         }
-    }
-    page(status, "Shared file", message, &step)
+    };
+    let mood = if problem.is_some() { "wrong" } else { "" };
+    let title = "Someone shared a file with you";
+    page(status, mood, icon, title, message, &step)
 }
 
 /// Say that there is nothing to open.
-pub fn shared_file_notice(status: StatusCode, title: &str, message: &str) -> Response {
-    page(status, title, message, "")
+pub fn shared_file_notice(
+    status: StatusCode,
+    notice: SharedFileNotice,
+    title: &str,
+    message: &str,
+) -> Response {
+    let (mood, icon) = match notice {
+        SharedFileNotice::Ended => ("ended", NO_LINK),
+        SharedFileNotice::Locked => ("waits", LOCK),
+        SharedFileNotice::Busy => ("waits", CLOCK),
+    };
+    page(status, mood, icon, title, message, "")
 }
 
-fn page(status: StatusCode, title: &str, message: &str, step: &str) -> Response {
-    let mut html = String::with_capacity(CSS.len() + 4_096);
-    html.push_str(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>"#);
+fn page(
+    status: StatusCode,
+    mood: &str,
+    icon: &str,
+    title: &str,
+    message: &str,
+    step: &str,
+) -> Response {
+    let mut html =
+        String::with_capacity(FONTS.len() + PAGE.len() + PAPERS.len() + step.len() + 2_048);
+    html.push_str(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light"><title>"#);
     escape_into(title, &mut html);
     html.push_str("</title><style>");
-    html.push_str(CSS);
-    html.push_str(FORM_CSS);
-    html.push_str(r#"</style></head><body><main class="aurora-page-shell aurora-oauth-document"><section class="aurora-oauth-document-panel" aria-labelledby="title"><div class="aurora-oauth-document-heading">"#);
-    html.push_str(FILE_ICON);
-    html.push_str(r#"<span class="aurora-text-eyebrow">Labby</span></div><h1 class="aurora-text-display-2" id="title">"#);
+    html.push_str(FONTS);
+    html.push_str(PAGE);
+    html.push_str(r#"</style></head><body class=""#);
+    html.push_str(mood);
+    html.push_str(r#""><div class="picture"><span class="brand">Labby</span>"#);
+    html.push_str(PAPERS);
+    html.push_str(icon);
+    html.push_str(r#"</svg></g></svg></div><main><div class="step"><h1>"#);
     escape_into(title, &mut html);
-    html.push_str(r#"</h1><p class="aurora-text-body">"#);
+    html.push_str(r#"</h1><p class="says">"#);
     escape_into(message, &mut html);
     html.push_str("</p>");
     html.push_str(step);
-    html.push_str("</section></main></body></html>");
+    html.push_str("</div></main></body></html>");
     let mut response = (status, Html(html)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
@@ -89,3 +144,7 @@ fn page(status: StatusCode, title: &str, message: &str, step: &str) -> Response 
         .insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }
+
+#[cfg(test)]
+#[path = "shared_file_tests.rs"]
+mod tests;

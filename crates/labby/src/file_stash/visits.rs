@@ -24,6 +24,8 @@ pub(crate) struct PendingVisit {
     pub(crate) link_id: String,
     /// Also in a cookie, so that only the same browser can use the result.
     pub(crate) nonce: String,
+    /// They asked to save the file, not to see it.
+    pub(crate) download: bool,
     pub(crate) sign_in: labby_auth::visitor::PendingVisitor,
 }
 

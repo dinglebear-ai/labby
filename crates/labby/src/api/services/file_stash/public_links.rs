@@ -9,7 +9,7 @@ use crate::{
 };
 use axum::{extract::Form, response::Redirect};
 use labby_auth::{
-    pages::{SharedFileGate, shared_file_gate, shared_file_notice},
+    pages::{SharedFileGate, SharedFileNotice, shared_file_gate, shared_file_notice},
     session::{append_set_cookie, read_cookie},
 };
 
@@ -85,6 +85,7 @@ struct OpenQuery {
 struct SignedInQuery {
     #[serde(default)]
     proof: String,
+    download: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -113,29 +114,38 @@ fn cookie(address: &str, name: &str, value: &str, seconds: i64) -> String {
 }
 
 fn refused(error: &ToolError) -> Response {
-    let (status, title, message) = match error.kind() {
+    let (status, notice, title, message) = match error.kind() {
         "rate_limited" => (
             StatusCode::TOO_MANY_REQUESTS,
+            SharedFileNotice::Locked,
             "Too many tries",
             "This link got too many wrong passwords. Try again in 10 minutes.",
         ),
         "busy" | "service_unavailable" => (
             StatusCode::SERVICE_UNAVAILABLE,
+            SharedFileNotice::Busy,
             "Try again in a moment",
-            "The file can't be opened right now.",
+            "The file can’t be opened right now.",
         ),
         _ => (
             StatusCode::NOT_FOUND,
-            "This link doesn't open anything",
+            SharedFileNotice::Ended,
+            "This link doesn’t open anything",
             "It may have ended, been turned off, or been used up. Ask whoever sent it for a new one.",
         ),
     };
-    shared_file_notice(status, title, message)
+    shared_file_notice(status, notice, title, message)
 }
 
-/// The page for the visitor's next step.
-fn gate(address: &str, needs: StillNeeds, problem: Option<&str>) -> Response {
-    let sign_in = format!("{address}/sign-in");
+/// The link's own address, still asking to save the file if the visitor did.
+fn back_to(address: &str, download: bool) -> String {
+    format!("{address}{}", if download { "?download=1" } else { "" })
+}
+
+/// The page for the visitor's next step. Its form goes back to the address the
+/// visitor is on, `download` included.
+fn gate(address: &str, needs: StillNeeds, problem: Option<&str>, download: bool) -> Response {
+    let sign_in = back_to(&format!("{address}/sign-in"), download);
     let (message, gate) = if needs.sign_in {
         (
             "Sign in with your work account to open this file.",
@@ -172,8 +182,13 @@ async fn open(
         if !visited.needs.nothing() {
             let address = stash.public_link_url(&visited.link.slug)?;
             let problem = (visited.needs.sign_in && query.refused.is_some())
-                .then_some("That account can't open this file. Try another one.");
-            return Ok(gate(&address, visited.needs, problem));
+                .then_some("That account can’t open this file. Try another one.");
+            return Ok(gate(
+                &address,
+                visited.needs,
+                problem,
+                query.download.is_some(),
+            ));
         }
         send(
             &stash,
@@ -288,10 +303,12 @@ impl Shown {
 async fn unlock(
     State(state): State<AppState>,
     Path(slug): Path<String>,
+    Query(query): Query<OpenQuery>,
     headers: HeaderMap,
     form: Result<Form<UnlockForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
     let stash = service(&state);
+    let download = query.download.is_some();
     let unlocked = observe_api("stash.public_links.unlock", None, None, false, async {
         let form = form.map(|Form(form)| form).unwrap_or_default();
         let visited = stash.visit(&slug, &passed(&headers)).await?;
@@ -302,16 +319,17 @@ async fn unlock(
         );
         let address = stash.public_link_url(&visited.link.slug)?;
         if visited.needs.sign_in {
-            return Ok(gate(&address, visited.needs, None));
+            return Ok(gate(&address, visited.needs, None, download));
         }
         let Some(unlocked) = stash.unlock(&visited, form.password.as_deref()).await? else {
             return Ok(gate(
                 &address,
                 visited.needs,
-                Some("That password isn't right."),
+                Some("That password isn’t right."),
+                download,
             ));
         };
-        let mut response = Redirect::to(&address).into_response();
+        let mut response = Redirect::to(&back_to(&address, download)).into_response();
         for (name, value, seconds) in [
             (PASSWORD_COOKIE, unlocked.password, PASSED_SECONDS),
             (USE_COOKIE, unlocked.used, USE_SECONDS),
@@ -344,9 +362,11 @@ async fn sign_in(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Path(slug): Path<String>,
+    Query(query): Query<OpenQuery>,
     headers: HeaderMap,
 ) -> Response {
     let stash = service(&state);
+    let download = query.download.is_some();
     let unavailable = || refused(&stable("service_unavailable").error);
     let visited = match stash.visit(&slug, &passed(&headers)).await {
         Ok(visited) => visited,
@@ -356,7 +376,7 @@ async fn sign_in(
         return unavailable();
     };
     if !visited.needs.sign_in {
-        return no_store(Redirect::to(&address).into_response());
+        return no_store(Redirect::to(&back_to(&address, download)).into_response());
     }
     let (Some(auth), Ok(nonce)) = (state.oauth_state.as_deref(), random()) else {
         return unavailable();
@@ -372,6 +392,7 @@ async fn sign_in(
         slug: visited.link.slug.clone(),
         link_id: visited.link.link_id.clone(),
         nonce: nonce.clone(),
+        download,
         sign_in,
     };
     if !stash.keep_visitor(request, pending) {
@@ -402,9 +423,10 @@ pub(crate) async fn finish_visitor_sign_in(
             });
         // The link may live on another host than the callback, so the proof
         // travels in the address. It is worthless without the browser's nonce.
+        let download = if visit.download { "&download=1" } else { "" };
         let next = match stash.admit_visitor(&visit, domain.as_deref()).await? {
-            Some(proof) => format!("{address}/signed-in?proof={proof}"),
-            None => format!("{address}?refused=1"),
+            Some(proof) => format!("{address}/signed-in?proof={proof}{download}"),
+            None => format!("{address}?refused=1{download}"),
         };
         Ok(no_store(Redirect::to(&next).into_response()))
     }
@@ -427,7 +449,8 @@ async fn signed_in(
             .welcome_visitor(&visited.link, &nonce, &query.proof)
             .await?
             .filter(|_| !nonce.is_empty());
-        let mut response = Redirect::to(&address).into_response();
+        let next = back_to(&address, query.download.is_some());
+        let mut response = Redirect::to(&next).into_response();
         if let Some(proof) = proof {
             append_set_cookie(
                 &mut response,
