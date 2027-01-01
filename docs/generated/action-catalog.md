@@ -227,7 +227,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `stash` | `help` | true | false | false |  | `transport` | `-` | `-` |  | `HelpPayload` | mcp, api |
 | `stash` | `schema` | true | false | false |  | `transport` | `-` | `-` | `action*: string` | `ActionSpec` | mcp, api |
 | `stash` | `stash.compare` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `file_id*: string`<br>`other_file_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashComparison` | mcp, api |
-| `stash` | `stash.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `stash` | `file_id: string`<br>`file_ids: string[]`<br>`folder: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Deleted` | mcp, api, web |
+| `stash` | `stash.delete` | false | true | false |  | `resource_capability` | `scope.delete` | `stash` | `file_id: string`<br>`file_ids: string[]`<br>`folder: string`<br>`if_revision: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Deleted` | mcp, api, web |
 | `stash` | `stash.download_link` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `file_id*: string`<br>`valid_for_seconds: integer` | `StashLink` | mcp, api |
 | `stash` | `stash.folders` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FolderPage` | mcp, api, web |
 | `stash` | `stash.grants.create` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`grantee_principal_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashGrant` | mcp, api, web |

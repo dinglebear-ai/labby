@@ -9907,6 +9907,9 @@
           "folder": {
             "type": "string"
           },
+          "if_revision": {
+            "type": "string"
+          },
           "owner_id": {
             "type": "string"
           },

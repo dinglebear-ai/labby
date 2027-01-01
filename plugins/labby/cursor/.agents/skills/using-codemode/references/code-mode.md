@@ -211,7 +211,9 @@ To change a file, keep the `revision` from `statResource` and pass it:
 `codemode.writeResource(uri, text, { ifMatch: revision })`, or
 `{ ifNoneMatch: "*" }` for a new file. A `conflict` error means the file changed:
 read it again, merge, and write with the new revision. Never retry with the new
-revision and the old text. Delete Stash files with `stash.delete`. A `not_found`
+revision and the old text. `codemode.deleteResource(uri, { ifMatch: revision })` asks the
+person first. If it fails with `confirmation_required` and an address, give them the
+address, and run the same delete again once they say they approved. A `not_found`
 error that names `mcp.extensions.filesystems` means it is off; use `labby::stash`.
 
 `writeArtifact(relativePath, stringContent, { contentType })` writes on the gateway
