@@ -62,7 +62,20 @@ labby completions zsh --resources
 
 Completion refresh is explicit. Tab reads a bounded local snapshot keyed by destination, Team, and credentials. Expired, corrupt, or differently scoped snapshots provide no resource names and never trigger network access.
 
-Destructive operations require the confirmation flag their own help specifies, normally `--yes`. Before `state export`, `state verify`, or `state restore`, read `docs/runtime/DISASTER_RECOVERY.md`. These are offline installation-state operations.
+Destructive operations require the confirmation flag their own help specifies, normally `--yes`. 
+
+## Back Up and Restore
+
+`state export`, `state verify`, and `state restore` need Labby stopped, since they take the lock the running server holds. Ask before you stop it. They also need `LABBY_RECOVERY_KEY_PATH`: an owner-only file with at least 32 random bytes. Without that key a backup can be neither verified nor restored, so never make a new one over an old one.
+
+```bash
+export LABBY_RECOVERY_KEY_PATH=/safe/place/labby-recovery.key
+[ -e "$LABBY_RECOVERY_KEY_PATH" ] || (umask 077; head -c 32 /dev/urandom > "$LABBY_RECOVERY_KEY_PATH")
+labby state export --output /backups/labby-<date>
+labby state verify --bundle /backups/labby-<date>
+```
+
+The backup holds secrets in plain text. Tell the person to keep it and the key off this machine, in two separate places. Verify proves that the files are whole, not that they start: when asked to prove a backup, restore it on an isolated host at the same absolute `LABBY_HOME`, start that copy, and make one read-only call. Programs of stdio servers that live outside `LABBY_HOME` are not in the backup. Keep the old `labby` program for going back, because an older one cannot always open upgraded data. Full procedure: [Disaster recovery](https://github.com/dinglebear-ai/labby/blob/main/docs/runtime/DISASTER_RECOVERY.md).
 
 ## Maintainer Verification
 

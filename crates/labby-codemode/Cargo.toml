@@ -42,6 +42,7 @@ jsonschema = { version = "0.37.4", default-features = false }
 tar = "0.4"
 tokio-util = { version = "0.7", features = ["codec", "rt"] }
 url.workspace = true
+percent-encoding.workspace = true
 
 # QuickJS sandbox runtime (runner subprocess only), wrapped by `src/js.rs`.
 rquickjs.workspace = true

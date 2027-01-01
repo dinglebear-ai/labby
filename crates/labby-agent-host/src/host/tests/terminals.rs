@@ -995,3 +995,36 @@ async fn a_flood_of_marks_waits_for_a_slow_client() {
     let state = host.dispatcher().lock().terminal_state(T1).unwrap();
     assert!(state.to_string().len() < 2 << 20);
 }
+
+/// Wait until this many terminals are at work. Counted for the whole process.
+#[cfg(target_os = "linux")]
+async fn terminals_at_work(count: usize) {
+    use labby_runtime::work::{Kind, running};
+
+    let start = Instant::now();
+    while running().get(&Kind::Terminal).copied().unwrap_or(0) != count {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", running());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_update_waits_for_a_command_but_not_for_a_prompt() {
+    let (host, ..) = host(Limits::default());
+    let mut client = with_terminal(&host, "alice").await;
+    client.dispatch(T1, 1, input("echo re''ady\r")).await;
+    shows(&mut client, T1, "ready").await;
+    terminals_at_work(0).await;
+    client.dispatch(T1, 2, input("sleep 600\r")).await;
+    terminals_at_work(1).await;
+    client.dispatch(T1, 3, input("\u{3}")).await;
+    terminals_at_work(0).await;
+    // Another shell in its place waits at its prompt as well.
+    client.dispatch(T1, 4, input("exec bash\r")).await;
+    client.dispatch(T1, 5, input("echo ag''ain\r")).await;
+    shows(&mut client, T1, "again").await;
+    terminals_at_work(0).await;
+    client.dispatch(T1, 6, input("exec sleep 600\r")).await;
+    terminals_at_work(1).await;
+}

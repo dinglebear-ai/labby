@@ -12,6 +12,11 @@ use tokio::process::Command;
 
 use crate::dispatch::error::ToolError;
 
+#[cfg(target_os = "linux")]
+mod in_place;
+#[cfg(not(target_os = "linux"))]
+#[path = "host_service/in_place_unsupported.rs"]
+mod in_place;
 #[cfg(target_os = "macos")]
 mod launchd;
 mod microsandbox_image;
@@ -372,7 +377,16 @@ pub(crate) async fn unit() -> Result<String, ToolError> {
     Ok(unit_text().to_string())
 }
 
-pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
+/// Whether a restart waits until Labby has nothing to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// Cut off what runs.
+    Not,
+    /// Give up, with nothing changed, when Labby is still at work by then.
+    UpTo(Duration),
+}
+
+pub(crate) async fn install(wait: Wait) -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
     prepare_host_service_mutation().await?;
     let address = preflight_port_available("install").await?;
@@ -381,9 +395,11 @@ pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
     let snapshot = HostServiceSnapshot::capture(&path).await?;
     let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(text);
-    match install_commit(&address, path.clone(), text, changed).await {
+    let handoff = in_place::Handoff::restart(wait);
+    handoff.wait().await?;
+    match install_commit(&address, path.clone(), text, changed, &handoff).await {
         Ok(outcome) => Ok(outcome),
-        Err(primary) => match snapshot.rollback(&path).await {
+        Err(primary) => match snapshot.rollback_after(&path, &handoff).await {
             Ok(()) => Err(host_transaction_failure(&primary, None)),
             Err(rollback) => Err(host_transaction_failure(&primary, Some(&rollback))),
         },
@@ -395,9 +411,9 @@ pub(crate) async fn install() -> Result<HostServiceOutcome, ToolError> {
 /// default, so place the running binary there when nothing is.
 pub(crate) async fn provision() -> Result<HostServiceOutcome, ToolError> {
     if Path::new(SYSTEM_BINARY).exists() {
-        return install().await;
+        return install(Wait::Not).await;
     }
-    install_self_transaction(&std::env::current_exe().map_err(io_error)?).await
+    install_self_transaction(&std::env::current_exe().map_err(io_error)?, Wait::Not).await
 }
 
 fn persist_previous_host_release_at(
@@ -567,6 +583,8 @@ pub(crate) async fn rollback_previous_release() -> Result<HostServiceOutcome, To
     let _transactions = acquire_binary_transaction_locks()?;
     prepare_host_service_mutation().await?;
     let root = Path::new(PREVIOUS_HOST_RELEASE_DIR);
+    // Once the release in place has served, the state stays as it is now.
+    in_place::undo_unfinished(Path::new(SERVICE_INSTALLATION_ROOT)).await?;
     let full_retained = root.join("full-manifest").exists();
     let (retained, retained_snapshot) = if full_retained {
         let (retained, snapshot) = load_full_recovery_snapshot_at(root)?;
@@ -906,13 +924,15 @@ enum UnfinishedChange {
 
 /// Settle a journal without a completion marker. The cut can be weeks old, and
 /// the newer release may have served and upgraded its databases since, so the
-/// installed binary is never replaced here.
+/// installed binary is never replaced here. `updating` tells that an update,
+/// not a rollback, installed it.
 fn settle_unfinished_change_at(
     journal: &Path,
     restored_garbage: &Path,
     previous: &Path,
     previous_garbage: &Path,
     binary: &Path,
+    updating: bool,
 ) -> Result<UnfinishedChange, ToolError> {
     let (journaled, snapshot) = load_full_recovery_snapshot_at(journal)?;
     let installed = read_optional(binary)?;
@@ -927,7 +947,8 @@ fn settle_unfinished_change_at(
         // The cut can fall between the file replacement and its mode change.
         set_executable_permissions(binary)?;
     }
-    let rollback_began = installed.is_some()
+    let rollback_began = !updating
+        && installed.is_some()
         && load_previous_host_release_at(previous)
             .is_ok_and(|retained| retained.binary == installed);
     if rollback_began {
@@ -959,10 +980,15 @@ async fn settle_unfinished_change() -> Result<bool, ToolError> {
         Path::new(PREVIOUS_HOST_RELEASE_DIR),
         Path::new(HOST_SERVICE_PREVIOUS_GARBAGE),
         Path::new(SYSTEM_BINARY),
+        in_place::is_updating(Path::new(SERVICE_INSTALLATION_ROOT))?,
     )? {
-        UnfinishedChange::NotStarted => Ok(false),
+        UnfinishedChange::NotStarted => {
+            in_place::forget_unstarted(Path::new(SERVICE_INSTALLATION_ROOT))?;
+            Ok(false)
+        }
         UnfinishedChange::Kept => Ok(true),
         UnfinishedChange::RestoreDue(snapshot) => {
+            in_place::undo_unfinished(Path::new(SERVICE_INSTALLATION_ROOT)).await?;
             snapshot.rollback(&unit_path()).await?;
             retire_recovery_journal()?;
             Ok(false)
@@ -1103,9 +1129,11 @@ fn commit_upgrade_journal_as_previous_at(
 
 pub(crate) async fn install_self_transaction(
     source: &Path,
+    wait: Wait,
 ) -> Result<HostServiceOutcome, ToolError> {
     let _transactions = acquire_binary_transaction_locks()?;
     let kept_unfinished = prepare_host_service_mutation().await?;
+    let handoff = in_place::Handoff::update(wait, source)?;
     let address = preflight_port_available("install").await?;
     let path = unit_path();
     let text = unit_text();
@@ -1117,6 +1145,7 @@ pub(crate) async fn install_self_transaction(
     // one before it, and must not be replaced by the one being installed.
     let finishes_unfinished = kept_unfinished && prior_binary == read_optional(source)?;
     let changed = snapshot.unit.as_deref() != Some(text.as_bytes());
+    handoff.wait().await?;
     persist_full_recovery_journal(
         Path::new(HOST_SERVICE_ROLLBACK_JOURNAL),
         prior_binary.as_deref(),
@@ -1127,16 +1156,39 @@ pub(crate) async fn install_self_transaction(
         prior_binary.as_deref(),
         async {
             let outcome = async {
-                install_executable(source, destination)?;
-                install_commit(&address, path.clone(), text, changed).await
+                if !handoff.installs() {
+                    install_executable(source, destination)?;
+                }
+                install_commit(&address, path.clone(), text, changed, &handoff).await
             }
             .await;
-            if outcome.is_err() {
+            let Err(error) = outcome else {
+                return outcome;
+            };
+            // Also when it was told to serve: it may have ended before that.
+            let undone = handoff.undo().await;
+            if !handoff.released() {
                 mark_restore_started();
             }
-            outcome
+            match undone {
+                // It has answered requests since. Going back now would lose
+                // them, or leave the older version a state it cannot read.
+                Ok(()) if handoff.released() => Ok(HostServiceOutcome {
+                    ok: false,
+                    changed: true,
+                    message: format!(
+                        "{SERVICE_NAME} runs the new version and has served with it, but not well; `labby host service rollback` returns to the version before it, though not to the state: {}",
+                        error.user_message()
+                    ),
+                    unit_path: path.clone(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }),
+                Ok(()) => Err(error),
+                Err(undo) => Err(host_transaction_failure(&error, Some(&undo))),
+            }
         },
-        || snapshot.rollback(&path),
+        || snapshot.rollback_after(&path, &handoff),
     )
     .await;
     match result {
@@ -1150,7 +1202,13 @@ pub(crate) async fn install_self_transaction(
                 )?;
                 commit_upgrade_journal_as_previous()?;
             }
-            Ok(outcome)
+            if outcome.ok {
+                return Ok(outcome);
+            }
+            Err(ToolError::Sdk {
+                sdk_kind: "host_service_new_version_unwell".into(),
+                message: outcome.message,
+            })
         }
         Err(error) if error.kind() == "host_service_upgrade_rolled_back" => {
             retire_recovery_journal()?;
@@ -1254,6 +1312,7 @@ async fn install_commit(
     path: PathBuf,
     text: &str,
     changed: bool,
+    handoff: &in_place::Handoff,
 ) -> Result<HostServiceOutcome, ToolError> {
     if changed {
         atomic_write(&path, text.as_bytes())?;
@@ -1296,10 +1355,9 @@ async fn install_commit(
     host_checkpoint("credential-provision")?;
     microsandbox_image::prepare_before_restart().await?;
     host_checkpoint("sandbox-prepare")?;
-    let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
+    let restart = handoff.run().await?;
     stdout.push_str(&restart.stdout);
     stderr.push_str(&restart.stderr);
-    host_checkpoint("restart")?;
     if let Err(err) = poll_ready(address).await {
         stderr.push_str(&format!("\nreadiness failed: {err}"));
         return Err(ToolError::Sdk {
@@ -1398,6 +1456,35 @@ impl HostServiceSnapshot {
             watchdog_enabled,
             dropins,
         })
+    }
+
+    /// [`Self::rollback`], but a service that was not restarted yet runs on, and
+    /// one whose state is not back yet stays stopped.
+    async fn rollback_after(
+        &self,
+        path: &Path,
+        handoff: &in_place::Handoff,
+    ) -> Result<(), ToolError> {
+        if self.unit.is_none() || (handoff.replaced() && !handoff.stuck()) {
+            return self.rollback(path).await;
+        }
+        let mut failures = Vec::new();
+        self.restore_unit_files_at(&unit_dir(), &mut failures);
+        collect_async(
+            &mut failures,
+            "daemon reload",
+            run_systemctl(&["daemon-reload"]).await,
+        );
+        collect_restore(
+            &mut failures,
+            "main enablement",
+            restore_captured_unit_file_state(SERVICE_NAME, self.enabled).await,
+        );
+        if handoff.stuck() {
+            // Keeps the journal, from which the next command finishes this.
+            failures.push(format!("{SERVICE_NAME} stays stopped"));
+        }
+        rollback_result(failures)
     }
 
     async fn rollback(&self, path: &Path) -> Result<(), ToolError> {
@@ -1915,8 +2002,10 @@ pub(crate) async fn installed_and_ready() -> Result<bool, ToolError> {
     }
 }
 
-pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
+pub(crate) async fn restart(wait: Wait) -> Result<HostServiceOutcome, ToolError> {
     let _transaction = acquire_host_service_transaction_lock()?;
+    let handoff = in_place::Handoff::restart(wait);
+    handoff.wait().await?;
     let kept_unfinished = prepare_host_service_mutation().await?;
     let address = preflight_port_available("restart").await?;
     let path = unit_path();
@@ -1927,7 +2016,7 @@ pub(crate) async fn restart() -> Result<HostServiceOutcome, ToolError> {
     }
     provision_oauth_encryption_key_before_restart().await?;
     microsandbox_image::prepare_before_restart().await?;
-    let restart = run_systemctl(&["restart", SERVICE_NAME]).await?;
+    let restart = handoff.run().await?;
     let mut stderr = restart.stderr;
     let note = if kept_unfinished {
         "; an earlier upgrade or rollback had been cut off, and the installed release was kept: `labby host service install` completes it, `labby host service rollback` returns to the retained release"
@@ -2226,10 +2315,18 @@ fn watchdog_service_text(host: &str, port: u16) -> Result<String, ToolError> {
         });
     }
     Ok(WATCHDOG_SERVICE_TEMPLATE
+        .replace("@UPDATE_LOCK@", UPDATE_LOCK)
+        .replace("@STATE@", SERVICE_INSTALLATION_ROOT)
         .replace("@HOST@", host)
         .replace("@PORT@", &port.to_string()))
 }
 
+/// Locked by the command that restarts the service, for as long as that takes.
+const UPDATE_LOCK: &str = "/run/labby-update.lock";
+
+// A new version that lost its controller needs a minute without a restart to
+// serve on its own, so a recent update order keeps the watchdog quiet too.
+//
 // `$${...}` is systemd and shell syntax. The host mapping matches `probe_host`.
 const WATCHDOG_SERVICE_TEMPLATE: &str = r#"[Unit]
 Description=Labby bounded readiness watchdog
@@ -2241,6 +2338,7 @@ OnFailure=labby-watchdog-escalation.service
 Type=oneshot
 TimeoutStartSec=60
 EnvironmentFile=-/home/labby/.labby/.env
+ExecCondition=/bin/sh -c '[ -z "$$(find @STATE@/update-order.json -mmin -15 2>/dev/null)" ] && { [ ! -e @UPDATE_LOCK@ ] || flock -n @UPDATE_LOCK@ true; }'
 ExecStart=/bin/sh -c 'host="$${LABBY_MCP_HTTP_HOST:-@HOST@}"; case "$host" in 0.0.0.0|::|"[::]") host=127.0.0.1;; "["*) ;; *:*) host="[$host]";; esac; url="http://$host:$${LABBY_MCP_HTTP_PORT:-@PORT@}/ready"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; sleep 5; systemctl restart labby.service || exit 1; for delay in 1 2 4 8; do sleep "$delay"; /usr/bin/curl --noproxy "*" -fsS --max-time 3 "$url" && exit 0; done; systemctl show labby.service --property=Result,NRestarts,ActiveState --no-pager >&2; exit 1'
 "#;
 
@@ -3654,7 +3752,7 @@ mod tests {
     fn restart_and_uninstall_join_the_host_service_transaction_boundary() {
         let source = include_str!("host_service.rs");
         for function in [
-            "pub(crate) async fn restart()",
+            "pub(crate) async fn restart(",
             "pub(crate) async fn uninstall()",
         ] {
             let body = &source[source.find(function).unwrap()..];
@@ -3880,6 +3978,7 @@ mod tests {
     fn opt_in_watchdog_is_bounded_and_maintenance_aware() {
         let service = watchdog_service_text("127.0.0.1", 8765).unwrap();
         assert!(service.contains("ConditionPathExists=!/run/labby-maintenance"));
+        assert!(service.contains("flock -n /run/labby-update.lock true"));
         assert!(service.contains("TimeoutStartSec=60"));
         assert!(service.contains("--max-time 3"));
         assert!(service.contains("restart labby.service"));

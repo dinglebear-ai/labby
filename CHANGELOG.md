@@ -24,6 +24,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   slug and set an end, a password, email domains a visitor must sign in with, and
   a number of uses. `stash.public_links.list` and `stash.public_links.revoke` show
   and turn off links. See [Public links](docs/services/STASH.md#public-links).
+- **host service:** `labby host service restart` and `install` wait until Labby
+  has nothing to do before they restart it (`--wait <MINUTES>`, 30 by default;
+  `--now` restarts at once). With `--install-self`, the new version first copies
+  the state and serves only once it is ready. If it never is, the old program and
+  its state come back. See [In-place updates](docs/design/IN_PLACE_UPDATES.md).
+- **skills:** `making-pages` teaches an agent to turn tool data into an A2UI page: one
+  finding first, the drawing that fits the data, and a script that draws the page as a
+  picture without a browser and names its faults.
 - **cli:** one manifest of `labby cli serve` can run its tools on several machines
   over SSH: each tool takes a `device`, and one that only reads takes `all`. Tools can
   look a command up by name, take values that the device itself lists, and change

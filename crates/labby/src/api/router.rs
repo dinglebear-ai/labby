@@ -974,7 +974,8 @@ pub(crate) fn build_router_with_external_auth(
     // An agent's token is for Labby's tools, so no other route takes one.
     let mcp_auth_layer =
         || {
-            let layer = make_auth_layer(false);
+            // A Project credential is bound to the resource of one route.
+            let layer = make_auth_layer(false).with_product_credential_resource_required(true);
             #[cfg(feature = "gateway")]
             let layer =
                 layer.with_agent_tokens(state.static_agent_tokens.clone().map(
@@ -1412,7 +1413,7 @@ pub fn build_router_with_bearer(
 /// - `api.cors_origins` in config.toml (array of strings)
 ///
 /// Always includes `http://localhost`, `http://127.0.0.1`, and `http://[::1]`
-/// as safe loopback defaults.
+/// as safe loopback defaults. `*` is not an origin and is ignored.
 fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::{HeaderValue, Method};
@@ -1431,6 +1432,10 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
     let env_origins: Vec<HeaderValue> = raw_origins
         .iter()
         .filter_map(|s| match s.parse::<HeaderValue>() {
+            Ok(v) if v == "*" => {
+                tracing::warn!("ignoring the CORS origin `*`; list each origin instead");
+                None
+            }
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::warn!(
@@ -1517,6 +1522,10 @@ async fn service_actions(
 #[cfg(all(test, feature = "gateway"))]
 #[path = "router_http2_tests.rs"]
 mod http2_tests;
+
+#[cfg(test)]
+#[path = "router_cors_tests.rs"]
+mod cors_tests;
 
 #[cfg(test)]
 #[path = "router"]

@@ -272,7 +272,8 @@ Upstream tool/resource/prompt call outcomes schedule best-effort writes to
 detached with `tokio::spawn`; they are not awaited by the observed call. Disabled
 capture, saturation, write failure, or process exit can leave missing rows. A
 write failure is logged (`usage store record_call failed`) and dropped rather
-than surfaced to the caller. Exact aggregates describe retained rows, not a
+than surfaced to the caller. A tool result with `isError` is recorded as
+`tool_error`, not `ok`. Exact aggregates describe retained rows, not a
 guaranteed lossless audit of every request.
 
 Labby also records the skills and snippets it serves itself, through

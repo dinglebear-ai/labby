@@ -648,7 +648,9 @@ that is only shared with the caller, because the history is the owner's alone.
   not own. The HTTP download accepts `?version=N`.
 - `stash.restore_version` (`file_id`, `version`) makes that older version the
   newest one again, under a new number, and keeps what the file held as an older
-  version, so nothing is lost and the count stays the same. It returns the file. It
+  version, so nothing is lost and the count stays the same. A file that was kept
+  when that version was saved, or is kept now, does not expire afterwards; if both
+  expire, the later time counts. It returns the file. It
   is a management change like rename: it needs CSRF on a browser session and is held
   back until the caller's authority is confirmed. It works on an agent's artifact
   too; what its agent shows next is the version after the restored one.

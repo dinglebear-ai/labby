@@ -656,22 +656,24 @@ async fn q1_hostile_catalogs_stop_at_cursor_page_item_and_byte_bounds() {
     // resources/list retries that upstream once through snapshot warm-up.
     // The old duplicate reload pass is gone; each cursor/byte breach still
     // stops on its first response. Prompt probing is one single-page check
-    // plus the exact 64-page bounded reload pass.
-    assert_eq!(
-        cursor.resource_lists(),
-        3,
-        "each oversized-cursor pass stops immediately"
+    // plus the exact 64-page bounded reload pass. With Code Mode off, Labby
+    // also contacts every upstream at its start, which is one more attempt and
+    // one more probe. The reload can come before that contact got so far.
+    let lists = cursor.resource_lists();
+    assert!(
+        (3..=4).contains(&lists),
+        "each oversized-cursor pass stops immediately: {lists}"
     );
-    assert_eq!(
-        page.prompt_lists(),
-        65,
-        "single-page probe plus pagination at the exact 64-page cap"
+    let lists = page.prompt_lists();
+    assert!(
+        (65..=66).contains(&lists),
+        "single-page probes plus pagination at the exact 64-page cap: {lists}"
     );
     assert_eq!(item.template_lists(), 1, "oversized page stops immediately");
-    assert_eq!(
-        bytes.resource_lists(),
-        3,
-        "each oversized-byte pass stops immediately"
+    let lists = bytes.resource_lists();
+    assert!(
+        (3..=4).contains(&lists),
+        "each oversized-byte pass stops immediately: {lists}"
     );
 
     let cleanup = runner.finish().await;

@@ -1,4 +1,5 @@
 use super::store::{execute_in, renew_in};
+use super::types::{MAX_KEPT_MESSAGES_PER_OWNER, MAX_KEPT_SESSIONS_PER_OWNER};
 use super::*;
 use crate::dispatch::codemode_notices::{NoticeConsumer, NoticeRecipient, NoticeStore};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -589,4 +590,106 @@ fn owner_and_global_quotas_are_independent() {
         Err(NoticeError::Full)
     );
     assert_eq!(fixture.counts(), (256, 65, 0));
+}
+
+#[test]
+fn closed_sessions_do_not_keep_new_ones_out() {
+    let mut fixture = Fixture::new();
+    let open = identity("owner", "open", SessionKind::Http);
+    let open_id = fixture.register(&open, "zz open", 100);
+    for n in 0..40 {
+        let session = identity("owner", &format!("run-{n}"), SessionKind::Stdio);
+        fixture
+            .request(&session, "register", json!({"label":"run"}), 101)
+            .unwrap_or_else(|error| panic!("session {n}: {error:?}"));
+        let tx = fixture.db.transaction().unwrap();
+        renew_in(&tx, &session, true, 102).unwrap();
+        tx.commit().unwrap();
+    }
+    // The open session is still listed among the closed ones.
+    let listed = fixture.request(&open, "sessions", json!({}), 103).unwrap();
+    assert_eq!(listed["sessions"][0]["session_id"], open_id);
+}
+
+#[test]
+fn acknowledged_messages_make_room_for_new_ones() {
+    let mut fixture = Fixture::new();
+    let a = identity("owner", "a", SessionKind::Http);
+    let b = identity("owner", "b", SessionKind::Http);
+    fixture.register(&a, "sender", 100);
+    let b_id = fixture.register(&b, "reader", 100);
+    let mut first = None;
+    for n in 0..70 {
+        let sent = fixture
+            .request(
+                &a,
+                "send",
+                send(target(&b_id), &format!("m-{n}"), "hi"),
+                200,
+            )
+            .unwrap_or_else(|error| panic!("message {n}: {error:?}"));
+        let id = receipt_id(&sent);
+        fixture
+            .request(&b, "ack", json!({"message_ids":[id]}), 201)
+            .unwrap();
+        first.get_or_insert(id);
+    }
+    // A late retry of an acknowledged message still gets its first receipt.
+    let retried = fixture
+        .request(&a, "send", send(target(&b_id), "m-0", "hi"), 202)
+        .unwrap();
+    assert_eq!(retried["duplicate"], true);
+    assert_eq!(Some(receipt_id(&retried)), first);
+}
+
+#[test]
+fn kept_messages_and_sessions_have_a_limit_too() {
+    let mut fixture = Fixture::new();
+    let a = identity("owner", "a", SessionKind::Http);
+    let a_id = fixture.register(&a, "sender", 100);
+    fixture
+        .db
+        .execute_batch(&format!(
+            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<{MAX_KEPT_MESSAGES_PER_OWNER})
+             INSERT INTO agent_messages(id,owner_key,sender_id,sender_label,body,summary,
+                                        request_digest,recipient_ids,created,expires)
+             SELECT 'kept-'||n,'{owner}','kept','test','test','test','digest','[]',1,90000000 FROM seq;
+             INSERT INTO agent_inboxes(id,recipient,scope,expires)
+             SELECT 'kept-inbox-'||id,'kept-'||id,'message_session',90000000 FROM agent_messages;
+             INSERT INTO agent_notices(id,inbox_id,producer,dedupe_key,payload,source,level,message,
+                                       created,expires,acknowledged,message_id)
+             SELECT 'notice-'||id,'kept-inbox-'||id,'kept',id,'','test','info','test',1,90000000,1,id
+             FROM agent_messages;",
+            owner = a.owner_key,
+        ))
+        .unwrap();
+    let more = |to: &str| send(target(to), "more", "hi");
+    assert_eq!(
+        fixture.request(&a, "send", more(&a_id), 200),
+        Err(NoticeError::Full)
+    );
+    fixture
+        .db
+        .execute_batch("DELETE FROM agent_notices WHERE message_id='kept-1'; DELETE FROM agent_messages WHERE id='kept-1';")
+        .unwrap();
+    fixture.request(&a, "send", more(&a_id), 200).unwrap();
+
+    fixture
+        .db
+        .execute_batch(&format!(
+            "WITH RECURSIVE seq(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM seq WHERE n<{MAX_KEPT_SESSIONS_PER_OWNER})
+             INSERT INTO agent_inboxes(id,recipient,scope,expires)
+             SELECT 'closed-'||n,'closed-'||n,'message_session',90000000 FROM seq;
+             INSERT INTO agent_message_sessions(id,owner_key,binding_key,inbox_id,label,kind,
+                     last_seen,active_until,retained_until,closed)
+             SELECT id,'{owner}',id,id,'closed','stdio',1,0,90000000,1
+             FROM agent_inboxes WHERE id LIKE 'closed-%';",
+            owner = a.owner_key,
+        ))
+        .unwrap();
+    let next = identity("owner", "next", SessionKind::Http);
+    assert_eq!(
+        fixture.request(&next, "register", json!({"label":"next"}), 201),
+        Err(NoticeError::Full)
+    );
 }

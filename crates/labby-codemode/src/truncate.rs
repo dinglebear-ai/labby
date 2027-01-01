@@ -55,11 +55,10 @@ pub(crate) fn truncate_execution_response(
         }
     }
 
-    // Cap the FINAL result next, but only when doing so actually shrinks the
-    // envelope. The marker has a ~1 KB preview, so markering an already-small
-    // result (e.g. `{"ok":true}`) would *grow* it. In a logs-dominant response
-    // the result therefore remains intact and the log trimming path below gets
-    // the next opportunity to reclaim space.
+    // Cap the FINAL result next, but only when dropping the logs is not enough
+    // to keep it whole. The answer is what the script was run for, so in a
+    // logs-dominant response it stays intact and the log trimming below
+    // reclaims the space.
     if let Some(marker) = result_marker(
         &mut response,
         max_response_bytes,
@@ -137,12 +136,6 @@ pub(crate) fn result_would_be_truncated(
         .map(|call| call.params.take())
         .collect();
     let changed = !auxiliary_fits
-        && !response_within_budget(
-            response,
-            max_response_bytes,
-            max_response_tokens,
-            token_estimate_divisor,
-        )
         && result_marker(
             response,
             max_response_bytes,
@@ -159,7 +152,39 @@ pub(crate) fn result_would_be_truncated(
     changed
 }
 
+/// The marker to put in place of a result that has to go, or `None` to keep it:
+/// it fits once the logs are dropped, no marker is smaller, or the calls alone
+/// exceed the budget, so that replacing the result would not help.
 fn result_marker(
+    response: &mut CodeModeExecutionResponse,
+    max_response_bytes: usize,
+    max_response_tokens: usize,
+    token_estimate_divisor: u32,
+) -> Option<Value> {
+    let logs = std::mem::take(&mut response.logs);
+    if !logs.is_empty() {
+        response.logs.push(log_truncation_sentinel(logs.len()));
+    }
+    let marker = if response_within_budget(
+        response,
+        max_response_bytes,
+        max_response_tokens,
+        token_estimate_divisor,
+    ) {
+        None
+    } else {
+        smallest_sufficient_marker(
+            response,
+            max_response_bytes,
+            max_response_tokens,
+            token_estimate_divisor,
+        )
+    };
+    response.logs = logs;
+    marker
+}
+
+fn smallest_sufficient_marker(
     response: &mut CodeModeExecutionResponse,
     max_response_bytes: usize,
     max_response_tokens: usize,
@@ -171,6 +196,8 @@ fn result_marker(
     let serialized = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_string());
     let preserved = preserved_result_receipt(&serialized, &response.artifacts);
     let original_len = serialized.len();
+    let fits_alone = original_len <= max_response_bytes
+        && estimated_tokens(original_len, token_estimate_divisor) <= max_response_tokens.max(1);
     let shaping = response.result_shaping.take();
     let mut selected = None;
     for (preview_bytes, compact) in [(1024, false), (512, false), (0, false), (0, true)] {
@@ -192,7 +219,7 @@ fn result_marker(
             max_response_bytes,
             max_response_tokens,
             token_estimate_divisor,
-        ) || compact
+        ) || compact && !fits_alone
         {
             selected = response.result.take();
             break;

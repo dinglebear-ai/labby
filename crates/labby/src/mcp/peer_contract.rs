@@ -557,6 +557,9 @@ impl PeerContract {
         let Some(pool) = manager.current_pool().await else {
             return;
         };
+        manager
+            .recheck_raw_tools(&pool, Some(allowed_upstreams))
+            .await;
         let config = manager.current_config().await;
         let upstreams = config
             .upstream
@@ -884,7 +887,6 @@ impl PeerContract {
         if self.route_scope.exposes_tools()
             && let Some(pool) = self.current_upstream_pool().await
         {
-            let mut upstream_tool_count = 0usize;
             let oauth_subject = if matches!(project_shadow, ProjectDiscoveryShadow::Bound(_)) {
                 None
             } else {
@@ -958,16 +960,14 @@ impl PeerContract {
                     continue;
                 }
                 descriptors.push(descriptor);
-                upstream_tool_count += 1;
             }
 
             if !hide_raw_tools && let Some(subject) = oauth_subject {
-                let subject_tool_limit = MAX_UPSTREAM_TOOLS.saturating_sub(upstream_tool_count);
                 for (upstream, tools) in pool
                     .cached_subject_scoped_tools_bounded(
                         &oauth_configs,
                         subject,
-                        subject_tool_limit,
+                        MAX_UPSTREAM_TOOLS,
                     )
                     .await
                 {

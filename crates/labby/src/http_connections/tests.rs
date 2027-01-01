@@ -1,5 +1,7 @@
 use super::*;
 use axum::routing::get;
+use futures::StreamExt as _;
+use labby_runtime::work::{self, Kind};
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -14,6 +16,10 @@ const LONG: Duration = Duration::from_millis(1200);
 const GET: &[u8] = b"GET /peer HTTP/1.1\r\nHost: x\r\n\r\n";
 
 async fn serve(limits: ConnectionLimits) -> SocketAddr {
+    serve_behind(limits, Door::open()).await
+}
+
+async fn serve_behind(limits: ConnectionLimits, door: Arc<Door>) -> SocketAddr {
     let router = Router::new()
         .route(
             "/peer",
@@ -35,6 +41,17 @@ async fn serve(limits: ConnectionLimits) -> SocketAddr {
                     tokio::time::sleep(LONG).await;
                     Ok::<_, Infallible>("stream done")
                 }))
+            }),
+        )
+        .route(
+            "/news",
+            axum::routing::any(|| async {
+                let body = futures::stream::once(async { Ok::<_, Infallible>(": here\n\n") })
+                    .chain(futures::stream::pending());
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    Body::from_stream(body),
+                )
             }),
         )
         .route(
@@ -67,7 +84,7 @@ async fn serve(limits: ConnectionLimits) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let listener = BoundedListener::new(LoggedTcpListener(listener), limits);
-    tokio::spawn(async move { axum::serve(listener, bounded_service(router)).await });
+    tokio::spawn(async move { axum::serve(listener, bounded_service(router, door)).await });
     address
 }
 
@@ -163,4 +180,73 @@ async fn a_client_that_stops_reading_is_disconnected() {
     let _unread = connect(address, b"GET /endless HTTP/1.1\r\nHost: x\r\n\r\n").await;
     let mut next = connect(address, GET).await;
     read_until(&mut next, "peer").await;
+}
+
+/// Wait until `count` requests count as work. Other tests of this process are
+/// waited for, too.
+async fn requests_become(count: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while work::running().get(&Kind::Request).copied().unwrap_or(0) != count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_update_waits_for_answers_but_not_for_listeners() {
+    let address = serve(ConnectionLimits::for_process()).await;
+    let mut slow = connect(address, b"GET /stream HTTP/1.1\r\nHost: x\r\n\r\n").await;
+    read_until(&mut slow, "200 OK").await;
+    requests_become(1).await;
+    read_until(&mut slow, "stream done").await;
+    requests_become(0).await;
+
+    let mut listener = connect(address, b"GET /news HTTP/1.1\r\nHost: x\r\n\r\n").await;
+    read_until(&mut listener, ": here").await;
+    let mut echo = connect(
+        address,
+        b"GET /echo HTTP/1.1\r\nHost: x\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+    )
+    .await;
+    read_until(&mut echo, "101").await;
+    requests_become(0).await;
+
+    // The answer to a call can come as events, too.
+    let mut call = connect(
+        address,
+        b"POST /news HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    read_until(&mut call, ": here").await;
+    requests_become(1).await;
+    drop(call);
+    requests_become(0).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn requests_are_refused_before_an_update_and_wait_after_it() {
+    let door = Door::open();
+    let address = serve_behind(ConnectionLimits::for_process(), Arc::clone(&door)).await;
+    requests_become(0).await;
+    assert!(door.close_if_idle());
+    let mut refused = connect(address, GET).await;
+    let answer = read_until(&mut refused, "restarting").await.to_lowercase();
+    assert!(
+        answer.contains("503") && answer.contains("retry-after: 2"),
+        "{answer}"
+    );
+    closed(&mut refused).await;
+
+    let root = tempfile::tempdir().unwrap();
+    let door = Door::held(root.path());
+    door.copied();
+    let address = serve_behind(ConnectionLimits::for_process(), Arc::clone(&door)).await;
+    let mut waiting = connect(address, GET).await;
+    let early = tokio::time::timeout(Duration::from_millis(200), waiting.readable()).await;
+    assert!(early.is_err(), "a held door answered");
+    door.release().unwrap();
+    read_until(&mut waiting, "peer 127.0.0.1").await;
 }

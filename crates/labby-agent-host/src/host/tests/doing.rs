@@ -117,6 +117,7 @@ async fn no_end_of_a_turn_leaves_a_line_behind() {
         assert_eq!(state.activity, None, "{how}");
         let state = host.dispatcher().session_state(S1).unwrap();
         assert_eq!(state.activity, None, "{how}");
+        agents_at_work(0).await;
     }
 }
 
@@ -290,4 +291,40 @@ async fn the_chat_that_needs_a_person_most_speaks_for_its_session() {
     stands(&mut alice, &from, (RUNS, Some("Thinking"))).await;
     tell(three, over("t5"));
     stands(&mut alice, &from, (IDLE, None)).await;
+}
+
+/// Wait until this many agents are at work. Counted for the whole process.
+async fn agents_at_work(count: usize) {
+    use labby_runtime::work::{Kind, running};
+
+    let start = Instant::now();
+    while running().get(&Kind::Agent).copied().unwrap_or(0) != count {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", running());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_update_waits_for_an_open_turn() {
+    let (host, ..) = host(Limits::default());
+    let (mut alice, chat, _) = busy(&host).await;
+    agents_at_work(1).await;
+    run_tool(&host, &chat, "tool", "Run tests");
+    agents_at_work(1).await;
+    let end = json!({"type": "chat/turnComplete", "turnId": "t1", "duration": 1});
+    host.dispatcher().dispatch(&chat, action(end)).unwrap();
+    alice.wait(|m| action_of(m, "chat/turnComplete")).await;
+    agents_at_work(0).await;
+
+    // What arrives once it is about to restart waits, without an answer.
+    while !labby_runtime::work::close_if_idle() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut start = turn("t2");
+    start["message"]["text"] = json!("hold");
+    alice.dispatch(&chat, 2, start).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(labby_runtime::work::running().is_empty());
+    labby_runtime::work::open();
+    agents_at_work(1).await;
 }

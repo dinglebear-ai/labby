@@ -790,7 +790,9 @@ tokens and from `LABBY_MCP_HTTP_TOKEN`. Every request revalidates the source
 credential, project membership, policy epochs, published Loadout/route
 generations, resource, audience, and scopes. Revocation therefore immediately
 denies both the credential and browser sessions derived from it, even if
-best-effort session-row cleanup has not completed.
+best-effort session-row cleanup has not completed. Labby's main MCP address
+accepts such a credential only when it is bound to that address, so one that is
+bound to a protected route works at that route.
 
 `POST /token` continues to exchange OAuth grants only; it never consumes a
 bootstrap proof or issues a project credential. Never edit the access database,
@@ -892,6 +894,13 @@ secret field. Those credentials belong to different authentication boundaries.
 
 See [Google's custom app guide](https://support.google.com/gemini/answer/17209137)
 and [Google Account Linking registration](https://developers.google.com/identity/account-linking/registration).
+
+### Sign-in provider in the metadata
+
+`/.well-known/oauth-authorization-server` has `sign_in_provider`, a Labby
+extension: `google`, `authelia`, `linear`, `mcp_team` or `oidc`. A signed-out
+client uses it to put the provider's name on its sign-in button. Clients must
+accept its absence and values they don't know, and show a plain sign-in button.
 
 ### Client ID metadata documents
 
@@ -1789,6 +1798,10 @@ protected MCP route auth accepted
 initializing HTTP MCP session handler ... route_scope=protected:<route-name>
 tool list ok
 ```
+
+On a `gateway_subset` route, `mcp:read` counts as `lab:read` and `mcp:write` as
+`lab`, so a token with the default route scopes can list and run the tools the
+route exposes. At Labby's main MCP address these two scopes give no tools.
 
 In Code Mode visibility, ChatGPT sees the small Labby-owned synthetic surface
 instead of one action per upstream tool. `codemode_read` accepts `lab:read`,

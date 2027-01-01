@@ -54,3 +54,35 @@ fn native_bridge_rejects_oversized_params_and_step_names_before_emission() {
         Ok(())
     }).expect("bridge validation");
 }
+
+#[test]
+fn half_an_emoji_is_accepted_as_an_argument() {
+    let runtime = js::Runtime::new(js::Config::default()).expect("test runtime");
+    runtime
+        .context()
+        .with(|cx| -> rquickjs::Result<()> {
+            let globals = cx.globals();
+            globals.set(
+                "call",
+                rquickjs::Function::new(cx.clone(), js_emit_tool_call)?,
+            )?;
+            globals.set(
+                "snippet",
+                rquickjs::Function::new(cx.clone(), js_emit_snippet_resolve)?,
+            )?;
+            globals.set(
+                "step",
+                rquickjs::Function::new(cx.clone(), js_emit_step_result)?,
+            )?;
+            for emit in ["call('a::b', cut)", "snippet('a', cut)", "step(1, cut)"] {
+                let message: String = cx.eval(format!(
+                    "(() => {{ const cut = {{ text: 'Party 🎉'.slice(0, 7) }};
+                    try {{ {emit}; return ''; }} catch (error) {{ return error.message; }} }})()"
+                ))?;
+                // No RUNNER_STATE is initialized, so only emission itself fails.
+                assert_eq!(message, "runner state is not initialized", "{emit}");
+            }
+            Ok(())
+        })
+        .expect("bridge emission");
+}

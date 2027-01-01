@@ -236,6 +236,7 @@ fn describe_entries<'a>(
     if exact.len() > 1 {
         return Err(unknown());
     }
+    let helper_keys = crate::preamble::HelperKeys::of(visible.iter().copied());
     let (typescript, typescript_omitted) = if entry.kind != CodeModeCatalogKind::Tool {
         (None, None)
     } else if entry.dts.len() <= DTS_MAX_BYTES {
@@ -257,7 +258,7 @@ fn describe_entries<'a>(
         namespace: entry.namespace.clone(),
         name: entry.name.clone(),
         description: truncate(&entry.description, DESCRIPTION_MAX_BYTES),
-        helper: entry.discovery_helper(),
+        helper: helper_keys.helper_of(entry),
         signature: truncate(&entry.signature, SIGNATURE_MAX_BYTES),
         tags: bounded_tags(&entry.tags),
         safety: entry.safety,
@@ -339,7 +340,7 @@ fn normalize(value: &str) -> String {
     value
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
