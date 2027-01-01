@@ -5025,7 +5025,7 @@
               "name": "expires_in_seconds",
               "ty": "integer",
               "required": false,
-              "description": "Turn the link off after this long, from 60 seconds to 365 days; it stays on unless given"
+              "description": "Turn the link off after this long, from 60 seconds to 365 days; unless given, a link an agent makes ends after 7 days and any other stays on"
             },
             {
               "name": "password",

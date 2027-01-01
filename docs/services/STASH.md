@@ -490,8 +490,9 @@ combine, and a link's limits never change: turn it off and make another.
   unique on this Labby; a taken one answers `conflict`, and it is free again once its
   link ended. Without it the address has 128 random bits. A chosen address can be
   guessed, so a private file needs a password or a domain limit too.
-- **End.** `expires_in_seconds`, from 60 seconds to 365 days. Without it the link works
-  until it is turned off. It also ends with its file.
+- **End.** `expires_in_seconds`, from 60 seconds to 365 days. Without it a link that an
+  agent makes over MCP ends after 7 days, and any other works until it is turned off. It
+  also ends with its file.
 - **Password.** 6 to 256 bytes, stored only as a salted Argon2id hash and never shown
   again. A link takes 30 wrong ones in 10 minutes from everyone together and then
   answers `429` until the 10 minutes are over. Who gave the right one before stays in.
@@ -525,8 +526,8 @@ The file's name appears only once nothing but "Open file" is left, because a nam
 away what a password protects. `show_name: true` shows it from the start.
 
 **Who can make one.** The owner, in a Personal Stash, for their own file; a file shared with
-the caller cannot be passed on. An agent over MCP needs a person's yes first, to a question
-that says who will be able to open the file. An agent cannot see or make links of a file that
+the caller cannot be passed on. An agent makes one on its owner's authority, without a
+question from Labby, in any MCP client, and gives its end in the answer. An agent cannot see or make links of a file that
 is off for agents; switching a file off for agents leaves its public links as they are. Each
 visit checks again that the owner is active. All visitors together share four concurrent
 downloads and never take the owner's own.
