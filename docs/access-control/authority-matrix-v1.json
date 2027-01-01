@@ -79,6 +79,9 @@
     "project_viewer": ["scope.read"]
   },
   "resourceFamilies": {
+    "a2ui_catalog": {
+      "ownerScopes": ["installation"]
+    },
     "artifact_library": {
       "ownerScopes": ["team", "project", "personal"]
     },
@@ -118,6 +121,9 @@
     "stash": {
       "ownerScopes": ["team", "project", "personal"]
     },
+    "memory": {
+      "ownerScopes": ["personal"]
+    },
     "agent": {
       "ownerScopes": ["team", "project", "personal"]
     },
@@ -129,6 +135,13 @@
     }
   },
   "serviceClassifications": [
+    {
+      "service": "a2ui",
+      "resourceFamily": "a2ui_catalog",
+      "readCapability": "platform.read",
+      "operateCapability": "platform.read",
+      "manageCapability": "platform.manage"
+    },
     {
       "service": "access",
       "resourceFamily": "access_control",
@@ -216,6 +229,13 @@
     {
       "service": "snippets",
       "resourceFamily": "snippet",
+      "readCapability": "scope.read",
+      "operateCapability": "scope.operate",
+      "manageCapability": "scope.manage"
+    },
+    {
+      "service": "memory",
+      "resourceFamily": "memory",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"

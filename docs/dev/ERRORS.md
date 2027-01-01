@@ -128,7 +128,9 @@ Supported code may emit additional stable kinds, including:
   JSON-RPC `-32021` (`MissingRequiredClientCapability`) with
   `required_capability` (`elicitation.form`, `elicitation.url`, `sampling`,
   `sampling.tools`, or `roots`); legacy stateless HTTP always gets it, since no
-  server-to-client request can reach that client. `input_timeout` when the
+  server-to-client request can reach that client. A 2026-07-28 request that does
+  not declare the kind of question a connected server asks gets the same error,
+  with the specification's `requiredCapabilities` beside it. `input_timeout` when the
   client did not answer a forwarded input request within the relay timeout.
   Both recover with `confirm`; see
   [Legacy Sessions And Client Input](../surfaces/MCP.md#legacy-sessions-and-client-input).
@@ -188,6 +190,9 @@ Supported code may emit additional stable kinds, including:
   started with; effects may already have happened, so confirm current authority
   and check partial work before starting a fresh run. A call that merely runs
   long, or runs while others change policy, returns its own result or error);
+- execution: `run_interrupted` (the process that ran a Code Mode script ended
+  first; `run` lists what finished and what is uncertain, and `side_effects`
+  follows from those calls);
 - concurrency/state: `rate_limited`, `queue_saturated`, `busy` (no capacity
   permit was free, so nothing was committed; `origin: budget`,
   `side_effects: none_expected`, `recovery.action: retry_later`),

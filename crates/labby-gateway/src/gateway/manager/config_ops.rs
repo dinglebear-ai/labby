@@ -132,6 +132,11 @@ impl GatewayManager {
         self.config.read().await.mcp_apps
     }
 
+    /// The skills and snippets with an entry of their own in the prompt menu.
+    pub async fn prompt_menu(&self) -> Vec<String> {
+        self.config.read().await.gateway.prompt_menu.clone()
+    }
+
     /// Every configured upstream, enabled or not, in configuration order.
     /// Callers apply their own route, credential and enablement filters.
     pub async fn upstream_configs(&self) -> Vec<UpstreamConfig> {

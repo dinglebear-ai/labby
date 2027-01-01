@@ -1470,6 +1470,7 @@ impl ChatMapper {
         let noted = self.pending_id.take();
         let own = crate::side_chat::without_context(&body);
         let (own, attached) = crate::side_chat::without_attached(own);
+        let own = crate::remembered::without_block(own);
         let mut message = message_of(&own, self.pending_from);
         if !attached.is_empty() {
             message["attachments"] = json!(attached);

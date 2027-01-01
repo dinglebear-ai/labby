@@ -116,8 +116,7 @@ fn code_mode_execution_role(
 ///
 /// Everything that can change what the run is allowed to do or whose
 /// authority it runs under must be part of the key. That includes the
-/// per-request context a caller carries (host-provider credential and request
-/// id, Skills context, private-hop context): two runs from the same actor with
+/// per-request context a caller carries (Skills context, private-hop context): two runs from the same actor with
 /// different contexts must each execute under their own. Context tokens are
 /// hashed so no credential is kept in the in-flight map.
 fn code_mode_dedup_key(
@@ -131,7 +130,6 @@ fn code_mode_dedup_key(
     let context = caller.host_context().map(|context| {
         serde_json::json!({
             "private":context.upstream_private_token, "skills":context.skill_context_token,
-            "provider":caller.host_provider_token(), "request":caller.host_provider_request_id(),
         })
     });
     hash_arguments(&serde_json::json!([
@@ -364,12 +362,10 @@ pub(crate) fn code_arg(
     Ok(code)
 }
 
-/// Whether `name` is a namespace served by a built-in provider (Unraid Core or
-/// a local provider) rather than a configured upstream. Owned by the crates
-/// that implement those providers.
+/// Whether `name` is a namespace served by a built-in local provider rather than
+/// a configured upstream.
 fn is_builtin_code_mode_namespace(name: &str) -> bool {
-    name == labby_gateway::core_provider::CORE_PROVIDER_NAMESPACE
-        || labby_codemode::LOCAL_PROVIDER_NAMESPACES.contains(&name)
+    labby_codemode::LOCAL_PROVIDER_NAMESPACES.contains(&name)
 }
 
 /// The single error for a filter name the caller cannot use.
@@ -488,7 +484,6 @@ fn route_scoped_capability_filter(
 pub(super) fn execution_caller_for_mcp(
     scopes: Option<&[String]>,
     sub: Option<String>,
-    host: Option<(&str, &str)>,
     skills: Option<&str>,
 ) -> CodeModeCaller {
     let Some(scopes) = scopes else {
@@ -500,12 +495,6 @@ pub(super) fn execution_caller_for_mcp(
         capabilities,
         host_context: labby_codemode::CodeModeHostContext {
             skill_context_token: skills.map(ToOwned::to_owned),
-            provider: host.map(
-                |(token, request_id)| labby_codemode::CodeModeProviderContext {
-                    token: token.to_owned(),
-                    request_id: request_id.to_owned(),
-                },
-            ),
             upstream_private_token: None,
             shared_subject: false,
             installation_sign_ins: false,
@@ -567,11 +556,8 @@ impl LabMcpServer {
                     .map(std::borrow::Cow::Borrowed),
             )
             .map(std::borrow::Cow::into_owned);
-        let host = self
-            .request_host_provider_token(context)
-            .zip(self.request_host_provider_request_id(context));
         let mut caller =
-            execution_caller_for_mcp(auth.map(|a| a.scopes.as_slice()), sub, host, skill_token);
+            execution_caller_for_mcp(auth.map(|a| a.scopes.as_slice()), sub, skill_token);
         // A Team-bound route's subject is the team's credential subject, the
         // same for every member, so it must not own retrievable artifacts.
         if self.route_scope.bound_team_id().is_some()
@@ -860,8 +846,17 @@ impl LabMcpServer {
             let input: Arc<dyn labby_codemode::CodeModeInputBroker> = handle.0.clone();
             broker = broker.with_input_broker(input);
         }
+        let a2ui_client = crate::mcp::a2ui_extension::client_settings(context);
+        broker = broker.with_a2ui_client(a2ui_client.clone());
         if let Some(page) = self.run_approval_page(context).await {
             broker = broker.with_approval_page(page);
+        }
+        if let Some(crate::mcp::codemode_record::CodeModeRecordHandle(record)) =
+            context.extensions.get()
+        {
+            record.describe(&execution_id, capability_filter.is_read_only());
+            let record = Arc::clone(record);
+            broker = broker.with_recorder(record);
         }
         // What a hosted agent saves shows beside its chat.
         let hosted = crate::mcp::context::access_token_id_from_extensions(&context.extensions)
@@ -885,6 +880,10 @@ impl LabMcpServer {
             + if input_handle.is_some() { "|input" } else { "" }
             // Nor with one that has more links left to go through.
             + &if link_hops > 0 { format!("|{link_hops} hops") } else { String::new() }
+            // Nor with a client that draws something else.
+            + &a2ui_client.map_or_else(String::new, |settings| {
+                format!("|{}", labby_runtime::artifacts::canonical_json::digest(&settings).unwrap_or_default())
+            })
             // Nor with another session, whose chat shows what the run saves.
             + &hosted.map_or_else(String::new, |(session, _)| format!("|{session}"));
         let cancellation_error = || {
@@ -1065,11 +1064,7 @@ impl LabMcpServer {
         // on the final CallToolResult. The result metadata lets the host render
         // the actual nested MCP App; trace-only capture leaves the app session
         // open but unreachable from the client.
-        let captured_resource_uri = response.ui.as_ref().and_then(|ui| {
-            ui.ui_meta
-                .get("resourceUri")
-                .and_then(|value| value.as_str())
-        });
+        let captured_resource_uri = response.ui.as_ref().and_then(|ui| ui.resource_uri());
         if response.ui.is_some() {
             tracing::info!(
                 surface = "mcp",
@@ -1199,6 +1194,14 @@ impl LabMcpServer {
         super::labels::label_run(&mut result, labels, notice_budget);
         bound_upstream_content(&mut result, notice_budget);
         notice_control.attach(&mut result, notice_budget).await;
+        // After what the response budget bounds: a surface is the client's to
+        // draw, and has a limit of its own.
+        if let Some(drawn) = response.ui.as_ref().and_then(|ui| ui.a2ui.as_ref())
+            && (drawn.layouts.is_empty() || self.route_scope.exposes_resources())
+        {
+            // Boxed: it reads layouts, and this future is large already.
+            Box::pin(self.attach_code_mode_surface(&mut result, drawn, &subject, context)).await;
+        }
         if let Some(token) = &native_token {
             let pictures = crate::mcp::codemode_native::take_pictures(token);
             result.content.extend(pictures);
@@ -1244,12 +1247,8 @@ fn code_mode_result(
     let ui_meta = expose_resource_ui
         .then_some(response.ui.as_ref())
         .flatten()
-        .map(|ui| {
-            MetaObject(serde_json::Map::from_iter([(
-                "ui".to_string(),
-                ui.ui_meta.clone(),
-            )]))
-        });
+        .and_then(|ui| ui.ui_meta.clone())
+        .map(|ui| MetaObject(serde_json::Map::from_iter([("ui".to_string(), ui)])));
     call_result_with_structured(text, structured, ui_meta)
 }
 

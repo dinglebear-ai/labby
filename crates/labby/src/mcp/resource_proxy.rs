@@ -111,6 +111,49 @@ impl LabMcpServer {
         pool.ensure_resource_snapshots_allowed(Some(&links)).await;
     }
 
+    /// The caller of a document that only administrators read. Their right to
+    /// read it is the caller's to check.
+    pub(crate) fn operator_caller(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> labby_codemode::CodeModeCaller {
+        let auth = auth_context_from_extensions(&context.extensions);
+        if auth.is_none() {
+            labby_codemode::CodeModeCaller::TrustedLocal
+        } else {
+            labby_codemode::CodeModeCaller::Scoped {
+                host_context: Default::default(),
+                sub: self.request_subject(context).map(str::to_owned),
+                capabilities: labby_codemode::CodeModeCallerCapabilities {
+                    can_read: true,
+                    can_execute: true,
+                    can_use_snippets: true,
+                    is_admin: true,
+                },
+            }
+        }
+    }
+
+    /// What this caller sees of the connected servers.
+    pub(crate) async fn gateway_document_scope(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> crate::dispatch::gateway::GatewayEnrichmentScope {
+        let auth = auth_context_from_extensions(&context.extensions);
+        crate::dispatch::gateway::GatewayEnrichmentScope {
+            route_visible_upstreams: self
+                .route_upstreams_with_valid_team_credential()
+                .await
+                .or_else(|| self.route_scope.allowed_upstreams().cloned()),
+            oauth_subject: self
+                .route_oauth_subject(oauth_upstream_subject_for_request(
+                    auth,
+                    self.request_subject(context),
+                ))
+                .map(std::borrow::Cow::into_owned),
+        }
+    }
+
     /// Gateway-synthetic resource branch (`lab://gateway/...`). Returns
     /// unconditionally; the caller invokes this only when the URI prefix
     /// matches.
@@ -169,20 +212,7 @@ impl LabMcpServer {
                     None,
                 ));
             }
-            let caller = if auth.is_none() {
-                labby_codemode::CodeModeCaller::TrustedLocal
-            } else {
-                labby_codemode::CodeModeCaller::Scoped {
-                    host_context: Default::default(),
-                    sub: self.request_subject(context).map(str::to_owned),
-                    capabilities: labby_codemode::CodeModeCallerCapabilities {
-                        can_read: true,
-                        can_execute: true,
-                        can_use_snippets: true,
-                        is_admin: true,
-                    },
-                }
-            };
+            let caller = self.operator_caller(context);
             let value = manager
                 .read_code_mode_operator_resource(
                     uri,
@@ -195,20 +225,15 @@ impl LabMcpServer {
                 ErrorData::internal_error("cannot serialize operator resource", None)
             });
         }
-        let scope = crate::dispatch::gateway::GatewayEnrichmentScope {
-            route_visible_upstreams: self
-                .route_upstreams_with_valid_team_credential()
-                .await
-                .or_else(|| self.route_scope.allowed_upstreams().cloned()),
-            oauth_subject: self
-                .route_oauth_subject(oauth_upstream_subject_for_request(
-                    auth,
-                    self.request_subject(context),
-                ))
-                .map(std::borrow::Cow::into_owned),
-        };
+        let scope = self.gateway_document_scope(context).await;
         let json = if uri == "lab://gateway/servers" {
-            manager.gateway_servers_doc_scoped(&scope).await.map(Some)
+            manager
+                .gateway_servers_doc_scoped(&scope)
+                .await
+                .map(|servers| {
+                    manager.observe_operator_document(uri, &scope, &servers);
+                    Some(servers)
+                })
         } else if let Some(name) = uri
             .strip_prefix("lab://gateway/")
             .and_then(|rest| rest.strip_suffix("/schema"))
@@ -551,11 +576,20 @@ impl LabMcpServer {
         &self,
         pool: &Arc<UpstreamPool>,
         request: ReadResourceRequestParams,
+        only: Option<&str>,
         subject: &str,
         start: Instant,
         context: &RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.clone();
+        let on_route = |allowed: Option<&std::collections::BTreeSet<String>>| match only {
+            Some(only) => Some(
+                std::iter::once(only.to_owned())
+                    .filter(|only| allowed.is_none_or(|allowed| allowed.contains(only)))
+                    .collect(),
+            ),
+            None => allowed.cloned(),
+        };
         let auth = auth_context_from_extensions(&context.extensions);
         let oauth_subject = self.route_oauth_subject(oauth_upstream_subject_for_request(
             auth,
@@ -568,7 +602,7 @@ impl LabMcpServer {
                     &configs,
                     oauth_subject.as_ref(),
                     &uri,
-                    self.route_scope.allowed_upstreams(),
+                    on_route(self.route_scope.allowed_upstreams()).as_ref(),
                 )
                 .await
             {
@@ -634,15 +668,17 @@ impl LabMcpServer {
         // On a Team-bound route, an upstream whose Team credential cannot be
         // validated must not own the widget, matching the `lab://upstream/` read.
         let credentialed = self.route_upstreams_with_valid_team_credential().await;
-        let allowed = credentialed
-            .as_ref()
-            .or_else(|| self.route_scope.allowed_upstreams());
+        let allowed = on_route(
+            credentialed
+                .as_ref()
+                .or_else(|| self.route_scope.allowed_upstreams()),
+        );
         let result = tokio::select! {
             biased;
             () = context.ct.cancelled() => Some(Err(CapabilityCallError::Cancelled {
                 message: "downstream resource read cancelled".into(),
             })),
-            result = pool.read_upstream_ui_resource_allowed_typed(&uri, allowed) => result,
+            result = pool.read_upstream_ui_resource_allowed_typed(&uri, allowed.as_ref()) => result,
         };
         let elapsed_ms = start.elapsed().as_millis();
         let (outcome, response) = match result {

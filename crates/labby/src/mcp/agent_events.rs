@@ -25,6 +25,7 @@ use super::{context, notice_identity::notice_recipient, server::LabMcpServer};
 
 mod alert_reader;
 mod proxy;
+mod script;
 
 /// The SEP-3415 extension identifier.
 pub(super) const EVENTS_EXTENSION: &str = "io.modelcontextprotocol/events";
@@ -166,11 +167,8 @@ impl LabMcpServer {
             .is_some_and(|events| events.webhooks_enabled())
     }
 
-    pub(super) async fn handle_event_request(
-        &self,
-        request: CustomRequest,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<CustomResult, ErrorData> {
+    /// Whether this route has events and CONTEXT's caller may read any.
+    fn admit_event_request(&self, context: &RequestContext<RoleServer>) -> Result<(), ErrorData> {
         if !self.events_visible() {
             return Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
@@ -186,6 +184,15 @@ impl LabMcpServer {
         if !context::code_mode_read_scope_allowed(auth) {
             return Err(event_error(NoticeError::Identity.into()));
         }
+        Ok(())
+    }
+
+    pub(super) async fn handle_event_request(
+        &self,
+        request: CustomRequest,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        self.admit_event_request(context)?;
         if request.method == "events/list" {
             let mut value = parse_params::<EventsListParams>(request.params)?
                 .list(
@@ -273,7 +280,9 @@ impl LabMcpServer {
             }
             _ => {}
         }
-        if !context::tool_execute_scope_allowed(auth) {
+        if !context::tool_execute_scope_allowed(context::auth_context_from_extensions(
+            &context.extensions,
+        )) {
             return Err(event_error(NoticeError::Identity.into()));
         }
         if !events.webhooks_enabled() && is_method(&request.method) {
@@ -374,7 +383,9 @@ impl LabMcpServer {
         Arc::new(alert_reader::McpAlertReader::new(self, context))
     }
 
-    fn event_authority(
+    /// What tells whether the caller's sign-in still holds. `None` for a kind of
+    /// sign-in that cannot be asked again.
+    pub(crate) fn event_authority(
         &self,
         identity: &labby_auth::VerifiedIdentity,
         context: &RequestContext<RoleServer>,
@@ -412,8 +423,12 @@ fn parse_params<T: DeserializeOwned>(params: Option<serde_json::Value>) -> Resul
 /// SEP-3415 asks HTTP clients to mirror `params.name` in `Mcp-Name`. Current
 /// rmcp clients (including Labby's own bridge and gateway relay) send
 /// `Mcp-Method` without it for `events/*`, so an absent header is tolerated and
-/// only a present, mismatched one is rejected.
+/// only a present, mismatched one is rejected. Inside a Code Mode run the header
+/// names the `codemode` call that started it, so it says nothing about NAME.
 fn check_name_header(context: &RequestContext<RoleServer>, name: &str) -> Result<(), ErrorData> {
+    if super::codemode_native::is_native_code_mode_dispatch(context) {
+        return Ok(());
+    }
     let Some(parts) = context.extensions.get::<axum::http::request::Parts>() else {
         return Ok(());
     };

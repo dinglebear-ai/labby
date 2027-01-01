@@ -191,6 +191,7 @@ async fn serve_gateway(server: LabMcpServer) -> HttpFixture {
             transport_label: "http",
             route_scope: server.route_scope.clone(),
             relay_session_id: crate::mcp::server::next_relay_session_id(),
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         },
         true,

@@ -238,6 +238,27 @@ impl UpstreamPool {
         listed
     }
 
+    /// List the events of the one upstream CONFIG, within one request timeout.
+    /// It must be connected already, as for [`Self::list_upstream_events`],
+    /// but a failure is reported instead of left out.
+    pub async fn named_upstream_events(
+        &self,
+        config: &UpstreamConfig,
+        subject: Option<&str>,
+    ) -> Result<Vec<Value>, UpstreamEventError> {
+        let subject = config.oauth.as_ref().and(subject);
+        let budget = super::catalog_pagination::SharedCatalogBudget::new(
+            usize::MAX,
+            super::helpers::max_response_bytes(),
+        );
+        tokio::time::timeout(
+            self.request_timeout,
+            self.list_one_upstream(config, subject, &budget),
+        )
+        .await
+        .unwrap_or(Err(UpstreamEventError::Timeout))
+    }
+
     async fn list_one_upstream(
         &self,
         config: &UpstreamConfig,

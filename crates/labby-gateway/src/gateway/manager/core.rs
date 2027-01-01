@@ -249,6 +249,7 @@ impl GatewayManager {
                 super::publication::next_runtime_config_generation(),
             )),
             config_mutation: Arc::new(Mutex::new(())),
+            operator_documents: Arc::default(),
             restarts_in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             runtime_process_status_cache: Arc::new(Default::default()),
             mcp_catalog_refresh_inflight: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -290,6 +291,7 @@ impl GatewayManager {
             usage_store: None,
             task_route_store: None,
             header_recovery_metrics_store: HeaderRecoveryMetricsStore::default(),
+            code_mode_runs: None,
             step_journal: None,
             step_buffers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             protected_route_index: Arc::new(RwLock::new(ProtectedRouteIndex::default())),
@@ -321,7 +323,6 @@ impl GatewayManager {
             code_mode_runner_pool: Arc::new(crate::gateway::code_mode::RunnerPool::from_env()?),
             openapi_registry: labby_openapi::OpenApiRegistry::default(),
             openapi_http_client: labby_openapi::http::build_dispatch_client()?,
-            core_provider_client: None,
             client_registry: labby_runtime::client_registry::ClientRegistryHandle::default(),
         })
     }
@@ -338,28 +339,6 @@ impl GatewayManager {
         self.openapi_registry = registry;
         self.openapi_http_client = client;
         self
-    }
-
-    /// Attach the private Core provider used to augment Labby's existing Code
-    /// Mode host. This does not register another MCP upstream or tool surface.
-    #[must_use]
-    pub fn with_core_provider_client(
-        mut self,
-        client: crate::core_provider::CoreProviderClient,
-    ) -> Self {
-        self.core_provider_client = Some(client);
-        self
-    }
-
-    /// Probe the configured Core provider without requiring actor authority.
-    pub async fn core_provider_health(
-        &self,
-    ) -> Result<(), crate::core_provider::CoreProviderError> {
-        let provider = self
-            .core_provider_client
-            .as_ref()
-            .ok_or(crate::core_provider::CoreProviderError::Configuration)?;
-        provider.health().await
     }
 
     /// Attach the product-host provider for canonical Agent Skills used by

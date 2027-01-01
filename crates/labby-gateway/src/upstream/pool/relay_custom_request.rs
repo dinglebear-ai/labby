@@ -78,11 +78,13 @@ fn failure(error: ServiceError, message: String) -> CapabilityCallError {
 
 impl UpstreamPool {
     /// Send an extension request to `config`'s upstream over a request-scoped
-    /// relay connection. `None` when no connection could be established.
+    /// relay connection, signed in as `subject` when the upstream needs that.
+    /// `None` when no connection could be established.
     #[allow(clippy::too_many_arguments)]
     pub async fn custom_request_relayed(
         &self,
         config: &UpstreamConfig,
+        subject: Option<&str>,
         mut request: CustomRequest,
         downstream: Peer<RoleServer>,
         downstream_request_id: RequestId,
@@ -115,10 +117,10 @@ impl UpstreamPool {
         let relay_key = (
             config.name.clone(),
             session_id,
-            None,
+            subject.map(str::to_owned),
             capability_fingerprint(&capabilities),
         );
-        let event = UpstreamRequestLog::extension(&config.name, &method, false)
+        let event = UpstreamRequestLog::extension(&config.name, &method, subject.is_some())
             .with_transport(upstream_transport(config));
         log_upstream_request_start(event);
         let downstream_for_request = downstream.clone();
@@ -138,7 +140,7 @@ impl UpstreamPool {
                 }));
             }
             connection = self.acquire_or_connect_relay(
-                config, None, downstream, session_id, capabilities
+                config, subject, downstream, session_id, capabilities
             ) => connection,
         };
         let (peer, routes, cancellation_sender, _generation, _active_call) = match connection {
@@ -245,7 +247,7 @@ impl UpstreamPool {
                     "relayed upstream `{method}` failed: {}",
                     bounded_service_error_text(&error)
                 );
-                self.hold_after_service_error(&config.name, None, &error, &message, hold_epoch);
+                self.hold_after_service_error(&config.name, subject, &error, &message, hold_epoch);
                 Some(Err(failure(error, message)))
             }
         }
@@ -275,14 +277,11 @@ impl UpstreamPool {
     pub(crate) async fn custom_request_pooled_within(
         &self,
         upstream_name: &str,
-        mut request: CustomRequest,
+        request: CustomRequest,
         capabilities: ClientCapabilities,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Option<Result<CustomResult, CapabilityCallError>> {
-        let started = Instant::now();
-        let method = request.method.clone();
-        let event = UpstreamRequestLog::extension(upstream_name, &method, false);
         let peer = match self
             .acquire_request_peer(
                 upstream_name,
@@ -294,6 +293,72 @@ impl UpstreamPool {
             Ok(peer) => peer,
             Err(error) => return Some(Err(error)),
         };
+        Some(
+            self.custom_request_on(
+                upstream_name,
+                None,
+                peer,
+                request,
+                capabilities,
+                cancel,
+                timeout,
+            )
+            .await,
+        )
+    }
+
+    /// [`Self::custom_request_pooled`] for an upstream that `subject` signs in
+    /// to: the request goes out on that person's own connection.
+    pub async fn subject_scoped_custom_request(
+        &self,
+        config: &UpstreamConfig,
+        subject: &str,
+        request: CustomRequest,
+        capabilities: ClientCapabilities,
+        cancel: &CancellationToken,
+    ) -> Result<CustomResult, CapabilityCallError> {
+        let peer = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                return Err(CapabilityCallError::Cancelled {
+                    message: downstream_cancelled("downstream request cancelled while connecting"),
+                });
+            }
+            peer = self.acquire_subject_peer(config, subject) => peer,
+        };
+        // The reason can name an address that the caller may not know.
+        let peer = peer.map_err(|error| {
+            self.rate_limited_connect_error(config, subject, &error.to_string())
+                .unwrap_or_else(|| CapabilityCallError::Transport {
+                    message: format!("failed to connect upstream `{}`", config.name),
+                })
+        })?;
+        self.custom_request_on(
+            &config.name,
+            Some(subject),
+            peer,
+            request,
+            capabilities,
+            cancel,
+            self.request_timeout,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn custom_request_on(
+        &self,
+        upstream_name: &str,
+        subject: Option<&str>,
+        peer: Peer<rmcp::RoleClient>,
+        mut request: CustomRequest,
+        capabilities: ClientCapabilities,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<CustomResult, CapabilityCallError> {
+        let started = Instant::now();
+        let method = request.method.clone();
+        let event = UpstreamRequestLog::extension(upstream_name, &method, subject.is_some());
         log_upstream_request_start(event);
         let mut meta: RequestMetaObject = std::mem::take(request.get_meta_mut());
         // The shared connection mints its own progress token; a downstream one
@@ -315,31 +380,29 @@ impl UpstreamPool {
         };
         // Extension calls share the upstream's bulkhead, deadline, size cap,
         // 429 hold and breaker rules with tool calls.
-        Some(
-            timed_capability_call_with_timeout(
-                self,
-                timeout,
-                upstream_name,
-                UpstreamCapability::Tools,
-                event,
-                started,
-                rpc,
-                custom_result_size,
-                None,
-                |error| {
-                    format!(
-                        "upstream `{method}` failed: {}",
-                        bounded_service_error_text(error)
-                    )
-                },
+        timed_capability_call_with_timeout(
+            self,
+            timeout,
+            upstream_name,
+            UpstreamCapability::Tools,
+            event,
+            started,
+            rpc,
+            custom_result_size,
+            subject,
+            |error| {
                 format!(
-                    "upstream `{method}` timed out after {}ms",
-                    timeout.as_millis()
-                ),
-                Some(cancel),
-            )
-            .await,
+                    "upstream `{method}` failed: {}",
+                    bounded_service_error_text(error)
+                )
+            },
+            format!(
+                "upstream `{method}` timed out after {}ms",
+                timeout.as_millis()
+            ),
+            Some(cancel),
         )
+        .await
     }
 }
 

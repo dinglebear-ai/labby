@@ -286,6 +286,59 @@ async fn native_page_cache_keeps_artifact_callers_isolated() {
 }
 
 #[tokio::test]
+#[cfg(all(feature = "gateway", feature = "proxy-testkit", unix))]
+async fn a_slow_server_does_not_hold_up_a_person_and_is_asked_once() {
+    use crate::skills::registry::{FirstPartyGenerationManager, GenerationLimits};
+    use labby_gateway::gateway::manager::GatewayRuntimeHandle;
+    use labby_runtime::gateway_config::{GatewayConfig, UpstreamConfig};
+    use serde_json::json;
+    let runtime = GatewayRuntimeHandle::default();
+    runtime.swap(Some(Arc::new(UpstreamPool::new()))).await;
+    let gateway = Arc::new(
+        crate::dispatch::gateway::config_store::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ),
+    );
+    // It starts and never says a word.
+    let config: UpstreamConfig = serde_json::from_value(
+        json!({"name": "slow", "command": "sleep", "args": ["20"], "proxy_skills": true}),
+    )
+    .unwrap();
+    gateway
+        .seed_config_unchecked_for_tests(GatewayConfig {
+            upstream: vec![config],
+            ..GatewayConfig::default()
+        })
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let context = SkillRegistryContext::from_generation_with_manager(
+        FirstPartyGenerationManager::new(root.path().to_path_buf(), GenerationLimits::default())
+            .generation(),
+        gateway,
+        SkillCallerScope::root(Some("alice".to_string()), ToolAccess::Direct),
+    );
+    let key = native_catalog_identity(&context).await.unwrap().key;
+    let wait = std::time::Duration::from_millis(200);
+    let loads = || LOADING_CATALOGS.lock().unwrap().get(&key).cloned();
+    assert!(
+        skill_listing_within(&context, wait)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let first = loads().expect("the load goes on");
+    assert!(
+        skill_listing_within(&context, wait)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let second = loads().expect("the load still goes on");
+    assert!(first.same_channel(&second), "asking again joins it");
+}
+
+#[tokio::test]
 #[cfg(all(feature = "gateway", feature = "proxy-testkit"))]
 async fn native_page_cache_rejects_replaced_upstream_catalog() {
     use crate::skills::registry::{FirstPartyGenerationManager, GenerationLimits};
@@ -1145,6 +1198,45 @@ async fn reminted_unlisted_supporting_uri_resolves_and_reads_through_gateway() {
             .iter()
             .any(|entry| entry.uri.ends_with("/parent/child/SKILL.md"))
     );
+    let folder = async |uri: &str| {
+        let params = crate::skills::directory::DirectoryParams {
+            uri: uri.to_owned(),
+            cursor: None,
+        };
+        let listing = directory_skill_listing(&context, uri).await?;
+        crate::skills::directory::directory_page(
+            &listing,
+            &params,
+            &context.catalog_visibility_key(),
+        )
+        .map(|page| {
+            page.resources
+                .into_iter()
+                .map(|child| (child.name, child.mime_type))
+                .collect::<Vec<_>>()
+        })
+    };
+    let kind = |kind: &str| Some(kind.to_owned());
+    assert_eq!(
+        folder("skill://up/skill/native/parent").await.unwrap(),
+        [
+            ("SKILL.md".to_owned(), kind("text/markdown")),
+            ("child".to_owned(), kind("inode/directory")),
+            ("unique.txt".to_owned(), None),
+        ],
+        "a connected server's folder shows its own files and skills"
+    );
+    assert!(
+        folder("skill://labby/generation-marker")
+            .await
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "SKILL.md"),
+        "Labby's own folders stay open beside it"
+    );
+    for unknown in ["skill://up/skill/native/none", "skill://other/skill/a"] {
+        assert_eq!(folder(unknown).await.unwrap_err().kind(), "invalid_param");
+    }
     let listed_owner = resolve_visible_skill(&context, "skill://up/skill/native/parent/unique.txt")
         .await
         .unwrap()

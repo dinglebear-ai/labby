@@ -1,5 +1,6 @@
 mod places;
 mod public_links;
+mod resource_tree;
 mod text;
 pub(super) mod versions;
 
@@ -26,6 +27,7 @@ const ADMISSION_TIMEOUT: Duration = Duration::from_millis(100);
 /// quota reserved until the pending TTL.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) use public_links::{NewPublicLink, PublicLink, Visit};
+pub(crate) use resource_tree::{TreePosition, TreeQuery};
 pub(crate) use text::{TEXT_INDEX_MAX_BYTES, TextCandidate};
 pub(super) type Result<T> = std::result::Result<T, FileStashStoreError>;
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +138,10 @@ pub(crate) enum UploadKind {
     Replace(Reader),
     /// What an agent made and nobody asked to save: see [`places`].
     Unasked,
+    /// The next version of the owner's file of the same name, only while that
+    /// file still holds this blob. Anything else is a conflict, checked again
+    /// in the transaction that stores the upload.
+    ReplaceExact(Reader, String),
     /// The first or next version of the artifact with this ID.
     Artifact(String),
 }
@@ -733,11 +739,22 @@ impl FileStashStore {
                 UploadKind::Unasked => {
                     versions::replaceable_file(&tx, &owner, &collision_key, Reader::Agent)?
                 }
+                UploadKind::ReplaceExact(reader, blob_key) => {
+                    let file_id =
+                        versions::replaceable_file(&tx, &owner, &collision_key, reader.clone())?
+                            .ok_or(FileStashStoreError::Conflict)?;
+                    if !versions::holds(&tx, &file_id, blob_key)? {
+                        return Err(FileStashStoreError::Conflict);
+                    }
+                    Some(file_id)
+                }
                 UploadKind::New | UploadKind::Artifact(_) => None,
             };
             // The next version of an artifact or a file makes no other file.
             let adds_file = match &kind {
-                UploadKind::New | UploadKind::Replace(_) => replaces.is_none(),
+                UploadKind::New | UploadKind::Replace(_) | UploadKind::ReplaceExact(..) => {
+                    replaces.is_none()
+                }
                 // It can still become another file when it is committed.
                 UploadKind::Unasked => true,
                 UploadKind::Artifact(id) => tx
@@ -781,7 +798,11 @@ impl FileStashStore {
             // The file keeps its name while the upload is under way, so the
             // upload claims one that no name can be.
             let pending_key = if replaces.is_some() {
-                versions::replacing_key(&collision_key, &upload_id, unasked)
+                let expected = match &kind {
+                    UploadKind::ReplaceExact(_, blob_key) => Some(blob_key.as_str()),
+                    _ => None,
+                };
+                versions::replacing_key(&collision_key, &upload_id, unasked, expected)
             } else {
                 collision_key.clone()
             };
@@ -876,6 +897,7 @@ impl FileStashStore {
                 tx.commit().map_err(FileStashStoreError::sqlite)?;
                 return Ok(committed);
             }
+            let expected = versions::expected_blob(&reserved_key).map(str::to_owned);
             let mut key = versions::real_key(&reserved_key).to_owned();
             let mut replaces = replaces;
             if versions::is_unasked(&reserved_key) {
@@ -890,6 +912,11 @@ impl FileStashStore {
                 }
             }
             if let Some(file_id) = replaces {
+                if let Some(expected) = &expected
+                    && !versions::holds(&tx, &file_id, expected)?
+                {
+                    return Err(FileStashStoreError::Conflict);
+                }
                 let content = versions::Content {
                     blob_key: &upload_id,
                     size_bytes: size,
@@ -900,6 +927,10 @@ impl FileStashStore {
                 if let Some(pruned) = versions::replace_content(&tx, &owner, &file_id, &key, &content)? {
                     tx.commit().map_err(FileStashStoreError::sqlite)?;
                     return Ok(Committed { file_id, pruned });
+                }
+                // A save that named what it replaces never becomes a new file.
+                if expected.is_some() {
+                    return Err(FileStashStoreError::Conflict);
                 }
                 // The file went away meanwhile, so this is a save under its
                 // name; an expired file of that name must not hold it.
@@ -1070,15 +1101,12 @@ impl FileStashStore {
     pub(crate) async fn delete_files_checked<E: Send + 'static, G: Send + 'static>(
         &self,
         owner: String,
-        file_ids: Vec<String>,
+        files: Vec<(String, Option<String>)>,
         reader: Reader,
         check: impl FnOnce() -> std::result::Result<G, E> + Send + 'static,
     ) -> Result<std::result::Result<Vec<String>, E>> {
-        self.stage_checked(
-            move |tx| stage_deletes(tx, &owner, &file_ids, reader),
-            check,
-        )
-        .await
+        self.stage_checked(move |tx| stage_deletes(tx, &owner, &files, reader), check)
+            .await
     }
 
     async fn stage_checked<T: Send + 'static, E: Send + 'static, G: Send + 'static>(
@@ -1175,7 +1203,7 @@ impl FileStashStore {
     }
     pub(crate) async fn delete_file(&self, owner: String, file_id: String) -> Result<Vec<String>> {
         match self
-            .delete_files_checked(owner, vec![file_id], Reader::Person, || {
+            .delete_files_checked(owner, vec![(file_id, None)], Reader::Person, || {
                 Ok::<(), std::convert::Infallible>(())
             })
             .await?
@@ -1598,7 +1626,7 @@ fn release_expired_names(c: &Connection, owner: &str) -> Result<()> {
 fn stage_deletes(
     c: &Connection,
     owner: &str,
-    file_ids: &[String],
+    files: &[(String, Option<String>)],
     reader: Reader,
 ) -> Result<Vec<String>> {
     let mut statement = c
@@ -1606,8 +1634,8 @@ fn stage_deletes(
             "DELETE FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE} AND {visible} RETURNING blob_key",visible=visible_to("",3)
         ))
         .map_err(FileStashStoreError::sqlite)?;
-    let mut blob_keys = Vec::with_capacity(file_ids.len());
-    for file_id in file_ids {
+    let mut blob_keys = Vec::with_capacity(files.len());
+    for (file_id, only_with) in files {
         // They go with the file's row.
         blob_keys.extend(artifacts::version_blobs(c, file_id)?);
         let key = statement
@@ -1615,6 +1643,10 @@ fn stage_deletes(
             .optional()
             .map_err(FileStashStoreError::sqlite)?
             .ok_or(FileStashStoreError::NotFound)?;
+        // Nothing is committed when this fails.
+        if only_with.as_ref().is_some_and(|wanted| *wanted != key) {
+            return Err(FileStashStoreError::Conflict);
+        }
         blob_keys.push(key);
     }
     Ok(blob_keys)

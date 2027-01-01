@@ -179,6 +179,15 @@ fn stores(paths: &InstallationPaths, auth: Option<&AuthConfig>) -> Vec<Store> {
             blocks_serve: false,
             effect: "Code Mode journaling is off",
         },
+        Store {
+            path: root.join("code-mode-runs.db"),
+            #[cfg(feature = "gateway")]
+            newest_schema: Some(labby_gateway::codemode_runs::SCHEMA_VERSION),
+            #[cfg(not(feature = "gateway"))]
+            newest_schema: None,
+            blocks_serve: false,
+            effect: "a restart loses what running Code Mode tasks did",
+        },
     ];
     #[cfg(feature = "gateway")]
     stores.push(Store {

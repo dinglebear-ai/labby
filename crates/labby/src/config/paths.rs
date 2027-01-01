@@ -149,6 +149,10 @@ pub fn task_routes_db_path() -> Result<PathBuf> {
 pub fn codemode_journal_db_path() -> Result<PathBuf> {
     labby_db("codemode_journal.db")
 }
+pub fn codemode_runs_db_path() -> Result<PathBuf> {
+    labby_db("code-mode-runs.db")
+}
+/// Whether Code Mode may keep what runs did, in its journal and run store.
 pub fn codemode_journal_enabled() -> bool {
     std::env::var("LABBY_CODE_MODE_JOURNAL_DISABLED")
         .ok()

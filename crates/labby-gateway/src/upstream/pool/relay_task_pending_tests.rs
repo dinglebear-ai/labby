@@ -427,3 +427,49 @@ async fn pending_task_ordered_relay_handler_bounds_queue_and_preserves_subscript
     server.cancel().await.unwrap();
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_task_notification_carries_a_surface_only_from_a_trusted_upstream() {
+    for trusts_ui in [true, false] {
+        let agent = RecordingAgent::default();
+        let (client_transport, server_transport) = tokio::io::duplex(16 * 1_024);
+        let connecting = tokio::spawn(agent.clone().serve(client_transport));
+        let server = TrivialServer.serve(server_transport).await.unwrap();
+        let client = connecting.await.unwrap().unwrap();
+        let routes = Arc::new(RelayRouteState {
+            trusts_ui,
+            ..Default::default()
+        });
+        let (tx, _rx) = tokio::sync::broadcast::channel(1);
+        let handler = RelayClientHandler::new_with_routes(
+            server.peer().clone(),
+            Arc::from("cards"),
+            agent.get_info().capabilities,
+            routes,
+            tx,
+            false,
+        );
+        let drawn = serde_json::json!({ "org.a2ui/ui": { "messages": [{}] } });
+        let result = serde_json::json!({ "content": [], "_meta": drawn.clone() });
+        let mut done = status("native", "done");
+        done.task = DetailedTask::new(
+            done.task.task,
+            TaskPayload::Completed {
+                result: result.as_object().unwrap().clone(),
+            },
+        );
+        handler.forward_task_status(done).await;
+        tokio::time::timeout(Duration::from_secs(2), agent.delivered.notified())
+            .await
+            .unwrap();
+        let observed = serde_json::json!(agent.events.lock().await[0]);
+        let expected = if trusts_ui {
+            drawn
+        } else {
+            serde_json::json!({ "org.a2ui/ui": { "resourceUri": [] } })
+        };
+        assert_eq!(observed["result"]["_meta"], expected, "{observed}");
+        server.cancel().await.unwrap();
+        client.cancel().await.unwrap();
+    }
+}

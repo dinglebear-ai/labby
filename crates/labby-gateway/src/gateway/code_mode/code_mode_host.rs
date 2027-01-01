@@ -31,6 +31,7 @@ use crate::gateway::manager::linked::{self, runs_linked_code};
 use crate::gateway::palette::CapabilityContract;
 use crate::labels::{CalledTool, LabelRules, Undo, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
+use crate::upstream::pool::a2ui;
 use crate::upstream::pool::linked::is_linked_tool;
 use crate::upstream::pool::linked_wire::mark;
 use crate::upstream::pool::{CapabilityCallError, CheckedToolCallError};
@@ -64,76 +65,6 @@ pub(crate) struct CheckedToolCallOutcome {
 struct CheckedDispatch {
     safety: CodeModeToolSafetyHints,
     contract_hash: String,
-}
-
-struct CoreProviderCancelOnDrop {
-    provider: crate::core_provider::CoreProviderClient,
-    assertion: String,
-    request_id: String,
-    armed: bool,
-}
-
-impl CoreProviderCancelOnDrop {
-    fn new(
-        provider: crate::core_provider::CoreProviderClient,
-        assertion: String,
-        request_id: String,
-    ) -> Self {
-        Self {
-            provider,
-            assertion,
-            request_id,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for CoreProviderCancelOnDrop {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let provider = self.provider.clone();
-        let assertion = self.assertion.clone();
-        let request_id = self.request_id.clone();
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!(
-                surface = "dispatch",
-                service = "code_mode",
-                action = "core_provider.cancel",
-                "could not schedule Core provider cancellation without a Tokio runtime"
-            );
-            return;
-        };
-        runtime.spawn(async move {
-            match provider.cancel(&assertion, &request_id).await {
-                Ok(_) => tracing::info!(
-                    surface = "dispatch",
-                    service = "code_mode",
-                    action = "core_provider.cancel",
-                    "cancelled an abandoned Core provider call"
-                ),
-                Err(error) => tracing::warn!(
-                    surface = "dispatch",
-                    service = "code_mode",
-                    action = "core_provider.cancel",
-                    error = %error,
-                    "could not cancel an abandoned Core provider call"
-                ),
-            }
-        });
-    }
-}
-
-fn stable_request_tag(parent_request_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-
-    let digest = Sha256::digest(parent_request_id.as_bytes());
-    hex::encode(&digest[..6])
 }
 
 fn semantic_candidate_ids<'a>(
@@ -261,7 +192,7 @@ impl GatewayManager {
                 )
                 .await
             }
-        } else if uri.starts_with("ui://") {
+        } else if crate::upstream::pool::is_native_ui_uri(&uri) {
             pool.read_upstream_ui_resource_allowed_typed(&uri, allowed)
                 .await
         } else {
@@ -292,80 +223,12 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
     ) -> Result<Value, ToolError> {
-        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
-            rest.split_once("::")
-        } else {
-            prompt.split_once('/')
-        }
-        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
-        .ok_or_else(|| ToolError::InvalidParam {
-            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
-                .to_string(),
-            param: "prompt".to_string(),
-        })?;
-
-        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
-        let linked = match self.upstream_config(upstream).await {
-            Some(_) => None,
-            None => self.linked_namespace(upstream, caller, scope).await?,
-        };
-        let linked = linked.map(|(link, address)| {
-            let prefix = linked::prompt_prefix(&address);
-            (link, format!("{prefix}{native_name}"))
-        });
-        let (upstream, native_name) = linked
-            .as_ref()
-            .map_or((upstream, native_name), |(link, name)| {
-                (link.as_str(), name.as_str())
-            });
-
-        if self
-            .scope_upstreams(scope)
-            .await
-            .is_some_and(|allowed| !allowed.contains(upstream))
-        {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
-            });
-        }
-
-        let config = self
-            .upstream_config(upstream)
-            .await
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is not configured"),
-            })?;
-        if !config.enabled || config.priority <= 0.0 {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is disabled"),
-            });
-        }
-
-        if !config.proxy_prompts {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
-            });
-        }
-
-        let exposure =
-            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
-        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".into(),
-                message: "prompt is unavailable".into(),
-            });
-        }
-
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
-        };
+        let super::completion::PromptRoute {
+            config,
+            native_name,
+            pool,
+        } = super::completion::prompt_route(self, &prompt, caller, scope).await?;
+        let upstream = config.name.as_str();
 
         let arguments = arguments
             .as_object()
@@ -441,7 +304,7 @@ impl GatewayManager {
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
         let allowed = self.scope_upstreams(scope).await;
-        let render = search::build_tools_render(
+        search::build_tools_render(
             self,
             allow_cold_connect,
             &owner,
@@ -453,38 +316,7 @@ impl GatewayManager {
             caller,
             surface,
         )
-        .await?;
-
-        let Some(provider) = self.core_provider_client.as_ref() else {
-            return Ok(render);
-        };
-        let Some(assertion) = caller.host_provider_token() else {
-            return Ok(render);
-        };
-        if scope
-            .allowed_namespaces()
-            .is_some_and(|allowed| !allowed.contains(crate::core_provider::CORE_PROVIDER_NAMESPACE))
-        {
-            return Ok(render);
-        }
-
-        match provider.code_mode_catalog(assertion).await {
-            Ok(core_tools) => crate::core_provider::merge_tools_render(render, core_tools, scope)
-                .map_err(|_| ToolError::Sdk {
-                    sdk_kind: "provider_incompatible".to_string(),
-                    message: "Unraid Core provider returned an incompatible catalog".to_string(),
-                }),
-            Err(error) => {
-                tracing::warn!(
-                    surface = "dispatch",
-                    service = "code_mode",
-                    action = "core_provider.catalog",
-                    error = %error,
-                    "Unraid Core provider catalog is unavailable"
-                );
-                Ok(render)
-            }
-        }
+        .await
     }
 
     pub(crate) async fn code_mode_metadata_entries(
@@ -686,18 +518,21 @@ impl GatewayManager {
     }
 }
 
-/// What a call tells a linked Labby about the run it comes from.
+/// What a call tells the server, such as a linked Labby, about the run it comes
+/// from.
 #[derive(Debug, Clone, Copy, Default)]
-struct LinkCall {
+struct LinkCall<'a> {
     /// Links the run itself already came through.
     hops: u64,
     read_only: bool,
     /// It runs code there, which can call on in turn.
     runs_code: bool,
     response_bytes: Option<u64>,
+    /// The A2UI settings of the client behind the run.
+    a2ui_client: Option<&'a Value>,
 }
 
-impl LinkCall {
+impl LinkCall<'_> {
     fn of(scope: &ToolScope) -> Self {
         Self {
             hops: scope.link_hops(),
@@ -767,23 +602,6 @@ impl GatewayManager {
             .map_err(|error| *error);
         }
 
-        if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
-            let intercept =
-                self.intercept_host_call(InterceptTarget::Server(upstream), id, tool, params);
-            let (params, mut intercepted) = Box::pin(intercept).await?;
-            let outcome = Box::pin(self.call_core_provider(
-                tool,
-                params,
-                caller,
-                surface,
-                scope,
-                ctx.clone(),
-                intercepted.as_mut(),
-            ))
-            .await
-            .map_err(|error| *error)?;
-            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
-        }
         if let Some(link) = linked::snippet_call_link(upstream) {
             *called = Some(link.to_owned());
             return Box::pin(
@@ -825,6 +643,16 @@ impl GatewayManager {
         let sent_id = format!("{upstream}::{tool}");
         let shown_id = linked_id.clone().unwrap_or_else(|| sent_id.clone());
 
+        // These carry what a person did on an A2UI surface. The extension
+        // forbids a model to call them.
+        if a2ui::is_reserved_tool(tool) {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".to_string(),
+                message: format!("Tool `{shown_id}` is reserved for A2UI surfaces; only the client that draws a surface calls it."),
+            }
+            .into());
+        }
+
         // Discovery is advisory; authorization is checked again against the
         // live descriptor immediately before invocation so an annotation
         // change or stale render cannot turn a read-only run into a write.
@@ -845,6 +673,10 @@ impl GatewayManager {
                 ),
             }
             .into());
+        }
+
+        if !tool_is_explicitly_read_only(&upstream_tool) {
+            Box::pin(labby_codemode::recorder::may_change(&shown_id)).await?;
         }
 
         // A destructive tool the caller is not otherwise permitted to run is
@@ -889,7 +721,8 @@ impl GatewayManager {
         )
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
-        let tool_ui = extract_tool_ui_link(&upstream_tool);
+        let tool_ui = upstream_tool.tool.meta.as_ref().and_then(widget_link);
+        let drawing_tool = Box::new(upstream_tool.tool.clone());
         let checked_contract_hash =
             CapabilityContract::execution_hash_from_upstream_tool(&upstream_tool)?;
         let correlation = match (ctx.execution_id.as_deref(), ctx.call_ordinal) {
@@ -937,27 +770,17 @@ impl GatewayManager {
             input_handle,
             ctx.progress.as_ref(),
             files.as_ref(),
-            LinkCall::of(scope),
+            LinkCall {
+                a2ui_client: ctx.a2ui_client.as_ref(),
+                ..LinkCall::of(scope)
+            },
             Some((&ctx.labels, &shown_id)),
         ))
         .await
         .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
         .outcome;
-        if outcome.ui.is_none()
-            && let Some(ui) = tool_ui
-        {
-            let resource_uri = ui_resource_uri(&ui.ui_meta).unwrap_or("<unknown>");
-            tracing::info!(
-                surface = "dispatch",
-                service = "code_mode",
-                action = "mcp_app.capture",
-                upstream,
-                tool,
-                resource_uri,
-                "captured upstream MCP App widget link from tool metadata"
-            );
-            outcome.ui = Some(ui);
-        }
+        let trusted = self.trusts_upstream_ui(upstream).await;
+        link_ui(&mut outcome, upstream, &drawing_tool, tool_ui, trusted);
         if let Some(artifacts) = ctx.artifacts.as_ref() {
             self.keep_returned_files(&mut outcome, surface, scope, artifacts)
                 .await;
@@ -1159,6 +982,75 @@ impl CodeModeHost for GatewayManager {
         linked.ok().flatten().map(|(link, _)| link)
     }
 
+    async fn resource_operation(
+        &self,
+        operation: &str,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<Value, ToolError> {
+        super::resources::resource_operation(self, operation, params, caller, surface, scope, &ctx)
+            .await
+    }
+
+    async fn list_resource_templates(
+        &self,
+        upstream: String,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::completion::list_resource_templates(
+            self, &upstream, caller, surface, scope,
+        ))
+        .await
+    }
+
+    async fn complete(
+        &self,
+        query: labby_codemode::CompletionQuery,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::completion::complete(
+            self, query, caller, surface, scope,
+        ))
+        .await
+    }
+
+    async fn list_events(
+        &self,
+        upstream: Option<String>,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::events::list_events(
+            self,
+            upstream.as_deref(),
+            caller,
+            surface,
+            scope,
+        ))
+        .await
+    }
+
+    async fn poll_events(
+        &self,
+        poll: labby_codemode::EventPoll,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::events::poll_events(
+            self, poll, caller, surface, scope,
+        ))
+        .await
+    }
+
     async fn get_prompt(
         &self,
         prompt: String,
@@ -1193,6 +1085,22 @@ impl CodeModeHost for GatewayManager {
             .await?;
         seen(&result);
         call.respond(result).await.map_err(refused)
+    }
+
+    async fn extension_request(
+        &self,
+        upstream: String,
+        method: String,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<Value, ToolError> {
+        super::extension_request::send(
+            self, &upstream, &method, params, caller, surface, scope, &ctx,
+        )
+        .await
     }
 
     async fn list_skills(
@@ -1400,7 +1308,7 @@ impl CodeModeHost for GatewayManager {
         {
             return Ok(Vec::new());
         }
-        // Match discovery, including the caller's Core provider, using already connected upstreams.
+        // Match discovery, using already connected upstreams.
         let (include_snippets, use_cache) = discovery_render_params(caller, surface, scope);
         let render = match self
             .code_mode_catalog_for_caller(
@@ -1757,7 +1665,7 @@ impl GatewayManager {
     /// and forwards a destructive-action confirmation to the person through the
     /// run's input broker, exactly as for an upstream's `input_required`.
     #[allow(clippy::too_many_arguments)]
-    async fn call_native_from_code_mode(
+    pub(super) async fn call_native_from_code_mode(
         &self,
         token: &str,
         provider: &dyn crate::gateway::code_mode::native::CodeModeNativeProvider,
@@ -1808,6 +1716,9 @@ impl GatewayManager {
                 .with_origin(CodeModeErrorOrigin::Policy)
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
             ));
+        }
+        if !tool_is_explicitly_read_only(&native_tool) {
+            Box::pin(labby_codemode::recorder::may_change(&id)).await?;
         }
         if native_tool.destructive && !destructive_permitted(surface, caller) {
             return Err(Box::new(
@@ -1902,9 +1813,14 @@ impl GatewayManager {
                     if result.is_error == Some(true) {
                         return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
-                    let ui = extract_ui_link(&result);
+                    let full_result = serde_json::json!(&result);
+                    let ui = UiLink {
+                        ui_meta: result.meta.as_ref().and_then(widget_link),
+                        a2ui: a2ui::captured_surface(None, &full_result, None).map(Box::new),
+                    };
+                    let ui = (ui != UiLink::default()).then_some(ui);
                     return Ok(ToolCallOutcome {
-                        full_result: Some(serde_json::json!(&result)),
+                        full_result: Some(full_result),
                         value: unwrap_code_mode_upstream_result(result),
                         ui,
                     });
@@ -1978,132 +1894,6 @@ impl GatewayManager {
             )
             .with_tool(id),
         ))
-    }
-
-    async fn call_core_provider(
-        &self,
-        tool: &str,
-        params: Value,
-        caller: &CodeModeCaller,
-        surface: CodeModeSurface,
-        scope: &ToolScope,
-        ctx: labby_codemode::ExecCtx,
-        intercepted: Option<&mut InterceptedCall>,
-    ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
-        let provider = self
-            .core_provider_client
-            .as_ref()
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: "Unraid Core provider is not configured".to_string(),
-            })?;
-        let assertion = caller.host_provider_token().ok_or_else(|| ToolError::Sdk {
-            sdk_kind: "forbidden".to_string(),
-            message: "Unraid Core provider requires delegated actor context".to_string(),
-        })?;
-        let parent_request_id =
-            caller
-                .host_provider_request_id()
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "forbidden".to_string(),
-                    message: "Unraid Core provider requires request correlation".to_string(),
-                })?;
-        let tools = provider
-            .code_mode_catalog(assertion)
-            .await
-            .map_err(|error| ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: error.to_string(),
-            })?;
-        let core_tool = tools
-            .into_iter()
-            .find(|candidate| candidate.descriptor.name == tool)
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` was not found"),
-            })?;
-
-        if !discovery_entry_visible(&core_tool.descriptor, scope) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` is outside this scope"),
-            }
-            .into());
-        }
-        let safety = core_tool.descriptor.safety.unwrap_or_default();
-        if scope.is_read_only() && safety.read_only != Some(true) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` is not read-only"),
-            }
-            .into());
-        }
-        if safety.destructive == Some(true) && !destructive_permitted(surface, caller) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` requires execute scope"),
-            }
-            .into());
-        }
-        let Some(arguments) = params.as_object() else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "invalid_param".to_string(),
-                message: format!("Unraid Core operation `unraid::{tool}` params must be an object"),
-            }
-            .into());
-        };
-        if let Some(rules) = LabelRules::current() {
-            let namespace = crate::core_provider::CORE_PROVIDER_NAMESPACE;
-            let id = format!("{namespace}::{tool}");
-            let input_prefix = format!("cm{}", ctx.seq);
-            let called = CalledTool::new(namespace, &id, tool);
-            super::labels::before_call(
-                &ctx.labels,
-                &rules,
-                &called,
-                rules.undo(&called).as_ref(),
-                arguments,
-                ctx.input
-                    .as_ref()
-                    .map(|input| (input, input_prefix.as_str())),
-            )
-            .await?;
-        }
-
-        if let Some(call) = intercepted {
-            call.commit();
-        }
-
-        let request_id = format!(
-            "core-tool-{}-{}-{}",
-            stable_request_tag(parent_request_id),
-            ctx.seq,
-            uuid::Uuid::new_v4()
-        );
-        let mut cancel_on_drop = CoreProviderCancelOnDrop::new(
-            provider.clone(),
-            assertion.to_string(),
-            request_id.clone(),
-        );
-        let result = provider
-            .execute(
-                assertion,
-                &request_id,
-                &core_tool.operation_id,
-                &params,
-                &core_tool.schema_version,
-            )
-            .await;
-        cancel_on_drop.disarm();
-        let value = result.map_err(|error| ToolError::Sdk {
-            sdk_kind: "provider_error".to_string(),
-            message: error.to_string(),
-        })?;
-        Ok(ToolCallOutcome {
-            full_result: None,
-            value,
-            ui: None,
-        })
     }
 
     /// Drain the `execution_id` step buffer and persist it in ONE bulk insert
@@ -2329,7 +2119,7 @@ impl GatewayManager {
         input: Option<(&labby_codemode::RunInput, &str)>,
         progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
-        link: LinkCall,
+        link: LinkCall<'_>,
         // `Some` for a call from a script, which is where labels are asked
         // about and collected, with the tool id the script used.
         labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
@@ -2376,7 +2166,7 @@ impl GatewayManager {
         input: Option<(&labby_codemode::RunInput, &str)>,
         progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
-        link: LinkCall,
+        link: LinkCall<'_>,
         // `Some` for a call from a script, which is where labels are asked
         // about and collected, with the tool id the script used.
         labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
@@ -2617,6 +2407,9 @@ impl GatewayManager {
                     }),
                 );
         }
+        if let Some(settings) = link.a2ui_client {
+            a2ui::declare_client(&mut upstream_params, settings);
+        }
         let caller_is_read_only = caller_auth.as_ref().is_some_and(|auth| {
             !auth.trusted_local
                 && !auth
@@ -2800,9 +2593,13 @@ impl GatewayManager {
                 if result.is_error == Some(true) {
                     return Err(completed_tool_error(&id, &result, safety).into());
                 }
-                let ui = extract_ui_link(&result);
+                let ui = result
+                    .meta
+                    .as_ref()
+                    .and_then(widget_link)
+                    .map(UiLink::widget);
                 if let Some(ui) = ui.as_ref() {
-                    let resource_uri = ui_resource_uri(&ui.ui_meta).unwrap_or("<unknown>");
+                    let resource_uri = ui.resource_uri().unwrap_or("<unknown>");
                     tracing::info!(
                         surface = "dispatch",
                         service = "code_mode",
@@ -2933,19 +2730,10 @@ async fn intercept_host_outcome(
     let Some(call) = call.filter(InterceptedCall::wants_response) else {
         return Ok(outcome);
     };
-    let refused = |refusal: InterceptorRefusal| interceptor_call_error(&refusal, id);
-    let sent = CallToolResult::structured(outcome.value);
-    let result = call.respond(sent.clone()).await.map_err(refused)?;
-    // The script gets the structured form. A redaction of the text alone would
-    // be lost on it.
-    if result.content != sent.content && result.structured_content == sent.structured_content {
-        return Err(refused(call.withheld(
-            "the change left the structured content as it was".to_owned(),
-        )));
-    }
-    outcome.value = result.structured_content.ok_or_else(|| {
-        refused(call.withheld("the changed result has no structured content".to_owned()))
-    })?;
+    outcome.value = call
+        .respond_value(outcome.value)
+        .await
+        .map_err(|refusal| interceptor_call_error(&refusal, id))?;
     outcome.full_result = None;
     Ok(outcome)
 }
@@ -2965,13 +2753,13 @@ fn skill_file_as_resource(file: &Value) -> Value {
     serde_json::json!({ "contents": [content] })
 }
 
-fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
+pub(super) fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
     interceptor_call_error(refusal, id).into_contract_tool_error()
 }
 
 /// A failed prompt fetch. One held after a 429 was never sent, and its own
 /// kind says so.
-fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
+pub(super) fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
     let sdk_kind = if matches!(error, CapabilityCallError::RateLimited { .. }) {
         "rate_limited"
     } else {
@@ -2996,6 +2784,23 @@ fn contract_changed_call_error(id: &str) -> CodeModeCallError {
 fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCallError {
     match error {
         CheckedToolCallError::Check(error) => *error,
+        // Whatever the inner error says about calls that were refused, this one
+        // was under way.
+        CheckedToolCallError::AfterTask(error) => {
+            let mut error = map_checked_call_error(*error, id);
+            if error.side_effects == CodeModeSideEffectRisk::NoneExpected {
+                error.side_effects = CodeModeSideEffectRisk::Possible;
+                error.recovery = labby_codemode::CodeModeRecoveryAdvice {
+                    action: labby_codemode::CodeModeRecoveryAction::InspectAndEscalate,
+                    same_arguments: labby_codemode::CodeModeSameArgumentsRetry::Discouraged,
+                    guidance: "The server had started a task for this call. Check what it did \
+                               before you call the tool again."
+                        .to_owned(),
+                    retry_after_ms: None,
+                };
+            }
+            error
+        }
         CheckedToolCallError::InputUnsupported => CodeModeCallError::new(
             "input_required_unsupported",
             "The upstream asked for input (for example an approval form), and this Code Mode run cannot show it. Call the tool directly, or use a client that supports MCP 2026-07-28 elicitation or tasks.",
@@ -3064,14 +2869,21 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
         CheckedToolCallError::Capability(error) => {
             let (kind, message) = code_mode_capability_error_info(&error);
             match error {
-                CapabilityCallError::Mcp { .. } => CodeModeCallError::new(
-                    kind,
-                    labby_runtime::agent_error::sanitize_error_text(
-                        &message,
-                        MAX_UPSTREAM_MCP_MESSAGE_CHARS,
-                    ),
-                )
-                .with_tool(id.to_string()),
+                CapabilityCallError::Mcp { data, .. } => {
+                    let error = CodeModeCallError::new(
+                        kind,
+                        labby_runtime::agent_error::sanitize_error_text(
+                            &message,
+                            MAX_UPSTREAM_MCP_MESSAGE_CHARS,
+                        ),
+                    )
+                    .with_tool(id.to_string());
+                    if proves_the_tool_did_not_run(data.code) {
+                        error
+                    } else {
+                        error.answered_by_server()
+                    }
+                }
                 CapabilityCallError::SignInRequired { .. } => sign_in::mark(
                     CodeModeCallError::new(kind, message).with_tool(id.to_string()),
                 ),
@@ -3084,6 +2896,18 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
             }
         }
     }
+}
+
+/// Whether a server answers with `code` only before it starts a tool.
+fn proves_the_tool_did_not_run(code: rmcp::model::ErrorCode) -> bool {
+    use rmcp::model::ErrorCode;
+    [
+        ErrorCode::METHOD_NOT_FOUND,
+        ErrorCode::HEADER_MISMATCH,
+        ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY,
+        ErrorCode::UNSUPPORTED_PROTOCOL_VERSION,
+    ]
+    .contains(&code)
 }
 
 /// Map a Code Mode caller + surface onto an `UpstreamRuntimeOwner`. Lifted out
@@ -3131,26 +2955,51 @@ pub(crate) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
         .filter(|subject| !subject.trim().is_empty())
 }
 
-fn extract_ui_link(result: &CallToolResult) -> Option<UiLink> {
-    let meta = result.meta.as_ref()?;
-    let ui = meta.get("ui")?;
-    ui.get("resourceUri")?.as_str()?;
-    Some(UiLink {
-        ui_meta: ui.clone(),
-    })
+/// Put the UI that a call drew on its `outcome`, for the final result.
+///
+/// The result alone decides whether there is UI; the tool's own metadata names
+/// the default widget (`tool_ui`) or layout.
+fn link_ui(
+    outcome: &mut ToolCallOutcome,
+    upstream: &str,
+    tool: &rmcp::model::Tool,
+    tool_ui: Option<Value>,
+    trusted: bool,
+) {
+    let mut ui = outcome.ui.take().unwrap_or_default();
+    let from_result = ui != UiLink::default();
+    if trusted {
+        ui.a2ui = outcome
+            .full_result
+            .as_ref()
+            .and_then(|result| a2ui::captured_surface(Some(upstream), result, Some(tool)))
+            .map(Box::new);
+    }
+    // Kept beside a surface too, for a client that draws only widgets.
+    if ui.ui_meta.is_none() {
+        ui.ui_meta = tool_ui;
+    }
+    outcome.ui = (ui != UiLink::default()).then_some(ui);
+    if !from_result && let Some(ui) = &outcome.ui {
+        let resource_uri = ui.resource_uri().unwrap_or("<inline>");
+        tracing::info!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "mcp_app.capture",
+            upstream,
+            tool = %tool.name,
+            resource_uri,
+            "captured upstream MCP App widget link from tool metadata"
+        );
+    }
 }
 
-fn extract_tool_ui_link(tool: &UpstreamTool) -> Option<UiLink> {
-    let meta = tool.tool.meta.as_ref()?;
+/// The `_meta.ui` object of a tool or a result that names a widget. Earlier A2UI
+/// servers name a layout there, which is no widget.
+fn widget_link(meta: &rmcp::model::MetaObject) -> Option<Value> {
     let ui = meta.0.get("ui")?;
-    ui.get("resourceUri")?.as_str()?;
-    Some(UiLink {
-        ui_meta: ui.clone(),
-    })
-}
-
-fn ui_resource_uri(ui_meta: &Value) -> Option<&str> {
-    ui_meta.get("resourceUri").and_then(Value::as_str)
+    let uri = ui.get("resourceUri")?.as_str()?;
+    (!a2ui::is_layout_uri(uri)).then(|| ui.clone())
 }
 
 /// Unwrap an upstream `CallToolResult` into the value Code Mode returns.
@@ -3171,7 +3020,7 @@ fn ui_resource_uri(ui_meta: &Value) -> Option<&str> {
 /// Invariants: rule 1 precedes any inspection of `content` (when both are
 /// present the structured value wins and content blocks are discarded;
 /// mcp-ui links are unaffected because they are read from `_meta` via
-/// `extract_ui_link`, not `content`). `if let Some(..)` tests presence, not
+/// `widget_link`, not `content`). `if let Some(..)` tests presence, not
 /// truthiness. A structured value is never stringified. Divergences from
 /// Cloudflare's `unwrapMcpResult`: no legacy `toolResult` field (rmcp has
 /// none), and empty content yields `Null` rather than the raw result.
@@ -3247,7 +3096,9 @@ const UPSTREAM_ERROR_DATA_CAP_BYTES: usize = 2048;
 /// outer MCP envelope).
 const MAX_UPSTREAM_MCP_MESSAGE_CHARS: usize = 4096;
 
-fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str, String) {
+pub(super) fn code_mode_capability_error_info(
+    error: &CapabilityCallError,
+) -> (&'static str, String) {
     match error {
         CapabilityCallError::Mcp { data, .. } => {
             let kind = mcp_error_data_kind(data);
@@ -3364,8 +3215,6 @@ mod tests {
     use labby_codemode::ExecCtx;
     use rmcp::model::{ContentBlock, ErrorCode, ErrorData, MetaObject};
     #[cfg(unix)]
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     #[test]
     fn checked_call_errors_preserve_dispatch_phase() {
         for (error, kind, risk) in [
@@ -3391,6 +3240,16 @@ mod tests {
                 },
                 "timeout",
                 "none_expected",
+            ),
+            (
+                CheckedToolCallError::InputUnsupported,
+                "input_required_unsupported",
+                "none_expected",
+            ),
+            (
+                CheckedToolCallError::AfterTask(Box::new(CheckedToolCallError::InputUnsupported)),
+                "input_required_unsupported",
+                "possible",
             ),
         ] {
             let json = serde_json::to_value(map_checked_call_error(error, "demo::item")).unwrap();
@@ -3810,67 +3669,6 @@ mod tests {
         (manager, cfg_dir)
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn abandoned_core_provider_call_sends_correlated_cancel() {
-        drop(rustls::crypto::ring::default_provider().install_default());
-        let directory = tempfile::tempdir().unwrap();
-        let socket_path = directory.path().join("provider.sock");
-        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            let expected_length = loop {
-                let read = stream.read(&mut buffer).await.unwrap();
-                assert!(read > 0);
-                request.extend_from_slice(&buffer[..read]);
-                if let Some(header_end) =
-                    request.windows(4).position(|window| window == b"\r\n\r\n")
-                {
-                    let headers = String::from_utf8_lossy(&request[..header_end]);
-                    let content_length = headers
-                        .lines()
-                        .find_map(|line| {
-                            line.strip_prefix("content-length: ")
-                                .and_then(|value| value.parse::<usize>().ok())
-                        })
-                        .unwrap();
-                    break header_end + 4 + content_length;
-                }
-            };
-            while request.len() < expected_length {
-                let read = stream.read(&mut buffer).await.unwrap();
-                assert!(read > 0);
-                request.extend_from_slice(&buffer[..read]);
-            }
-            let body = br#"{"outcome":"cancelled_before_attempt","request_id":"provider-call-1"}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-            stream.write_all(body).await.unwrap();
-            String::from_utf8(request).unwrap()
-        });
-
-        let provider = crate::core_provider::CoreProviderClient::new(&socket_path).unwrap();
-        let guard = CoreProviderCancelOnDrop::new(
-            provider,
-            "delegated-assertion".to_string(),
-            "provider-call-1".to_string(),
-        );
-        drop(guard);
-
-        let request = tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .expect("cancel request was sent")
-            .unwrap();
-        assert!(request.contains("authorization: Bearer delegated-assertion"));
-        assert!(request.contains("\"op\":\"cancel\""));
-        assert!(request.contains("\"request_id\":\"provider-call-1\""));
-    }
-
     async fn test_manager_with_journal() -> (GatewayManager, tempfile::TempDir, tempfile::TempDir) {
         let db_dir = tempfile::tempdir().unwrap();
         let store =
@@ -4005,43 +3803,6 @@ mod tests {
     }
 
     #[test]
-    fn combined_host_provider_and_skills_preserves_provider_but_not_skill_token() {
-        let caller = CodeModeCaller::Scoped {
-            host_context: labby_codemode::CodeModeHostContext {
-                skill_context_token: Some("skillctx_super_secret".to_string()),
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "provider_super_secret".to_string(),
-                    request_id: "req-123".to_string(),
-                }),
-                ..Default::default()
-            },
-
-            capabilities: labby_codemode::CodeModeCallerCapabilities {
-                can_read: true,
-                can_execute: true,
-                can_use_snippets: true,
-                is_admin: false,
-            },
-            sub: Some("alice".to_string()),
-        };
-
-        assert_eq!(caller.host_provider_token(), Some("provider_super_secret"));
-        assert_eq!(caller.host_provider_request_id(), Some("req-123"));
-
-        let auth = propagated_caller_auth(&caller);
-        assert_eq!(auth.sub.as_deref(), Some("alice"));
-        assert_eq!(auth.private_context_token, None);
-        let serialized = serde_json::to_string(&auth).expect("auth serializes");
-        assert!(!serialized.contains("skillctx_super_secret"));
-        assert!(!serialized.contains("provider_super_secret"));
-
-        let debug = format!("{caller:?}");
-        assert!(!debug.contains("skillctx_super_secret"));
-        assert!(!debug.contains("provider_super_secret"));
-        assert!(debug.contains("req-123"));
-    }
-
-    #[test]
     fn only_the_explicit_upstream_token_is_forwarded_from_combined_caller_context() {
         let caller = CodeModeCaller::Scoped {
             capabilities: labby_codemode::CodeModeCallerCapabilities::default(),
@@ -4049,10 +3810,6 @@ mod tests {
             host_context: labby_codemode::CodeModeHostContext {
                 upstream_private_token: Some("private-hop".into()),
                 skill_context_token: Some("local-skills".into()),
-                provider: Some(labby_codemode::CodeModeProviderContext {
-                    token: "local-provider".into(),
-                    request_id: "request".into(),
-                }),
                 shared_subject: false,
                 installation_sign_ins: false,
                 goes_first: false,
@@ -4062,9 +3819,8 @@ mod tests {
         assert_eq!(auth.private_context_token.as_deref(), Some("private-hop"));
         let auth = serde_json::to_string(&auth).unwrap();
         assert!(!auth.contains("local-skills"));
-        assert!(!auth.contains("local-provider"));
         let debug = format!("{caller:?}");
-        for token in ["private-hop", "local-skills", "local-provider"] {
+        for token in ["private-hop", "local-skills"] {
             assert!(!debug.contains(token));
         }
     }
@@ -4099,16 +3855,13 @@ mod tests {
             destructive: false,
         };
 
-        let ui = extract_tool_ui_link(&upstream_tool).expect("tool UI metadata");
+        let ui = widget_link(upstream_tool.tool.meta.as_ref().unwrap()).expect("tool UI metadata");
 
         assert_eq!(
-            ui.ui_meta["resourceUri"],
+            ui["resourceUri"],
             serde_json::json!("ui://quick-shell/component.html")
         );
-        assert_eq!(
-            ui.ui_meta["preferredSize"]["height"],
-            serde_json::json!(520)
-        );
+        assert_eq!(ui["preferredSize"]["height"], serde_json::json!(520));
     }
 
     #[test]
@@ -4233,6 +3986,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4275,6 +4029,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4295,6 +4050,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4340,6 +4096,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4373,6 +4130,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4395,6 +4153,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4418,6 +4177,7 @@ mod tests {
                 trace_context: None,
                 step_ordinal: Some(0),
                 input: None,
+                a2ui_client: None,
                 artifacts: None,
                 progress: None,
                 labels: labby_codemode::labels::RunLabels::default(),
@@ -4692,9 +4452,9 @@ mod tests {
             serde_json::json!({"resourceUri": "ui://demo/widget.html"}),
         )])));
 
-        let ui = extract_ui_link(&result).expect("ui link from _meta");
+        let ui = widget_link(result.meta.as_ref().unwrap()).expect("ui link from _meta");
         assert_eq!(
-            ui_resource_uri(&ui.ui_meta),
+            ui["resourceUri"].as_str(),
             Some("ui://demo/widget.html"),
             "_meta ui link is captured independently of the unwrap"
         );

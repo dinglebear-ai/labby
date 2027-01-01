@@ -174,6 +174,7 @@ pub(crate) fn disposition(intent: &CaseIntent) -> Disposition {
 
 pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
     let values = [
+        include_str!("../fixtures/e2e_actions/a2ui.json"),
         include_str!("../fixtures/e2e_actions/access.json"),
         include_str!("../fixtures/e2e_actions/doctor.json"),
         include_str!("../fixtures/e2e_actions/browser.json"),
@@ -187,6 +188,7 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/skill_sources.json"),
         include_str!("../fixtures/e2e_actions/discover.json"),
         include_str!("../fixtures/e2e_actions/oauth_relay.json"),
+        include_str!("../fixtures/e2e_actions/memory.json"),
     ];
     let compiled_services = crate::action_matrix::compiled_intents()
         .map(|intent| intent.service.clone())
@@ -752,6 +754,10 @@ fn dedicated_contract_for(key: &str, surface: Surface) -> Option<(&'static str, 
             "requires_owner_scope_membership_covered_by_api_journey",
             "forbidden",
         ));
+    }
+    // Bringing facts over from another program is the person's to do.
+    if surface == Surface::Mcp && key == "memory:memory.import" {
+        return Some(("person_only_action_covered_by_api_journey", "forbidden"));
     }
     if key == "gateway:gateway.skills.list" && !cfg!(feature = "skills") {
         return Some(("requires_skills_runtime", "feature_not_compiled"));

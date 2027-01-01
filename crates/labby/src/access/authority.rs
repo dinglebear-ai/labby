@@ -111,6 +111,11 @@ impl AuthorityCeiling {
         self.capabilities.contains(&capability)
     }
 
+    /// Whether this ceiling lets the caller store anything in a scope.
+    pub(crate) fn admits_writing(&self) -> bool {
+        self.allows(Capability::ScopeCreate)
+    }
+
     /// Whether this ceiling admits any platform (installation) capability.
     pub(crate) fn admits_platform(&self) -> bool {
         self.capabilities

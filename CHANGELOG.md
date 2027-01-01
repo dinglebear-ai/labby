@@ -30,6 +30,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **a2ui:** Labby supports the A2UI 1.0 extension for MCP. Interfaces of trusted
+  upstreams reach clients that draw them, also from Code Mode. The new `a2ui` service
+  has the component catalogs, checks a surface and shows it. An app adds its own catalog
+  as a file. See [A2UI](docs/services/A2UI.md).
 - **codemode:** a long run says what it is doing. Clients that send a `progressToken`
   get the current step, the running call and that server's own progress; a run that
   became a task shows the same line in its `statusMessage`. See
@@ -59,6 +63,44 @@ identifiers were removed. Commit links remain the authoritative historical recor
   Code Mode now keep the `approval_url` of a Stash question, too. Turn it on
   and add your own labels under `[mcp.extensions.labels]`. See
   [Tool and data labels](docs/surfaces/MCP.md#tool-and-data-labels-experimental).
+- **mcp:** apps can follow Labby's gateway status, server list, Code Mode limits and
+  capability overview, and hear of a change at most every 30 seconds. A subscription
+  that Labby cannot honor at all now ends with the reason instead of staying silent.
+  Labby's own resources and Stash files carry a date, an audience and a priority. See
+  [Labby's own resources](docs/surfaces/MCP.md#labbys-own-resources).
+- **mcp:** experimental support for the MCP filesystems extension, off until
+  `[mcp.extensions.filesystems] enabled = true`. Clients and Code Mode can list, look
+  up, search, read and write Stash files as resources by folder and name, and a write
+  is refused when the file changed since it was read. It also passes through to
+  connected servers that offer it. See
+  [Filesystems extension](docs/surfaces/MCP.md#filesystems-extension-experimental).
+- **mcp:** Labby has prompts of its own: use a skill, run a snippet or work with a
+  Stash file, with suggestions as you type. `[gateway].prompt_menu` gives chosen
+  skills and snippets an entry of their own. They replace the `service-discover`
+  prompt, so a client that asks for that name gets an error. See
+  [Prompt menu](docs/runtime/CONFIG.md#prompt-menu).
+- **gateway:** extensions that Labby does not know also reach servers that each
+  person signs in to, under that person's own sign-in. Scripts send their requests
+  with `codemode.request`, and apps on MCP 2026-07-28 hear their notices through the
+  extension's own `subscriptions/listen` fields. See
+  [Extension fields](docs/surfaces/MCP.md#extension-fields-in-subscriptionslisten).
+- **gateway:** a connected server's question that the app did not say it can show
+  now ends the request with error `-32021`, which names what is missing.
+- **code mode:** a task from before a restart still answers. A finished run
+  returns its result; a run that was cut off says which calls finished, which
+  are uncertain and which question nobody answered. Labby never repeats a call.
+  See [After a restart](docs/dev/CODE_MODE.md#after-a-restart).
+- **code mode:** scripts can call tools that a connected server runs as MCP
+  tasks, questions included.
+- **code mode:** one person may have 16 long runs or 16 waiting questions at
+  once, up from 4 and 2.
+- **code mode:** scripts can list a server's resource templates
+  (`codemode.listResourceTemplates`) and ask it for suggested values of a template
+  variable or prompt argument (`codemode.complete`), also on servers that need a
+  sign-in. See [Templates and suggested values](docs/dev/CODE_MODE.md#templates-and-suggested-values).
+- **code mode:** scripts can list MCP Events (`codemode.listEvents`) and read or
+  wait for them (`codemode.pollEvents`), including events a server only pushes.
+  See [Events](docs/dev/CODE_MODE.md#events).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

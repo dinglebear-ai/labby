@@ -616,12 +616,13 @@ impl LabMcpServer {
             MAX_MENTIONS
         };
         let query = Some(query).filter(|query| !query.is_empty());
+        let subscribable = self.stash_changes_served();
         match self.file_stash_page(context, query, None, limit).await {
             Ok(page) => page
                 .map(|page| page.files)
                 .unwrap_or_default()
                 .into_iter()
-                .map(super::file_stash::resource_for_file)
+                .map(|file| super::file_stash::resource_for_file(file, subscribable))
                 .map(|file| file.with_icons(vec![tool_icon("stash")]))
                 .collect(),
             // Already logged by the Stash; the other sources still answer.

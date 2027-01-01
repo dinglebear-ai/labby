@@ -21,6 +21,7 @@ fn input(asks: mpsc::Receiver<InputAsk>, owner: &str, binding: &str) -> InlineIn
         wait: Duration::from_secs(60),
         progress: Default::default(),
         outside: Arc::default(),
+        record: None,
     }
 }
 
@@ -71,7 +72,7 @@ async fn parks_resumes_and_finishes() {
         &Default::default(),
     )
     .await;
-    assert!(refused.is_err());
+    assert!(refused.unwrap().is_err());
     let replay = resume(
         &request_cancel,
         &state,
@@ -81,7 +82,7 @@ async fn parks_resumes_and_finishes() {
         &Default::default(),
     )
     .await;
-    assert!(replay.is_err(), "a consumed state cannot be replayed");
+    assert!(replay.is_none(), "a consumed state cannot be replayed");
 }
 
 #[tokio::test]
@@ -115,6 +116,7 @@ async fn resume_delivers_answers_to_the_run() {
         &Default::default(),
     )
     .await
+    .unwrap()
     .unwrap();
     let CallToolResponse::Complete(result) = done else {
         panic!("expected completion");
@@ -212,6 +214,7 @@ async fn a_run_that_finishes_while_parked_returns_its_result_on_retry() {
         &Default::default(),
     )
     .await
+    .unwrap()
     .unwrap() else {
         panic!("expected the run's own result");
     };
@@ -316,7 +319,7 @@ async fn the_answering_retry_reports_the_parked_run() {
             shown
         }
     );
-    assert!(matches!(done, Ok(CallToolResponse::Complete(_))));
+    assert!(matches!(done, Some(Ok(CallToolResponse::Complete(_)))));
     assert_eq!(shown, "github::merge");
 }
 
@@ -362,6 +365,7 @@ async fn a_long_sign_in_does_not_hold_one_request() {
             &RunProgress::default(),
         )
         .await
+        .unwrap()
         .unwrap();
         match response {
             CallToolResponse::InputRequired(next) => asked = next,
@@ -419,6 +423,7 @@ async fn the_last_round_of_a_sign_in_ends_in_time() {
             &RunProgress::default(),
         )
         .await
+        .unwrap()
         .unwrap();
         assert!(sent.elapsed() <= SIGN_IN_ROUND + Duration::from_secs(1));
         answers = CodeModeInputResponses::new();
@@ -449,10 +454,13 @@ async fn waiting_runs_do_not_crowd_out_a_sign_in() {
     let answers = CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
     let others = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        for binding in ["one", "two"] {
-            start(binding).await.unwrap();
+        for number in 0..MAX_PARKED_PER_OWNER {
+            start(&format!("other-{number}")).await.unwrap();
         }
-        assert!(start("three").await.is_err(), "the fixture fills the room");
+        assert!(
+            start("one-more").await.is_err(),
+            "the fixture fills the room"
+        );
     };
     let progress = RunProgress::default();
     let (rest, ()) = tokio::join!(
@@ -466,7 +474,7 @@ async fn waiting_runs_do_not_crowd_out_a_sign_in() {
         ),
         others
     );
-    let CallToolResponse::InputRequired(rest) = rest.unwrap() else {
+    let CallToolResponse::InputRequired(rest) = rest.unwrap().unwrap() else {
         panic!("expected a rest");
     };
     assert!(rest.input_requests.is_none());
@@ -505,6 +513,7 @@ async fn a_call_after_a_late_sign_in_gets_a_request_of_its_own() {
             &RunProgress::default(),
         )
         .await
+        .unwrap()
         .unwrap();
         took.push(sent.elapsed().as_secs());
         answers = CodeModeInputResponses::new();
@@ -542,6 +551,7 @@ async fn a_client_that_does_not_come_back_ends_the_run() {
         &RunProgress::default(),
     )
     .await
+    .unwrap()
     .unwrap();
     let CallToolResponse::InputRequired(rest) = rest else {
         panic!("expected a rest");

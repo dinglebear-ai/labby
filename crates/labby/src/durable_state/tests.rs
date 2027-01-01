@@ -1411,7 +1411,7 @@ fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
     private_dir(&account.join("tmp/arg0-linux")).unwrap();
     private_dir(&checkout).unwrap();
     write_private(&account.join("auth.json"), b"login").unwrap();
-    symlink("/bin/true", account.join("tmp/arg0-linux/applypatch")).unwrap();
+    symlink("/bin/sh", account.join("tmp/arg0-linux/applypatch")).unwrap();
     write_private(&checkout.join("AGENTS.md"), b"skill").unwrap();
     symlink("AGENTS.md", checkout.join("CLAUDE.md")).unwrap();
     let plugins = account.join(".tmp/plugins");
@@ -1585,4 +1585,10 @@ fn what_an_update_leaves_is_not_collected() {
 fn what_discover_fetched_is_no_durable_state() {
     assert!(is_recreated(Path::new("discover")));
     assert!(!is_recreated(Path::new("artifacts")));
+}
+
+#[test]
+fn the_memory_model_is_fetched_again_and_the_facts_are_kept() {
+    assert!(is_recreated(Path::new("memory/model")));
+    assert!(!is_recreated(Path::new("memory")));
 }

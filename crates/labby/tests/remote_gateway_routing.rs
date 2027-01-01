@@ -315,7 +315,7 @@ async fn assert_stdio_discovery(mut command: Command) {
     let prompt = tokio::time::timeout(
         Duration::from_secs(10),
         client.get_prompt(
-            rmcp::model::GetPromptRequestParams::new("service-discover").with_arguments(
+            rmcp::model::GetPromptRequestParams::new("run-action").with_arguments(
                 serde_json::json!({"service": "gateway"})
                     .as_object()
                     .unwrap()
@@ -334,7 +334,7 @@ async fn assert_stdio_discovery(mut command: Command) {
     let completion = tokio::time::timeout(
         Duration::from_secs(10),
         client.complete(rmcp::model::CompleteRequestParams::new(
-            rmcp::model::Reference::for_prompt("service-discover"),
+            rmcp::model::Reference::for_prompt("run-action"),
             rmcp::model::ArgumentInfo::new("service", "gate"),
         )),
     )

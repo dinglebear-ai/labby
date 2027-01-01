@@ -903,6 +903,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1020,6 +1021,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1109,6 +1111,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1207,6 +1210,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1307,6 +1311,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1420,6 +1425,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1509,6 +1515,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 
@@ -1592,6 +1599,7 @@ mod tests {
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
         );
 

@@ -77,6 +77,7 @@ async fn tool_task_fast_run_stays_complete() {
             CODEMODE_TASK_AFTER,
             async { Ok(ok(1)) },
             None,
+            None,
         )
         .await
         .unwrap();
@@ -102,6 +103,7 @@ async fn tool_task_slow_run_becomes_task_and_completes_with_same_result() {
             CancellationToken::new(),
             CODEMODE_TASK_AFTER,
             slow(7),
+            None,
             None,
         )
         .await
@@ -185,7 +187,7 @@ async fn tool_task_owner_cancel_stops_the_run() {
     };
     let CallToolResponse::Task(created) = running
         .service()
-        .complete_or_promote_to_task(&ctx(), cancel, CODEMODE_TASK_AFTER, run, None)
+        .complete_or_promote_to_task(&ctx(), cancel, CODEMODE_TASK_AFTER, run, None, None)
         .await
         .unwrap()
     else {
@@ -271,6 +273,7 @@ async fn tool_task_runs_keep_inline_usage_attribution() {
                 CODEMODE_TASK_AFTER,
                 run,
                 None,
+                None,
             ),
         )
         .await
@@ -303,6 +306,7 @@ async fn tool_task_survives_stateless_relay_teardown() {
             CancellationToken::new(),
             CODEMODE_TASK_AFTER,
             slow(9),
+            None,
             None,
         )
         .await
@@ -348,6 +352,7 @@ async fn tool_task_unauthenticated_stateless_http_run_stays_inline() {
             CODEMODE_TASK_AFTER,
             slow(9),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -378,7 +383,7 @@ async fn promote(
 ) -> CallToolResponse {
     running
         .service()
-        .complete_or_promote_to_task(ctx, cancel, CODEMODE_TASK_AFTER, run, None)
+        .complete_or_promote_to_task(ctx, cancel, CODEMODE_TASK_AFTER, run, None, None)
         .await
         .unwrap()
 }
@@ -412,6 +417,7 @@ async fn tool_task_failed_and_panicking_runs_report_failure() {
             CancellationToken::new(),
             CODEMODE_TASK_AFTER,
             async { Err(rmcp::ErrorData::internal_error("boom", None)) },
+            None,
             None,
         )
         .await;

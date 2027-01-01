@@ -16,7 +16,7 @@
 //! as a compatibility shim for existing Labby callers.
 
 pub mod codemode_journal;
-pub mod core_provider;
+pub mod codemode_runs;
 pub mod dispatch_helpers;
 pub mod files_transfer;
 pub mod gateway;

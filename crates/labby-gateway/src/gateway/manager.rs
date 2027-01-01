@@ -92,6 +92,7 @@ mod code_mode_discovery;
 mod code_mode_resolve;
 pub use code_mode_resolve::CodeModeExampleTool;
 mod code_mode_checks;
+mod code_mode_runs;
 mod code_mode_runtime;
 mod config_ops;
 mod config_transaction;
@@ -176,6 +177,8 @@ pub struct GatewayManager {
     /// live config publication, including rollback and ABA.
     pub(super) runtime_config_generation: Arc<AtomicU64>,
     pub(super) config_mutation: Arc<Mutex<()>>,
+    /// Since when Labby's live documents say what they say.
+    pub(super) operator_documents: Arc<super::operator_resources::DocumentHistory>,
     /// Upstreams with a `gateway.mcp.restart` in flight. A second request for
     /// the same upstream is reported, not queued. `std::sync` so the in-flight
     /// slot can be released from `Drop` when the restart task ends any way.
@@ -229,6 +232,8 @@ pub struct GatewayManager {
     /// Process-lifetime SEP-2243 recovery counters shared by every pool
     /// generation built by this manager.
     pub(super) header_recovery_metrics_store: HeaderRecoveryMetricsStore,
+    /// Runs whose caller holds a handle. `None` keeps them in memory only.
+    pub(super) code_mode_runs: Option<Arc<crate::codemode_runs::RunStore>>,
     /// Durable append-only journal for `codemode.step` boundaries. `None`
     /// disables journaling (pure no-op path). Owned as an `Arc` so every `Clone`
     /// of the manager shares one store.
@@ -326,9 +331,6 @@ pub struct GatewayManager {
     pub(super) openapi_registry: labby_openapi::OpenApiRegistry,
     /// Hardened `reqwest` client for `openapi` dispatch. Cheap `Arc` clone.
     pub(super) openapi_http_client: reqwest::Client,
-    /// Optional private Unraid Core provider. It augments Code Mode only and
-    /// is never registered as an MCP upstream.
-    pub(super) core_provider_client: Option<crate::core_provider::CoreProviderClient>,
     /// Live inbound MCP client/session registry, populated by `labby`'s MCP
     /// transport layer (`rmcp`-dependent, cannot live in this crate) and read
     /// by `gateway.clients.list`. `Default` (empty, no-op) when not wired —

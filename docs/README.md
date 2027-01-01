@@ -37,6 +37,7 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 
 | Service | Product doc | Notes |
 | --- | --- | --- |
+| `a2ui` | [services/A2UI.md](./services/A2UI.md) | Component catalogs for A2UI interfaces, checking a surface, and showing it in a client that draws it |
 | `access` | [services/ACCESS.md](./services/ACCESS.md) and [access-control/](./access-control/) | Principals, Teams, invitations, platform administration, onboarding, and owner recovery; design packet and data model |
 | agent host (`/v1/agent-host`) | [services/AGENT_HOST.md](./services/AGENT_HOST.md) | AHP host driving Claude and Codex over ACP; accounts and linked-Labby relay (in development) |
 | `browser` | [services/BROWSER.md](./services/BROWSER.md) | Rust-native WebMCP browser bridge, pairing, discovery, consent, and bounded invocation |
@@ -46,6 +47,7 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 | upstream proxy runtime | [services/UPSTREAM.md](./services/UPSTREAM.md) | HTTP/Unix/stdio upstream MCP connections, discovery, filtering, health, OAuth, skills |
 | `setup` | [services/SETUP.md](./services/SETUP.md) | Bootstrap, settings, repair, proxy setup, host provisioning |
 | `server_logs` | [services/SERVER_LOGS.md](./services/SERVER_LOGS.md) | Labby's own server-process log query and journal tail |
+| `memory` | [services/MEMORY.md](./services/MEMORY.md) | Facts a person wants remembered, found by words and meaning, and recalled in chats |
 | `oauth_relay` | [services/OAUTH_RELAY.md](./services/OAUTH_RELAY.md) | Machines that OAuth sign-in callbacks are passed on to, and whether they answer |
 | `skill_sources` | [services/SKILL_SOURCES.md](./services/SKILL_SOURCES.md) | Git repositories whose skills Labby ingests and keeps in sync |
 | `stash` | [services/STASH.md](./services/STASH.md) | Linux principal-scoped file upload, download, sharing, and bounded MCP reads |
@@ -116,8 +118,8 @@ Normative cross-surface contracts live under [contracts/](./contracts/):
 - [Unraid Core integration](./contracts/unraid-core-integration-v1.md) —
   implemented unbundled appliance boundary; not an authorization to package
   Labby.
-- [Core provider protocol](./contracts/core-provider-protocol-v1.md) —
-  implemented private Core capability boundary for Labby Code Mode.
+- [Delegated actor assertion](./contracts/delegated-actor-assertion-v1.md) —
+  how Labby checks who a trusted host acts for.
 
 ## Product Design
 

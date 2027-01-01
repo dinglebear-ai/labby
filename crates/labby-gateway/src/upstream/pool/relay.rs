@@ -67,7 +67,8 @@ use rmcp::model::{
     CustomResult, GetPromptRequest, GetPromptRequestParams, GetPromptResponse, Implementation,
     ProgressNotificationParam, ProgressToken, ReadResourceRequest, ReadResourceRequestParams,
     ReadResourceResponse, RequestId, RequestMetaObject, ResourceUpdatedNotificationParam,
-    ServerNotification, ServerResult, TaskStatusNotification, TaskStatusNotificationParams,
+    ServerNotification, ServerResult, TaskPayload, TaskStatusNotification,
+    TaskStatusNotificationParams,
 };
 #[allow(deprecated)]
 use rmcp::model::{
@@ -191,6 +192,9 @@ impl RelayTaskRouteState {
 
 #[derive(Default)]
 pub(super) struct RelayRouteState {
+    /// Whether a client may draw this upstream's A2UI (`proxy_apps`). Without
+    /// it, the result of a task arrives as that of a direct call does.
+    pub(super) trusts_ui: bool,
     pub(super) cancellation_writes: tokio_util::task::TaskTracker,
     /// Relayed calls on this connection that can carry a legacy upstream's
     /// server-to-client request back to an MRTR client (`relay_input.rs`).
@@ -764,9 +768,29 @@ impl RelayClientHandler {
     }
 
     pub(super) async fn forward_task_status(&self, mut params: TaskStatusNotificationParams) {
+        if !self.routes.trusts_ui {
+            super::a2ui::withhold_task_surfaces(&mut params.task);
+        }
         self.routes.resource_links().task(&mut params.task);
         let task_id = params.task.task.task_id.clone();
         let status = params.task.status();
+        if let TaskPayload::InputRequired { input_requests } = &mut params.task.payload {
+            for request in input_requests.values_mut() {
+                relay_input::drop_approval_mark(request);
+            }
+            // A question the client never said it can answer is not sent; its
+            // next `tasks/get` says which capability is missing.
+            if input_requests.values().any(|request| {
+                relay_input::undeclared_input_error(&self.advertised, request).is_some()
+            }) {
+                tracing::debug!(
+                    upstream = %self.upstream_name,
+                    task_id,
+                    "dropped task notification with a question the client did not declare"
+                );
+                return;
+            }
+        }
         let downstream = self.downstream().await;
         match downstream
             .send_notification(ServerNotification::TaskStatusNotification(
@@ -2459,7 +2483,7 @@ impl UpstreamPool {
                 }));
             }
             uri.to_string()
-        } else if gateway_uri.starts_with("ui://") {
+        } else if super::native_ui::is_native_ui_uri(&gateway_uri) {
             gateway_uri.clone()
         } else {
             return Some(Err(super::CapabilityCallError::Other {
@@ -2469,11 +2493,9 @@ impl UpstreamPool {
         params.uri = original_uri;
         // Same widget-trust gate as every other read path: a relay must not
         // become the way around `proxy_apps` or the reserved Labby hosts.
-        if let Some(refusal) = super::resources_read::ui_widget_read_refusal(
-            &config.name,
-            &params.uri,
-            config.proxy_apps,
-        ) {
+        if let Some(refusal) =
+            super::native_ui::read_refusal(&config.name, &params.uri, config.proxy_apps)
+        {
             return Some(Err(refusal));
         }
         // Same gate as `read_upstream_resource` / `subject_scoped_read_resource`
@@ -3051,7 +3073,10 @@ impl UpstreamPool {
         };
 
         let upstream_name: Arc<str> = Arc::from(config.name.as_str());
-        let routes = Arc::new(RelayRouteState::default());
+        let routes = Arc::new(RelayRouteState {
+            trusts_ui: config.proxy_resources && config.proxy_apps,
+            ..Default::default()
+        });
         let handler = RelayClientHandler::new_with_routes(
             downstream,
             Arc::clone(&upstream_name),
@@ -5134,6 +5159,7 @@ mod tests {
                         "example/do" => pool
                             .custom_request_relayed(
                                 config,
+                                None,
                                 CustomRequest::new("example/do", None),
                                 downstream,
                                 id,
@@ -5356,6 +5382,7 @@ mod tests {
         let extension = pool
             .custom_request_relayed(
                 &config,
+                None,
                 CustomRequest::new("com.example/lookup", None),
                 gw_server.peer().clone(),
                 RequestId::Number(1),
@@ -5512,6 +5539,7 @@ mod tests {
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         };
         (
             RelayCachedConnection {
@@ -6386,6 +6414,7 @@ mod tests {
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),
@@ -6528,6 +6557,7 @@ mod tests {
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),

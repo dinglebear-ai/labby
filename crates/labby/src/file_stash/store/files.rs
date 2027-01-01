@@ -283,7 +283,8 @@ async fn several_files_are_deleted_together_or_not_at_all() {
     ];
     let foreign = stored(&store, "other", "work", "c.png", None).await;
     let delete = |ids: Vec<String>, allowed: bool| {
-        store.delete_files_checked("owner".into(), ids, Reader::Person, move || {
+        let files = ids.into_iter().map(|id| (id, None)).collect();
+        store.delete_files_checked("owner".into(), files, Reader::Person, move || {
             if allowed { Ok(()) } else { Err("denied") }
         })
     };

@@ -56,7 +56,7 @@ again.
 
 `system.checks` also opens the files that `labby serve` opens at startup:
 `installation-id`, the auth store, `usage.db`, `task-routes.db`,
-`codemode_journal.db`, the agent inbox, and the File Stash database. They are
+`codemode_journal.db`, `code-mode-runs.db`, the agent inbox, and the File Stash database. They are
 opened read-only, and nothing is created or repaired. A damaged file, or one from
 a newer Labby, is a failed `state:<file>` finding with its path and what does not
 work without it. `setup check` includes the same result as its `state_files`
@@ -84,6 +84,7 @@ store that is repaired or damaged later changes `/ready` only after a restart.
 | `bootstrap_env_reload_degraded` | First-run setup could not reload the environment file it generated. |
 | `browser_sessions_unavailable` | The auth store is unavailable in bearer mode, so browser sign-in is off. |
 | `codemode_journal_unavailable` | Code Mode journaling is enabled but its store did not open. |
+| `codemode_runs_unavailable` | The record of running Code Mode tasks did not open, so a restart loses what they did. |
 | `file_stash_unavailable` | [File Stash](./STASH.md) is enabled but its store is blocked. |
 | `gateway_feature_unavailable` | Upstreams are configured but this build has no gateway feature. |
 | `log_file_unavailable` | Labby cannot write records to the log directory. |

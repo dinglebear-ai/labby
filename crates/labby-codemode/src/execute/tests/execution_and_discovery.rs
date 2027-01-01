@@ -205,15 +205,21 @@ fn oversized_response_drops_soft_warning_before_hard_truncation() {
 #[test]
 fn apply_ui_opt_in_unwraps_and_attaches_captured_link() {
     let broker: CodeModeBroker<'_, NoopHost> = CodeModeBroker::new(None);
-    *broker.ui_capture.lock().unwrap() = Some(UiLink {
-        ui_meta: json!({ "resourceUri": "ui://axon/status-dashboard" }),
-    });
+    *broker.ui_capture.lock().unwrap() = Some(UiLink::widget(
+        json!({ "resourceUri": "ui://axon/status-dashboard" }),
+    ));
     let mut response = response_with_result(json!({ "__ui": { "degraded": false } }));
     broker.apply_ui_opt_in(&mut response);
     // Inner payload is surfaced as `result`, wrapper removed.
     assert_eq!(response.result, Some(json!({ "degraded": false })));
     assert_eq!(
-        response.ui.as_ref().expect("widget attached").ui_meta["resourceUri"],
+        response
+            .ui
+            .as_ref()
+            .expect("widget attached")
+            .ui_meta
+            .as_ref()
+            .unwrap()["resourceUri"],
         "ui://axon/status-dashboard"
     );
 }
@@ -233,9 +239,9 @@ fn apply_ui_opt_in_without_optin_is_noop() {
 #[test]
 fn apply_ui_opt_in_surfaces_direct_ui_tool_result() {
     let broker: CodeModeBroker<'_, NoopHost> = CodeModeBroker::new(None);
-    *broker.ui_capture.lock().unwrap() = Some(UiLink {
-        ui_meta: json!({ "resourceUri": "ui://ytdl-mcp/youtube-search.html" }),
-    });
+    *broker.ui_capture.lock().unwrap() = Some(UiLink::widget(
+        json!({ "resourceUri": "ui://ytdl-mcp/youtube-search.html" }),
+    ));
 
     let mut response = response_with_result(json!({
         "query": "phish",
@@ -246,7 +252,13 @@ fn apply_ui_opt_in_surfaces_direct_ui_tool_result() {
     broker.apply_ui_opt_in(&mut response);
 
     assert_eq!(
-        response.ui.as_ref().expect("widget attached").ui_meta["resourceUri"],
+        response
+            .ui
+            .as_ref()
+            .expect("widget attached")
+            .ui_meta
+            .as_ref()
+            .unwrap()["resourceUri"],
         "ui://ytdl-mcp/youtube-search.html"
     );
 }

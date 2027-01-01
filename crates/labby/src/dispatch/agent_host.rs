@@ -42,6 +42,7 @@ mod artifacts;
 pub mod automations;
 pub mod devices;
 pub mod mcp_tokens;
+mod memory;
 mod moves;
 pub mod peers;
 pub mod pulse;
@@ -1689,6 +1690,7 @@ pub async fn installation_host(
         if let Some(keeper) = gate.keeper() {
             host.set_keeper(Arc::new(keeper));
         }
+        host.set_recaller(Arc::new(gate.recaller()));
         // Without its automations the host still serves chats, and says to its
         // clients that it has none.
         let gate: Arc<dyn labby_agent_host::host::OwnerGate> = Arc::new(gate);

@@ -1,3 +1,5 @@
+#[cfg(feature = "gateway")]
+pub mod a2ui;
 pub(crate) mod access;
 pub(crate) mod access_bootstrap;
 pub(crate) mod access_errors;
@@ -34,6 +36,7 @@ pub mod file_stash;
 pub mod gateway;
 pub mod helpers;
 pub mod lab_admin;
+pub mod memory;
 pub mod oauth_relay;
 #[cfg(feature = "gateway")]
 pub mod oauth_subject;

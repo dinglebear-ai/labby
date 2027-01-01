@@ -242,6 +242,20 @@ fn explanations() -> Vec<Explanation> {
             ..Explanation::default()
         },
         Explanation {
+            key: "gateway.prompt_menu",
+            label: "Prompt menu",
+            description: "Some AI apps have a menu of ready-made prompts. Put the skills and snippets you use most in it, one per line: skill:NAME, snippet:NAME, or the skill:// address of a connected server's skill. Each person sees only what they can open.",
+            group: "Servers",
+            default: Some(json!([])),
+            for_example: Some(
+                "With skill:review-pr here, an app that has the menu shows “Skill: review-pr”.",
+            ),
+            effect: Some(
+                "The general entries for skills, snippets, files and actions are always there.",
+            ),
+            ..Explanation::default()
+        },
+        Explanation {
             key: "gateway.auto_reconnect",
             label: "Bring lost servers back",
             description: "Sometimes a server that Labby uses goes away, for example when its computer restarts. Turn on and Labby keeps trying and connects again by itself: after 30 seconds at first, then less often. It leaves out servers that you sign in to. Turn off and you reconnect it by hand.",

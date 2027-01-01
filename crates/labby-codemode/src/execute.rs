@@ -50,7 +50,7 @@ const LAB_INTERNAL_NAMESPACE: &str = "__lab_internal";
 const MAX_SEMANTIC_QUERY_BYTES: usize = 8 * 1024;
 
 /// Maximum identifier/URI size accepted by progressive-disclosure bridges.
-const MAX_CAPABILITY_IDENTIFIER_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CAPABILITY_IDENTIFIER_BYTES: usize = 8 * 1024;
 
 /// Reserve time for the host to serialize and return the final MCP result.
 ///
@@ -320,7 +320,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                     surface = "dispatch",
                     service = "code_mode",
                     action = "mcp_app.opt_in",
-                    resource_uri = ui_resource_uri(&ui.ui_meta).unwrap_or("<unknown>"),
+                    resource_uri = ui.resource_uri().unwrap_or("<inline>"),
                     "attached captured MCP App widget to execute response"
                 ),
                 None if had_ui_opt_in => {
@@ -347,6 +347,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
 }
 
 mod dispatch;
+mod internal_calls;
 mod policy;
 mod proxy;
 use policy::*;

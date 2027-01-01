@@ -1844,6 +1844,39 @@ async fn code_mode_host_blocks_destructive_calls_for_read_only_callers() {
     assert!(err.user_message().contains("alpha::delete"));
 }
 
+#[tokio::test]
+async fn upstream_named_unraid_is_routed_like_any_other() {
+    let (manager, pool) =
+        code_mode_manager_with_upstreams(vec![fixture_http_upstream("unraid")]).await;
+    let mut entry = healthy_entry_with_tool("unraid", "delete");
+    entry
+        .tools
+        .get_mut("delete")
+        .expect("fixture tool")
+        .destructive = true;
+    pool.insert_entry_for_tests("unraid", entry).await;
+
+    // The upstream's own tool metadata decides, so the call reached it.
+    let err = CodeModeHost::call_tool(
+        &manager,
+        "unraid::delete",
+        json!({}),
+        &CodeModeCaller::Scoped {
+            host_context: Default::default(),
+            capabilities: labby_codemode::CodeModeCallerCapabilities::default(),
+            sub: Some("user-1".to_string()),
+        },
+        CodeModeSurface::Mcp,
+        &ToolScope::new(Vec::new(), Vec::new()),
+        labby_codemode::ExecCtx::none(),
+    )
+    .await
+    .expect_err("read-only caller must not execute destructive tool");
+
+    assert_eq!(err.kind(), "forbidden");
+    assert!(err.user_message().contains("unraid::delete"));
+}
+
 /// The read-only Code Mode gate rests entirely on the upstream's own
 /// `readOnlyHint`; the operator-held `trusted_read_only_tools` allowlist that
 /// used to be a second required conjunct is retired. These two tests pin both

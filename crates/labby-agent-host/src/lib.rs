@@ -27,6 +27,7 @@ pub mod usage;
 
 mod client_tools;
 mod error;
+mod remembered;
 mod side_chat;
 mod summary;
 #[cfg(test)]
@@ -35,6 +36,7 @@ mod types;
 
 pub use error::{AgentHostError, Result};
 pub use map::OwnNames;
+pub use remembered::Recaller;
 pub use types::{
     AccountId, AccountLaunch, AccountResolver, AgentHistory, AttachedChat, ForkPoint, KeptLook,
     KeptReply, LimitReached, Looked, McpEndpoint, OwnerId, ProviderEvent, ProviderEventSink,

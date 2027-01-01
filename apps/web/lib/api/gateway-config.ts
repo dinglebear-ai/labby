@@ -35,6 +35,10 @@ export function oauthRelayActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/oauth_relay`
 }
 
+export function memoryActionUrl(baseUrl?: string): string {
+  return `${normalizeGatewayApiBase(baseUrl)}/memory`
+}
+
 export function agentHostActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/agent-host`
 }
