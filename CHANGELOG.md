@@ -27,6 +27,12 @@ identifiers were removed. Commit links remain the authoritative historical recor
   get the current step, the running call and that server's own progress; a run that
   became a task shows the same line in its `statusMessage`. See
   [Progress during a run](docs/dev/CODE_MODE.md#progress-during-a-run).
+- **mcp:** Labby in ChatGPT, through OpenAI's MCP extensions: a page in the
+  sidebar with your Stash files and server status, a viewer for Markdown, JSON,
+  CSV and other text files, Labby items to @-mention, and confirmations with a
+  named button. On by default; `[mcp.extensions.openai] enabled = false` turns it
+  off. Labby's tools now have their own icons. See
+  [OpenAI Extensions](docs/surfaces/MCP.md#openai-extensions).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

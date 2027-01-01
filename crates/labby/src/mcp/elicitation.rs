@@ -1,3 +1,5 @@
+#[cfg(feature = "gateway")]
+use labby_gateway::upstream::pool::openai_forms;
 use rmcp::model::{
     CallToolRequestParams, ElicitRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
     ElicitationSchema, InputRequest, InputRequests, InputRequiredResult, PrimitiveSchemaDefinition,
@@ -9,6 +11,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) const DESTRUCTIVE_CONFIRMATION_INPUT: &str = "destructive_confirmation";
+/// The answer of a form with a button, and its one value.
+const BUTTON_PROPERTY: &str = "decision";
+const BUTTON_YES: &str = "yes";
 /// Claude may take almost four minutes to bring an answer back, and asks servers
 /// to accept one for at least that long after the question.
 const CONFIRMATION_TTL: Duration = Duration::from_mins(5);
@@ -20,6 +25,8 @@ struct PendingConfirmation {
     binding: String,
     owner: String,
     expires: Instant,
+    /// It was asked with a button. The setting can change before the answer.
+    button: bool,
 }
 
 fn pending_confirmations() -> &'static Mutex<HashMap<String, PendingConfirmation>> {
@@ -71,11 +78,101 @@ pub(crate) fn destructive_confirmation(
     binding: &str,
     owner: &str,
 ) -> DestructiveConfirmation {
+    if shows_buttons(request) {
+        let button = button_label(request);
+        return ask(request, question.to_owned(), Some(&button), binding, owner);
+    }
     let message = format!("{question} Set `confirm` to true to proceed.");
-    confirmation(request, message, binding, owner)
+    ask(request, message, None, binding, owner)
 }
 
-/// Whether the caller can put a question to a person.
+/// Whether the app shows OpenAI's extended forms, where the answer is a button
+/// named after the action instead of a box to tick.
+#[cfg(feature = "gateway")]
+fn shows_buttons(request: &CallToolRequestParams) -> bool {
+    use labby_runtime::mcp_extensions::{McpExtension, enabled};
+    enabled(McpExtension::OpenAi)
+        && request
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.client_capabilities())
+            .is_some_and(|capabilities| openai_forms::supported(&capabilities))
+}
+#[cfg(not(feature = "gateway"))]
+fn shows_buttons(_: &CallToolRequestParams) -> bool {
+    false
+}
+
+/// What the button that says yes reads: the action's own verb.
+fn button_label(request: &CallToolRequestParams) -> String {
+    let action = request
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get("action"))
+        .and_then(Value::as_str)
+        // An atomic tool is named after its action.
+        .unwrap_or(&request.name);
+    if action == "stash.grants.create" {
+        return "Share".to_owned();
+    }
+    let verb = action.rsplit('.').next().unwrap_or(action);
+    let mut letters = verb.chars();
+    letters.next().map_or_else(
+        || "Continue".to_owned(),
+        |first| {
+            first
+                .to_uppercase()
+                .chain(letters.map(|letter| if letter == '_' { ' ' } else { letter }))
+                .collect()
+        },
+    )
+}
+
+/// The question as a core form with a box to tick.
+fn checkbox_form(message: String) -> Option<ElicitRequest> {
+    let requested_schema = ElicitationSchema::builder()
+        // Not required: a client may leave out a box that nobody ticked, and a
+        // missing answer counts as no.
+        .property(
+            "confirm",
+            PrimitiveSchemaDefinition::Boolean(rmcp::model::BooleanSchema::default()),
+        )
+        .build()
+        .ok()?;
+    Some(ElicitRequest::new(
+        ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message,
+            requested_schema,
+        },
+    ))
+}
+
+/// The question as an extended form with one button. Its property is required,
+/// so the button takes the place of the app's own Accept.
+#[cfg(feature = "gateway")]
+fn button_form(message: String, button: &str) -> Option<ElicitRequest> {
+    openai_forms::extended_form(
+        message,
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                (BUTTON_PROPERTY): {
+                    "type": "string",
+                    "oneOf": [{ "const": BUTTON_YES, "title": button }]
+                }
+            },
+            "required": [BUTTON_PROPERTY],
+            "x-openai-accept-options-property": BUTTON_PROPERTY
+        }),
+    )
+}
+#[cfg(not(feature = "gateway"))]
+fn button_form(_: String, _: &str) -> Option<ElicitRequest> {
+    None
+}
+
+/// Whether the client shows forms of the core protocol.
 pub(crate) fn supports_confirmation(request: &CallToolRequestParams) -> bool {
     request
         .meta
@@ -92,7 +189,26 @@ pub(crate) fn confirmation(
     binding: &str,
     owner: &str,
 ) -> DestructiveConfirmation {
-    if !supports_confirmation(request) {
+    ask(request, message, None, binding, owner)
+}
+
+fn ask(
+    request: &CallToolRequestParams,
+    message: String,
+    button: Option<&str>,
+    binding: &str,
+    owner: &str,
+) -> DestructiveConfirmation {
+    let asks_with_button = button.is_some();
+    // An older client declares only the extension when it shows its forms.
+    let older = || {
+        request
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.protocol_version())
+            .is_none_or(|version| version < rmcp::model::ProtocolVersion::V_2026_07_28)
+    };
+    if !supports_confirmation(request) && !(asks_with_button && older()) {
         return DestructiveConfirmation::NotAsked;
     }
 
@@ -135,12 +251,13 @@ pub(crate) fn confirmation(
         }
         let accepted = answer.is_some_and(|result| {
             result.action == ElicitationAction::Accept
-                && result
-                    .content
-                    .as_ref()
-                    .and_then(|content| content.get("confirm"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
+                && result.content.as_ref().is_some_and(|content| {
+                    if pending.button {
+                        content.get(BUTTON_PROPERTY).and_then(Value::as_str) == Some(BUTTON_YES)
+                    } else {
+                        content.get("confirm").and_then(Value::as_bool) == Some(true)
+                    }
+                })
         });
         return if accepted {
             DestructiveConfirmation::Proceed
@@ -149,25 +266,15 @@ pub(crate) fn confirmation(
         };
     }
 
-    let Ok(schema) = ElicitationSchema::builder()
-        // Not required: a client may leave out a box that nobody ticked, and a
-        // missing answer counts as no.
-        .property(
-            "confirm",
-            PrimitiveSchemaDefinition::Boolean(rmcp::model::BooleanSchema::default()),
-        )
-        .build()
-    else {
+    let Some(form) = (match button {
+        Some(button) => button_form(message, button),
+        None => checkbox_form(message),
+    }) else {
         return DestructiveConfirmation::Refused;
-    };
-    let params = ElicitRequestParams::FormElicitationParams {
-        meta: None,
-        message,
-        requested_schema: schema,
     };
     let requests = InputRequests::from([(
         DESTRUCTIVE_CONFIRMATION_INPUT.to_string(),
-        InputRequest::Elicitation(ElicitRequest::new(params)),
+        InputRequest::Elicitation(form),
     )]);
     let mut nonce = [0_u8; 32];
     if getrandom::fill(&mut nonce).is_err() {
@@ -197,6 +304,7 @@ pub(crate) fn confirmation(
             binding: binding.to_owned(),
             owner: owner.to_owned(),
             expires: now + CONFIRMATION_TTL,
+            button: asks_with_button,
         },
     );
     let mut result = InputRequiredResult::from_input_requests(requests);

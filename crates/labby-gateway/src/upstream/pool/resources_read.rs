@@ -544,6 +544,15 @@ impl UpstreamPool {
         .await
     }
 
+    /// Whether a read of `resource_uri` from `upstream_name` would be passed
+    /// on: the server's resources are served and its policy exposes this one.
+    pub async fn serves_resource(&self, upstream_name: &str, resource_uri: &str) -> bool {
+        let catalog = self.catalog.read().await;
+        catalog.get(upstream_name).is_some_and(|entry| {
+            entry.proxy_resources && resource_exposed(&entry.resource_exposure_policy, resource_uri)
+        })
+    }
+
     /// Whether `resource_uri` (bare, upstream-native) is exposed by the cached
     /// `expose_resources` policy for `upstream_name`.
     ///

@@ -5623,9 +5623,14 @@ async fn list_tools_paginates_large_builtin_catalog() {
         first.tools.len(),
         crate::mcp::pagination::MCP_LIST_PAGE_SIZE
     );
-    assert_eq!(first.tools[0].name.as_ref(), MCP_APP_TOOL_NAME);
-    assert_eq!(first.tools[1].name.as_ref(), "service_000");
-    assert_eq!(first.tools[99].name.as_ref(), "service_098");
+    assert!(
+        first.tools[..3]
+            .iter()
+            .all(|tool| crate::mcp::openai::is_tool(&tool.name))
+    );
+    assert_eq!(first.tools[3].name.as_ref(), MCP_APP_TOOL_NAME);
+    assert_eq!(first.tools[4].name.as_ref(), "service_000");
+    assert_eq!(first.tools[99].name.as_ref(), "service_095");
     assert!(
         first
             .next_cursor
@@ -5663,8 +5668,8 @@ async fn list_tools_paginates_large_builtin_catalog() {
         second.tools.len(),
         crate::mcp::pagination::MCP_LIST_PAGE_SIZE
     );
-    assert_eq!(second.tools[0].name.as_ref(), "service_099");
-    assert_eq!(second.tools[99].name.as_ref(), "service_198");
+    assert_eq!(second.tools[0].name.as_ref(), "service_096");
+    assert_eq!(second.tools[99].name.as_ref(), "service_195");
     assert!(
         second
             .next_cursor
@@ -5690,10 +5695,10 @@ async fn list_tools_paginates_large_builtin_catalog() {
         )
         .await
         .expect("third page");
-    assert_eq!(third.tools.len(), 52);
-    assert_eq!(third.tools[0].name.as_ref(), "service_199");
-    assert_eq!(third.tools[50].name.as_ref(), "service_249");
-    assert_eq!(third.tools[51].name.as_ref(), SETTINGS_TOOL_NAME);
+    assert_eq!(third.tools.len(), 55);
+    assert_eq!(third.tools[0].name.as_ref(), "service_196");
+    assert_eq!(third.tools[53].name.as_ref(), "service_249");
+    assert_eq!(third.tools[54].name.as_ref(), SETTINGS_TOOL_NAME);
     assert!(third.next_cursor.is_none());
     assert!(
         running
@@ -5706,7 +5711,7 @@ async fn list_tools_paginates_large_builtin_catalog() {
         "only the final revision-validated page publishes the baseline"
     );
     assert!(
-        Arc::ptr_eq(&first.tools[1].input_schema, &second.tools[0].input_schema),
+        Arc::ptr_eq(&first.tools[4].input_schema, &second.tools[0].input_schema),
         "built-in tools should reuse the cached stable action schema across list pages"
     );
 }
@@ -5754,9 +5759,9 @@ async fn list_tools_pagination_is_independent_of_registry_insertion_order() {
     let rebuilt = collect_names(reverse_large_test_registry(1000)).await;
 
     assert_eq!(ascending, rebuilt);
-    assert_eq!(ascending.len(), 1002);
-    assert_eq!(ascending[0], MCP_APP_TOOL_NAME);
-    assert_eq!(ascending[1001], SETTINGS_TOOL_NAME);
+    assert_eq!(ascending.len(), 1005);
+    assert_eq!(ascending[3], MCP_APP_TOOL_NAME);
+    assert_eq!(ascending[1004], SETTINGS_TOOL_NAME);
     assert!(ascending.is_sorted());
 }
 

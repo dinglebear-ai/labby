@@ -41,8 +41,20 @@ impl LabMcpServer {
     /// server cannot serve the extension.
     fn extension_capabilities(&self, extension: McpExtension) -> Vec<(&'static str, JsonObject)> {
         match extension {
-            McpExtension::OpenAi
-            | McpExtension::Interceptors
+            #[cfg(feature = "gateway")]
+            McpExtension::OpenAi => {
+                if super::openai::served_on(&self.registry, &self.route_scope) {
+                    vec![(
+                        labby_gateway::upstream::pool::extensions::MENTIONS_EXTENSION_ID,
+                        super::openai::mentions_capability(),
+                    )]
+                } else {
+                    Vec::new()
+                }
+            }
+            #[cfg(not(feature = "gateway"))]
+            McpExtension::OpenAi => Vec::new(),
+            McpExtension::Interceptors
             | McpExtension::Filesystems
             | McpExtension::Labels
             | McpExtension::Dpop => Vec::new(),

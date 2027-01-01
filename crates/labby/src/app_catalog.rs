@@ -50,6 +50,9 @@ pub(crate) static SETTINGS_APP_VERSION: std::sync::LazyLock<String> =
 #[cfg(feature = "gateway")]
 pub(crate) static MCP_APPS_APP_VERSION: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| bridged_app_content_version(crate::app_assets::MCP_APPS_APP_HTML));
+#[cfg(feature = "gateway")]
+pub(crate) static OPENAI_APP_VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| bridged_app_content_version(crate::app_assets::OPENAI_APP_HTML));
 
 /// Canonical enabled Labby-owned app identities and content revisions.
 pub(crate) fn enabled_versions(
