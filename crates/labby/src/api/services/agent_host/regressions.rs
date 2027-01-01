@@ -415,8 +415,14 @@ async fn approval_rules_are_changed_by_a_person_who_signed_in() {
         let (state, mut auth) = unreadable();
         auth.scopes = vec![scope.into()];
         auth.via_session = session;
-        let params = serde_json::json!({"tool": "Bash", "match": "git status"});
-        let request = serde_json::json!({"action": format!("agent_host.approvals.{action}"), "params": params});
+        let params = if action == "relay.join" {
+            // Another Labby's rules come with its settings.
+            serde_json::json!({"code": "made-up", "follow_settings": true})
+        } else {
+            serde_json::json!({"tool": "Bash", "match": "git status"})
+        };
+        let request =
+            serde_json::json!({"action": format!("agent_host.{action}"), "params": params});
         let request = Json(serde_json::from_value(request).unwrap());
         let (auth, who) = (Some(Extension(auth)), who.map(Extension));
         let refused = handle_action(
@@ -435,7 +441,14 @@ async fn approval_rules_are_changed_by_a_person_who_signed_in() {
     };
     let credential =
         || VerifiedIdentity::local_credential(Authenticator::ProductCredential, "made-up").unwrap();
-    for change in ["add", "set", "remove", "import"] {
+    for change in [
+        "approvals.add",
+        "approvals.set",
+        "approvals.remove",
+        "approvals.import",
+        "relay.follow_settings",
+        "relay.join",
+    ] {
         // An access credential, and a browser's session that came from one.
         for (session, who) in [(false, Some(credential())), (true, None)] {
             let refused = ask(change, "lab:admin", session, who).await.unwrap_err();
@@ -458,7 +471,7 @@ async fn approval_rules_are_changed_by_a_person_who_signed_in() {
         );
     }
     // To look is no change.
-    let list = ask("list", "lab:admin", false, Some(credential())).await;
+    let list = ask("approvals.list", "lab:admin", false, Some(credential())).await;
     assert!(list.err().is_none_or(|refused| !refused.contains(REFUSED)));
 }
 

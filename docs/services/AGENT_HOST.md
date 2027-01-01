@@ -1628,7 +1628,8 @@ call is confirmed as `setting`, with the rule or folder under
 `_meta.labby.approvedBy`, and the log has a line with the rule's id.
 
 Only a person who signed in, or Labby's own token on the machine, changes the
-list. An access credential, an agent session's own token and Code Mode can't. This
+list, or has this Labby take another one's settings, since its rules come along.
+An access credential, an agent session's own token and Code Mode can't. This
 is no wall against an agent that runs as Labby's OS user: it can write Labby's
 files, as it can every file of that user (see [Contract](#contract)).
 

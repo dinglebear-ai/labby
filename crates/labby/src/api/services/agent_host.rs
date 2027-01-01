@@ -302,7 +302,7 @@ async fn handle_action(
     }
     // An agent can be given an access credential, and would then allow itself
     // what it likes.
-    if withdrawable && accounts::approvals::changes(&request.action) {
+    if withdrawable && accounts::approvals::changes(&request.action, &request.params) {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "what agents may do unasked is changed by a person who signed in, or with this Labby's own token, not with an access credential".into(),
             required_scopes: vec!["lab:admin".into()],

@@ -139,7 +139,8 @@ fn every_action_but_the_list_needs_a_person_who_signed_in() {
     let mine = ACTIONS
         .iter()
         .filter(|spec| spec.name.starts_with(super::PREFIX));
-    let (changing, rest): (Vec<_>, Vec<_>) = mine.partition(|spec| changes(spec.name));
+    let (changing, rest): (Vec<_>, Vec<_>) =
+        mine.partition(|spec| changes(spec.name, &Value::Null));
     assert!(
         changing
             .iter()
@@ -152,5 +153,8 @@ fn every_action_but_the_list_needs_a_person_who_signed_in() {
     );
     assert_eq!(changing.len(), 4);
     // One that is added later counts as a change too.
-    assert!(changes("agent_host.approvals.made-up") && !changes("agent_host.accounts.add"));
+    assert!(
+        changes("agent_host.approvals.made-up", &Value::Null)
+            && !changes("agent_host.accounts.add", &Value::Null)
+    );
 }

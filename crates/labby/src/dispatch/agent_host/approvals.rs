@@ -18,11 +18,19 @@ pub const PREFIX: &str = "agent_host.approvals.";
 
 /// Whether `action` changes what agents may do unasked, and so needs a person
 /// who signed in, or this Labby's own token.
+///
+/// To follow another Labby's settings is such a change: its rules come along.
 #[must_use]
-pub fn changes(action: &str) -> bool {
-    action
-        .strip_prefix(PREFIX)
-        .is_some_and(|action| action != "list")
+pub fn changes(action: &str, params: &Value) -> bool {
+    match action {
+        "agent_host.relay.follow_settings" => true,
+        "agent_host.relay.join" => {
+            !matches!(params["follow_settings"], Value::Null | Value::Bool(false))
+        }
+        _ => action
+            .strip_prefix(PREFIX)
+            .is_some_and(|action| action != "list"),
+    }
 }
 
 /// The installation's rules and trusted folders.
