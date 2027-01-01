@@ -40,7 +40,7 @@ async fn a_token_that_only_resembles_a_reference_is_refused() {
 async fn chats_are_only_for_who_may_use_the_machines_login() {
     let dir = tempfile::tempdir().unwrap();
     let named = ["user-test".to_owned()];
-    let accounts = open_accounts(&dir.path().join("agent-host"), &named).unwrap();
+    let accounts = open_accounts(&dir.path().join("agent-host"), &named, &BTreeMap::new()).unwrap();
     let (events, _received) = tokio::sync::mpsc::channel(1);
     let none = labby_agent_host::provider::LaunchSpec {
         command: "no-agent-here".into(),
@@ -96,5 +96,30 @@ async fn chats_are_only_for_who_may_use_the_machines_login() {
     ] {
         let error = dispatch(&context, action, params).await.unwrap_err();
         assert_eq!(error.kind(), "not_found");
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_with_claude_code_is_for_one_claude_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = context(&dir);
+    for (params, kind) in [
+        (
+            json!({ "provider": "codex", "label": "x" }),
+            "invalid_param",
+        ),
+        (json!({ "provider": "claude" }), "missing_param"),
+        (json!({ "account_id": "missing" }), "not_found"),
+        (
+            json!({ "account_id": "id-1", "label": "x" }),
+            "invalid_param",
+        ),
+    ] {
+        let mut params = params;
+        params["method"] = json!("claude_code");
+        let error = dispatch(&context, "agent_host.accounts.sign_in", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{params}");
     }
 }

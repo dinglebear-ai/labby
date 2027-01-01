@@ -56,7 +56,7 @@ dotenv secrets, access/auth databases, snippets, gateway state,
 `code-mode-artifacts/`, `code-mode-workspaces/`, and other
 future state without relying on a maintained filename allowlist. It excludes
 `lifecycle.lock`, `browser/browser.db.lock`, the restore transaction's
-`restore.journal.json`, `agent-host/workspaces/`, the log files in `logs/`, and the caches that Labby and
+`restore.journal.json`, `agent-host/workspaces/`, `agent-host/claude-logins/`, the log files in `logs/`, and the caches that Labby and
 Codex fill again themselves: `skill-sources/` and each Codex account's
 `agent-host/codex/<account id>/tmp/` and `.tmp/`. A new host therefore has to
 reach the same git servers, for skills and for Codex plugin sources. Recovery also acquires the existing browser storage
@@ -76,6 +76,14 @@ including the symbolic and hard links that durable state refuses, so back up
 anything there that you need separately. Restore neither changes nor deletes
 what is in it. Because the session index does return to the backup time, a
 folder can remain for a session the index no longer lists.
+
+`agent-host/claude-logins/` holds the Claude accounts with
+[Claude Code's own login](../services/AGENT_HOST.md#claude-codes-own-login).
+Labby does not copy that login, so on a new host these accounts come back as not
+signed in: sign in to each again. Their chats are in `~/.claude`, or where
+`[agent_host.claude]` `env` puts them. If Labby can write in neither, as under its
+own Linux service, they are in `agent-host/claude-logins/shared/`, which the
+export leaves out too.
 
 Restore leaves these caches alone as well. On a new host, skills from git
 sources return with the first successful fetch, so that host must reach the git

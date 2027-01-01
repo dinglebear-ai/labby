@@ -159,6 +159,7 @@ pub(super) fn insert_in(tx: &Connection, row: &NewAccount) -> Result<Account> {
         owner: row.owner.clone(),
         provider: row.provider,
         chatgpt: row.provider == ProviderKind::Codex && row.sealed.is_some(),
+        claude_code: row.provider == ProviderKind::Claude && row.sealed.is_none() && !machine_login,
         label: row.label.clone(),
         is_default,
         machine_login,
@@ -289,6 +290,26 @@ pub(super) fn reseal(
     Ok(account)
 }
 
+/// Drop the sealed secret of an account that Claude Code signs in from now on.
+/// It is not shared any more, since that login stays on this machine.
+pub(super) fn unseal(
+    connection: &mut Connection,
+    owner: &OwnerId,
+    id: &AccountId,
+) -> Result<Account> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    owned(&tx, owner, id)?;
+    tx.execute(
+        "UPDATE accounts SET sealed = NULL WHERE id = ?1",
+        [id.as_str()],
+    )?;
+    tx.execute("DELETE FROM shared WHERE id = ?1", [id.as_str()])?;
+    tx.execute("DELETE FROM loans WHERE account_id = ?1", [id.as_str()])?;
+    let account = owned(&tx, owner, id)?;
+    tx.commit()?;
+    Ok(account)
+}
+
 pub(super) fn remove(
     connection: &mut Connection,
     owner: &OwnerId,
@@ -305,7 +326,8 @@ pub(super) fn remove(
     }
     tx.execute("DELETE FROM shared WHERE id = ?1", [id.as_str()])?;
     tx.execute("DELETE FROM accounts WHERE id = ?1", [id.as_str()])?;
-    if account.provider == ProviderKind::Codex && !account.machine_login {
+    // Also of a Claude account with a token: a sign-in can just be giving it one.
+    if !account.machine_login {
         tx.execute(
             "INSERT OR IGNORE INTO removed_codex_accounts (account_id) VALUES (?1)",
             [id.as_str()],
@@ -315,7 +337,7 @@ pub(super) fn remove(
     Ok(account)
 }
 
-/// Whether `id` was a Codex account with a home of its own, and is gone.
+/// Whether `id` was an account that can have had a home of its own, and is gone.
 pub(super) fn was_removed(connection: &mut Connection, id: &AccountId) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM removed_codex_accounts WHERE account_id = ?1)
@@ -403,7 +425,12 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     };
     let machine_login = machine::is(&AccountId::new(id.as_str()));
     // The machine's own login stays there, also when its pool is shared.
-    let shared = row.get::<_, bool>(14)? && !machine_login;
+    // So does one that Claude Code keeps.
+    let claude_code = provider == ProviderKind::Claude.as_str()
+        && sealed.is_none()
+        && mirrored.is_none()
+        && !machine_login;
+    let shared = row.get::<_, bool>(14)? && !machine_login && !claude_code;
     // Codex keeps the login of any other Codex account itself.
     let has_login = match &mirrored {
         Some(mirrored) => chatgpt::is_version(&mirrored.version),
@@ -412,6 +439,7 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Result<StoredAccount>> {
     Ok(parsed.map(|(provider, created_at)| StoredAccount {
         account: Account {
             machine_login,
+            claude_code,
             chatgpt: provider == ProviderKind::Codex && has_login,
             id: AccountId::new(id),
             owner: OwnerId::new(owner),
