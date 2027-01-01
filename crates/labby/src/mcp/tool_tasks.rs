@@ -363,16 +363,11 @@ mod promote {
                                 }
                             }
                         };
-                        task.set_status_message(match &outcome {
-                            // A script that threw or timed out completes the
-                            // task, with an error as its result.
-                            Ok(Ok(result)) if result.is_error != Some(true) => "Finished",
-                            Ok(_) | Err(_) => "Failed",
-                        });
                         let Ok(result) = outcome else {
                             tracing::error!(surface = "mcp", service = "codemode",
                                 action = "tool_task.failed", task_id, kind = "panic",
                                 elapsed_ms = started.elapsed().as_millis(), "tool task panicked");
+                            task.set_status_message("Failed");
                             return Err(TaskExit::Error(ErrorData::internal_error(
                                 "Tool task failed",
                                 None,
@@ -395,6 +390,10 @@ mod promote {
                             )
                             .await;
                         }
+                        // Last, so that no poll sees a working task say so. A
+                        // script that threw or timed out completes the task,
+                        // with an error as its result.
+                        task.set_status_message(if kind == "ok" { "Finished" } else { "Failed" });
                         result.map_err(TaskExit::Error)
                     }
                     .instrument(span),

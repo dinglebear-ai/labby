@@ -231,8 +231,9 @@ impl Drop for ClockPause {
     }
 }
 
-/// Reserved for the keys of a question that Labby asks on its own account, for
-/// example to sign in to a server, so that the run's status says who is asking.
+/// Reserved for the keys of a question that Labby asks on its own account, such
+/// as before a call that cannot be undone, so that the run's status says who is
+/// asking.
 /// The keys of a question that comes from a call start with that call.
 pub const LABBY_INPUT_KEY_PREFIX: &str = "labby.";
 

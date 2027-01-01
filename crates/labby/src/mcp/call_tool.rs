@@ -1461,13 +1461,15 @@ impl LabMcpServer {
                 return Box::pin(crate::mcp::codemode_progress::reporting(
                     context,
                     |context| {
-                        self.call_tool_codemode_routed(
+                        // Boxed here, so that the large future is not copied
+                        // through the frames that wrap it.
+                        Box::pin(self.call_tool_codemode_routed(
                             service,
                             args,
                             context,
                             upstream_request.request_state.clone(),
                             upstream_request.input_responses.clone(),
-                        )
+                        ))
                     },
                 ))
                 .await;

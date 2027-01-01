@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use labby_runtime::redact::sanitize_error_text;
+use labby_runtime::redact::{SANITIZE_TRUNCATION_MARKER, sanitize_error_text};
 
 /// Longest step name, tool id or server message shown in a status.
 const MAX_PART_CHARS: usize = 160;
@@ -177,13 +177,16 @@ impl CallProgress {
     /// already ended is ignored. `message` is the server's own text, so it is
     /// redacted, cut and kept to one line.
     pub fn report(&self, progress: f64, total: Option<f64>, message: Option<&str>) {
-        let mut detail = match total.filter(|total| *total > 0.0 && *total < MAX_COUNT) {
+        let mut detail = match total.filter(|total| (0.1..MAX_COUNT).contains(total)) {
             Some(total) if progress.abs() < MAX_COUNT => {
                 format!("{}/{}", number(progress), number(total))
             }
             _ => String::new(),
         };
-        let message = message.map(one_line).filter(|message| !message.is_empty());
+        // It is shown in brackets, so it may not close them itself.
+        let message = message
+            .map(|message| one_line(message).replace('(', "[").replace(')', "]"))
+            .filter(|message| !message.is_empty());
         if let Some(message) = message {
             if detail.is_empty() {
                 let _ = write!(detail, "({message})");
@@ -265,26 +268,54 @@ pub(crate) fn internal_call_label(id: &str) -> Option<&'static str> {
     }
 }
 
-/// `·` separates the parts of a status, so a text may not bring its own.
+/// `text` as one short line without secrets, invisible characters or anything
+/// that looks like the `·` between the parts of a status.
 fn one_line(text: &str) -> String {
     let mut head = &text[..text.floor_char_boundary(MAX_INSPECTED_BYTES)];
-    if head.len() < text.len() {
+    let mut cut = head.len() < text.len();
+    if cut {
         // Half a word could be half a secret, which redaction would miss.
-        head = head
-            .rfind(char::is_whitespace)
-            .map_or(head, |end| &head[..end]);
+        head = &head[..head.rfind(char::is_whitespace).unwrap_or(0)];
     }
-    let flat = head
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('·', "-");
-    sanitize_error_text(&flat, MAX_PART_CHARS)
+    let clean: String = head
+        .chars()
+        .filter(|ch| !is_invisible(*ch))
+        .map(|ch| match ch {
+            '\u{00B7}' | '\u{0387}' | '\u{2022}' | '\u{2027}' | '\u{2219}' | '\u{22C5}'
+            | '\u{30FB}' | '\u{FF65}' => '-',
+            other => other,
+        })
+        .collect();
+    let flat = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Redact all of it and only then shorten it, for the same reason.
+    let redacted = sanitize_error_text(&flat, MAX_INSPECTED_BYTES);
+    let mut rest = redacted.chars();
+    let mut line: String = rest.by_ref().take(MAX_PART_CHARS).collect();
+    cut |= rest.next().is_some();
+    if cut {
+        line.push_str(SANITIZE_TRUNCATION_MARKER);
+    }
+    line.trim_start().to_owned()
+}
+
+/// Characters that show nothing but that a model still reads, or that change
+/// how the text around them is shown.
+fn is_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
 }
 
 /// At most one decimal, and none for a whole number.
 fn number(value: f64) -> String {
-    let rounded = (value * 10.0).round() / 10.0;
+    // Adding zero turns -0 into 0.
+    let rounded = (value * 10.0).round() / 10.0 + 0.0;
     format!("{rounded}")
 }
 

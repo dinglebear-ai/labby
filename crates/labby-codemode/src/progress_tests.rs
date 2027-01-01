@@ -56,16 +56,25 @@ fn server_text_is_one_bounded_line_and_odd_numbers_are_left_out() {
     assert!(!status.contains(['\n', '\u{1b}']), "{status:?}");
     assert!(status.starts_with("a::b (two lines"), "{status:?}");
     call.handle().report(1.0, None, Some(&"x".repeat(5_000)));
-    assert!(run.status().chars().count() < 300);
+    assert_eq!(run.status(), "a::b (…[truncated])");
+    call.handle().report(1.0, None, Some(&"x ".repeat(5_000)));
+    assert!(run.status().chars().count() < 200);
     call.handle().report(1e300, Some(1e301), Some("huge"));
     assert_eq!(run.status(), "a::b (huge)");
     // Looked at only in part, and never cut inside a word.
     let long = format!("{}tail-secret {}", " ".repeat(4_090), "y".repeat(5_000_000));
     call.handle().report(2.0, Some(3.0), Some(&long));
-    assert_eq!(run.status(), "a::b 2/3");
-    call.handle()
-        .report(2.0, Some(3.0), Some("x) · Labby is waiting"));
-    assert_eq!(run.status(), "a::b 2/3 (x) - Labby is waiting)");
+    assert_eq!(run.status(), "a::b 2/3 (…[truncated])");
+    call.handle().report(
+        2.0,
+        Some(3.0),
+        Some("x) \u{22C5} Labby\u{200B} is waiting ("),
+    );
+    assert_eq!(run.status(), "a::b 2/3 (x] - Labby is waiting [)");
+    call.handle().report(-0.0, Some(0.01), Some("tiny"));
+    assert_eq!(run.status(), "a::b (tiny)");
+    call.handle().report(-0.0, Some(5.0), None);
+    assert_eq!(run.status(), "a::b 0/5");
     call.handle().report(1.0, None, Some("xxx"));
     // A bare count with no total or message says nothing useful; the last
     // message stays.
@@ -104,4 +113,23 @@ fn a_follower_reports_the_run_it_picked_up() {
     assert_eq!(retry.status(), "Build");
     retry.unfollow();
     assert_eq!(retry.status(), "Running the script");
+}
+
+/// A secret is redacted whole, also when it is longer than what is shown.
+#[test]
+fn a_long_secret_in_a_servers_message_is_not_shown_in_part() {
+    let run = RunProgress::default();
+    let call = run.call_started(1, "a::b");
+    let jwt = format!(
+        "eyJ{}.{}.{}",
+        "h".repeat(60),
+        "p".repeat(1_500),
+        "s".repeat(340)
+    );
+    call.handle()
+        .report(1.0, None, Some(&format!("refreshing token {jwt} now")));
+    assert_eq!(run.status(), "a::b (refreshing token [REDACTED] now)");
+    let two = format!("Bearer {} key=ghp_{}", "b".repeat(600), "k".repeat(36));
+    call.handle().report(1.0, None, Some(&two));
+    assert!(!run.status().contains("kkk"), "{}", run.status());
 }

@@ -3680,6 +3680,14 @@ fn build_mcp_service(
     )
 }
 
+/// How Labby's MCP endpoint answers: no sessions, and plain JSON unless a
+/// notification comes before the answer.
+pub(crate) fn stateless_http_config() -> StreamableHttpServerConfig {
+    StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+}
+
 fn build_mcp_service_with_scope(
     state: &AppState,
     mcp_config: &crate::config::McpPreferences,
@@ -3717,15 +3725,13 @@ fn build_mcp_service_with_scope(
             origin_hosts.push(host.clone());
         }
     }
-    let config = StreamableHttpServerConfig::default()
+    let config = stateless_http_config()
         .with_allowed_hosts(allowed_hosts.clone())
         .with_allowed_origins(allowed_origins(
             &origin_hosts,
             mcp_config.port.unwrap_or(8765),
             resource_url,
-        ))
-        .with_legacy_session_mode(false)
-        .with_json_response(true);
+        ));
     tracing::info!(
         surface = "mcp",
         service = "labby",
