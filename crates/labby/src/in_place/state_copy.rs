@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const FOLDER: &str = "update-copy";
+pub(crate) const FOLDER: &str = crate::durable_state::UPDATE_COPY;
 /// Written last: without it there is no copy.
 const LIST: &str = "list.json";
 const FILES: &str = "files";
@@ -347,8 +347,7 @@ fn look_at(root: &Path, path: &Path, list: &mut List) -> Result<()> {
 /// What this module and the locks keep in the installation's folder, and what
 /// Labby builds again.
 fn is_left_out(relative: &Path) -> bool {
-    relative == Path::new(FOLDER)
-        || relative == Path::new(super::order::FILE)
+    relative == Path::new(super::order::FILE)
         || relative.extension() == Some(OsStr::new("lock"))
         || crate::durable_state::is_recreated(relative)
 }

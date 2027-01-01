@@ -1557,3 +1557,20 @@ fn logs_are_left_out_of_export_and_kept_by_restore() {
         b"before\nrestoring\n"
     );
 }
+
+/// Neither the socket nor the copied state of an update is state, and both can
+/// be there when nothing runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_an_update_leaves_is_not_collected() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap().join(".labby");
+    private_dir(&root).unwrap();
+    private_dir(&root.join(UPDATE_COPY)).unwrap();
+    write_private(&root.join(UPDATE_COPY).join("list.json"), b"{}").unwrap();
+    write_private(&root.join("config.toml"), b"").unwrap();
+    drop(std::os::unix::net::UnixListener::bind(root.join(UPDATE_SOCKET)).unwrap());
+    let mut files = Vec::new();
+    collect_files(&root, &root, &mut files).unwrap();
+    assert_eq!(files, [root.join("config.toml")]);
+}
