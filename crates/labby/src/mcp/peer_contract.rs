@@ -247,6 +247,9 @@ pub(crate) struct PeerCatalogAudience {
     pub(crate) skill_library_app_visible: bool,
     #[cfg(feature = "gateway")]
     pub(crate) session_messages_visible: bool,
+    /// The client says that it draws A2UI.
+    #[cfg(feature = "gateway")]
+    pub(crate) draws_surfaces: bool,
     #[cfg(feature = "gateway")]
     pub(crate) oauth_subject: Option<String>,
     #[cfg(feature = "gateway")]
@@ -350,6 +353,8 @@ impl Default for PeerCatalogAudience {
             skill_library_app_visible: false,
             #[cfg(feature = "gateway")]
             session_messages_visible: false,
+            #[cfg(feature = "gateway")]
+            draws_surfaces: false,
             #[cfg(feature = "gateway")]
             oauth_subject: Some(SHARED_GATEWAY_OAUTH_SUBJECT.to_string()),
             #[cfg(feature = "gateway")]
@@ -922,7 +927,16 @@ impl PeerContract {
                 })
                 .await
             };
+            let surface_tools = Box::pin(crate::mcp::a2ui_extension::SurfaceTools::on_route(
+                self.audience.draws_surfaces,
+                &self.route_scope,
+                self.gateway_manager.as_deref(),
+            ))
+            .await;
             for (upstream_name, tool, destructive) in upstream_tools {
+                if surface_tools.hide(&upstream_name, &tool) {
+                    continue;
+                }
                 if upstream_name
                     .starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
                 {
@@ -972,6 +986,9 @@ impl PeerContract {
                     .await
                 {
                     for tool in tools {
+                        if surface_tools.hide(&upstream, &tool) {
+                            continue;
+                        }
                         let tool = crate::mcp::permanent_tools::proxy_upstream_descriptor(
                             &self.registry,
                             &upstream,
@@ -1264,6 +1281,7 @@ mod tests {
                 skill_library_management_visible: false,
                 skill_library_app_visible: false,
                 session_messages_visible: false,
+                draws_surfaces: false,
                 oauth_subject: Some("reader".to_string()),
                 project_listing: ProjectPeerListing::Legacy,
             },

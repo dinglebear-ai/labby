@@ -530,7 +530,10 @@ impl Check<'_> {
                 ),
             ),
         }
-        self.calls(component, Some(&catalog), Caller::Drawing, at, name);
+        // A function without a catalog is one of the surface's, also in a
+        // component of another catalog.
+        let functions = default.and_then(|id| self.catalogs.get(id)).cloned();
+        self.calls(component, functions.as_ref(), Caller::Drawing, at, name);
         id.map(|id| (id, placed))
     }
 
@@ -592,7 +595,16 @@ impl Check<'_> {
             Some(id) => self.catalog(id, &format!("{at}/catalogId"), component),
             None => default.cloned(),
         };
-        let Some(catalog) = catalog else { return };
+        let Some(catalog) = catalog else {
+            if !call.contains_key("catalogId") {
+                self.problem(
+                    at,
+                    component,
+                    format!("`{function}` has no catalog: the call names none, and Labby has none for the surface"),
+                );
+            }
+            return;
+        };
         let Some(definition) = catalog.definition("functions", function) else {
             return self.problem(
                 at,

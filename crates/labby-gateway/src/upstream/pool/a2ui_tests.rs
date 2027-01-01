@@ -483,3 +483,23 @@ fn a_tool_that_a_widget_calls_too_needs_no_renderer() {
         );
     }
 }
+
+#[test]
+fn a_call_can_fill_a_surface_that_is_there_already() {
+    let filling = |on_tool: Value, on_result: Value| {
+        captured_surface(
+            Some("weather"),
+            &json!({ "structuredContent": { "n": 1 }, "_meta": { A2UI_EXTENSION_ID: on_result } }),
+            Some(&tool("recipe", json!({ A2UI_EXTENSION_ID: on_tool }))),
+        )
+    };
+    let named = json!({ "structuredContentSurfaceId": "main" });
+    for (on_tool, on_result) in [(json!({}), named.clone()), (named.clone(), json!({}))] {
+        let surface = filling(on_tool, on_result).unwrap();
+        assert_eq!(surface.data_surface.as_deref(), Some("main"));
+        assert_eq!(surface.data, Some(json!({ "n": 1 })));
+        assert!(surface.layouts.is_empty(), "{surface:?}");
+    }
+    assert_eq!(filling(json!({}), json!({})), None);
+    assert_eq!(filling(named, json!({ "resourceUri": [] })), None);
+}

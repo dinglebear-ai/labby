@@ -541,18 +541,23 @@ async fn labbys_own_surface_goes_to_a_client_that_draws_it_and_its_text_to_the_o
     }
 }
 
-/// The names of the tools that `context`'s client gets.
+/// The names of the tools that `context`'s client gets, which the contract behind
+/// its change notices must agree on.
 async fn listed(
     running: &RunningService<RoleServer, LabMcpServer>,
     context: RequestContext<RoleServer>,
 ) -> Vec<String> {
-    let listed = running
-        .service()
-        .list_tools_impl(None, context)
-        .await
-        .unwrap();
-    let names = listed.tools.iter().map(|tool| tool.name.to_string());
-    names.collect()
+    let names = |tools: &[Tool]| {
+        let mut names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
+        names.sort();
+        names
+    };
+    let server = running.service();
+    let contract = server.peer_contract_for_request(&context);
+    let listed = server.list_tools_impl(None, context).await.unwrap();
+    let listed = names(&listed.tools);
+    assert_eq!(names(&contract.visible_tool_descriptors().await), listed);
+    listed
 }
 
 /// A request that carries what a person entered on a surface.

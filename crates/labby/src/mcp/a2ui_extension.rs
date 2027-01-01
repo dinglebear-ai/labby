@@ -23,8 +23,10 @@ use rmcp::service::RequestContext;
 use serde_json::{Value, json};
 
 use crate::dispatch::error::ToolError;
+use crate::dispatch::gateway::manager::GatewayManager;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::result_format::{error_result_from_envelope, tool_error_envelope};
+use crate::mcp::route_scope::McpRouteScope;
 use crate::mcp::server::LabMcpServer;
 
 /// Most layouts that are read for one surface.
@@ -147,6 +149,19 @@ pub(crate) struct SurfaceTools {
 }
 
 impl SurfaceTools {
+    /// For a client that `draws` A2UI or not, on one route. Both `tools/list`
+    /// and the contract behind its change notices go by this.
+    pub(crate) async fn on_route(
+        draws: bool,
+        route_scope: &McpRouteScope,
+        gateway_manager: Option<&GatewayManager>,
+    ) -> Self {
+        Self {
+            draws,
+            upstream: drawing_upstream(route_scope, gateway_manager).await,
+        }
+    }
+
     /// Whether `tool` is of no use to the client, or would take the events of
     /// another server's surfaces.
     pub(crate) fn hide(&self, upstream: &str, tool: &Tool) -> bool {
@@ -154,6 +169,25 @@ impl SurfaceTools {
             && (!self.draws
                 || is_reserved_tool(&tool.name) && self.upstream.as_deref() != Some(upstream))
     }
+}
+
+/// The one upstream on a route whose surfaces a client can have drawn, if it is
+/// clear which.
+///
+/// A client draws every surface as Labby's, so its events name no upstream.
+/// They can only be a single visible upstream's whose UI is trusted: Labby's own
+/// surfaces send none. One that says nothing about A2UI counts too, because its
+/// results can still draw.
+async fn drawing_upstream(
+    route_scope: &McpRouteScope,
+    gateway_manager: Option<&GatewayManager>,
+) -> Option<String> {
+    if !route_scope.exposes_tools() {
+        return None;
+    }
+    gateway_manager?
+        .sole_trusted_app_upstream(route_scope.allowed_upstreams())
+        .await
 }
 
 /// The catalogs that `messages` name.
@@ -267,10 +301,20 @@ pub(crate) fn take_drawn_surface(
 impl LabMcpServer {
     /// Which upstream tools for surfaces the client behind `context` gets.
     pub(crate) async fn surface_tools(&self, context: &RequestContext<RoleServer>) -> SurfaceTools {
-        SurfaceTools {
-            draws: Renderer::of(context).is_some(),
-            upstream: self.surface_upstream().await,
-        }
+        SurfaceTools::on_route(
+            Renderer::of(context).is_some(),
+            &self.route_scope,
+            self.gateway_manager.as_deref(),
+        )
+        .await
+    }
+
+    /// The one upstream that gets what happens on a surface.
+    async fn surface_upstream(&self) -> Option<String> {
+        let only = drawing_upstream(&self.route_scope, self.gateway_manager.as_deref()).await?;
+        self.route_team_credential_valid(&only)
+            .await
+            .then_some(only)
     }
 
     /// Let what a person does on a surface reach no server but the one it is

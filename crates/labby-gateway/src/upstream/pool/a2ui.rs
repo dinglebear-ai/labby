@@ -188,23 +188,29 @@ pub(crate) fn captured_surface(
         .cloned()
         .unwrap_or_default();
     messages.extend(embedded_messages(result));
-    if layouts.is_empty() && messages.is_empty() {
+    let named_surface = |meta: &MetaObject| {
+        let named = metadata(meta)?.get("structuredContentSurfaceId")?;
+        named.as_str().map(str::to_owned)
+    };
+    let data = result
+        .get("structuredContent")
+        .filter(|data| data.is_object())
+        .cloned();
+    let on_result_surface = named_surface(&on_result);
+    // Without anything to draw, a call can still fill a surface that is there
+    // already. A result that turns the tool's layout off does not.
+    let fills = data.is_some()
+        && (on_result_surface.is_some()
+            || on_tool.is_some_and(|meta| named_surface(meta).is_some()));
+    if layouts.is_empty() && messages.is_empty() && !fills {
         return None;
     }
-    let data_surface = metadata(&on_result)
-        .and_then(|a2ui| a2ui.get("structuredContentSurfaceId"))
-        .or_else(|| metadata(tool?.meta.as_ref()?)?.get("structuredContentSurfaceId"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
     Some(A2uiSurface {
         upstream: upstream.map(str::to_owned),
         layouts,
         messages,
-        data: result
-            .get("structuredContent")
-            .filter(|data| data.is_object())
-            .cloned(),
-        data_surface,
+        data,
+        data_surface: on_result_surface.or_else(|| named_surface(tool?.meta.as_ref()?)),
     })
 }
 

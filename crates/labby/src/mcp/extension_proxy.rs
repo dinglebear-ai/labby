@@ -174,26 +174,6 @@ impl LabMcpServer {
         added
     }
 
-    /// The one upstream that gets what happens on a surface, if it is clear which.
-    ///
-    /// A client draws every surface as Labby's, so its events name no upstream.
-    /// They can only be a single visible upstream's whose UI is trusted: Labby's
-    /// own surfaces send none. One that says nothing about A2UI counts too,
-    /// because its results can still draw.
-    pub(crate) async fn surface_upstream(&self) -> Option<String> {
-        if !self.route_scope.exposes_tools() {
-            return None;
-        }
-        let only = self
-            .gateway_manager
-            .as_ref()?
-            .sole_trusted_app_upstream(self.route_scope.allowed_upstreams())
-            .await?;
-        self.route_team_credential_valid(&only)
-            .await
-            .then_some(only)
-    }
-
     /// What Labby says about A2UI to this caller: its own catalogs where it can
     /// reach the `a2ui` service, and those of the visible upstreams whose UI the
     /// operator trusts.

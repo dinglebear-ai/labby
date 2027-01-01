@@ -368,6 +368,35 @@ fn a_function_is_called_only_by_who_may() {
 }
 
 #[test]
+fn a_function_without_a_catalog_is_the_surfaces() {
+    let menu = |default: Option<&str>| {
+        let mut create = json!({
+            "surfaceId": "main",
+            "components": [
+                { "id": "root", "component": "Menu", "@catalogId": "urn:example:parts:v1",
+                  "items": ["one"] },
+                { "id": "one", "component": "MenuItem", "@catalogId": "urn:example:parts:v1",
+                  "label": { "@call": "formatString", "args": { "value": "One" } } },
+            ],
+        });
+        if let Some(default) = default {
+            create["catalogId"] = json!(default);
+        }
+        check(
+            &[json!({ "version": "1.0", "createSurface": create })],
+            &Catalogs::with(vec![own_catalog()]),
+        )
+    };
+    let report = menu(Some(BASIC));
+    assert!(report.ok, "{report:#?}");
+    assert_problem(
+        &menu(None),
+        "/0/createSurface/components/1/label",
+        "has no catalog",
+    );
+}
+
+#[test]
 fn a_schema_that_refers_to_itself_ends() {
     let catalog = Catalog::parse(
         &json!({
