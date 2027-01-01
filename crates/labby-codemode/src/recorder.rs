@@ -32,8 +32,8 @@ pub struct StartedCall {
     pub tool: String,
     /// Redacted arguments as JSON text.
     pub params: Option<String>,
-    /// Whether the catalog marks the tool as one that only reads. A connected
-    /// server's own claim.
+    /// Whether the tool is marked as one that only reads: a connected server's
+    /// own claim, first as the run's catalog had it.
     pub read_only: bool,
 }
 
@@ -63,7 +63,8 @@ pub trait CodeModeRunRecorder: Send + Sync {
     /// Called before the call is sent. The call waits for the returned future,
     /// so a recorder that outlives the process can write first. `false` means
     /// that it could not, and then the call is not sent: a later report would
-    /// say that it never happened.
+    /// say that it never happened. Called again with `read_only` off when the
+    /// tool turns out to be more than a reader.
     fn call_started(&self, call: StartedCall) -> BoxFuture<'_, bool>;
     /// The call waits for a person's answer (`true`) or is about to go on with
     /// it (`false`). When the latter cannot be recorded, which the returned
@@ -80,6 +81,8 @@ pub trait CodeModeRunRecorder: Send + Sync {
 pub struct RecordedCall {
     recorder: Arc<dyn CodeModeRunRecorder>,
     seq: u64,
+    /// The call as recorded, while it counts as one that only reads.
+    reader: Option<Arc<StartedCall>>,
 }
 
 tokio::task_local! {
@@ -107,6 +110,32 @@ impl RecordedCall {
     }
 }
 
+/// Say that the current call goes to a tool that may change something, before
+/// it is sent. A server can change its tool after the run read the catalog, so
+/// the host asks the definition it sends the call by.
+///
+/// # Errors
+/// When that could not be recorded. The call must not be sent then.
+pub async fn may_change(tool: &str) -> Result<(), CodeModeCallError> {
+    let Some(RecordedCall {
+        recorder,
+        reader: Some(reader),
+        ..
+    }) = RecordedCall::current()
+    else {
+        return Ok(());
+    };
+    let call = StartedCall {
+        read_only: false,
+        ..StartedCall::clone(&reader)
+    };
+    if recorder.call_started(call).await {
+        Ok(())
+    } else {
+        Err(not_recorded(tool))
+    }
+}
+
 /// A call that was not sent because nothing could be recorded about it.
 pub(crate) fn not_recorded(tool: &str) -> CodeModeCallError {
     CodeModeCallError::new(
@@ -126,10 +155,16 @@ pub(crate) async fn start<T>(
 ) -> Result<T, CodeModeCallError> {
     let seq = started.seq;
     let tool = started.tool.clone();
+    let reader = started.read_only.then(|| Arc::new(started.clone()));
     if !recorder.call_started(started).await {
         return Err(not_recorded(&tool));
     }
-    CURRENT.scope(RecordedCall { recorder, seq }, call).await
+    let current = RecordedCall {
+        recorder,
+        seq,
+        reader,
+    };
+    CURRENT.scope(current, call).await
 }
 
 /// How a finished call is recorded.

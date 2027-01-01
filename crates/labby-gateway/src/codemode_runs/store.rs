@@ -530,8 +530,10 @@ fn apply(conn: &Connection, run_id: &str, change: CallChange) -> rusqlite::Resul
     match change {
         CallChange::Started(call) => {
             conn.prepare_cached(
-                "INSERT OR IGNORE INTO calls (run_id, seq, tool, params, read_only, state) \
-                 VALUES (?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO calls (run_id, seq, tool, params, read_only, state) \
+                 VALUES (?1,?2,?3,?4,?5,?6) \
+                 ON CONFLICT (run_id, seq) DO UPDATE \
+                 SET read_only = read_only AND excluded.read_only",
             )?
             .execute(params![
                 run_id,

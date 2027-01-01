@@ -793,6 +793,10 @@ impl GatewayManager {
             .into());
         }
 
+        if !tool_is_explicitly_read_only(&upstream_tool) {
+            Box::pin(labby_codemode::recorder::may_change(&shown_id)).await?;
+        }
+
         // A destructive tool the caller is not otherwise permitted to run is
         // hard-`forbidden`. Code Mode execution is already scope-gated; there is
         // no pause/confirm dance on top of it — `destructive_permitted` is the
@@ -1830,6 +1834,9 @@ impl GatewayManager {
                 .with_origin(CodeModeErrorOrigin::Policy)
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
             ));
+        }
+        if !tool_is_explicitly_read_only(&native_tool) {
+            Box::pin(labby_codemode::recorder::may_change(&id)).await?;
         }
         if native_tool.destructive && !destructive_permitted(surface, caller) {
             return Err(Box::new(
