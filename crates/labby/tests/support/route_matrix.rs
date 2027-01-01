@@ -143,6 +143,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only POST /v1/skill_sources dispatch for git skill sources,
 // and the admin-only POST /v1/discover dispatch for Discover,
 // and the admin-only POST /v1/oauth_relay dispatch for OAuth relay machines,
+// and the caller-authenticated POST /v1/memory dispatch for the caller's own facts,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby or a device (GET /v1/agent-host/peers/{name}), its
 // POST account-action dispatch, here and on a device
@@ -155,9 +156,9 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // GET /s/{slug}/sign-in and GET /s/{slug}/signed-in,
 // and the signed-in GET /auth/upstream/sign-in/{id} that opens an upstream's
 // sign-in for a run that waits for it.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 139;
+pub(crate) const PINNED_ROUTE_COUNT: usize = 140;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "af311bb4e752a3b4c56b33c66af41f915100d281c626df5416afd70db8abaf8f";
+    "ca7bc0ddab7d6e72220bac0db10d051c1fb894d864d9beae02e0d68aa9a7a291";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

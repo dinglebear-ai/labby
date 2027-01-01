@@ -76,7 +76,7 @@ fn service_labels(service: &str, action: &str) -> Option<Value> {
         return None;
     }
     match service {
-        "access" | "artifacts" | "stash" => Some(json!({"sensitive": true})),
+        "access" | "artifacts" | "memory" | "stash" => Some(json!({"sensitive": true})),
         // Log lines and messages can also hold text that someone else wrote.
         "server_logs" | "messages" => Some(json!({"sensitive": true, "untrusted": true})),
         // Found on public registries.

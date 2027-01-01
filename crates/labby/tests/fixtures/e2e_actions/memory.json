@@ -1,0 +1,34 @@
+{
+  "service": "memory",
+  "api_path": "/v1/memory",
+  "cli_probe": null,
+  "can_mutate": true,
+  "success_action": "memory.list",
+  "invalid_action": "schema",
+  "policy_action": "memory.forget",
+  "workflow": [
+    "memory.save",
+    "memory.search",
+    "memory.recall",
+    "memory.list",
+    "memory.settings",
+    "memory.import",
+    "memory.edit",
+    "memory.forget"
+  ],
+  "parameters": {
+    "action": "memory.list",
+    "text": "Matrix fact: deploy the beacon on Tuesday",
+    "edited_text": "Matrix fact: deploy the beacon on Friday",
+    "query": "deploy the beacon",
+    "message": "When do we deploy the beacon?",
+    "facts": [
+      {
+        "text": "Matrix fact: Riley answers billing questions",
+        "at": "2026-12-01T10:00:00Z"
+      }
+    ],
+    "id": "1"
+  },
+  "action_params": {}
+}

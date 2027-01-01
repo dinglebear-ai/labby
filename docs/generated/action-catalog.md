@@ -157,6 +157,16 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
+| `memory` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `memory` | `memory.edit` | false | false | false |  | `resource_capability` | `scope.manage` | `memory` | `id*: string`<br>`text*: string`<br>`previous_text*: string` | `MemoryEdited` | mcp, api, web |
+| `memory` | `memory.forget` | false | true | false |  | `resource_capability` | `scope.delete` | `memory` | `id*: string`<br>`previous_text*: string` | `MemoryForgotten` | mcp, api, web |
+| `memory` | `memory.import` | false | false | false |  | `resource_capability` | `scope.create` | `memory` | `facts*: object[]` | `MemoryImported` | mcp, api |
+| `memory` | `memory.list` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `before: string` | `MemoryPage` | mcp, api, web |
+| `memory` | `memory.recall` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `message*: string`<br>`about: string`<br>`max_facts: integer`<br>`max_chars: integer` | `MemoryRecalled` | mcp, api |
+| `memory` | `memory.save` | false | false | false |  | `resource_capability` | `scope.create` | `memory` | `text*: string` | `MemorySaved` | mcp, api, web |
+| `memory` | `memory.search` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `query*: string`<br>`limit: integer` | `MemoryFacts` | mcp, api, web |
+| `memory` | `memory.settings` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `on: boolean` | `MemorySettings` | mcp, api, web |
+| `memory` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `oauth_relay` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `oauth_relay` | `oauth_relay.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target*: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
 | `oauth_relay` | `oauth_relay.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`source: string` | `OauthRelayCheck` | cli, mcp, api, web |

@@ -672,6 +672,14 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         });
     }
 
+    reg.register_caller_bound(RegisteredService::bootstrap_operator(
+        crate::dispatch::memory::META.name,
+        crate::dispatch::memory::META.description,
+        category_slug(crate::dispatch::memory::META.category),
+        crate::dispatch::memory::ACTIONS,
+        dispatch_fn!(crate::dispatch::memory::dispatch),
+    ));
+
     #[cfg(feature = "lab-admin")]
     if !apply_runtime_conditions || lab_admin_enabled() {
         reg.register(RegisteredService {
@@ -998,6 +1006,7 @@ mod tests {
             #[cfg(feature = "gateway")]
             s.insert(crate::dispatch::discover::META.name);
             s.insert(crate::dispatch::doctor::META.name); // always-on
+            s.insert(crate::dispatch::memory::META.name); // always-on
             s.insert(crate::dispatch::oauth_relay::META.name); // always-on
             s.insert(crate::dispatch::server_logs::META.name); // always-on
             s.insert(crate::dispatch::setup::META.name); // always-on

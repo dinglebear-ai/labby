@@ -208,6 +208,8 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
+    /// What its agent was told that the person had Labby remember.
+    pub(super) told: crate::remembered::Told,
     /// The draft changed, and is written soon.
     draft_unsaved: bool,
     /// The copies of clients' plugins, by customization id.
@@ -499,6 +501,8 @@ pub(super) struct Core {
     canvases: HashMap<String, canvases::CanvasEntry>,
     /// Where the artifacts that agents make are kept, if anywhere.
     pub(super) keeping: Option<super::keeping::Keeping>,
+    /// Finds what people had Labby remember.
+    pub(super) recaller: Option<Arc<dyn crate::Recaller>>,
     folders: folders::Folders,
     chores: mpsc::UnboundedSender<Chore>,
     /// What they are read from, until something does them.
@@ -614,6 +618,7 @@ impl Core {
             changesets: HashMap::new(),
             canvases: HashMap::new(),
             keeping: None,
+            recaller: None,
             folders: HashMap::new(),
             chores,
             chores_waiting: Some(waiting),
@@ -1620,6 +1625,7 @@ impl Core {
                 record,
                 extras,
                 extras_queued: false,
+                told: crate::remembered::Told::default(),
                 draft_unsaved: false,
                 extras_unread: false,
                 extras_unsaved: false,
@@ -4182,6 +4188,30 @@ impl Core {
             .filter_map(|dir| dispatchable::uri_path(dir))
             .collect();
         Some(record.clone())
+    }
+
+    /// Note the `facts` that go to the agent of `uri` with the message that
+    /// starts `turn` of `chat`, or with the message `steer` into it, without
+    /// those it has read. Returns the ones that go.
+    pub(super) fn told(
+        &mut self,
+        uri: &str,
+        chat: &str,
+        turn: &str,
+        steer: Option<&str>,
+        facts: Vec<String>,
+    ) -> Vec<String> {
+        let state = self.chats.get(chat).map(|chat| &chat.state);
+        let is_there = |id: &str| {
+            state.is_some_and(|it| {
+                let open = it.active_turn.as_ref().is_some_and(|turn| turn.id == id);
+                open || it.turns.iter().any(|turn| turn.id == id)
+            })
+        };
+        self.sessions
+            .get_mut(uri)
+            .map(|entry| entry.told.add(turn, steer, facts, is_there))
+            .unwrap_or_default()
     }
 
     pub(super) fn set_attached(

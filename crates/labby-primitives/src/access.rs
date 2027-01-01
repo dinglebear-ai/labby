@@ -359,6 +359,7 @@ pub enum ResourceFamily {
     Project,
     Gateway,
     Stash,
+    Memory,
     Agent,
     Task,
 }

@@ -636,11 +636,11 @@ fn cursors_of_a_resumed_turn_go_by_their_place() {
 }
 
 /// An agent with one setting, `model`, that has the value `now`.
-fn with_model(now: &str, choices: &[&str]) -> Value {
+pub(super) fn with_model(now: &str, choices: &[&str]) -> Value {
     json!({"configOptions": [select("model", now, choices)]})
 }
 
-const MODELS: &[&str] = &["big", "small", "tiny"];
+pub(super) const MODELS: &[&str] = &["big", "small", "tiny"];
 
 /// A session whose client set `model` to "big" with a message right behind it,
 /// on an agent that has "small" and holds its answers.
@@ -819,7 +819,7 @@ async fn an_agent_that_never_answers_a_change_gets_the_message_after_next() {
 }
 
 /// Change `model` as a client does, without waiting for it.
-async fn change_model(f: &Fixture, id: &str) {
+pub(super) async fn change_model(f: &Fixture, id: &str) {
     let context = MapContext {
         provider: &f.adapter,
         dispatcher: &f.host.dispatcher(),

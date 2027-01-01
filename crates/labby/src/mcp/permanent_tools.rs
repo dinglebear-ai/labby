@@ -356,7 +356,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         // Stash mutates only Labby-owned local state. Its mixed action set is
         // neither read-only nor uniformly idempotent, and delete is destructive.
         "stash" => (false, derived_destructive, false, false),
-        "access" => (false, derived_destructive, false, false),
+        "access" | "memory" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
         "browser" | "gateway" | "oauth_relay" | "setup" | "snippets" | "artifacts"
@@ -1161,6 +1161,7 @@ mod tests {
         ("setup", false, true, false, true),
         ("snippets", false, true, false, true),
         ("stash", false, true, false, false),
+        ("memory", false, true, false, false),
     ];
 
     /// Pinned action sets for services advertising `readOnlyHint: true`.

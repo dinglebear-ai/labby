@@ -600,6 +600,10 @@ pub fn build_route_descriptors() -> Vec<RouteDescriptor> {
         "/v1/stash",
         crate::api::services::file_stash::descriptors(),
     ));
+    routes.extend(prefixed(
+        "/v1/memory",
+        crate::api::services::memory::descriptors(),
+    ));
     #[cfg(feature = "gateway")]
     {
         routes.extend(prefixed(
