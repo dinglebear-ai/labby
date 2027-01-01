@@ -152,6 +152,8 @@ pub(crate) use skills_exposure::{SkillExposureDecision, SkillExposureReason};
 mod capability_observation;
 mod scoped_inventory;
 mod scoped_summary;
+mod server_health;
+pub use server_health::{ServerHealth, ServerHealthObservation};
 mod skills_cache;
 #[cfg(feature = "skills")]
 mod skills_discovery;
@@ -549,6 +551,9 @@ pub struct UpstreamPool {
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
+    /// Whether shared servers answered when alerts last asked. Kept apart from
+    /// their health, which decides about calls. See `server_health.rs`.
+    shared_checks: Arc<std::sync::Mutex<HashMap<String, server_health::SharedCheck>>>,
     /// Per-`(upstream, subject)` single-flight locks so concurrent first-requests
     /// for the same key do not open duplicate OAuth connections (mirrors the
     /// `lazy_connect_locks` gate used by the normal pool path).
@@ -903,6 +908,7 @@ impl UpstreamPool {
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
+            shared_checks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),
             relay_connect_locks: Arc::new(RwLock::new(HashMap::new())),

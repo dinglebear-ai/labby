@@ -38,13 +38,29 @@ pub(super) async fn prepare(
             .as_ref()
             .is_some_and(|primary| verified != primary)
     });
-    prepare_for_recipient(
+    let input = NoticeInput::parse(args, read_only)?;
+    let register = input.register;
+    let control = prepare_for_recipient(
         server.route_runtime.code_mode_notifications.clone(),
         recipient,
         alternate,
-        NoticeInput::parse(args, read_only)?,
+        input,
     )
-    .await
+    .await?;
+    // An agent that registers for notices is also told when one of its servers
+    // or sign-ins stops working.
+    if register
+        && let Some(events) = &server.route_runtime.agent_events
+        && let Some(inbox) = control
+            .fields
+            .get("notification_inbox")
+            .and_then(|inbox| inbox["id"].as_str())
+    {
+        events
+            .follow_alerts_in_inbox(inbox, server.alert_reader(context))
+            .await;
+    }
+    Ok(control)
 }
 
 impl NoticeInput {

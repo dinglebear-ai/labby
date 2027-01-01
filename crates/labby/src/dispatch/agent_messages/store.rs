@@ -472,7 +472,7 @@ fn send(
             dedupe_key: id.clone(),
             ttl_seconds: (RETENTION_MS / 1000) as u32,
         };
-        insert_notice_in(db, &mut admission, &sender.id, &notice, now, Some(id))?;
+        insert_notice_in(db, &mut admission, &sender.id, &notice, now, Some(id), None)?;
     }
     Ok(MessageOutcome {
         value: json!({"message_id":id,"recipient_ids":recipients,"duplicate":false}),

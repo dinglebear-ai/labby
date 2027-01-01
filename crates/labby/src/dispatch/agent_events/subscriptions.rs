@@ -122,7 +122,7 @@ pub(super) fn activate(
            AND agent_event_subscriptions.session_messages=excluded.session_messages
          RETURNING generation",
         params![id, recipient, inbox_id, owner.authority_key, validated.target.url.as_str(),
-                validated.target.filter.source, validated.sealed_key, validated.key_fingerprint,
+                validated.target.filter.stored_source(), validated.sealed_key, validated.key_fingerprint,
                 validated.expires, now, now.saturating_add(ROTATION_MS), validated.target.filter.session_messages],
         |row| row.get(0),
     ).optional()?.ok_or(NoticeError::NotFound)?;

@@ -11,6 +11,7 @@ use super::super::{
     agent_messages::MessageEnrollment,
     codemode_notices::{NoticeError, NoticeRecipient},
 };
+use super::alerts::AlertKind;
 use super::replay::{DEFAULT_MAX_EVENTS, EventCursor, MAX_EVENTS, ReplayRequest};
 
 pub(crate) const EVENT_NAME: &str = "labby.notification.created";
@@ -53,11 +54,37 @@ impl From<rusqlite::Error> for EventError {
 /// Delivery modes this route offers, in `events/list` order.
 pub(crate) const DELIVERY_MODES: [&str; 3] = ["push", "poll", "webhook"];
 
-fn known_event(name: &str) -> Result<(), EventError> {
+fn known_event(name: &str) -> Result<EventKind, EventError> {
     if name == EVENT_NAME {
-        Ok(())
-    } else {
-        Err(EventError::UnknownEvent)
+        return Ok(EventKind::Notice);
+    }
+    AlertKind::named(name)
+        .map(EventKind::Alert)
+        .ok_or(EventError::UnknownEvent)
+}
+
+/// Which of Labby's event types a request is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EventKind {
+    /// `labby.notification.created`: whatever was published to the inbox.
+    #[default]
+    Notice,
+    /// Something about Labby itself.
+    Alert(AlertKind),
+}
+
+impl EventKind {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Notice => EVENT_NAME,
+            Self::Alert(kind) => kind.name(),
+        }
+    }
+
+    /// The type of a stored notice. An alert is stored under its own name as
+    /// the source, which no other producer may use.
+    pub(super) fn of_source(source: &str) -> Self {
+        AlertKind::named(source).map_or(Self::Notice, Self::Alert)
     }
 }
 
@@ -82,6 +109,9 @@ pub(super) struct EventFilter {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_messages: bool,
+    /// From the request's `name`, never from its arguments.
+    #[serde(skip)]
+    pub event: EventKind,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -95,11 +125,28 @@ fn present_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Strin
 impl EventFilter {
     pub fn validate(&self) -> Result<(), EventError> {
         if self.source.as_ref().is_some_and(|source| {
-            source.is_empty() || source.len() > 64 || source.chars().any(char::is_control)
+            source.is_empty()
+                || source.len() > 64
+                || source.chars().any(char::is_control)
+                || AlertKind::named(source).is_some()
         }) {
             return Err(EventError::Invalid);
         }
+        // Alerts take no arguments.
+        if matches!(self.event, EventKind::Alert(_))
+            && (self.source.is_some() || self.session_messages)
+        {
+            return Err(EventError::Invalid);
+        }
         Ok(())
+    }
+
+    /// The stored source a webhook subscription is limited to.
+    pub(super) fn stored_source(&self) -> Option<&str> {
+        match self.event {
+            EventKind::Notice => self.source.as_deref(),
+            EventKind::Alert(kind) => Some(kind.name()),
+        }
     }
 }
 
@@ -110,8 +157,13 @@ pub(super) struct SubscriptionTarget {
 }
 
 impl SubscriptionTarget {
-    pub fn new(name: &str, filter: EventFilter, mode: &str, url: &str) -> Result<Self, EventError> {
-        known_event(name)?;
+    pub fn new(
+        name: &str,
+        mut filter: EventFilter,
+        mode: &str,
+        url: &str,
+    ) -> Result<Self, EventError> {
+        filter.event = known_event(name)?;
         match mode {
             "webhook" => {}
             "push" => return Err(EventError::Unsupported("push")),
@@ -127,7 +179,7 @@ impl SubscriptionTarget {
         let identity = serde_json::to_vec(&(
             "labby.event.subscription.v1",
             recipient.key()?,
-            EVENT_NAME,
+            self.filter.event.name(),
             self.url.as_str(),
             &self.filter,
         ))
@@ -251,7 +303,7 @@ pub(crate) struct EventsListParams {
 }
 
 impl EventsListParams {
-    /// List the single event type. `delivery` is the subset of
+    /// List Labby's own event types. `delivery` is the subset of
     /// [`DELIVERY_MODES`] the calling transport can use.
     pub(crate) fn list(
         self,
@@ -289,7 +341,9 @@ impl EventsListParams {
                 "description":"Read the full message through the messages tool with this session's proof.",
             });
         }
-        Ok(serde_json::json!({"resultType":"complete","events":[event]}))
+        let mut events = vec![event];
+        events.extend(AlertKind::ALL.map(|kind| kind.describe(delivery)));
+        Ok(serde_json::json!({"resultType":"complete","events":events}))
     }
 }
 
@@ -436,8 +490,8 @@ impl EventsPollParams {
         self.arguments.session_messages
     }
 
-    pub(crate) fn validate(self) -> Result<ReplayRequest, EventError> {
-        known_event(&self.name)?;
+    pub(crate) fn validate(mut self) -> Result<ReplayRequest, EventError> {
+        self.arguments.event = known_event(&self.name)?;
         self.arguments.validate()?;
         validate_cursor(self.cursor.as_deref())?;
         let max_events = match self.max_events {
@@ -481,8 +535,8 @@ impl EventsStreamParams {
     }
 
     /// The replay request and the granted heartbeat interval.
-    pub(crate) fn validate(self) -> Result<(ReplayRequest, u64), EventError> {
-        known_event(&self.name)?;
+    pub(crate) fn validate(mut self) -> Result<(ReplayRequest, u64), EventError> {
+        self.arguments.event = known_event(&self.name)?;
         self.arguments.validate()?;
         validate_cursor(self.cursor.as_deref())?;
         let heartbeat = self
