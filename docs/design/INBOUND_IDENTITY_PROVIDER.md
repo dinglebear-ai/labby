@@ -25,7 +25,7 @@ from the Authelia profile below. The rest of this document is version 1.
 
 - Inbound login lives in `labby-auth` and is distinct from outbound MCP OAuth in
   `labby-auth/src/upstream/` and the public callback relay in
-  `crates/labby/src/oauth/`.
+  `labby-auth/src/callback_relay/`.
 - Version 1 permits exactly one active inbound provider per Labby instance:
   then Google or Authelia. It has no provider picker or OIDC plugin system.
 - Provider configuration is read and validated at startup. Hot reload is not

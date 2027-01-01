@@ -13,6 +13,7 @@ run cargo check -p labby-auth --no-default-features --all-targets
 run cargo check -p labby-auth --no-default-features --features http-axum --all-targets
 run cargo check -p labby-auth --no-default-features --features upstream-oauth-rmcp --all-targets
 run cargo check -p labby-auth --no-default-features --features http-axum,upstream-oauth-rmcp --all-targets
+run cargo check -p labby-auth --no-default-features --features callback-relay --all-targets
 
 run cargo check -p labby-codemode --all-targets
 run cargo check -p labby-gateway --all-targets
