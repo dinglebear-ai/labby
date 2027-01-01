@@ -233,6 +233,7 @@ pub async fn dispatch_with_manager_scoped(
         | "gateway.remove"
         | "gateway.reload"
         | "gateway.status"
+        | "gateway.interceptors.status"
         | "gateway.client_config.get"
         | "gateway.discovered_tools"
         | "gateway.discovered_resources"
@@ -1074,6 +1075,9 @@ async fn handle_gateway_actions(
                 })
                 .await?,
             )
+        }
+        "gateway.interceptors.status" => {
+            to_json(own_dispatch_future(|| manager.interceptors_status()).await)
         }
         "gateway.client_config.get" => {
             let params: GatewayClientConfigParams = parse_params(params_value)?;

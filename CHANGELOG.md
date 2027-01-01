@@ -52,6 +52,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   and turn off links. An agent makes one without a question from Labby, in any app,
   and it ends after 7 days unless the agent says otherwise. See
   [Public links](docs/services/STASH.md#public-links).
+- **interceptors (experimental, off by default):** Labby can have interceptors that a
+  connected server hosts check, change or record tool calls, prompts and resource
+  reads, in direct calls and in Code Mode (draft SEP-2624). Turn it on with
+  `[mcp.extensions.interceptors]`; `gateway.interceptors.status` shows what each one
+  did. See [Interceptors](docs/services/INTERCEPTORS.md).
 - **stash:** an agent can delete and share from an app that cannot show Labby's
   question. Labby gives it an address where the person signs in and approves, and
   the agent makes the same call again. It needs `LABBY_PUBLIC_URL`. See

@@ -49,6 +49,7 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 | `oauth_relay` | [services/OAUTH_RELAY.md](./services/OAUTH_RELAY.md) | Machines that OAuth sign-in callbacks are passed on to, and whether they answer |
 | `skill_sources` | [services/SKILL_SOURCES.md](./services/SKILL_SOURCES.md) | Git repositories whose skills Labby ingests and keeps in sync |
 | `stash` | [services/STASH.md](./services/STASH.md) | Linux principal-scoped file upload, download, sharing, and bounded MCP reads |
+| interceptors (experimental) | [services/INTERCEPTORS.md](./services/INTERCEPTORS.md) | Let a connected server check, change or record calls that pass through Labby |
 | `snippets` | [services/SNIPPETS.md](./services/SNIPPETS.md) | Reusable Code Mode workflow storage, validation, execution, testing, promotion |
 | `artifacts` | [services/SKILLS.md](./services/SKILLS.md) and [artifacts/](./artifacts/) | Durable Artifact library, exact-revision import, and native Agent Skills projection |
 | `lab_admin` | [services/LAB_ADMIN.md](./services/LAB_ADMIN.md) | Runtime-conditional onboarding audit surface |

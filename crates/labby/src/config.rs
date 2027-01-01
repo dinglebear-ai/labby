@@ -629,6 +629,7 @@ impl LabConfig {
             loadouts: self.loadouts.clone(),
             protected_mcp_routes: self.protected_mcp_routes.clone(),
             gateway: self.gateway.clone(),
+            interceptors: self.mcp.extensions.interceptors.clone(),
         }
     }
 
@@ -665,6 +666,11 @@ impl LabConfig {
                 section: "skills",
                 reason,
             })?;
+        self.mcp
+            .extensions
+            .interceptors
+            .validate()
+            .map_err(|(section, reason)| ConfigError::InvalidSection { section, reason })?;
         self.file_stash.validate()?;
         self.proxy
             .validate()
@@ -725,11 +731,19 @@ impl LabConfig {
     ///
     /// One more inner deadline rides on a single hosted request and is covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it).
+    /// `/mcp` request that started it). Interceptors run before and after that
+    /// work, each time within their own total.
     pub fn http_request_timeout(&self) -> Duration {
+        let interceptors = &self.mcp.extensions.interceptors;
+        let around = if interceptors.is_active() {
+            interceptors.total_timeout().saturating_mul(2)
+        } else {
+            Duration::ZERO
+        };
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
+            .saturating_add(around)
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -6932,6 +6946,9 @@ mod gateway_bearer_reload_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod interceptor_timeout_tests;
 
 #[cfg(test)]
 #[path = "config/mcp_team_onboarding_tests.rs"]

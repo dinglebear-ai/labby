@@ -593,9 +593,13 @@ enabled = true
 [Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
 It has no capability key; it shows in the OAuth metadata.
 
-The other three are only switches so far: turning one on announces nothing and
-adds no method. Leave them off: an enabled one also hides a connected server's
-own version of the same extension.
+`interceptors` is implemented: Labby calls the interceptors of connected servers
+and has more settings for it, see [Interceptors](../services/INTERCEPTORS.md). It
+announces nothing and adds no method.
+
+`filesystems` and `labels` are only switches so far: turning one on announces
+nothing and adds no method. Leave them off: an enabled one also hides a connected
+server's own version of the same extension.
 
 Saving `config.toml` applies a switch without a restart. With
 `LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and

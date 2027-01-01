@@ -20,8 +20,9 @@ fn the_configuration_decides_which_extensions_are_on() {
         openai: ExtensionSwitch {
             enabled: Some(false),
         },
-        interceptors: ExtensionSwitch {
+        interceptors: InterceptorsConfig {
             enabled: Some(true),
+            ..Default::default()
         },
         ..Default::default()
     });

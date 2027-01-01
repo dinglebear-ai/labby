@@ -1249,6 +1249,6 @@ pub(crate) use description::{
 #[cfg(test)]
 mod tests;
 
-mod response_budget;
+pub(super) mod response_budget;
 mod upstream_budget;
 use upstream_budget::bound_upstream_content;

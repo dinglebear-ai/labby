@@ -26,6 +26,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+pub mod interceptors;
+
+use interceptors::InterceptorsConfig;
+
 /// An optional extension with a setting of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum McpExtension {
@@ -138,7 +142,7 @@ pub struct ExtensionSwitch {
 #[serde(default, deny_unknown_fields)]
 pub struct McpExtensionsPreferences {
     pub openai: ExtensionSwitch,
-    pub interceptors: ExtensionSwitch,
+    pub interceptors: InterceptorsConfig,
     pub filesystems: ExtensionSwitch,
     pub labels: ExtensionSwitch,
     pub dpop: ExtensionSwitch,

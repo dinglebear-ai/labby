@@ -224,7 +224,8 @@ pub use helpers::{
 pub(crate) use helpers::{
     cached_upstream_tool, classify_upstream_error, install_max_response_bytes_default,
     install_upstream_discovery_concurrency_default, published_max_response_bytes_default,
-    published_upstream_discovery_concurrency_default, upstream_discovery_timeout,
+    published_upstream_discovery_concurrency_default, upstream_call_concurrency,
+    upstream_discovery_timeout,
 };
 pub use list_changed_refresh::{
     LIST_CHANGED_COALESCE_WINDOW, ListChangedKinds, ListChangedRefresher,
@@ -889,7 +890,7 @@ impl UpstreamPool {
             )),
             call_semaphores: Arc::new(RwLock::new(HashMap::new())),
             legacy_subscriptions: legacy_subscriptions::LegacySubscriptions::default(),
-            call_concurrency: helpers::upstream_call_concurrency(),
+            call_concurrency: upstream_call_concurrency(),
             lazy_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             pending_reconciles: bounded_connect::PendingReconciles::default(),
             skills_cache: Arc::new(RwLock::new(HashMap::new())),

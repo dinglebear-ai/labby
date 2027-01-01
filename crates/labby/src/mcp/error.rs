@@ -241,6 +241,8 @@ pub(crate) fn canonical_kind(s: &str) -> &'static str {
         "unknown_execution" => "unknown_execution",
         "unknown_service" => "unknown_service",
         "confirmation_required" => "confirmation_required",
+        "interceptor_refused" => "interceptor_refused",
+        "interceptor_failed" => "interceptor_failed",
         "conflict" => "conflict",
         "auth_failed" => "auth_failed",
         "not_found" => "not_found",
