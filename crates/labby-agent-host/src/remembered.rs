@@ -50,9 +50,10 @@ pub(crate) fn block(facts: &[String]) -> Option<String> {
     Some(text)
 }
 
-/// A replayed user message without the facts that were put behind it.
+/// A replayed user message without the facts that were put behind it. An agent
+/// can replay two messages as one, each with its own.
 pub(crate) fn without_block(mut message: String) -> String {
-    if let Some((said, rest)) = message.rsplit_once(OPEN)
+    while let Some((said, rest)) = message.rsplit_once(OPEN)
         && let Some((_, after)) = rest.split_once(CLOSE)
     {
         let said = said.trim_end();
@@ -115,6 +116,15 @@ impl Told {
             facts: facts.clone(),
         });
         facts
+    }
+
+    /// The message `steer` opens `turn`, out of the one that it went into.
+    pub(crate) fn opens(&mut self, steer: &str, turn: &str) {
+        for sent in &mut self.sent {
+            if sent.steer.as_deref() == Some(steer) {
+                turn.clone_into(&mut sent.turn);
+            }
+        }
     }
 
     /// The agent did not take the message `steer`, nor its facts.

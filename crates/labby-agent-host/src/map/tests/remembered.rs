@@ -10,6 +10,8 @@ use super::*;
 struct Facts {
     facts: Arc<Mutex<Vec<String>>>,
     asked: Arc<Mutex<Vec<(String, String)>>>,
+    /// Holds an answer back until somebody lets it go.
+    held: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 impl crate::Recaller for Facts {
@@ -21,7 +23,13 @@ impl crate::Recaller for Facts {
         let asked = (owner.as_str().to_owned(), message.to_owned());
         self.asked.lock().unwrap().push(asked);
         let facts = self.facts.lock().unwrap().clone();
-        Box::pin(async move { facts })
+        let held = self.held.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                held.notified().await;
+            }
+            facts
+        })
     }
 }
 
@@ -135,4 +143,25 @@ async fn facts_are_told_again_once_the_agent_compacted_the_conversation() {
     f.feed_answer(PROMPT_RESULT_METHOD).await;
     f.start_turn("t2").await;
     assert!(prompt(&f, 1)[1].contains("- Use pnpm"));
+}
+
+#[tokio::test]
+async fn a_message_edited_while_memory_looks_is_not_sent_as_it_was() {
+    let (mut f, memory) = remembering(&["Lane 2 is slow"]).await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    let held = Arc::new(tokio::sync::Notify::new());
+    *memory.held.lock().unwrap() = Some(Arc::clone(&held));
+    f.dispatch(pending("steering", "p1", "old")).await;
+    f.eventually(|_| memory.asked.lock().unwrap().len() == 2)
+        .await;
+    *memory.held.lock().unwrap() = None;
+    f.dispatch(pending("steering", "p1", "new")).await;
+    held.notify_one();
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let sent = f.adapter.calls("_session/steering");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["prompt"][0]["text"], "new");
 }

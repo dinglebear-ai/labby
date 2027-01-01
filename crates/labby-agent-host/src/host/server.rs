@@ -288,8 +288,8 @@ impl Dispatcher {
         crate::remembered::block(&facts)
     }
 
-    /// Every fact that fits the person's `message`. Ask before the message's
-    /// turn is looked up, since that turn can end in the meantime.
+    /// Every fact that fits the person's `message`. The chat can change
+    /// while this looks, and nothing that other sessions wait for may.
     pub(crate) async fn recalled(
         &self,
         session: &SessionId,
@@ -334,6 +334,14 @@ impl Dispatcher {
         let uri = self.session_uri(session);
         if let Some(entry) = self.lock().sessions.get_mut(&uri) {
             entry.told.not_taken(steer);
+        }
+    }
+
+    /// The message `steer` opens `turn`, so its facts go when that turn does.
+    pub(crate) fn steer_opens(&self, session: &SessionId, steer: &str, turn: &str) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.told.opens(steer, turn);
         }
     }
 

@@ -304,6 +304,9 @@ struct Live {
     /// id with the text sent and the prompt it went beside, so one is never
     /// sent twice to the same prompt and an edit still is.
     steering: HashMap<String, (Value, Option<String>)>,
+    /// What the person had Labby remember that fits the steering message with
+    /// that id and text. Looked up before it is sent, as sending must not wait.
+    steer_facts: Option<(String, Value, Vec<String>)>,
     /// Session config values the agent last confirmed.
     config: Map<String, Value>,
     /// The settings change the agent is working on. They go one at a time, so
@@ -1347,10 +1350,6 @@ impl AcpMapper {
                 (live.mapper().active_origin_id().map(str::to_owned), waits)
             })
         };
-        if open().1 {
-            return;
-        }
-        let recalled = context.dispatcher.recalled(context.session, message).await;
         let (mut origin, mut waits) = open();
         if waits {
             return;
@@ -1415,12 +1414,14 @@ impl AcpMapper {
         match prompt::to_acp_prompt(message, &annotations(context, message), &chats) {
             Ok(mut blocks) => {
                 let (dispatcher, session) = (context.dispatcher, context.session);
-                let remembered = dispatcher.remembered_into_turn(
-                    session,
-                    chat,
-                    id,
-                    recalled.unwrap_or_default(),
-                );
+                let recalled = self.with(session, |live| {
+                    let found = |(of, text, _): &mut (String, Value, Vec<String>)| {
+                        of == id && text == message
+                    };
+                    let recalled = live.steer_facts.take_if(found);
+                    recalled.map(|(_, _, facts)| facts).unwrap_or_default()
+                });
+                let remembered = dispatcher.remembered_into_turn(session, chat, id, recalled);
                 blocks.extend(remembered.map(|it| json!({"type": "text", "text": it})));
                 let uri = context.dispatcher.session_uri(context.session);
                 context.dispatcher.prompted(&uri);
@@ -1444,6 +1445,35 @@ impl AcpMapper {
                 );
             }
         }
+    }
+
+    /// Look up the facts that go along with a steering message. Returns whether
+    /// it is still to be sent: the person can stop, edit it or take it back in
+    /// the meantime.
+    async fn recall_steer<P>(
+        &self,
+        context: &MapContext<'_, P>,
+        chat: &str,
+        id: &str,
+        message: &Value,
+    ) -> bool {
+        let waits = || {
+            context
+                .dispatcher
+                .waiting_steer(chat)
+                .is_some_and(|(it, _)| {
+                    it.id == id && serde_json::to_value(&it.message).is_ok_and(|it| it == *message)
+                })
+        };
+        let waited = waits();
+        let (dispatcher, session) = (context.dispatcher, context.session);
+        let Some(facts) = dispatcher.recalled(session, message).await else {
+            return !waited || waits();
+        };
+        self.with(session, |live| {
+            live.steer_facts = Some((id.to_owned(), message.clone(), facts));
+        });
+        !waited || waits()
     }
 
     /// Send a steering message left pending while a turn was starting.
@@ -1534,6 +1564,9 @@ impl AcpMapper {
             );
             return;
         };
+        if let Some(pending) = pending {
+            dispatcher.steer_opens(session, pending, &turn_id);
+        }
         self.publish(dispatcher, session, actions);
     }
 
@@ -3912,7 +3945,12 @@ where
                 if pending.kind == PendingMessageKind::Steering =>
             {
                 let message = serde_json::to_value(&pending.message).unwrap_or_default();
-                self.steer(&context, channel, &pending.id, &message).await;
+                if self
+                    .recall_steer(&context, channel, &pending.id, &message)
+                    .await
+                {
+                    self.steer(&context, channel, &pending.id, &message).await;
+                }
             }
             // ACP cannot take one back.
             StateAction::ChatPendingMessageRemoved(removed)

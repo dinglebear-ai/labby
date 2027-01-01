@@ -16,6 +16,8 @@ fn facts_go_behind_a_message_and_come_off_it_again() {
             assert_eq!(without_block(sent), said);
         }
     }
+    let two = format!("Which lane?\n{block}\nWhich app?\n{block}");
+    assert_eq!(without_block(two), "Which lane?\nWhich app?");
     assert_eq!(super::block(&[]), None);
 }
 
@@ -77,5 +79,12 @@ fn a_message_into_a_turn_keeps_its_own_facts() {
     assert_eq!(told.with("1"), Some(&facts(&["a"])[..]));
     // The agent refused it, so what went along is still to be told.
     told.not_taken("p");
-    assert_eq!(told.add("2", None, facts(&["a", "b"]), |_| true), ["b"]);
+    assert_eq!(
+        told.add("1", Some("q"), facts(&["a", "b"]), |_| true),
+        ["b"]
+    );
+    // It opened a turn of its own, which the person went back from.
+    told.opens("q", "2");
+    let back = told.add("3", None, facts(&["a", "b"]), |turn| turn == "1");
+    assert_eq!(back, ["b"]);
 }
