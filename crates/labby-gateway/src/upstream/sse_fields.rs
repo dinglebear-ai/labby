@@ -23,14 +23,14 @@ struct SseFields {
     partial: Vec<u8>,
     started: bool,
     after_cr: bool,
-    event: Option<String>,
-    id: Option<String>,
-    retry: Option<String>,
+    event: Option<Vec<u8>>,
+    id: Option<Vec<u8>>,
+    retry: Option<Vec<u8>>,
 }
 
 impl SseFields {
     fn push(&mut self, chunk: &[u8]) -> Bytes {
-        let mut output = String::new();
+        let mut output = Vec::new();
         for part in chunk.split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
             if std::mem::take(&mut self.after_cr) && part == b"\n" {
                 continue;
@@ -47,7 +47,7 @@ impl SseFields {
         Bytes::from(output)
     }
 
-    fn line(&mut self, line: &[u8], output: &mut String) {
+    fn line(&mut self, line: &[u8], output: &mut Vec<u8>) {
         let line = if std::mem::replace(&mut self.started, true) {
             line
         } else {
@@ -58,33 +58,38 @@ impl SseFields {
                 .into_iter()
                 .flatten()
             {
-                output.push_str(&field);
+                output.extend_from_slice(&field);
             }
-            output.push('\n');
+            output.push(b'\n');
             return;
         }
-        let line = String::from_utf8_lossy(line);
-        let (name, value) = line.split_once(':').unwrap_or((&line, ""));
+        // Bytes stay as they are, so the caller's cap holds for the output too,
+        // and text that is not UTF-8 still fails in the parser.
+        let (name, value) = match line.iter().position(|byte| *byte == b':') {
+            Some(colon) => (&line[..colon], &line[colon + 1..]),
+            None => (line, &[][..]),
+        };
         let field = match name {
-            "data" => {
-                output.push_str("data:");
-                output.push_str(value);
-                output.push('\n');
+            b"data" => {
+                output.extend_from_slice(b"data:");
+                output.extend_from_slice(value);
+                output.push(b'\n');
                 return;
             }
-            "event" => &mut self.event,
-            "id" if !value.contains('\0') => &mut self.id,
-            "retry" if is_retry(value) => &mut self.retry,
+            b"event" => &mut self.event,
+            b"id" if !value.contains(&0) => &mut self.id,
+            b"retry" if is_retry(value) => &mut self.retry,
             // Comments have an empty name.
             _ => return,
         };
-        *field = Some(format!("{name}:{value}\n"));
+        *field = Some([name, b":", value, b"\n"].concat());
     }
 }
 
-fn is_retry(value: &str) -> bool {
-    let digits = value.strip_prefix(' ').unwrap_or(value);
-    digits.bytes().all(|byte| byte.is_ascii_digit()) && digits.parse::<u64>().is_ok()
+fn is_retry(value: &[u8]) -> bool {
+    let digits = value.strip_prefix(b" ").unwrap_or(value);
+    digits.iter().all(u8::is_ascii_digit)
+        && std::str::from_utf8(digits).is_ok_and(|digits| digits.parse::<u64>().is_ok())
 }
 
 #[cfg(test)]

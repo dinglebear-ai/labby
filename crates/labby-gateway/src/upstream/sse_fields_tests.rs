@@ -58,3 +58,14 @@ async fn lines_do_not_depend_on_where_chunks_end() {
         );
     }
 }
+
+#[tokio::test]
+async fn text_that_is_not_utf8_is_refused_and_does_not_grow() {
+    let body = Bytes::from_static(b"data: \xff\xff\n\n");
+    let chunks = futures::stream::iter([Ok::<_, Infallible>(body.clone())]);
+    let output = normalize(chunks).boxed().next().await.unwrap().unwrap();
+    assert_eq!(output, body);
+    let chunks = futures::stream::iter([Ok::<_, Infallible>(body)]);
+    let mut events = SseStream::from_bytes_stream(normalize(chunks).boxed());
+    assert!(events.next().await.unwrap().is_err());
+}
