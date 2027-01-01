@@ -737,9 +737,8 @@ impl ServerHandler for LabMcpServer {
                 }
             }))
             .enable_tasks();
-        #[cfg(feature = "gateway")]
-        let builder = if gateway_manager_configured {
-            builder.enable_resources_subscribe().enable_tasks()
+        let builder = if gateway_manager_configured || self.stash_changes_served() {
+            builder.enable_resources_subscribe()
         } else {
             builder
         };
@@ -1067,28 +1066,29 @@ impl ServerHandler for LabMcpServer {
         #[cfg(not(feature = "gateway"))]
         accepted.extensions.clear();
         #[cfg(feature = "gateway")]
-        {
-            let deliverable = self
-                .gateway_manager
-                .as_ref()
-                .and_then(|manager| manager.current_pool_sync())
-                .map(|pool| pool.subscribable_resource_uris_snapshot())
-                .unwrap_or_default();
-            accepted.resource_subscriptions = requested
-                .resource_subscriptions
-                .as_ref()
-                .map(|uris| {
-                    uris.iter()
-                        .filter(|uri| self.resource_uri_deliverable(uri, &deliverable))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .filter(|uris| !uris.is_empty());
-        }
-        #[cfg(not(feature = "gateway"))]
-        {
-            accepted.resource_subscriptions = None;
-        }
+        let deliverable = self
+            .gateway_manager
+            .as_ref()
+            .and_then(|manager| manager.current_pool_sync())
+            .map(|pool| pool.subscribable_resource_uris_snapshot())
+            .unwrap_or_default();
+        let mut stash_files = 0;
+        accepted.resource_subscriptions = requested
+            .resource_subscriptions
+            .as_ref()
+            .map(|uris| {
+                uris.iter()
+                    .filter(|uri| {
+                        #[cfg(feature = "gateway")]
+                        if self.resource_uri_deliverable(uri, &deliverable) {
+                            return true;
+                        }
+                        self.take_stash_uri(uri, &mut stash_files)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|uris| !uris.is_empty());
         Some(accepted)
     }
 
@@ -1163,6 +1163,7 @@ impl ServerHandler for LabMcpServer {
             "mcp notification subscription connected"
         );
         drop(peers);
+        let stash = caller_view.listen_to_stash(context.request_context(), &registered.target);
 
         // rmcp acknowledges subscriptions before invoking this handler. Replay
         // any matching resource-update edge events journaled during that gap,
@@ -1190,6 +1191,7 @@ impl ServerHandler for LabMcpServer {
         tokio::select! {
             () = context.cancelled() => {}
             () = stopping.cancelled() => {}
+            () = crate::mcp::file_stash::tell_stash_changes(stash, &registered.target) => {}
         }
 
         let mut peers = self.peers.write().await;

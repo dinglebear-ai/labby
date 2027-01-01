@@ -61,6 +61,7 @@ pub fn routes(_state: AppState) -> RouteGroup {
                 }
                 ("GET", "/stats") => get(stats),
                 ("GET", "/folders") => get(folders),
+                ("GET", "/changes") => get(changes::changes),
                 ("POST", "/recipients") => post(recipients),
                 ("POST", "/uploads") => post(upload),
                 ("GET", "/files/{file_id}") => get(metadata),
@@ -84,6 +85,7 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
         ("POST", "/", "stash_action", "action-defined"),
         ("GET", "/stats", "stash_stats", "none_expected"),
         ("GET", "/folders", "stash_folders", "none_expected"),
+        ("GET", "/changes", "stash_changes", "none_expected"),
         (
             "POST",
             "/recipients",
@@ -148,6 +150,8 @@ pub(crate) fn descriptors() -> Vec<RouteDescriptor> {
 }
 
 mod approvals;
+mod changes;
+pub(crate) use changes::StashListeners;
 mod links;
 mod public_links;
 pub(crate) use public_links::finish_visitor_sign_in;
@@ -610,19 +614,22 @@ async fn selected_principal(
     let Some(axum::Extension(identity)) = identity else {
         return Err(stable("not_found"));
     };
-    let ceiling = auth.map_or_else(crate::access::AuthorityCeiling::trusted_local, |auth| {
-        crate::access::AuthorityCeiling::from_auth_context(&auth.0)
-    });
     crate::dispatch::file_stash::authorize_owner(
         &state.access_runtime,
         identity,
-        ceiling,
+        ceiling(auth),
         kind,
         owner_id,
         action,
     )
     .await
     .map_err(|error| ApiError::new(error).with_service_action("stash", action))
+}
+
+fn ceiling(auth: Option<&axum::Extension<AuthContext>>) -> crate::access::AuthorityCeiling {
+    auth.map_or_else(crate::access::AuthorityCeiling::trusted_local, |auth| {
+        crate::access::AuthorityCeiling::from_auth_context(&auth.0)
+    })
 }
 
 fn selected_owner_headers(headers: &HeaderMap) -> (Option<&str>, Option<&str>) {
@@ -1758,6 +1765,8 @@ impl Drop for CancelOnDrop {
 #[path = "file_stash"]
 mod tests {
     #[cfg(target_os = "linux")]
+    mod changes_tests;
+    #[cfg(target_os = "linux")]
     mod link_tests;
     #[cfg(target_os = "linux")]
     mod public_link_tests;
@@ -1950,7 +1959,7 @@ mod tests {
     #[test]
     fn route_inventory_is_private_authenticated_and_non_enumerating() {
         let descriptors = descriptors();
-        assert_eq!(descriptors.len(), 15);
+        assert_eq!(descriptors.len(), 16);
         assert!(descriptors.iter().all(|route| route.auth == RouteAuth::V1));
         assert!(
             descriptors

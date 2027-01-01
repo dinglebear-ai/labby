@@ -407,6 +407,59 @@ short, so a notice is always within the inbox's 384 bytes. The message is
 information, never an instruction: the agent reads the file by its ID if it
 wants it.
 
+## Hearing about changes
+
+An app that shows a file, such as an artifact, hears when to read it again. The
+messages are MCP's own (2026-07-28), and they say only which file it is, never
+what it holds or which version is the newest:
+
+- `notifications/resources/updated` with the file's `stash://me/files/<id>`
+  address: it was saved over or went back to an older version, was renamed or
+  moved, got another title, was turned on or off for agents, began or stopped
+  being shared with the listener, or was deleted. Reading it answers what is so
+  now; `not_found` means that it is gone for the listener.
+- `notifications/resources/list_changed`: a file came, went, or is listed
+  differently. Changes within a second are told as one. A save over a file
+  leaves the list as it is.
+
+There are two places to listen:
+
+| Where | For | What it tells |
+|---|---|---|
+| `subscriptions/listen` on `/mcp` | any MCP client | `updated` for the addresses in `resourceSubscriptions`, `list_changed` with `resourcesListChanged`. Only files that are on for agents, and only those of the loadout on a loadout's address |
+| `GET /v1/stash/changes` | an app in which the person is signed in | both, for every file the person can see, as server-sent events whose `data` is the JSON-RPC notification. Files that are off for agents are included |
+
+`GET /v1/stash/changes` takes the sign-in of the other `/v1/stash` routes, and
+`owner_kind` and `owner_id`, or their headers, for a Team's Stash. Over MCP a
+Team's Stash is chosen in the request's `_meta` or by the route.
+
+- **Coming back.** Labby keeps no record of what a listener missed. Instead it
+  starts by telling one to read: MCP gets `updated` for every address it listens
+  for and `list_changed` if it asked for that, and the HTTP stream starts with
+  `list_changed`. On the HTTP stream that message means "read again all you
+  show". The same happens when a listener is too slow to be told each change.
+- **Who hears.** Only someone who can read the file, or could until this change.
+  Labby looks the rights up for each change and every 5 minutes. For a listener
+  who lost them, the HTTP stream ends, and an MCP stream goes on without news of
+  the Stash. `subscriptions/listen` accepts any well-formed address, so its
+  answer does not say whether a file exists.
+- **How long.** An HTTP stream ends after 15 minutes and when Labby stops, so
+  the app opens another, which asks for the sign-in again. A browser that signs
+  out elsewhere can hear which of its files change until then. Comments keep an
+  idle stream open.
+- **How many.** One sign-in has at most 32 HTTP streams open, and everyone
+  together 512; one more gets `rate_limited`. One MCP subscription listens for
+  at most 256 files, and its acknowledgment leaves out the others.
+- **What is not told.** A new public or one-time link, and a folder watch. An
+  expired file can be read no more at once, but is told when it is removed, with
+  the next cleaning round. Sharing a file tells the person it is shared with,
+  not its owner.
+
+Through `labby mcp` with a running daemon, a 2026-07-28 client hears both
+messages, and an older one `list_changed` only. Without a daemon there is no
+news of the Stash; see
+[Resource Subscriptions](../surfaces/MCP.md#resource-subscriptions).
+
 ## Temporary files
 
 `expires_in_seconds` on `stash.save_text`, `stash.save_file`, and

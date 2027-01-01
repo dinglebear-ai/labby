@@ -3,6 +3,7 @@
 // independently reviewable until those callers land.
 #![allow(dead_code)]
 mod artifacts;
+mod changes;
 mod compare;
 mod confirm;
 mod documents;
@@ -15,6 +16,7 @@ mod versions;
 mod visiting;
 mod watch;
 pub(crate) use artifacts::ArtifactFile;
+pub(crate) use changes::{StashCaller, StashListener, StashNews};
 pub(crate) use confirm::Question;
 pub(crate) use documents::{MAX_DOCUMENT_BYTES, normalize_folder};
 pub(crate) use files::{

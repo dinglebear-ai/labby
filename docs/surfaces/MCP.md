@@ -460,6 +460,10 @@ upstream). `resources/subscribe` accepts only a URI an upstream subscription
 covers; `notifications/resources/updated` is sent only for URIs the session
 subscribed to and only while subscribed.
 
+Over HTTP, `subscriptions/listen` also accepts `stash://me/files/<id>` addresses
+of File Stash, and `resourcesListChanged` covers its files. See
+[Hearing about changes](../services/STASH.md#hearing-about-changes).
+
 Hosted HTTP MCP is stateless (`NeverSessionManager`): there is no
 `Mcp-Session-Id`, no standalone `GET`/SSE stream, and rmcp ignores client
 notifications, so nothing can be pushed to a legacy HTTP client. Every push
