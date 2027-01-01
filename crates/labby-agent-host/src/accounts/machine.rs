@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use super::{CODEX_HOME_ENV, codex, login};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
-pub(super) const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
+pub(crate) const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// What picks another login, or another folder to look for one in. An agent on
 /// the machine's login gets none of these from the adapter's configured
@@ -118,10 +118,7 @@ impl Machine {
                 .codex_home
                 .clone()
                 .ok_or_else(|| AgentHostError::InvalidRequest(NO_HOME.into()))?,
-            _ => {
-                let usual = self.claude_home()?.join(".claude");
-                self.claude_config.clone().unwrap_or(usual)
-            }
+            _ => self.claude_folder()?,
         };
         // No part but the last can hold a NUL.
         let named = format!("{}\0{owner}\0{}", provider.as_str(), folder.display());
@@ -172,6 +169,12 @@ impl Machine {
             .as_ref()
             .filter(|home| home.is_dir())
             .ok_or_else(|| AgentHostError::InvalidRequest(NO_CODEX_HOME.into()))
+    }
+
+    /// Where Claude Code keeps what it has for the user Labby runs as.
+    pub(super) fn claude_folder(&self) -> Result<PathBuf> {
+        let usual = self.claude_home()?.join(".claude");
+        Ok(self.claude_config.clone().unwrap_or(usual))
     }
 
     fn claude_home(&self) -> Result<&PathBuf> {

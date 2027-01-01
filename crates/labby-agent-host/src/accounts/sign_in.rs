@@ -10,7 +10,12 @@
 //! - **Codex with ChatGPT** ([`super::chatgpt`]): Labby is the program. The
 //!   owner approves on ChatGPT's page and brings back the address it ends on.
 //!
-//! The first two run in a terminal of their own ([`terminal`]), because `claude` prints
+//! - **Claude with Claude Code's own login** ([`super::claude`]):
+//!   `claude auth login` shows a link and takes the code too, and then keeps the
+//!   login itself, in the account's folder. Labby passes on what the owner
+//!   types and holds nothing of the login.
+//!
+//! These programs run in a terminal of their own ([`terminal`]), because `claude` prints
 //! nothing without one. Each also has a folder of its own, so a sign-in that
 //! fails leaves the account it was for as it is. An owner has one sign-in at a
 //! time; a new one stops the last. The token never leaves here.
@@ -27,7 +32,9 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::{Account, Accounts, chatgpt, codex, login, refuse_machine_login, store, valid_label};
+use super::{
+    Account, Accounts, chatgpt, claude, codex, login, refuse_machine_login, store, valid_label,
+};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 use terminal::Terminal;
 
@@ -105,6 +112,10 @@ pub enum SignInFor {
     },
     /// An account that exists, whose login is replaced by one of its kind.
     Existing(AccountId),
+    /// A new Claude account called this, signed in with Claude Code's own login.
+    NewClaudeCode(String),
+    /// A Claude account that exists, which Claude Code signs in from now on.
+    ToClaudeCode(AccountId),
 }
 
 #[derive(Debug, Clone)]
@@ -240,14 +251,38 @@ struct Program {
     terminal: Terminal,
     /// The program's settings folder for this run, so it neither reads nor
     /// changes the host user's own or those of the account it signs in again.
-    folder: tempfile::TempDir,
+    folder: Folder,
+}
+
+enum Folder {
+    Passing(tempfile::TempDir),
+    /// The account's own: Claude Code keeps the login there.
+    Kept(claude::SignInHome),
+}
+
+impl Folder {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Passing(folder) => folder.path(),
+            Self::Kept(home) => &home.path,
+        }
+    }
+}
+
+/// Which login a sign-in runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Program,
+    ChatGpt,
+    ClaudeCode,
 }
 
 impl Accounts {
     /// Start a sign-in and return the link to open. A sign-in the owner
     /// already had is stopped.
     pub async fn sign_in(&self, owner: &OwnerId, wanted: SignInFor) -> Result<SignIn> {
-        let (provider, target, chatgpt) = self.sign_in_target(owner, wanted).await?;
+        let (provider, target, method) = self.sign_in_target(owner, wanted).await?;
+        let chatgpt = method == Method::ChatGpt;
         self.cancel_running(owner, None);
         if self.sign_ins.with(|running| {
             running.retain(|_, one| {
@@ -276,7 +311,7 @@ impl Accounts {
             "started for a new account"
         });
         let flow = self
-            .start_flow(owner, provider, target, chatgpt)
+            .start_flow(owner, provider, target, method)
             .await
             .inspect_err(|error| {
                 trace.failed(match error {
@@ -477,8 +512,20 @@ impl Accounts {
         &self,
         owner: &OwnerId,
         wanted: SignInFor,
-    ) -> Result<(ProviderKind, Target, bool)> {
-        let (provider, target, chatgpt) = match wanted {
+    ) -> Result<(ProviderKind, Target, Method)> {
+        let to_claude_code = matches!(wanted, SignInFor::ToClaudeCode(_));
+        let (wanted, claude_code) = match wanted {
+            SignInFor::NewClaudeCode(label) => (
+                SignInFor::New {
+                    provider: ProviderKind::Claude,
+                    label,
+                    chatgpt: false,
+                },
+                true,
+            ),
+            wanted => (wanted, to_claude_code),
+        };
+        let (provider, target, method) = match wanted {
             SignInFor::New {
                 provider,
                 label,
@@ -503,9 +550,14 @@ impl Accounts {
                     )));
                 }
                 let id = AccountId::new(uuid::Uuid::new_v4().to_string());
-                (provider, Target::New { id, label }, chatgpt)
+                let method = match (chatgpt, claude_code) {
+                    (true, _) => Method::ChatGpt,
+                    (_, true) => Method::ClaudeCode,
+                    _ => Method::Program,
+                };
+                (provider, Target::New { id, label }, method)
             }
-            SignInFor::Existing(id) => {
+            SignInFor::Existing(id) | SignInFor::ToClaudeCode(id) => {
                 let account = self.owned(owner, &id).await?.account;
                 if let Some(from) = &account.borrowed {
                     if from.withdrawn {
@@ -520,16 +572,29 @@ impl Accounts {
                     }
                 }
                 refuse_machine_login(&account)?;
-                let chatgpt = account.chatgpt;
-                (account.provider, Target::Existing(account), chatgpt)
+                if claude_code && account.provider != ProviderKind::Claude {
+                    return Err(AgentHostError::InvalidRequest(format!(
+                        "`{}` is a Codex account, which Claude Code cannot sign in to",
+                        account.label
+                    )));
+                }
+                let method = if account.chatgpt {
+                    Method::ChatGpt
+                } else if claude_code || account.claude_code {
+                    Method::ClaudeCode
+                } else {
+                    Method::Program
+                };
+                (account.provider, Target::Existing(account), method)
             }
+            SignInFor::NewClaudeCode(_) => unreachable!("made a new account above"),
         };
         if !provider.has_accounts() {
             return Err(AgentHostError::InvalidRequest(
                 "custom agents bring their own login".into(),
             ));
         }
-        Ok((provider, target, chatgpt))
+        Ok((provider, target, method))
     }
 
     async fn start_flow(
@@ -537,9 +602,9 @@ impl Accounts {
         owner: &OwnerId,
         provider: ProviderKind,
         target: Target,
-        chatgpt: bool,
+        method: Method,
     ) -> Result<Flow> {
-        if chatgpt {
+        if method == Method::ChatGpt {
             let account = match &target {
                 Target::New { .. } => None,
                 Target::Existing(account) => Some(account),
@@ -557,17 +622,23 @@ impl Accounts {
         let owner = owner.clone();
         tokio::task::spawn_blocking(move || {
             let (program, args, folder, variable): (_, &[&str], _, _) = match provider {
+                _ if method == Method::ClaudeCode => (
+                    &accounts.claude_program,
+                    &["auth", "login", "--claudeai"],
+                    Folder::Kept(accounts.claude_code_home(&target)?),
+                    super::CLAUDE_CONFIG_ENV,
+                ),
                 ProviderKind::Codex => (
                     &accounts.codex_program,
                     &["login", "--device-auth"],
-                    codex::sign_in_home(&accounts.codex_root)?,
+                    Folder::Passing(codex::sign_in_home(&accounts.codex_root)?),
                     super::CODEX_HOME_ENV,
                 ),
                 _ => (
                     &accounts.claude_program,
                     &["setup-token"],
-                    codex::sign_in_folder(&accounts.codex_root)?,
-                    "CLAUDE_CONFIG_DIR",
+                    Folder::Passing(codex::sign_in_folder(&accounts.codex_root)?),
+                    super::CLAUDE_CONFIG_ENV,
                 ),
             };
             let terminal = Terminal::start(program, args, folder.path(), variable)
@@ -582,6 +653,23 @@ impl Accounts {
         })
         .await
         .map_err(super::join_error)?
+    }
+}
+
+impl Accounts {
+    /// The folder Claude Code signs `target` in to. One that it signed in to
+    /// before keeps that login until the new one is there.
+    fn claude_code_home(&self, target: &Target) -> Result<claude::SignInHome> {
+        let (id, discard) = match target {
+            Target::New { id, .. } => (id, true),
+            Target::Existing(account) => (&account.id, !account.claude_code),
+        };
+        let home = claude::SignInHome {
+            path: codex::home(&self.codex_root, id)?,
+            discard,
+        };
+        claude::prepare(&home.path, &self.machine.claude_folder()?)?;
+        Ok(home)
     }
 }
 
@@ -761,7 +849,12 @@ async fn follow(
                 };
             }
         } else {
-            if let Some(found) = claude_token(&lines) {
+            if matches!(program.folder, Folder::Kept(_)) {
+                // Claude Code says by its exit whether it is signed in.
+                if !open && program.terminal.succeeded().await {
+                    return Ok(None);
+                }
+            } else if let Some(found) = claude_token(&lines) {
                 token = Some((found, now));
                 continue;
             }
@@ -809,8 +902,8 @@ async fn keep_and_log(flow: Flow, token: Option<SecretValue>, trace: Trace) -> R
 }
 
 /// Store what the login yielded.
-async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
-    let (accounts, owner) = (&flow.accounts, flow.owner.clone());
+async fn keep(mut flow: Flow, token: Option<SecretValue>) -> Result<Account> {
+    let (accounts, owner) = (flow.accounts.clone(), flow.owner.clone());
     let (id, label) = match &flow.target {
         Target::New { id, label } => (id.clone(), Some(label.clone())),
         // Read again: it can have been removed while its owner signed in.
@@ -831,16 +924,31 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
             .await
             .map_err(super::join_error)??;
     }
+    let signed_in = match &flow.way {
+        Way::Program(program) => match &program.folder {
+            Folder::Kept(home) => Some(home.path.clone()),
+            Folder::Passing(_) => None,
+        },
+        Way::ChatGpt(_) => None,
+    };
+    let claude_code = signed_in.is_some();
+    if let Some(home) = signed_in {
+        claude::signed_in(&home)?;
+    }
     let Some(label) = label else {
         let id_kept = id.clone();
         let kept = accounts
             .blocking(move |connection| match sealed {
                 Some(sealed) => store::reseal(connection, &owner, &id, &sealed),
+                None if claude_code => store::unseal(connection, &owner, &id),
                 None => store::get(connection, &id)?
                     .map(|record| record.account)
                     .ok_or_else(|| store::no_account(&id)),
             })
             .await;
+        if kept.is_ok() {
+            keep_home(&mut flow);
+        }
         if matches!(kept, Err(AgentHostError::NotFound(_))) {
             // Removed just now, so the login must not stay either.
             accounts.clear_removed(&id_kept).await;
@@ -865,11 +973,23 @@ async fn keep(flow: Flow, token: Option<SecretValue>) -> Result<Account> {
     let added = accounts
         .blocking(move |connection| store::insert(connection, &row))
         .await;
+    if added.is_ok() {
+        keep_home(&mut flow);
+    }
     if added.is_err() && flow.provider == ProviderKind::Codex {
         // Best effort: the row was never written, so nothing points here.
         tokio::fs::remove_dir_all(&home).await.ok();
     }
     added
+}
+
+/// The account has its folder now, so it does not go with the sign-in.
+fn keep_home(flow: &mut Flow) {
+    if let Way::Program(program) = &mut flow.way
+        && let Folder::Kept(home) = &mut program.folder
+    {
+        home.discard = false;
+    }
 }
 
 /// The link on the screen and, for Codex, the code that goes with it.

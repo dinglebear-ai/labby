@@ -1418,6 +1418,11 @@ fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
     private_dir(&plugins).unwrap();
     write_private(&plugins.join("README.md"), b"plugins").unwrap();
     symlink("README.md", plugins.join("AGENTS.md")).unwrap();
+    // A Claude account whose login Claude Code keeps.
+    let claude = root.join("agent-host/claude/0c1d");
+    private_dir(&claude).unwrap();
+    write_private(&claude.join(".credentials.json"), b"claude's").unwrap();
+    symlink(temp.path(), claude.join("projects")).unwrap();
     let paths = InstallationPaths::from_root(&root).unwrap();
     let bundle = temp.path().join("bundle");
     private_dir(&bundle.join("payload")).unwrap();
@@ -1432,6 +1437,7 @@ fn caches_that_labby_recreates_are_left_out_of_export_and_kept_by_restore() {
     assert!(checkout.join("CLAUDE.md").is_file());
     assert!(account.join("tmp/arg0-linux/applypatch").is_file());
     assert!(plugins.join("AGENTS.md").is_file());
+    assert!(claude.join(".credentials.json").is_file());
 
     // A link anywhere else in an account's home is still refused.
     symlink("/etc/passwd", account.join("link")).unwrap();

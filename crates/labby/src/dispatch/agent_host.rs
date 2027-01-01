@@ -277,7 +277,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "method",
                 ty: "string",
                 required: false,
-                description: "For a new Codex account: chatgpt to sign in with ChatGPT once for every machine it is shared with; program (the default) for Codex's own login, which each machine needs",
+                description: "For a new Codex account: chatgpt to sign in with ChatGPT once for every machine it is shared with; program (the default) for Codex's own login, which each machine needs. For a Claude account, also one you have: claude_code for Claude Code's own login, which Claude Code keeps on this machine; program (the default) for a token that Labby stores",
             },
         ],
         returns: "SignIn",
@@ -1244,33 +1244,50 @@ fn account_ids(params: &Value) -> Result<Option<Vec<AccountId>>, ToolError> {
 /// Which account a sign-in is for: an existing one, or a new one's provider
 /// and name.
 fn sign_in_for(params: &Value) -> Result<SignInFor, ToolError> {
+    let claude_code = optional_str(params, "method")? == Some("claude_code");
     if optional_str(params, "account_id")?.is_none() {
+        let provider = provider(require_str(params, "provider")?)?;
+        if claude_code {
+            if provider != ProviderKind::Claude {
+                return Err(ToolError::InvalidParam {
+                    message: "only a Claude account can use method claude_code".into(),
+                    param: "method".into(),
+                });
+            }
+            let label = require_str(params, "label")?.to_owned();
+            return Ok(SignInFor::NewClaudeCode(label));
+        }
         return Ok(SignInFor::New {
-            provider: provider(require_str(params, "provider")?)?,
+            provider,
             label: require_str(params, "label")?.to_owned(),
             chatgpt: match optional_str(params, "method")? {
                 None | Some("program") => false,
                 Some("chatgpt") => true,
                 Some(_) => {
                     return Err(ToolError::InvalidParam {
-                        message: "method must be program or chatgpt".into(),
+                        message: "method must be program, chatgpt or claude_code".into(),
                         param: "method".into(),
                     });
                 }
             },
         });
     }
-    if ["provider", "label", "method"]
-        .iter()
-        .any(|name| params.get(name).is_some_and(|value| !value.is_null()))
-    {
+    if ["provider", "label", "method"].iter().any(|name| {
+        let given = params.get(name).is_some_and(|value| !value.is_null());
+        given && !(claude_code && *name == "method")
+    }) {
         return Err(ToolError::InvalidParam {
             message: "give account_id for an account you have, or provider and label for a new one"
                 .into(),
             param: "account_id".into(),
         });
     }
-    Ok(SignInFor::Existing(account_id(params)?))
+    let id = account_id(params)?;
+    Ok(if claude_code {
+        SignInFor::ToClaudeCode(id)
+    } else {
+        SignInFor::Existing(id)
+    })
 }
 
 /// Registry fallback with no bound owner: `help` and `schema` only.
@@ -2066,6 +2083,22 @@ mod tests {
             ),
             (
                 json!({ "provider": "codex", "label": "x", "method": "x" }),
+                "invalid_param",
+            ),
+            (
+                json!({ "provider": "codex", "label": "x", "method": "claude_code" }),
+                "invalid_param",
+            ),
+            (
+                json!({ "provider": "claude", "method": "claude_code" }),
+                "missing_param",
+            ),
+            (
+                json!({ "account_id": "missing", "method": "claude_code" }),
+                "not_found",
+            ),
+            (
+                json!({ "account_id": "id-1", "label": "x", "method": "claude_code" }),
                 "invalid_param",
             ),
         ] {

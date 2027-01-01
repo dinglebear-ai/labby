@@ -88,6 +88,9 @@ shows, which you can open on any device:
 
 - **Claude** (`claude setup-token`): the page ends with a code. Paste it into
   Labby, which stores the token it yields, encrypted.
+- **Claude with [Claude Code's own login](#claude-codes-own-login)**
+  (`claude auth login`), which the desktop app uses: Claude Code keeps the
+  login, and Labby never has it.
 - **Codex with ChatGPT**: see [below](#continue-with-chatgpt). You sign in once
   for all your machines.
 - **Codex** (`codex login --device-auth`): type the one-time code Labby shows on
@@ -181,6 +184,28 @@ What to know before you choose it over Codex's own sign-in:
 - After 30 days without use, or when you take Labby off the list in ChatGPT's
   settings, sign in to it again in Labby. Removing the account in Labby also
   ends the login at OpenAI.
+
+### Claude Code's own login
+
+`agent_host.accounts.sign_in` with `method` `claude_code` runs
+`claude auth login --claudeai` on this machine, in a `CLAUDE_CONFIG_DIR` of the
+account's own. The page on claude.ai ends with a code. The client hands it over
+with `sign_in_finish`, and Labby types it at Claude Code's prompt. Labby keeps
+neither the code nor the login: Claude Code keeps the login, in that folder or, on
+macOS, in the Keychain. Give `provider` and `label` for a new account, or
+`account_id` to move a Claude account with a stored token to this login. The
+account keeps its token until the sign-in has worked.
+
+- **Chats.** The folder links to the chats, settings, skills and plugins of this
+  user's `~/.claude`, so a chat can go on with any Claude account here, and
+  [pools](#pools) work as with the others. MCP servers that `~/.claude.json` names
+  are not among them, since Claude Code keeps that file with the login.
+- **Other machines.** The login cannot be shared. In a shared pool, the account is
+  left out for the other machines. Sign in on each machine instead.
+- **When it ends.** Claude Code renews the login by itself. Once it cannot, the
+  account shows as not signed in, and you sign in again.
+- **Removing it** deletes the folder. On macOS, Labby also signs Claude Code out
+  there first.
 
 ### This machine's own login
 
@@ -280,7 +305,7 @@ The page and the commands use `POST /v1/agent-host`, which takes the usual `{"ac
 | Action | Params | Does |
 | --- | --- | --- |
 | `agent_host.accounts.list` | `provider` (optional: `claude` or `codex`) | lists the caller's accounts, defaults first |
-| `agent_host.accounts.sign_in` | `provider` and `label`, or `account_id` | starts a sign-in for a new account, or again for one that exists; returns `sign_in_id`, `url`, `user_code` (Codex), `needs_code` (Claude) and `expires_at` |
+| `agent_host.accounts.sign_in` | `provider` and `label`, or `account_id` | starts a sign-in for a new account, or again for one that exists; returns `sign_in_id`, `url`, `user_code` (Codex), `needs_code` (Claude) and `expires_at`; `method` is `chatgpt` for a new Codex account with [ChatGPT](#continue-with-chatgpt), `claude_code` for a Claude account with [Claude Code's own login](#claude-codes-own-login), or `program`, the default |
 | `agent_host.accounts.sign_in_finish` | `sign_in_id`, `code` (Claude only) | hands over the code, or waits up to 20 seconds for approval; answers `{"status": "waiting"}` or `{"status": "done", "account": ...}` |
 | `agent_host.accounts.sign_in_cancel` | `sign_in_id` | stops a sign-in that is still waiting |
 | `agent_host.accounts.add` | `provider`, `label`, `token` (Claude only), `machine_login` | adds an account, or with `machine_login` `true` [this machine's own login](#this-machines-own-login); a Claude `token` is what `claude setup-token` prints, or an `op://vault/item/field` reference; a Codex account returns the login command |
@@ -540,7 +565,8 @@ last seen, and removing one. For a [device](#devices) nobody copies a code: turn
 **Share my accounts with it** when you add it, or **Share accounts** later.
 
 - **Claude** works at once. The main Labby sends the login when a chat starts, and
-  the machine keeps it in memory only.
+  the machine keeps it in memory only. An account with
+  [Claude Code's own login](#claude-codes-own-login) cannot be shared.
 - **Codex added with [ChatGPT](#continue-with-chatgpt)** works at once too. The
   machine gets the token of the hour, asks for the next one while an agent runs,
   and cannot renew it by itself.
@@ -705,6 +731,7 @@ Everything lives under `<root>/agent-host/`:
 | `usage-waiting.json` | rows that could not be saved there yet; it goes once they are |
 | `account-encryption.key` | the key that seals those tokens |
 | `codex/<account id>/` | each Codex account's `CODEX_HOME`, including the `auth.json` Codex writes itself; its `tmp/` and `.tmp/` are not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
+| `claude/<account id>/` | the `CLAUDE_CONFIG_DIR` of each Claude account with [Claude Code's own login](#claude-codes-own-login), with that login and links to what it shares with `~/.claude`; not part of a [state export](../runtime/DISASTER_RECOVERY.md), so sign in again after a move to another host |
 | `workspaces/<session id in hex>/` | the files of each session with no working directory, until it is disposed; not part of a [state export](../runtime/DISASTER_RECOVERY.md) |
 | `shells/` | the startup file of each open terminal's shell, see [Commands and folder](#commands-and-folder) |
 | `incoming/<session id in hex>/` | the copy of a session that is [moving here](#moving-a-session), until it is in place. One whose move broke off halfway goes with the next move to this Labby; a complete one stays until its move is finished |

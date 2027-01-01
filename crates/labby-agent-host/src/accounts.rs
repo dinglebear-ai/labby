@@ -7,6 +7,8 @@
 //! - **Claude**: the login yields a long-lived token; one from
 //!   `claude setup-token` run elsewhere can be pasted instead. It is sealed by the product's [`SecretSealer`] before it is written, and
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
+//!   One made with Claude Code's own login (`claude`) has a folder where
+//!   Claude Code keeps it, and Labby holds nothing of it.
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
 //!   One made with "Continue with ChatGPT" is held and renewed by Labby
@@ -22,6 +24,7 @@
 
 mod borrowed;
 pub(crate) mod chatgpt;
+mod claude;
 pub(crate) mod codex;
 mod homes;
 mod lending;
@@ -58,7 +61,7 @@ pub use lending::{
     NextAccount, Renewed, SharedAccount, SharedPool, is_relay_key,
 };
 pub(crate) use login::login_refused;
-pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
+pub(crate) use machine::{CLAUDE_CONFIG_ENV, OTHER_LOGIN_ENV, is as is_machine_login};
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
 pub(crate) use usage::refused_at_limit;
@@ -150,6 +153,10 @@ pub struct Account {
     /// it renews and lends, so that no other machine signs in to it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chatgpt: bool,
+    /// Whether it is a Claude account whose login Claude Code keeps itself, in a
+    /// folder of the account's own on this machine.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub claude_code: bool,
     /// When it was added.
     pub created_at: jiff::Timestamp,
     /// Where it is from, when another of the owner's Labbys holds it.
@@ -392,10 +399,14 @@ impl Accounts {
         // Before its login is deleted.
         borrowed::can_be_removed(&record.account)?;
         self.cancel_sign_in_to(owner, account);
-        let has_home =
+        let is_codex =
             record.account.provider == ProviderKind::Codex && !record.account.machine_login;
+        let has_home = is_codex || record.account.claude_code;
         if has_home {
             let home = codex::home(&self.codex_root, account)?;
+            if record.account.claude_code {
+                self.claude_code_sign_out(account, &home).await;
+            }
             crate::remove_tree(&home).await?;
         }
         let (owner, id) = (owner.clone(), account.clone());
@@ -456,6 +467,9 @@ impl Accounts {
                     Err(AgentHostError::InvalidRequest(why)) => (false, why),
                     Err(error) => return Err(error),
                 }
+            }
+            ProviderKind::Claude if record.account.claude_code => {
+                self.claude_code_status(&record).await?
             }
             ProviderKind::Claude => match self.claude_token(&record) {
                 Ok(_) => (
@@ -662,6 +676,8 @@ impl Accounts {
             let home = codex::home(&self.codex_root, &account.id).ok()?;
             let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
             format!("{:?}", written.ok()?)
+        } else if account.claude_code {
+            claude::which(&codex::home(&self.codex_root, &account.id).ok()?)?
         } else if let Some(mirrored) = &record.mirrored {
             let lender = self.lender.get();
             reachable = lender.is_some_and(|lender| lender.answers(owner));
@@ -825,7 +841,8 @@ impl AccountResolver for Accounts {
         to: &AccountId,
         session: &str,
     ) -> Result<()> {
-        if from.env.contains_key(machine::CLAUDE_CONFIG_ENV) {
+        // The others that Claude Code signs in share theirs by links.
+        if machine::is(&from.account_id) && from.env.contains_key(CLAUDE_CONFIG_ENV) {
             return Err(AgentHostError::InvalidRequest(
                 "this machine's own Claude login keeps its chats in a folder of its own, so this chat cannot go on under another account".into(),
             ));
@@ -1035,6 +1052,9 @@ impl Accounts {
                 account_id: record.account.id,
                 env: self.machine.env(provider)?,
             });
+        }
+        if record.account.claude_code {
+            return self.claude_code_launch(&record).await;
         }
         if provider == ProviderKind::Claude {
             let token = self.claude_token(&record)?;

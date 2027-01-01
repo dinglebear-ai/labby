@@ -2,7 +2,7 @@
 //! its account is removed, and Codex can write its login in the account's home
 //! again until then. So a removed account's home is deleted once more when the
 //! last agent on it has stopped, and when Labby starts, in case it was stopped
-//! before that.
+//! before that. Claude accounts that Claude Code signs in have such a home too.
 //!
 //! The store remembers which accounts were removed, and only their homes go. A
 //! store that cannot be read, or that lost its accounts, is no reason to delete
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
-use super::{Accounts, codex, store};
+use super::{Accounts, claude, codex, store};
 use crate::{AccountId, Result};
 
 /// The agents that run in each account's Codex home.
@@ -125,19 +125,21 @@ pub(super) fn clear_at_start(connection: &Connection, root: &Path) {
         if kept.contains(&id) {
             continue;
         }
-        match std::fs::remove_file(home.join(codex::LOGIN_FILE)) {
-            Ok(()) => tracing::info!(
-                surface = "agent_host",
-                account = %id,
-                "deleted the Codex login in a folder of no agent account; the rest of the folder stays"
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(
-                surface = "agent_host",
-                account = %id,
-                %error,
-                "could not delete the Codex login in a folder of no agent account"
-            ),
+        for login in [codex::LOGIN_FILE, claude::LOGIN_FILE] {
+            match std::fs::remove_file(home.join(login)) {
+                Ok(()) => tracing::info!(
+                    surface = "agent_host",
+                    account = %id,
+                    "deleted the login in a folder of no agent account; the rest of the folder stays"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    account = %id,
+                    %error,
+                    "could not delete the login in a folder of no agent account"
+                ),
+            }
         }
     }
 }
