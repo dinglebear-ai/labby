@@ -9,8 +9,8 @@ use serde::Deserialize;
 
 use super::routes::{build_route_docs, service_has_action_api_route};
 use super::types::{
-    ConfigDoc, DocsProjection, EnvDoc, FeatureClass, FeatureDoc, FeatureMatrix, FeatureMismatch,
-    ServiceDoc, ServiceExposure, SurfaceAvailability,
+    ConfigDoc, DocsProjection, EnvDoc, FeatureClass, FeatureDoc, FeatureMatrix, ServiceDoc,
+    ServiceExposure, SurfaceAvailability,
 };
 use crate::catalog::build_catalog;
 use crate::registry::{RegisteredService, build_docs_registry};
@@ -20,8 +20,6 @@ use crate::api::openapi::build_openapi_spec;
 use crate::api::route_registry::service_has_http_surface;
 
 const LABBY_CRATE: &str = "labby";
-const LABBY_APIS_CRATE: &str = "labby-apis";
-const LABBY_APIS_PREFIX: &str = "labby-apis/";
 const EXTRACTED_FEATURE_CRATES: &[&str] = &["labby-auth", "labby-runtime"];
 const EXTRACTED_FEATURELESS_CRATES: &[&str] = &[
     "labby-codemode",
@@ -72,26 +70,6 @@ fn build_service_catalog(
         .map(|service| service_doc(service, feature_matrix))
         .collect::<Vec<_>>();
 
-    for meta in sdk_only_metas() {
-        if docs.iter().any(|service| service.name == meta.name) {
-            continue;
-        }
-        docs.push(ServiceDoc {
-            name: meta.name.to_string(),
-            display_name: meta.display_name.to_string(),
-            description: meta.description.to_string(),
-            category: meta.category.as_str().to_string(),
-            status: "sdk_only".to_string(),
-            feature: sdk_only_feature(meta),
-            exposure: ServiceExposure::SdkOnly,
-            surfaces: SurfaceAvailability::none(),
-            default_port: meta.default_port,
-            docs_url: non_empty(meta.docs_url),
-            supports_multi_instance: meta.supports_multi_instance,
-            metadata_source: "PluginMeta only".to_string(),
-        });
-    }
-
     if !docs.iter().any(|service| service.name == "proxy") {
         docs.push(ServiceDoc {
             name: "proxy".to_string(),
@@ -118,10 +96,6 @@ fn build_service_catalog(
 
     docs.sort_by(|a, b| a.name.cmp(&b.name));
     docs
-}
-
-fn sdk_only_feature(meta: &PluginMeta) -> Option<String> {
-    Some(meta.name.to_string())
 }
 
 fn service_doc(service: &RegisteredService, feature_matrix: &FeatureMatrix) -> ServiceDoc {
@@ -407,40 +381,14 @@ fn env_docs(
 
 fn build_feature_matrix(repo_root: &Path) -> Result<FeatureMatrix> {
     let lab = read_manifest(&repo_root.join("crates/labby/Cargo.toml"))?;
-    let apis = read_manifest(&repo_root.join("crates/labby-apis/Cargo.toml"))?;
     let lab_dependencies = lab.dependencies;
     let lab_features = lab.features;
-    let api_features = apis.features;
     let lab_all = feature_set(&lab_features, "all");
-    let api_all = feature_set(&api_features, "all");
     let lab_default = feature_set(&lab_features, "default");
-    let api_default = feature_set(&api_features, "default");
     let mut features = Vec::new();
-    let mut mismatches = Vec::new();
 
     for (feature, deps) in &lab_features {
-        let classification = classify_lab_feature(feature, deps, &api_features);
-        let mapped = mapped_lab_feature(deps, &api_features);
-        if classification == FeatureClass::ServicePassthrough {
-            if !api_features.contains_key(feature.as_str()) {
-                mismatches.push(FeatureMismatch {
-                    feature: feature.clone(),
-                    message: "service passthrough missing matching labby-apis feature".to_string(),
-                });
-            }
-            if !lab_all.contains(feature.as_str()) {
-                mismatches.push(FeatureMismatch {
-                    feature: feature.clone(),
-                    message: "service feature missing from labby all".to_string(),
-                });
-            }
-            if !api_all.contains(feature.as_str()) {
-                mismatches.push(FeatureMismatch {
-                    feature: feature.clone(),
-                    message: "service feature missing from labby-apis all".to_string(),
-                });
-            }
-        }
+        let classification = classify_lab_feature(feature, deps);
         features.push(FeatureDoc {
             crate_name: LABBY_CRATE.to_string(),
             feature: feature.clone(),
@@ -448,30 +396,8 @@ fn build_feature_matrix(repo_root: &Path) -> Result<FeatureMatrix> {
             included_in_default: lab_default.contains(feature.as_str()),
             included_in_all: lab_all.contains(feature.as_str()),
             classification,
-            mapped_crate_feature: mapped,
-            exception_reason: exception_reason(classification).map(str::to_string),
-        });
-    }
-
-    for (feature, deps) in &api_features {
-        let classification = classify_api_feature(feature, &lab_features);
-        if classification == FeatureClass::SdkOnly && !api_all.contains(feature.as_str()) {
-            mismatches.push(FeatureMismatch {
-                feature: feature.clone(),
-                message: "SDK-only service feature missing from labby-apis all".to_string(),
-            });
-        }
-        features.push(FeatureDoc {
-            crate_name: LABBY_APIS_CRATE.to_string(),
-            feature: feature.clone(),
-            dependencies: deps.clone(),
-            included_in_default: api_default.contains(feature.as_str()),
-            included_in_all: api_all.contains(feature.as_str()),
-            classification,
-            mapped_crate_feature: lab_features
-                .contains_key(feature.as_str())
-                .then(|| format!("{LABBY_CRATE}/{feature}")),
-            exception_reason: exception_reason(classification).map(str::to_string),
+            mapped_crate_feature: None,
+            exception_reason: Some(exception_reason(classification).to_string()),
         });
     }
 
@@ -516,11 +442,7 @@ fn build_feature_matrix(repo_root: &Path) -> Result<FeatureMatrix> {
         (a.crate_name.as_str(), a.feature.as_str())
             .cmp(&(b.crate_name.as_str(), b.feature.as_str()))
     });
-    mismatches.sort_by(|a, b| a.feature.cmp(&b.feature));
-    Ok(FeatureMatrix {
-        features,
-        mismatches,
-    })
+    Ok(FeatureMatrix { features })
 }
 
 fn push_extracted_crate_features(
@@ -551,7 +473,7 @@ fn push_extracted_crate_features(
             ),
             classification,
             mapped_crate_feature: None,
-            exception_reason: exception_reason(classification).map(str::to_string),
+            exception_reason: Some(exception_reason(classification).to_string()),
         });
     }
 }
@@ -704,10 +626,9 @@ fn collect_feature_set(
     }
 
     for dep in features.get(name).into_iter().flatten() {
-        let normalized = dep.strip_prefix(LABBY_APIS_PREFIX).unwrap_or(dep);
-        out.insert(normalized.to_string());
-        if features.contains_key(normalized) {
-            collect_feature_set(features, normalized, out, seen);
+        out.insert(dep.clone());
+        if features.contains_key(dep) {
+            collect_feature_set(features, dep, out, seen);
         }
     }
 }
@@ -719,11 +640,7 @@ fn collect_feature_set(
 /// (`nodes`/`stash` have empty dependency lists).
 const BASE_CAPABILITIES: &[&str] = &["acp", "nodes", "stash"];
 
-fn classify_lab_feature(
-    feature: &str,
-    deps: &[String],
-    api_features: &BTreeMap<String, Vec<String>>,
-) -> FeatureClass {
+fn classify_lab_feature(feature: &str, deps: &[String]) -> FeatureClass {
     if matches!(feature, "all" | "default") {
         FeatureClass::AggregateDefault
     } else if BASE_CAPABILITIES.contains(&feature) {
@@ -735,12 +652,6 @@ fn classify_lab_feature(
         FeatureClass::ProductSlice
     } else if matches!(feature, "node-runtime" | "openapi-mcp") {
         FeatureClass::BinaryOnly
-    } else if deps
-        .iter()
-        .any(|dep| dep == &format!("{LABBY_APIS_PREFIX}{feature}"))
-        && api_features.contains_key(feature)
-    {
-        FeatureClass::ServicePassthrough
     } else if deps.iter().any(|dep| dep.starts_with("dep:")) {
         FeatureClass::HelperInternal
     } else {
@@ -748,41 +659,15 @@ fn classify_lab_feature(
     }
 }
 
-fn classify_api_feature(
-    feature: &str,
-    lab_features: &BTreeMap<String, Vec<String>>,
-) -> FeatureClass {
-    if matches!(feature, "all" | "default") {
-        FeatureClass::AggregateDefault
-    } else if matches!(feature, "upstream" | "test-utils") {
-        FeatureClass::HelperInternal
-    } else if lab_features.contains_key(feature) {
-        FeatureClass::ServicePassthrough
-    } else {
-        FeatureClass::SdkOnly
-    }
-}
-
-fn mapped_lab_feature(
-    deps: &[String],
-    api_features: &BTreeMap<String, Vec<String>>,
-) -> Option<String> {
-    deps.iter()
-        .filter_map(|dep| dep.strip_prefix(LABBY_APIS_PREFIX))
-        .find(|dep| api_features.contains_key(*dep))
-        .map(|dep| format!("{LABBY_APIS_PREFIX}{dep}"))
-}
-
-fn exception_reason(classification: FeatureClass) -> Option<&'static str> {
+fn exception_reason(classification: FeatureClass) -> &'static str {
     match classification {
-        FeatureClass::ProductSlice => Some("standalone product slice"),
-        FeatureClass::BaseCapability => Some("feature-gated base capability"),
-        FeatureClass::BinaryOnly => Some("binary-only Lab feature"),
-        FeatureClass::HelperInternal => Some("helper/internal feature"),
-        FeatureClass::ExtractedCrate => Some("extracted crate feature"),
-        FeatureClass::AggregateDefault => Some("aggregate/default feature"),
-        FeatureClass::IntentionalException => Some("intentional crate-local exception"),
-        FeatureClass::ServicePassthrough | FeatureClass::SdkOnly => None,
+        FeatureClass::ProductSlice => "standalone product slice",
+        FeatureClass::BaseCapability => "feature-gated base capability",
+        FeatureClass::BinaryOnly => "binary-only Lab feature",
+        FeatureClass::HelperInternal => "helper/internal feature",
+        FeatureClass::ExtractedCrate => "extracted crate feature",
+        FeatureClass::AggregateDefault => "aggregate/default feature",
+        FeatureClass::IntentionalException => "intentional crate-local exception",
     }
 }
 
@@ -803,8 +688,7 @@ fn service_feature(service: &str, matrix: &FeatureMatrix) -> Option<String> {
                 && feature.feature == feature_name
                 && matches!(
                     feature.classification,
-                    FeatureClass::ServicePassthrough
-                        | FeatureClass::ProductSlice
+                    FeatureClass::ProductSlice
                         | FeatureClass::BaseCapability
                         | FeatureClass::BinaryOnly
                 )
@@ -821,17 +705,6 @@ pub(super) fn service_surfaces(service: &str) -> SurfaceAvailability {
             service,
             "gateway" | "setup" | "artifacts" | "oauth_relay" | "stash"
         ),
-    }
-}
-
-impl SurfaceAvailability {
-    fn none() -> Self {
-        Self {
-            cli: false,
-            mcp: false,
-            api: false,
-            web_ui: false,
-        }
     }
 }
 
@@ -862,10 +735,6 @@ pub(crate) fn secret_example_is_suspicious(value: &str) -> bool {
         || lower.starts_with("eyj")
         || lower.contains("-----begin ")
         || trimmed.len() >= 20
-}
-
-fn sdk_only_metas() -> Vec<&'static PluginMeta> {
-    Vec::new()
 }
 
 #[allow(clippy::too_many_lines)]

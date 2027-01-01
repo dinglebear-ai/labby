@@ -1,13 +1,12 @@
 //! Pure OpenSSH configuration parsing primitives.
 //!
-//! This module owns `SshHostTarget` and `parse_ssh_config`. Runtime connection
-//! behavior belongs outside this reusable SDK layer.
+//! Parsing only: nothing here opens a connection.
 
 use std::collections::HashSet;
 
 /// One actionable SSH host entry parsed from an OpenSSH config file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SshHostTarget {
+pub(crate) struct SshHostTarget {
     /// Alias from the `Host` directive.
     pub alias: String,
     /// Resolved hostname metadata from `HostName`, when present.
@@ -27,7 +26,7 @@ pub struct SshHostTarget {
 /// also skipped. `Match` blocks are ignored because they require runtime
 /// expansion that a pure static parser cannot evaluate.
 #[must_use]
-pub fn parse_ssh_config(contents: &str) -> Vec<SshHostTarget> {
+pub(crate) fn parse_ssh_config(contents: &str) -> Vec<SshHostTarget> {
     let mut hosts = Vec::new();
     let mut seen = HashSet::new();
     let mut aliases: Vec<String> = Vec::new();

@@ -30,19 +30,6 @@
     },
     {
       "crate_name": "labby",
-      "feature": "codemode-microsandbox",
-      "dependencies": [
-        "gateway",
-        "labby-codemode/microsandbox-sdk"
-      ],
-      "included_in_default": false,
-      "included_in_all": false,
-      "classification": "intentional_exception",
-      "mapped_crate_feature": null,
-      "exception_reason": "intentional crate-local exception"
-    },
-    {
-      "crate_name": "labby",
       "feature": "default",
       "dependencies": [
         "gateway-host"
@@ -123,7 +110,6 @@
       "feature": "product",
       "dependencies": [
         "all",
-        "codemode-microsandbox",
         "integrated-gateway",
         "openapi-mcp"
       ],
@@ -185,36 +171,6 @@
       "exception_reason": "helper/internal feature"
     },
     {
-      "crate_name": "labby-apis",
-      "feature": "all",
-      "dependencies": [],
-      "included_in_default": false,
-      "included_in_all": false,
-      "classification": "aggregate_default",
-      "mapped_crate_feature": "labby/all",
-      "exception_reason": "aggregate/default feature"
-    },
-    {
-      "crate_name": "labby-apis",
-      "feature": "default",
-      "dependencies": [],
-      "included_in_default": false,
-      "included_in_all": false,
-      "classification": "aggregate_default",
-      "mapped_crate_feature": "labby/default",
-      "exception_reason": "aggregate/default feature"
-    },
-    {
-      "crate_name": "labby-apis",
-      "feature": "test-utils",
-      "dependencies": [],
-      "included_in_default": false,
-      "included_in_all": false,
-      "classification": "helper_internal",
-      "mapped_crate_feature": null,
-      "exception_reason": "helper/internal feature"
-    },
-    {
       "crate_name": "labby-auth",
       "feature": "default",
       "dependencies": [],
@@ -239,8 +195,20 @@
     },
     {
       "crate_name": "labby-auth",
-      "feature": "testkit",
+      "feature": "test-helpers",
       "dependencies": [],
+      "included_in_default": false,
+      "included_in_all": false,
+      "classification": "extracted_crate",
+      "mapped_crate_feature": null,
+      "exception_reason": "extracted crate feature"
+    },
+    {
+      "crate_name": "labby-auth",
+      "feature": "testkit",
+      "dependencies": [
+        "test-helpers"
+      ],
       "included_in_default": false,
       "included_in_all": false,
       "classification": "extracted_crate",
@@ -264,15 +232,13 @@
     },
     {
       "crate_name": "labby-codemode",
-      "feature": "microsandbox-sdk",
-      "dependencies": [
-        "dep:microsandbox"
-      ],
-      "included_in_default": false,
-      "included_in_all": false,
+      "feature": "no_features",
+      "dependencies": [],
+      "included_in_default": true,
+      "included_in_all": true,
       "classification": "extracted_crate",
       "mapped_crate_feature": null,
-      "exception_reason": "extracted crate feature"
+      "exception_reason": "extracted crate has no Cargo features"
     },
     {
       "crate_name": "labby-gateway",
@@ -324,6 +290,5 @@
       "mapped_crate_feature": null,
       "exception_reason": "extracted crate has no Cargo features"
     }
-  ],
-  "mismatches": []
+  ]
 }

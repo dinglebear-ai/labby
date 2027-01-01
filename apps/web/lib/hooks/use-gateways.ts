@@ -373,19 +373,6 @@ export const fetchGateway = async (id: string, signal?: AbortSignal): Promise<Ga
   return gatewayApi.get(id, signal)
 }
 
-const fetchExposurePolicy = async (id: string): Promise<ExposurePolicy> => {
-  if (USE_MOCK_DATA) {
-    await mockDelay()
-    const gateway = mockGateways.find(g => g.id === id)
-    if (!gateway) throw new Error('Gateway not found')
-    return {
-      mode: gateway.config.expose_tools ? 'allowlist' : 'expose_all',
-      patterns: gateway.config.expose_tools || [],
-    }
-  }
-  return gatewayApi.getExposurePolicy(id)
-}
-
 const fetchSupportedServices = async (): Promise<SupportedService[]> => {
   if (USE_MOCK_DATA) {
     await mockDelay()
@@ -667,16 +654,6 @@ export function useGateway(id: string | null) {
   return { ...result, data: currentRuntime ? runtime.data?.gateway : result.data,
     error: result.error ?? (currentRuntime ? runtime.error : undefined),
     isValidating: result.isValidating || runtime.isValidating }
-}
-
-export function useExposurePolicy(id: string | null) {
-  return useSWR<ExposurePolicy>(
-    id ? exposurePolicyKey(id) : null,
-    id ? () => fetchExposurePolicy(id) : null,
-    {
-      revalidateOnFocus: false,
-    }
-  )
 }
 
 export function useSupportedServices() {

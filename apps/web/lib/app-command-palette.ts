@@ -160,8 +160,6 @@ export function paletteResultText(result: unknown): string | null {
   return JSON.stringify(result, null, 2)
 }
 
-export type PaletteCount = { key: string; value: number }
-
 // ── Gateway connection status (mock parity: the per-service detail header) ────
 
 export type PaletteTone = 'success' | 'info' | 'warn' | 'error' | 'muted'

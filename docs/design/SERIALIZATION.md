@@ -35,26 +35,10 @@ Serialization rules should keep the project consistent across:
 
 The main boundary is simple:
 
-- `labby-apis` owns SDK contracts for core, setup, doctor, and artifact control;
-  extracted runtime crates own their respective transport and domain models
+- extracted runtime crates own their respective transport and domain models
 - `labby` owns product-surface envelopes and presentation formats
 
 ## Ownership
-
-### `labby-apis`
-
-`labby-apis` owns:
-
-- request and response structs for its supported SDK contracts
-- serde derives and field mappings for those contracts
-- typed SDK data returned to the binary
-
-`labby-apis` does not own:
-
-- table rendering
-- CLI presentation wrappers
-- MCP envelope construction
-- HTTP error envelope construction
 
 ### `labby`
 
@@ -66,7 +50,7 @@ The main boundary is simple:
 
 ## SDK Type Rules
 
-For SDK types in `labby-apis`:
+For types that mirror an upstream API:
 
 - use `serde` derives on wire-facing types
 - model the upstream API as faithfully as practical
@@ -139,7 +123,6 @@ Rules:
 
 - human-readable rendering is built in `labby`, not shared SDK types
 - machine-readable output serializes the underlying SDK data or surface envelope shape
-- `labby-apis` types must remain presentation-free
 
 If a command needs special display rows, define them in `labby`, not in a shared SDK crate.
 

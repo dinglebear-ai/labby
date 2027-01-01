@@ -12,7 +12,6 @@ import {
   logoutBrowserSession,
 } from '../auth/session-store.ts'
 import {
-  hasApiTokenAuth,
   isStandaloneBearerAuthMode,
   shouldBypassBrowserSessionAuth,
 } from '../auth/auth-mode.ts'
@@ -411,13 +410,6 @@ test('a session load started before successful logout cannot restore the revoked
 
   assert.deepEqual(loadResult, { status: 'unauthenticated' })
   assert.deepEqual(getBrowserSessionState(), { status: 'unauthenticated' })
-})
-
-test('hasApiTokenAuth only enables bearer mode for non-empty tokens', () => {
-  assert.equal(hasApiTokenAuth(undefined), false)
-  assert.equal(hasApiTokenAuth(''), false)
-  assert.equal(hasApiTokenAuth('   '), false)
-  assert.equal(hasApiTokenAuth('dev-token'), false)
 })
 
 test('isStandaloneBearerAuthMode activates whenever a token is set', () => {

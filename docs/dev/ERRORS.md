@@ -419,5 +419,5 @@ text ends with a ` …[truncated]` marker. See
 
 Error kinds used only by ACP, Registry installers, Marketplace artifacts,
 Fleet/node transport, Deploy-product, or retired Stash surfaces must be removed with those
-features, including stale status-mapping tests. Their historical definitions are
-available in [../archive/retired-labby/current-docs/dev/ERRORS.md](../archive/retired-labby/current-docs/dev/ERRORS.md).
+features, including stale status-mapping tests. Their historical definitions
+remain in Git history.

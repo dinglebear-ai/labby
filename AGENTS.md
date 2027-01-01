@@ -24,7 +24,7 @@ Put shared ops in `crates/labby/src/dispatch/` or their runtime. Adapters transl
 
 `labby-gateway` owns upstream pools/discovery/routing, OAuth lifecycle, and the Code Mode host; `dispatch/upstream.rs` is a compatibility shim. `labby-codemode` owns the host-neutral kernel and runner protocol, not gateway catalog wiring.
 
-`labby-apis` remains a pure SDK boundary without ambient configuration or product transports. `labby-model` is never a product dependency; unsafe code stays in `labby-winjob`/`labby-js-heap`.
+`labby-model` is never a product dependency; unsafe code stays in `labby-winjob`/`labby-js-heap`.
 
 Use configured MCP upstreams for external capabilities. Reserve built-ins for Labby state/lifecycle. Follow Service Onboarding and the Architecture crate map.
 

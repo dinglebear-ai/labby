@@ -54,7 +54,7 @@ implementations.
 
 Reusable gateway, auth, Code Mode, web, and runtime behavior belongs in the
 extracted `labby-*` crates. Product dispatch and configuration adapters belong
-in `crates/labby`. Pure setup/doctor contracts may live in `labby-apis`.
+in `crates/labby`.
 
 ## Adding A Service
 
@@ -75,5 +75,5 @@ ACP, ACP Registry, the in-product MCP Registry browser/client, Marketplace,
 Fleet/device runtime, Deploy-product, and the old Agent Artifact Manager named
 Stash are not current services or SDK modules. The principal-scoped File Stash
 is a distinct current Linux service, and [Discover](../services/DISCOVER.md) is a
-current service that reads public lists and keeps nothing of its own. Historical implementation contracts are archived under
-[../archive/retired-labby](../archive/retired-labby/).
+current service that reads public lists and keeps nothing of its own. Historical implementation contracts
+remain in Git history.

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 exclude = ["tools/verification"]
-members = ["crates/labby-apis", "crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-agent-host", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-js-heap", "crates/labby-primitives", "crates/xtask"]
+members = ["crates/labby", "crates/labby-auth", "crates/labby-browser", "crates/labby-agent-host", "crates/labby-codemode", "crates/labby-gateway", "crates/labby-model", "crates/labby-openapi", "crates/labby-web", "crates/labby-runtime", "crates/labby-winjob", "crates/labby-js-heap", "crates/labby-primitives", "crates/xtask"]
 
 [workspace.package]
 version = "2.11.0"
@@ -318,30 +318,3 @@ opt-level = 1
 inherits = "release"
 debug = true
 strip = "none"
-
-[profile.controller-deploy]
-inherits = "release"
-lto = "off"
-codegen-units = 16
-incremental = false
-
-[profile.node-deploy]
-inherits = "release"
-lto = "off"
-codegen-units = 16
-incremental = false
-
-# Temporary, exact-source exception for the unreleased sqlx libsqlite3-sys
-# ceiling bump (launchbadge/sqlx#4502). sqlx 0.9.0 caps libsqlite3-sys below
-# 0.38.0, which pins the bundled SQLite that RUSTSEC-2026-0459 reports, and
-# libsqlite3-sys sets links = "sqlite3" so rusqlite 0.41 (libsqlite3-sys 0.39)
-# cannot coexist with it. Remove this patch and the matching deny.toml
-# allow-git entry as soon as sqlx publishes a release carrying #4502.
-[patch.crates-io]
-sqlx = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-sqlx-core = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-sqlx-macros = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-sqlx-macros-core = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-sqlx-mysql = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-sqlx-postgres = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
-sqlx-sqlite = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }

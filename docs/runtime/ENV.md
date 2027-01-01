@@ -332,7 +332,6 @@ The host must separately provide working KVM access plus compatible `msb` and
 | `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` | Recycle a runner after 100 uses. |
 | `LABBY_CODE_MODE_RUNNER_EXE` | The current Labby executable starts the runner. Set an override to the absolute path of a runner from the same Labby build. The host and runner use a build-specific wire protocol and do not negotiate a version. |
 | `LABBY_CODE_MODE_GIT_EXE` | Workspace Git uses `/usr/bin/git` on Unix and `git.exe` on Windows. Use an absolute override for other installations. |
-| `LABBY_CODE_MODE_SANDBOX_PROFILE_JSON` | Operator-supplied execution profile for sandbox workloads. Required when those workloads run. |
 | `LABBY_CODE_MODE_AUTO_ARTIFACT_THRESHOLD_BYTES` | Preserve eligible responses above 24 KiB as artifacts. Zero disables automatic preservation. |
 | `LABBY_CODE_MODE_ARTIFACT_MAX_MIB` | 8 MiB per artifact by default. |
 | `LABBY_CODE_MODE_ARTIFACT_MAX_STORE_MIB` | 4,096 MiB for retained payloads. Zero disables byte pruning. |

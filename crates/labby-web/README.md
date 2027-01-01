@@ -17,7 +17,6 @@ selects a source, maps failures to 404, and removes bodies for `HEAD`.
 | --- | --- |
 | `AssetSource::Embedded` | Uses the bytes captured during this crate's build. |
 | `AssetSource::Directory(PathBuf)` | Resolves and reads files from the selected directory for each request. |
-| `AssetSource::from_configured_dir_or_embedded(dir)` | Selects `Directory` for `Some`; selects `Embedded` for `None`. |
 | `serve_asset(path, source).await` | Returns `AssetResponse` or `AssetError::NotFound`. |
 | `AssetResponse` | Owns `bytes: Vec<u8>`, plus static `content_type` and `cache_control` strings. |
 | `resolve_fs_asset` / `resolve_embedded_asset` | Expose lower-level path/byte resolution without transport responses. |
@@ -31,7 +30,7 @@ use std::path::PathBuf;
 use labby_web::{AssetError, AssetResponse, AssetSource, serve_asset};
 
 async fn root_page(dir: Option<PathBuf>) -> Result<AssetResponse, AssetError> {
-    let source = AssetSource::from_configured_dir_or_embedded(dir);
+    let source = dir.map_or(AssetSource::Embedded, AssetSource::Directory);
     serve_asset("/", &source).await
 }
 ```
@@ -46,7 +45,7 @@ A missing export or missing root page can make the example return `NotFound`.
 
 A configured directory is the sole selected source. A missing directory/file
 does not fall through to embedded bytes. Source selection is explicit product
-policy; the helper constructor only encodes that choice.
+policy.
 
 `sanitize_relative_path` removes leading `/`, ignores `.` components, and
 collapses traversal, root, or platform-prefix components to an empty path.

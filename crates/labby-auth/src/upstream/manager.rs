@@ -1226,7 +1226,7 @@ impl UpstreamOauthManager {
             .map_err(OauthError::Storage)
     }
 
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub async fn subject_for_state(&self, csrf_token: &str) -> Result<Option<String>, OauthError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

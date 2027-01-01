@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use futures::{SinkExt, StreamExt};
 use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::worker::{Worker, WorkerConfig, WorkerContext, WorkerQuitReason};
@@ -267,10 +265,6 @@ pub fn decode_server_message(
 
 // Re-export from net::backoff to keep existing callers within dispatch/upstream working.
 pub use crate::net::backoff::{jitter_delay, reprobe_backoff};
-
-pub fn log_context(reason: &'static str) -> Cow<'static, str> {
-    Cow::Borrowed(reason)
-}
 
 #[cfg(test)]
 mod tests {

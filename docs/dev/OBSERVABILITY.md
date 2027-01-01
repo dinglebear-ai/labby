@@ -41,7 +41,6 @@ When a request fails, operators must be able to answer:
 Observability follows the owning execution boundary:
 
 - `labby` owns caller context and surface dispatch logging
-- `labby-apis::core::HttpClient` owns shared SDK HTTP request logs
 - `labby-gateway` owns upstream MCP request, catalog, and usage telemetry
 - `labby-codemode` owns runner/broker diagnostics; `labby-openapi` owns its
   hardened outbound execution events
@@ -153,28 +152,15 @@ authorization or filtering.
 
 ### Shared Outbound Requests
 
-`labby-apis::core::HttpClient` must emit:
+An HTTP client that Labby owns must emit:
 
 - one `request.start` event before every outbound call
 - one `request.finish` event on success
 - one `request.error` event on failure
 
-This applies to all shared request helpers, including:
+The upstream OAuth HTTP client emits these events for discovery, registration, token exchange, and refresh requests.
 
-- `get_json`
-- `get_json_query`
-- `get_void`
-- `post_json`
-- `post_void`
-- `put_json`
-- `patch_json`
-- `delete`
-- `delete_query`
-
-The upstream OAuth HTTP client follows the same request event contract for
-discovery, registration, token exchange, and refresh requests.
-
-`HttpClient` logs must inherit the caller span from CLI, MCP, or HTTP dispatch.
+Request logs must inherit the caller span from CLI, MCP, or HTTP dispatch.
 
 ### Outbound RMCP Client Requests
 

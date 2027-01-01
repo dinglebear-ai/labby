@@ -99,13 +99,6 @@
   /* The chosen row, tab, option or view. */
   --aurora-selected-bg: color-mix(in srgb, var(--aurora-accent-primary) 14%, transparent);
 
-  /* Live-preview palette — intentionally brighter than Aurora muted tones.
-     Used only by exposure-policy-editor to signal allowed/unmatched/highlight
-     states in a real-time visualization surface. Not for general status UI. */
-  --aurora-preview-allowed: #00e676;
-  --aurora-preview-unmatched: #ff9100;
-  --aurora-preview-highlight: #ffea00;
-
   /* Aurora radius scale — token-backed per design-system-contract.md and
      matched to the Gateway Console mock (_ds/…/aurora.css canon).
      New code should reach for rounded-aurora-1/2/3. */
@@ -560,9 +553,6 @@
   --color-axon-orange: var(--axon-orange);
   --color-axon-orange-strong: var(--axon-orange-strong);
   --color-axon-orange-deep: var(--axon-orange-deep);
-  --color-aurora-preview-allowed: var(--aurora-preview-allowed);
-  --color-aurora-preview-unmatched: var(--aurora-preview-unmatched);
-  --color-aurora-preview-highlight: var(--aurora-preview-highlight);
 
   /* Names by role for the tokens above, so each follows the theme with no value of its own.
      app/theme-names.test.ts fails on a name the UI uses that is missing here. */
