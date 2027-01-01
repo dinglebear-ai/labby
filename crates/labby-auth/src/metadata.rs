@@ -86,6 +86,7 @@ pub async fn authorization_server_metadata(
         // fixed; standards-compliant metadata remains the default.
         authorization_response_iss_parameter_supported: !state.config.codex_issuer_compatibility,
         client_id_metadata_document_supported: true,
+        sign_in_provider: state.inbound_provider.kind(),
         authorization_grant_profiles_supported: if has_enterprise_issuers {
             vec!["urn:ietf:params:oauth:grant-profile:id-jag".to_string()]
         } else {
@@ -204,6 +205,7 @@ mod tests {
             "RFC 9207 issuer binding must remain the default"
         );
         assert_eq!(json["client_id_metadata_document_supported"], true);
+        assert_eq!(json["sign_in_provider"], "google");
         assert!(json.get("native_poll_endpoint").is_none());
         assert_eq!(
             json["native_poll_endpoint_v2"],
