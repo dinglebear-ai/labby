@@ -1138,6 +1138,40 @@ pub(crate) async fn authorize_owner(
         .map_err(map_principal_resolution)
 }
 
+/// Ask [`authorize_owner`] the same again at any later time.
+#[cfg(feature = "gateway")]
+pub(crate) fn still_allowed(
+    runtime: &Arc<AccessRuntime>,
+    identity: labby_auth::VerifiedIdentity,
+    ceiling: crate::access::AuthorityCeiling,
+    kind: Option<&str>,
+    owner_id: Option<&str>,
+    action: &'static str,
+) -> crate::file_stash::StillAllowed {
+    let (runtime, kind, owner_id) = (
+        Arc::clone(runtime),
+        kind.map(str::to_owned),
+        owner_id.map(str::to_owned),
+    );
+    Arc::new(move || {
+        let (runtime, identity, ceiling) =
+            (Arc::clone(&runtime), identity.clone(), ceiling.clone());
+        let (kind, owner_id) = (kind.clone(), owner_id.clone());
+        Box::pin(async move {
+            authorize_owner(
+                &runtime,
+                identity,
+                ceiling,
+                kind.as_deref(),
+                owner_id.as_deref(),
+                action,
+            )
+            .await
+            .is_ok()
+        })
+    })
+}
+
 pub(crate) async fn dispatch_for_principal(
     service: &FileStashService,
     principal: &PrincipalId,
