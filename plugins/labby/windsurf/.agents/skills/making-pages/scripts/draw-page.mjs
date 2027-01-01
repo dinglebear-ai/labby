@@ -148,20 +148,22 @@ function draw(id, scope, wide, inside = []) {
       const most = p.maximum ?? Math.max(...p.rows.map(total));
       const alone = p.rows.length === 1;
       const high = alone ? 52 : 24;
-      const turns = (row) => row.parts.map((one, index) => row.parts.slice(0, index).filter((other) => other.tone === one.tone).length);
+      // One color for each kind of part, the same in every row and in the legend.
+      const kinds = [...new Map(p.rows.flatMap((row) => row.parts).map((one) => [`${one.label}|${one.tone}`, one])).values()];
+      const colors = new Map(kinds.map((one, index) => [`${one.label}|${one.tone}`, shade(one.tone, kinds.slice(0, index).filter((other) => other.tone === one.tone).length)]));
+      const colorOf = (one) => colors.get(`${one.label}|${one.tone}`);
       const name = (one, color, style) => box({ alignItems: "center", gap: 7, ...style }, box({ width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: color }), words(one.label, 13, C.body, { lines: 1 }), one.text && words(one.text, 13, C.strong, { fontWeight: 600, lines: 1 }));
-      const bar = (row) => box({ width: `${most ? (total(row) / most) * 100 : 0}%`, height: high, gap: 3 }, row.parts.filter((one) => one.value > 0).map((one, index) => box({ flexGrow: one.value, flexShrink: 1, flexBasis: 0, minWidth: 2, height: high, borderRadius: alone ? 6 : 4, background: shade(one.tone, turns(row)[index]) })));
+      const bar = (row) => most === 0 ? box({ width: "100%", height: high, borderRadius: alone ? 6 : 4, background: C.track }) : box({ width: `${(total(row) / most) * 100}%`, height: high, gap: 3 }, row.parts.filter((one) => one.value > 0).map((one) => box({ flexGrow: one.value, flexShrink: 1, flexBasis: 0, minWidth: 2, height: high, borderRadius: alone ? 6 : 4, background: colorOf(one) })));
       if (alone) {
         const [row] = p.rows;
         const narrow = row.parts.filter((one) => one.value / most < 0.08);
         if (narrow.length) faults.add(`"${id}": ${narrow.map((one) => `"${one.label}"`).join(", ")} is too thin a part to carry its name. Join the small ones into one part called "the rest".`);
-        return box({ flexDirection: "column", gap: 10, width: "100%" }, bar(row), wide && !narrow.length
+        return box({ flexDirection: "column", gap: 10, width: "100%" }, bar(row), wide && most > 0 && !narrow.length
           ? box({ width: `${(total(row) / most) * 100}%`, gap: 3 }, row.parts.map((one) => box({ flexGrow: one.value, flexShrink: 1, flexBasis: 0, flexDirection: "column", paddingLeft: 2 }, words(one.text ?? one.value, 18, C.strong, { fontWeight: 600, letterSpacing: "-0.01em", lineHeight: 1.3, lines: 1 }), words(one.label, 13, C.muted, { lines: 2 }))))
-          : box({ flexDirection: "column", gap: 6 }, row.parts.map((one, index) => name(one, shade(one.tone, turns(row)[index])))));
+          : box({ flexDirection: "column", gap: 6 }, row.parts.map((one) => name(one, colorOf(one)))));
       }
-      const kinds = [...new Map(p.rows.flatMap((row) => row.parts.map((one, index) => [`${one.label}|${one.tone}`, [{ label: one.label }, shade(one.tone, turns(row)[index])]]))).values()];
       if (kinds.length > 4) faults.add(`"${id}" has ${kinds.length} kinds of part. Give every row the same 2 to 4.`);
-      return box({ flexDirection: "column", gap: 14, width: "100%" }, box({ gap: 18, flexWrap: "wrap" }, kinds.map(([one, color]) => name(one, color))), p.rows.map((row) => box({ flexDirection: wide ? "row" : "column", alignItems: wide ? "center" : "stretch", gap: wide ? 14 : 5 },
+      return box({ flexDirection: "column", gap: 14, width: "100%" }, box({ gap: 18, flexWrap: "wrap" }, kinds.map((one) => name({ label: one.label }, colorOf(one)))), p.rows.map((row) => box({ flexDirection: wide ? "row" : "column", alignItems: wide ? "center" : "stretch", gap: wide ? 14 : 5 },
         box({ width: wide ? 172 : "100%", flexShrink: 0, justifyContent: "space-between" }, named(row, p.rows, 17, words(row.label, 14, C.strong, { fontWeight: 500, lines: 1 })), !wide && row.text && words(row.text, 13, C.muted, { lines: 1 })), box({ flexGrow: wide ? 1 : 0, flexShrink: 1, flexBasis: wide ? 0 : "auto" }, bar(row)), wide && row.text && words(row.text, 13, C.strong, { width: amounts(p.rows, 90), flexShrink: 0, justifyContent: "flex-end", fontWeight: 500, lines: 1 }))));
     }
     case "Dots": {
