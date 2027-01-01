@@ -1110,6 +1110,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: false,
                 requested_scopes: Vec::new(),
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now - 20,
                 expires_at: now - 1,
             })
