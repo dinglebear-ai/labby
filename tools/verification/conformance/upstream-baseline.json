@@ -2,7 +2,7 @@
   "mcp_spec": {
     "repository": "modelcontextprotocol/modelcontextprotocol",
     "ref": "main",
-    "commit": "5f5440bb26a62e2cf3440b92da5a667efa03b267",
+    "commit": "b01915d4bbce59b39f65a36a89282f40e72921a4",
     "protocol_version": "2026-07-28",
     "watched_paths": [
       "docs/specification/2026-07-28/",
