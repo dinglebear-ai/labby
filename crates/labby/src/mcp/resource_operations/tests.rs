@@ -58,6 +58,23 @@ fn run(server: LabMcpServer) -> RunningService<RoleServer, LabMcpServer> {
     rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(server, transport, None)
 }
 
+/// A route that offers these services, and neither tools nor skills.
+fn reading_route<const N: usize>(services: [&str; N]) -> McpRouteScope {
+    let loadout: crate::config::GatewayLoadoutConfig = serde_json::from_value(json!({
+        "name": "reading",
+        "expose_tools": false,
+        "expose_resources": true,
+        "expose_skills": false,
+    }))
+    .unwrap();
+    McpRouteScope::protected_subset_with_capabilities(
+        "reading",
+        Vec::<String>::new(),
+        services,
+        McpRouteCapabilityGates::from_loadout(&loadout),
+    )
+}
+
 struct Stash {
     running: RunningService<RoleServer, LabMcpServer>,
     identity: labby_auth::VerifiedIdentity,
@@ -315,8 +332,7 @@ async fn the_gate_for_directory_reads_opens_with_the_extension() {
         let (near, far) = tokio::io::duplex(64 * 1024);
         let mut server = blocked();
         // Without Skills of its own, this route reads no skill directory.
-        server.route_scope =
-            McpRouteScope::protected_subset("team", ["none"], Vec::<String>::new(), false);
+        server.route_scope = reading_route(["none"]);
         tokio::spawn(async move {
             if let Ok(running) = server.serve(near).await {
                 drop(running.waiting().await);
@@ -423,20 +439,7 @@ async fn a_reader_may_look_but_not_write() {
 #[tokio::test]
 async fn a_route_without_tools_takes_no_write() {
     switch(true);
-    let loadout: crate::config::GatewayLoadoutConfig = serde_json::from_value(json!({
-        "name": "reading",
-        "services": ["stash"],
-        "expose_tools": false,
-        "expose_resources": true,
-    }))
-    .unwrap();
-    let stash = stash_on(McpRouteScope::protected_subset_with_capabilities(
-        "reading",
-        Vec::<String>::new(),
-        ["stash"],
-        McpRouteCapabilityGates::from_loadout(&loadout),
-    ))
-    .await;
+    let stash = stash_on(reading_route(["stash"])).await;
     let uri = "stash://me/tree/new.md";
     let write = json!({"uri": uri, "contents": {"text": "x"}, "ifNoneMatch": "*"});
     let error = stash.call("resources/write", write).await.unwrap_err();

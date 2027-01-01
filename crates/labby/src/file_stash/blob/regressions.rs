@@ -427,9 +427,14 @@ async fn crashed_save(blobs: &BlobStore, name: &str, body: &[u8], kind: UploadKi
 async fn restart_finishes_a_replace_and_rolls_back_one_whose_name_was_taken() {
     let temp = tempfile::tempdir().unwrap();
     let stash_root = root(&temp);
+    let roomy = FileStashPreferences {
+        principal_quota_bytes: 32 + 8 * FILE_OVERHEAD_BYTES,
+        instance_quota_bytes: 32 + 8 * FILE_OVERHEAD_BYTES,
+        ..preferences()
+    };
     let runtime = super::super::super::FileStashRuntime::initialize_with_preferences(
         stash_root.clone(),
-        preferences(),
+        roomy.clone(),
     )
     .await;
     let blobs = runtime.blob_store().await.unwrap();
@@ -482,7 +487,7 @@ async fn restart_finishes_a_replace_and_rolls_back_one_whose_name_was_taken() {
 
     let restarted = super::super::super::FileStashRuntime::initialize_with_preferences(
         stash_root,
-        preferences(),
+        roomy.clone(),
     )
     .await;
     assert_eq!(

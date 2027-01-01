@@ -544,7 +544,7 @@ async fn a_replace_at_the_file_limit_is_not_one_file_too_many() {
                 max_live_files: Some(1),
                 ..roomy()
             },
-            kind,
+            kind(replace),
         )
     };
     let first = reserve("a", false).await.unwrap();
