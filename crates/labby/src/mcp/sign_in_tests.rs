@@ -68,14 +68,18 @@ impl Fixture {
                 callback.clone(),
             ),
         );
+        let cache = labby_auth::upstream::cache::OauthClientCache::new(Arc::clone(&managers));
+        let runtime = GatewayRuntimeHandle::default();
+        let pool = labby_gateway::upstream::pool::UpstreamPool::new();
+        runtime
+            .swap(Some(Arc::new(pool.with_oauth_client_cache(cache.clone()))))
+            .await;
         let manager = Arc::new(
-            test_gateway_manager(
-                directory.path().join("labby.toml"),
-                GatewayRuntimeHandle::default(),
-            )
-            .with_oauth_resources(sqlite, key, callback)
-            .with_upstream_oauth_managers(managers)
-            .with_sign_in_page(PAGE.parse().unwrap()),
+            test_gateway_manager(directory.path().join("labby.toml"), runtime)
+                .with_oauth_client_cache(cache)
+                .with_oauth_resources(sqlite, key, callback)
+                .with_upstream_oauth_managers(managers)
+                .with_sign_in_page(PAGE.parse().unwrap()),
         );
         manager.replace_config_for_tests(vec![config]).await;
         server.gateway_manager = Some(Arc::clone(&manager));
