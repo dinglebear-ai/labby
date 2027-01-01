@@ -263,6 +263,7 @@ pub async fn add_subscription_server(
                 header_refresh: Default::default(),
                 incarnation: None,
                 progress: Default::default(),
+                tools_fresh_until: None,
             },
             entry,
         )

@@ -36,6 +36,7 @@ use super::capability_call::{
     CapabilityCallError, bounded_service_error_text, timed_capability_call,
     timed_capability_call_with_timeout,
 };
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::catalog_publication::{ResourceSnapshotColdSet, is_ui_resource_uri};
 use super::entries::{
@@ -184,7 +185,10 @@ impl UpstreamPool {
             // The rejection is durable in the retained source state (see
             // `apply_observed_resource_template_success`); it must not go into
             // the shared capability error slot, which the next listing clears.
-            let _ = catalog.set_resource_source(name, observed.incarnation(), resources);
+            let rejected = catalog.set_resource_source(name, observed.incarnation(), resources);
+            if rejected.is_some() {
+                self.forget_list_freshness(name, None, UpstreamListing::Resources);
+            }
             catalog.publish_resources_if_changed();
             (policy, changed)
         })
@@ -600,6 +604,8 @@ impl UpstreamPool {
                 let name = observed.upstream().to_string();
                 let peer = observed.peer.clone();
                 let request_timeout = catalog_listing_timeout(self.request_timeout);
+                // Until this listing has succeeded, its rows may be missing.
+                self.forget_list_freshness(&name, None, UpstreamListing::Resources);
                 async move {
                     let _permit = match self.acquire_catalog_fanout_permit().await {
                         Ok(permit) => permit,
@@ -607,20 +613,30 @@ impl UpstreamPool {
                     };
                     let event = UpstreamRequestLog::resources_list(&name, false);
                     let result = if !peer_declares_resources(&peer) {
+                        self.record_list_absent(&name, None, &peer, UpstreamListing::Resources);
                         log_upstream_capability_skipped(event);
                         Ok(Vec::new())
                     } else {
                         let started = Instant::now();
                         log_upstream_request_start(event);
-                        match catalog_pagination::list_resources(
+                        let freshness = PageFreshness::default();
+                        match catalog_pagination::list_resources_noting(
                             &peer,
                             request_timeout,
                             MAX_UPSTREAM_RESOURCES,
                             &[],
+                            &freshness,
                         )
                         .await
                         {
                             Ok(resources) => {
+                                self.record_list_freshness(
+                                    &name,
+                                    None,
+                                    &peer,
+                                    UpstreamListing::Resources,
+                                    &freshness,
+                                );
                                 let response_bytes = serde_json::to_vec(&resources)
                                     .map_or(usize::MAX, |body| body.len());
                                 log_upstream_request_finish(
@@ -641,6 +657,12 @@ impl UpstreamPool {
                                 tracing::debug!(
                                     upstream = %name,
                                     "upstream does not implement resources/list — capability absent"
+                                );
+                                self.record_list_absent(
+                                    &name,
+                                    None,
+                                    &peer,
+                                    UpstreamListing::Resources,
                                 );
                                 Ok(Vec::new())
                             }
@@ -794,6 +816,11 @@ impl UpstreamPool {
         let deadline = tokio::time::Instant::now() + catalog_listing_timeout(self.request_timeout);
         let mut futures = futures::stream::iter(observed_peers).map(|observed| {
             let budget = &budget;
+            self.forget_list_freshness(
+                observed.upstream(),
+                None,
+                UpstreamListing::ResourceTemplates,
+            );
             async move {
                 let Ok(Ok(_permit)) = tokio::time::timeout_at(deadline, self.acquire_catalog_fanout_permit()).await else {
                     tracing::warn!(upstream = %observed.upstream(), "template listing could not enter the catalog queue within its deadline");
@@ -804,15 +831,33 @@ impl UpstreamPool {
                     return None;
                 }
                 let result = if peer_declares_resources(&observed.peer) {
-                    catalog_pagination::list_resource_templates_with_budget(
+                    let freshness = PageFreshness::default();
+                    let result = catalog_pagination::list_resource_templates_with_budget(
                         &observed.peer,
                         remaining,
                         MAX_UPSTREAM_RESOURCES,
                         via,
                         budget,
+                        &freshness,
                     )
-                    .await
+                    .await;
+                    if result.is_ok() {
+                        self.record_list_freshness(
+                            observed.upstream(),
+                            None,
+                            &observed.peer,
+                            UpstreamListing::ResourceTemplates,
+                            &freshness,
+                        );
+                    }
+                    result
                 } else {
+                    self.record_list_absent(
+                        observed.upstream(),
+                        None,
+                        &observed.peer,
+                        UpstreamListing::ResourceTemplates,
+                    );
                     tracing::debug!(
                         upstream = %observed.upstream(),
                         "initialize did not advertise resources; skipping resources/templates/list"
@@ -867,6 +912,12 @@ impl UpstreamPool {
                         tracing::debug!(upstream = %name, "discarding stale resources/templates/list unsupported result");
                         continue;
                     }
+                    self.record_list_absent(
+                        &name,
+                        None,
+                        &observed.peer,
+                        UpstreamListing::ResourceTemplates,
+                    );
                     tracing::debug!(
                         upstream = %name,
                         error = %bounded_service_error_text(&error),
@@ -1105,6 +1156,12 @@ impl UpstreamPool {
                     );
                     return (config.name, policy, Ok(resources.to_vec()));
                 }
+                // Until the listing below has succeeded, its rows may be missing.
+                pool.forget_list_freshness(
+                    &config.name,
+                    Some(&subject),
+                    UpstreamListing::Resources,
+                );
                 // Subject-scoped resources are discovered over a per-(upstream,
                 // subject) connection and never land in `self.catalog`, so
                 // there is no `UpstreamEntry::resource_exposure_policy` to
@@ -1175,6 +1232,12 @@ impl UpstreamPool {
                     return (config.name, policy, Ok(resources.to_vec()));
                 }
                 if !peer_declares_resources(&peer) {
+                    pool.record_list_absent(
+                        &config.name,
+                        Some(&subject),
+                        &peer,
+                        UpstreamListing::Resources,
+                    );
                     pool.record_subject_optional_catalog(
                         &config.name,
                         &subject,
@@ -1212,21 +1275,38 @@ impl UpstreamPool {
                     event,
                     started,
                     async {
-                        match catalog_pagination::list_resources(
+                        let freshness = PageFreshness::default();
+                        match catalog_pagination::list_resources_noting(
                             &peer,
                             request_timeout,
                             MAX_UPSTREAM_RESOURCES,
                             via,
+                            &freshness,
                         )
                         .await
                         {
-                            Ok(resources) => Ok(resources),
+                            Ok(resources) => {
+                                pool.record_list_freshness(
+                                    &config.name,
+                                    Some(&subject),
+                                    &peer,
+                                    UpstreamListing::Resources,
+                                    &freshness,
+                                );
+                                Ok(resources)
+                            }
                             Err(catalog_pagination::CatalogPaginationError::Service(error))
                                 if is_capability_unsupported(&error) =>
                             {
                                 tracing::debug!(
                                     upstream = %config.name,
                                     "subject-scoped upstream does not implement resources/list — capability absent"
+                                );
+                                pool.record_list_absent(
+                                    &config.name,
+                                    Some(&subject),
+                                    &peer,
+                                    UpstreamListing::Resources,
                                 );
                                 Ok(Vec::new())
                             }

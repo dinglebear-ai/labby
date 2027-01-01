@@ -31,6 +31,8 @@ use rmcp::model::{
 };
 use serde_json::Value;
 
+use labby_runtime::gateway_config::UpstreamConfig;
+
 use super::UpstreamPool;
 
 /// `_meta` key naming the Labby upstream an extension notification came from,
@@ -79,7 +81,7 @@ pub const MAX_PASSTHROUGH_ENTRIES: usize = 32;
 /// Largest serialized settings object kept for one entry.
 pub const MAX_PASSTHROUGH_SETTINGS_BYTES: usize = 4096;
 /// Longest key kept.
-const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
+pub(super) const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
 
 /// Whether Labby implements `key` itself: always, or through an optional
 /// extension that is on.
@@ -126,6 +128,23 @@ pub fn notification_belongs_to(method: &str, key: &str) -> bool {
 pub fn is_core_method(method: &str) -> bool {
     let head = method.split('/').next().unwrap_or(method);
     CORE_NAMESPACES.contains(&head)
+}
+
+/// Whether METHOD is never passed on: the core protocol's, or one of an
+/// extension Labby implements itself, whichever key a server declares it with.
+/// `com.example/skills` does not capture `skills/list`.
+pub fn is_reserved_method(method: &str) -> bool {
+    use labby_runtime::mcp_extensions::{McpExtension, enabled};
+    is_core_method(method)
+        || LABBY_OWNED_EXTENSIONS
+            .iter()
+            .chain(
+                McpExtension::ALL
+                    .into_iter()
+                    .filter(|extension| enabled(*extension))
+                    .flat_map(|extension| extension.spec().server_keys),
+            )
+            .any(|key| method_belongs_to(method, key))
 }
 
 /// Extension and experimental keys a client declared, Labby-owned ones aside.
@@ -250,6 +269,23 @@ impl UpstreamExtensionDeclaration {
             .map(String::as_str)
     }
 
+    /// Client capabilities that declare, with no settings, just the keys that
+    /// own `method`, for a caller that speaks for itself.
+    pub fn client_capabilities_for(&self, method: &str) -> ClientCapabilities {
+        let owning = |map: &BTreeMap<String, JsonObject>| {
+            let keys = map
+                .keys()
+                .filter(|key| method_belongs_to(method, key))
+                .map(|key| (key.clone(), JsonObject::new()))
+                .collect::<BTreeMap<_, _>>();
+            (!keys.is_empty()).then_some(keys)
+        };
+        let mut capabilities = ClientCapabilities::default();
+        capabilities.extensions = owning(&self.extensions);
+        capabilities.experimental = owning(&self.experimental);
+        capabilities
+    }
+
     /// Whether this upstream declared a key that owns `method`.
     pub fn owns_method(&self, method: &str) -> bool {
         self.keys().any(|key| method_belongs_to(method, key))
@@ -294,7 +330,7 @@ pub(super) fn lasting_declaration(
 }
 
 /// Drop the keys Labby owns now. `None` when nothing is left.
-fn passed_through(
+pub(super) fn passed_through(
     mut declaration: UpstreamExtensionDeclaration,
 ) -> Option<UpstreamExtensionDeclaration> {
     for map in [&mut declaration.extensions, &mut declaration.experimental] {
@@ -398,7 +434,7 @@ pub fn resolve_extension_route(
     visible: impl Fn(&str) -> bool,
     hint: Option<&str>,
 ) -> ExtensionRoute {
-    if is_core_method(method) {
+    if is_reserved_method(method) {
         return ExtensionRoute::NotExtension;
     }
     let mut candidates = declarations
@@ -518,6 +554,78 @@ impl UpstreamPool {
         );
         declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
         declarations
+    }
+
+    /// Whether CONFIG's server serves the filesystems extension toward SUBJECT,
+    /// and with it whether it lists directories. Labby owns that key while it
+    /// serves the extension itself, so it is not among the declarations above.
+    /// Connects the server when it is not connected. SUBJECT is whose sign-in to
+    /// use, and only for a server that needs one: without a working one the
+    /// answer is `NotExposed`.
+    pub async fn resource_operations_of(
+        &self,
+        config: &UpstreamConfig,
+        subject: Option<&str>,
+    ) -> Result<Option<bool>, super::CapabilityCallError> {
+        const KEY: &str = "io.modelcontextprotocol/resource-operations";
+        const SKILLS_KEY: &str = "io.modelcontextprotocol/skills";
+        let peer = if config.oauth.is_some() {
+            let signed_out = || super::CapabilityCallError::NotExposed {
+                message: format!(
+                    "upstream {} needs this person to sign in first (gateway.oauth.start)",
+                    config.name
+                ),
+            };
+            // Never the shared connection, which is Labby's own sign-in.
+            let subject = subject.ok_or_else(signed_out)?;
+            self.acquire_subject_peer(config, subject)
+                .await
+                .map_err(|error| {
+                    // The reason can quote the server's address or what its
+                    // sign-in page answered, so the caller is not told it.
+                    let reason = error.to_string();
+                    let kind = super::helpers::classify_upstream_error(&reason);
+                    tracing::warn!(
+                        surface = "gateway",
+                        service = "upstream",
+                        action = "extension.declared",
+                        upstream = %config.name,
+                        kind,
+                        "could not connect as the person who asked"
+                    );
+                    self.rate_limited_connect_error(config, subject, &reason)
+                        .unwrap_or_else(|| match kind {
+                            "auth_failed" | "auth_required" => signed_out(),
+                            _ => super::CapabilityCallError::Transport {
+                                message: format!("failed to connect upstream `{}`", config.name),
+                            },
+                        })
+                })?
+        } else {
+            match self
+                .acquire_request_peer(
+                    &config.name,
+                    crate::upstream::types::UpstreamCapability::Resources,
+                    "extension.declared",
+                )
+                .await
+            {
+                Some(peer) => peer?,
+                None => return Ok(None),
+            }
+        };
+        Ok(peer.peer_info().and_then(|info| {
+            let extensions = info.capabilities.extensions.as_ref()?;
+            let lists = |key: &str| {
+                extensions
+                    .get(key)
+                    .and_then(|settings| settings.get("directoryRead"))
+                    == Some(&Value::Bool(true))
+            };
+            extensions
+                .contains_key(KEY)
+                .then(|| lists(KEY) || lists(SKILLS_KEY))
+        }))
     }
 }
 

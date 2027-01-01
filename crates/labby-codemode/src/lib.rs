@@ -116,7 +116,7 @@ pub use error_contract::{
 pub use execute::{discovery_entry_visible, discovery_render_params, local_providers_allowed};
 pub use host::{
     ArtifactSearchResult, CodeModeHost, ExecCtx, ResolvedSnippet, StepDecision, ToolCallOutcome,
-    ToolsRender, WithheldTools,
+    ToolsRender, WithheldTools, changes_resource,
 };
 pub use input::{
     ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,

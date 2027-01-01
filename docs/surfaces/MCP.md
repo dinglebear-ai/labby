@@ -423,6 +423,26 @@ For `skills/list` and `resources/directory/read`, a malformed or stale cursor
 returns JSON-RPC `-32602` with `data.kind = "invalid_cursor"`. Restart the
 listing without the cursor.
 
+### Cache times
+
+`tools/list`, `prompts/list`, `resources/list` and `resources/templates/list`
+carry the shortest `ttlMs` of the connected servers that the caller's list is
+made of, counted from when Labby read each list (connecting reads the tools) and
+never above 30 seconds, because a connected server or a setting can change at
+any time. The value is 0 when any of those servers gave no time, is failing, or
+has reconnected and not been listed again. It is also 0 for `tools/list` when
+Code Mode hides the connected tools, and for `resources/list` when it includes
+the caller's File Stash files. Servers with their own sign-in add no templates
+to the list, so they do not count for `resources/templates/list`.
+
+`resources/read` keeps the `ttlMs` that the connected server gave, up to one
+day. A read that carried `inputResponses` or a `requestState` always says 0, as the
+specification requires.
+
+`cacheScope` is always `private`, also where the server said `public`: what a
+caller sees depends on their route and sign-in. Labby itself does not answer
+from these caches; each request still goes to the server or to Labby's catalog.
+
 ## Tool discovery
 
 With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not
@@ -586,7 +606,10 @@ caller can follow the resource. Resources of connected servers pass through as
 they are.
 
 Over HTTP, `subscriptions/listen` also accepts `stash://me/files/<id>` addresses
-of File Stash, and `resourcesListChanged` covers its files. See
+of File Stash, and with the
+[filesystems extension](#filesystems-extension-experimental) on, paths and folders under
+`stash://me/tree` and `stash://me/shared`. `resourcesListChanged` covers the Stash's
+files. See
 [Hearing about changes](../services/STASH.md#hearing-about-changes).
 
 Hosted HTTP MCP is stateless (`NeverSessionManager`): there is no
@@ -645,6 +668,16 @@ gateway) and fails with `input_timeout` when it expires. A client cancellation
 of the original call cancels the outstanding legacy request and fails the call
 with `cancelled`; the original request is not retried. A client that answers
 with a JSON-RPC error has that error returned unchanged.
+
+### Modern clients that cannot answer
+
+The same rule holds for a 2026-07-28 client, which gets `input_required`
+itself. When `tools/call`, `prompts/get`, `resources/read` or `tasks/get` would
+return a question of a kind that the request's `clientCapabilities` do not
+list, Labby returns the `-32021` error above instead, and the question is not
+shown to anyone. The error's data also has the specification's
+`requiredCapabilities` object. A task status notification with such a question
+is not sent.
 
 Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
 a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
@@ -724,9 +757,8 @@ announces nothing and adds no method.
 `labels` is implemented: see
 [Tool and data labels](#tool-and-data-labels-experimental).
 
-`filesystems` is only a switch so far: turning it on announces nothing and adds no
-method. Leave it off: while it is on it also hides a connected server's own
-version of the same extension.
+`filesystems` is implemented: see
+[Filesystems extension](#filesystems-extension-experimental).
 
 Saving `config.toml` applies a switch without a restart. With
 `LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
@@ -790,8 +822,8 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   keys. When several upstreams declare one key, Labby keeps the settings
   entries they all agree on and drops the rest (a single declarer's settings
   pass unchanged), so the result does not depend on upstream order. An
-  upstream contributes once it has been connected; OAuth subject-scoped
-  upstreams do not contribute. A discover result that includes upstream keys
+  upstream contributes once it has been connected. One that each person signs
+  in to contributes only to the person whose own connection declared the key. A discover result that includes upstream keys
   has `ttlMs: 0` and private cache scope.
 - **Client capabilities.** The client's own extension and `experimental` keys
   (Labby-owned ones excepted, but label keys included) reach the upstream: per request in `_meta`
@@ -812,6 +844,20 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   declared stays `-32601`. The upstream's own JSON-RPC errors come back
   unchanged. The stdio bridge forwards these requests to the daemon, so it
   routes the same way.
+- **Sign-in per person.** A request for an upstream with OAuth goes out on the
+  connection of the caller's own sign-in (a Team route uses its Team's), never
+  another person's and never the shared one. Labby learns what such an upstream
+  declares when it connects it for that person. A request that names an upstream
+  not connected yet, or whose method no known upstream declares, connects the
+  caller's own upstreams to find out first. Labby does that only with a sign-in
+  that is stored already and never opens a browser for it. It leaves an upstream
+  that fails alone for 30 seconds, and longer after each further failure, up to
+  10 minutes, unless a request names it. Because of this, a method that worked without a named upstream can
+  start to answer "declared by several upstreams" once the caller's own upstream
+  is known; naming one in `_meta` or the URI always works.
+- **Code Mode.** A script calls `codemode.request(upstream, method, params)`; see
+  [Code Mode](../dev/CODE_MODE.md#extension-methods). It can't receive an
+  extension's notifications, because a run has nothing that listens.
 - **Notifications.** An upstream notification in an extension namespace
   (`notifications/name/...` or `notifications/vendor/name/...`) reaches a client
   only if that client declared the extension, tagged with
@@ -819,14 +865,47 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   sent during a relayed request go to that request's client. Notifications on an
   upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
   shared pooled connection, go to persistent legacy sessions whose route
-  exposes the upstream. A `subscriptions/listen` stream carries only
-  notifications its filter names, so other extensions' notifications do not
-  reach modern listeners. Events is the exception: a listener that sets
-  SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
+  exposes the upstream. A 2026-07-28 client asks for them with the extension's
+  own field in its `subscriptions/listen` filter, such as `fooListChanged`:
+  see [Extension fields](#extension-fields-in-subscriptionslisten). Labby answers
+  for Events itself: a listener that sets SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
   when an upstream's event types change (see
   [Agent Notifications](../dev/AGENT_NOTIFICATIONS.md#list-changes)); event
   occurrences travel on `events/stream`. The stdio bridge relays these to its
   own client.
+
+### Extension fields in `subscriptions/listen`
+
+Labby can't know what an extension's filter field means, so it passes on up to
+32 fields that it doesn't know and that are set to `true`. For as long as the
+client listens, each upstream that declared an extension the client declared too
+gets a `subscriptions/listen` stream of its own with those fields, and for an
+upstream with OAuth that stream uses the listening person's sign-in. Each notice
+in a namespace of one of the client's extensions comes back on the client's
+stream, tagged with its upstream. Lost streams are opened again, and every 30
+seconds Labby looks for upstreams connected or changed since. An upstream that
+refuses the stream is asked again after 5 minutes. A stream ends when the person
+signs out of the upstream or may no longer use it. Listening for these fields
+needs an execute scope, like the extension's requests.
+
+Five limits follow:
+
+- Labby has to confirm the filter before it knows who is asking. A confirmed
+  field means that it was passed on, not that an upstream will send anything. A
+  field is left out when no upstream on the route could know it.
+- Notices sent while a stream is down, or before it is open, are not repeated.
+- A local (stdio) upstream, and one on the pooled path, is heard on its shared
+  connection, which doesn't say which extensions this client has. An upstream
+  that sends notices only to clients that declared the extension stays silent
+  there.
+- Listening clients may hold 64 upstream connections of their own in total, and
+  16 per person. Past that, a stream uses the shared connection, or the person's, with the same
+  effect.
+- An upstream on an older protocol version has no such stream. Its shared
+  connection's notices reach a listener whose field is named after the
+  notification (`fooListChanged` for `notifications/foo/list_changed`) or like
+  the extension's key. For an older upstream with OAuth there is no shared
+  connection, so its notices don't arrive.
 
 ## Supported Product Boundary
 
@@ -1162,6 +1241,88 @@ Current limits:
   example managed MCP servers in Claude Desktop with uploads and downloads
   enabled), so a Labby URL added as a custom connector may see no transfers.
 
+## Filesystems extension (experimental)
+
+Labby implements the
+[resource operations draft](https://github.com/modelcontextprotocol/experimental-ext-filesystems/blob/386ba00c1dc25e6f94753a237e430b16381ac086/docs/proposals/resource-operations.md)
+of the Filesystems Working Group at commit `386ba00`. The draft is not accepted and
+may change without notice, so it is off until `config.toml` turns it on. Saving the
+file is enough; there is no restart.
+
+```toml
+[mcp.extensions.filesystems]
+enabled = true
+```
+
+While it is off, nothing of it is announced or answered.
+
+| Method | What it does |
+| --- | --- |
+| `resources/stat` | One file or folder and its revision, without the content. |
+| `resources/directory/read` | The direct children of a folder. Skills share this method; `skill://` addresses still go to them. |
+| `resources/write` | Create (`ifNoneMatch: "*"`) or replace (`ifMatch`) a file. Needs `lab` or `lab:admin`. |
+| `resources/delete` | Delete a file that is still at `ifMatch`. Needs `lab` or `lab:admin`. A Stash file goes only once the person agrees, see below. |
+| `ai.dinglebear.labby/resources/search` | Labby's own, since the draft leaves search out. Takes `uri` and a `glob`, a `query` for words in the text, or both, and `cursor`. |
+
+Labby announces `io.modelcontextprotocol/resource-operations` with
+`directoryRead: true`, and `ai.dinglebear.labby/resource-search` for its search.
+`resources/read` adds the revision to
+`contents[]._meta["io.modelcontextprotocol/resource-revision"]`. Errors are the
+draft's: `-32602` with `notFound` or `invalidUri`, `-32010` with `revisionMismatch` or
+`alreadyExists` and `currentRevision`, and `-32011` with `notSupported`.
+
+A listing or search continues while it returns `nextCursor`. One search request looks at
+up to 2,000 files, so a page can be empty and still not be the last.
+
+**The Stash.** Addresses, access and limits are in
+[Files and folders as MCP resources](../services/STASH.md#files-and-folders-as-mcp-resources).
+
+**Deleting a Stash file** asks the person, as `stash.delete` does. The protocol lets a
+server ask through the client only during a few methods, and this is not one of
+them, so `resources/delete` first fails with `data.kind: "confirmation_required"` and an
+`approval_url`. The person signs in there and answers, and the same request then works
+once. The yes is for that revision: if the file changes meanwhile, nothing is deleted
+and the answer is `revisionMismatch`. This needs `LABBY_PUBLIC_URL`; without it the
+answer is `notSupported` and names `stash.delete`. In Code Mode
+`codemode.deleteResource` asks in the app itself where the app can show the question.
+
+**Request size.** Labby's MCP endpoints take requests of up to 16 MiB, which fits the
+Stash's largest single write, 8 MiB, in base64.
+
+**Connected servers.** The same methods work on `lab://upstream/<name>/<uri>` when that
+server declares the extension itself. Labby checks the route, `proxy_resources`,
+`expose_resources` and the caller's scope, leaves children it does not expose out of
+listings, puts its own addresses in the answer and removes `ai.dinglebear.labby/` keys
+that the server set. A server each person signs in to with OAuth is asked under the
+caller's own sign-in. A Team route uses its Team's, and administrators and local use
+share Labby's own, as everywhere else. Someone who has not signed in is refused with
+`oauth_needs_reauth`. These things do not work there:
+
+- Writes and deletes when `expose_tools` limits the server to some tools. Changing its
+  resources would get around that limit, so the answer is `notSupported`.
+- A plain `resources/stat` with the server's native URI and a routing hint. Use the
+  `lab://upstream/` address.
+
+**Following changes.** A connected server's file can be listened to as
+`lab://upstream/<name>/<uri>` where the server lists it in `resources/list` and delivers
+updates; a file it only shows in a directory cannot. For the Stash see
+[Hearing about changes](../services/STASH.md#hearing-about-changes).
+
+**Searching a connected server.** The draft has no search, so Labby walks the server's
+directories and, for a `query`, reads its text files. It needs the server to declare
+`directoryRead`. The `glob` is matched against the address below the directory that was
+named, or the file's name where the server's addresses do not nest. A file matches a
+`query` when it has every word, in any case, in its first content of up to 1 MiB. One
+request makes at most 48 requests to the server, in about 20 seconds, and returns at
+most 50 files; `nextCursor` goes on from there. The walk goes 32 folders deep. What the
+server would not show is counted in `_meta["ai.dinglebear.labby/unreadable"]`. Name the
+deepest directory you can: a `query` over many files is slow.
+
+**Code Mode.** See [helpers](../dev/CODE_MODE.md). They need the run to reach Labby's own
+services, so they do not work on a route with an upstream allowlist. `labby code run`
+has them when it uses a running Labby, as the person it is signed in as. Without one it
+runs on its own, where nobody is signed in, and they answer `not_found`.
+
 ## Server Cards (SEP-2127)
 
 Labby publishes [MCP Server Cards](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)
@@ -1212,8 +1373,8 @@ which is also published in-band as the `lab://contracts/skills-extension`
 resource so a client that does not speak the extension can still discover it.
 
 Labby declares `io.modelcontextprotocol/skills` in the peer's extension
-capabilities. The `directoryRead` setting is true on routes that serve native
-manifest-backed Skills without an enabled proxied Skills namespace. Check
+capabilities. The `directoryRead` setting is true on routes that expose Skills
+and Resources, also when Skills of connected servers are passed on. Check
 the connected peer's advertised setting before calling
 `resources/directory/read`. The server rechecks route policy on every call.
 

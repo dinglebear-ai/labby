@@ -459,6 +459,15 @@ impl LabMcpServer {
             .route_runtime
             .tool_tasks
             .detailed(task_id, &self.tool_task_owner(context))?;
+        // The run asks what the app that started it can answer; another app of
+        // the same owner may be the one that looks.
+        if let rmcp::model::TaskPayload::InputRequired { input_requests } = &detailed.payload {
+            crate::mcp::legacy_input::refuse_undeclared_questions(
+                context,
+                "tasks/get",
+                input_requests,
+            )?;
+        }
         Ok(GetTaskResult::new(detailed))
     }
 

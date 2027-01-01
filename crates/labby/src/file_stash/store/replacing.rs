@@ -31,12 +31,12 @@ fn kind(replace: bool) -> UploadKind {
 }
 
 /// Reserve and publish an upload of `bytes`, stopping before its commit.
-async fn published(
+async fn published_as(
     store: &FileStashStore,
     folder: &str,
     name: &str,
     bytes: u64,
-    replace: bool,
+    kind: UploadKind,
     retain_seconds: Option<u32>,
 ) -> Result<String> {
     let pending = store
@@ -47,7 +47,7 @@ async fn published(
             bytes,
             i64::MAX,
             roomy(),
-            kind(replace),
+            kind,
         )
         .await?;
     let metadata = UploadMetadata {
@@ -61,6 +61,17 @@ async fn published(
         .await?;
     store.mark_blob_published(pending.upload_id.clone()).await?;
     Ok(pending.upload_id)
+}
+
+async fn published(
+    store: &FileStashStore,
+    folder: &str,
+    name: &str,
+    bytes: u64,
+    replace: bool,
+    retain_seconds: Option<u32>,
+) -> Result<String> {
+    published_as(store, folder, name, bytes, kind(replace), retain_seconds).await
 }
 
 /// Store `bytes` under a name. Returns the file's ID, the blob that holds the
@@ -678,9 +689,12 @@ async fn files_deleted_together_hand_back_the_blobs_of_their_older_copies() {
     let (_, a_second, _) = save(&store, "", "a", 2, true).await.unwrap();
     let (b, b_blob, _) = save(&store, "", "b", 3, false).await.unwrap();
     let deleted = store
-        .delete_files_checked("owner".into(), vec![a, b], Reader::Person, || {
-            Ok::<(), std::convert::Infallible>(())
-        })
+        .delete_files_checked(
+            "owner".into(),
+            vec![(a, None), (b, None)],
+            Reader::Person,
+            || Ok::<(), std::convert::Infallible>(()),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -800,5 +814,92 @@ async fn an_unasked_save_needs_room_for_the_file_that_it_can_become() {
             )
             .await;
         assert_eq!(reserved.is_ok(), fits, "{reserved:?}");
+    }
+}
+
+/// A save that names the content it replaces is refused when it is stored if
+/// anything happened to the file since it was reserved. That is the same commit
+/// that recovery runs for an upload which a restart interrupted.
+#[tokio::test]
+async fn an_exact_replace_is_refused_when_the_file_changed_after_it_was_reserved() {
+    #[derive(Clone, Copy, Debug)]
+    enum Meanwhile {
+        Nothing,
+        Saved,
+        Restored,
+        Renamed,
+        Moved,
+        Deleted,
+    }
+    use Meanwhile::*;
+    for meanwhile in [Nothing, Saved, Restored, Renamed, Moved, Deleted] {
+        let (_temp, store) = store().await;
+        save(&store, "", "plan.md", 1, false).await.unwrap();
+        let (id, blob, _) = save(&store, "", "plan.md", 2, true).await.unwrap();
+        let exact = |blob: &str| UploadKind::ReplaceExact(Reader::Agent, blob.to_owned());
+        assert!(
+            matches!(
+                published_as(&store, "", "plan.md", 9, exact("other"), None).await,
+                Err(FileStashStoreError::Conflict)
+            ),
+            "content the file does not hold is refused at once"
+        );
+        let upload = published_as(&store, "", "plan.md", 9, exact(&blob), None)
+            .await
+            .unwrap();
+        match meanwhile {
+            Nothing => {
+                let committed = store.commit(upload).await.unwrap();
+                assert_eq!(committed.file_id, id);
+                assert_eq!(file(&store, "owner", &id).await.size_bytes, 9);
+                continue;
+            }
+            Saved => {
+                save(&store, "", "plan.md", 3, true).await.unwrap();
+            }
+            Restored => {
+                let mutation = MetadataMutation::RestoreVersion { version: 1 };
+                store
+                    .mutate_metadata("owner".into(), id.clone(), mutation)
+                    .await
+                    .unwrap();
+            }
+            Renamed => {
+                store
+                    .rename_file(
+                        "owner".into(),
+                        id.clone(),
+                        "other.md".into(),
+                        "other.md".into(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            Moved => {
+                store
+                    .move_file("owner".into(), id.clone(), "work".into())
+                    .await
+                    .unwrap();
+            }
+            Deleted => {
+                store.delete_file("owner".into(), id.clone()).await.unwrap();
+            }
+        }
+        let before = counted(&store).await;
+        assert!(
+            matches!(
+                store.commit(upload).await,
+                Err(FileStashStoreError::Conflict)
+            ),
+            "{meanwhile:?}"
+        );
+        assert_eq!(counted(&store).await, before, "{meanwhile:?}");
+        if !matches!(meanwhile, Deleted) {
+            assert_ne!(
+                file(&store, "owner", &id).await.size_bytes,
+                9,
+                "{meanwhile:?}"
+            );
+        }
     }
 }

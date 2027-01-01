@@ -117,3 +117,15 @@ fn directory_cursor_is_bound_to_uri_and_manifest_bytes() {
     second.uri = "skill://labby".into();
     assert!(directory_page(&listing, &second, "owner").is_err());
 }
+
+#[test]
+fn a_skill_without_a_file_list_shows_its_skill_md_and_hides_no_other_folder() {
+    let mut listing = listing();
+    let root = |uri: &str| uri.rsplit_once('/').unwrap().0.to_owned();
+    let (bare, other) = (root(&listing.skills[0].uri), root(&listing.skills[1].uri));
+    listing.skills[0].resources = None;
+    let page = directory_page(&listing, &params(&bare), "owner").unwrap();
+    assert_eq!(page.resources.len(), 1);
+    assert_eq!(page.resources[0].uri, listing.skills[0].uri);
+    assert!(directory_page(&listing, &params(&other), "owner").is_ok());
+}

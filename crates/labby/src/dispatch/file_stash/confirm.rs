@@ -25,6 +25,12 @@ pub(super) const DELETE_PARAMS: &[ParamSpec] = &[
         required: false,
         description: "Delete every file you own in exactly this folder, not in folders below it",
     },
+    ParamSpec {
+        name: "if_revision",
+        ty: "string",
+        required: false,
+        description: "With one file: delete it only while it is at this revision, as the filesystems extension gives it",
+    },
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
@@ -57,6 +63,9 @@ impl FileStashService {
         let (store, _) = self.stores().await?;
         let owner = owner.as_str().to_owned();
         if selector == "folder" {
+            if revision_wanted(params)?.is_some() {
+                return Err(invalid_because("if_revision", "needs exactly one file"));
+            }
             let folder = normalize_folder(require_str(params, "folder")?)?;
             let files = store
                 .owned_files_in_folder(owner, folder, self.reader.clone())
@@ -86,6 +95,9 @@ impl FileStashService {
         for id in &ids {
             validate_id(id, selector)?;
         }
+        if revision_wanted(params)?.is_some() && ids.len() != 1 {
+            return Err(invalid_because("if_revision", "needs exactly one file"));
+        }
         let mut seen = std::collections::HashSet::new();
         let ids: Vec<String> = ids
             .into_iter()
@@ -102,7 +114,13 @@ impl FileStashService {
             .map(|(id, _)| id.as_str())
             .collect();
         if missing.is_empty() {
-            Ok(found.into_iter().flatten().collect())
+            let files: Vec<StashFile> = found.into_iter().flatten().collect();
+            if let (Some(wanted), [file]) = (revision_wanted(params)?, &files[..])
+                && resource_ops::stored_revision(file) != wanted
+            {
+                return Err(changed_since());
+            }
+            Ok(files)
         } else {
             Err(service_error(
                 "not_found",
@@ -126,6 +144,9 @@ impl FileStashService {
         let files = self.files_to_delete(owner, &params).await?;
         let mut pinned = owner_params(&params);
         pinned["file_ids"] = files.iter().map(|file| file.file_id.as_str()).collect();
+        if let Some(revision) = revision_wanted(&params)? {
+            pinned["if_revision"] = revision.into();
+        }
         Ok(Question {
             text: format!(
                 "Delete {}{}? This can't be undone.",
@@ -174,6 +195,22 @@ impl FileStashService {
             .flatten()
             .ok_or_else(|| map_error(FileStashStoreError::NotFound))
     }
+}
+
+/// The revision a delete is limited to.
+pub(super) fn revision_wanted(params: &Value) -> Result<Option<&str>, ToolError> {
+    match params.get("if_revision") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(revision)) => Ok(Some(revision)),
+        Some(_) => Err(invalid_because("if_revision", "must be a string")),
+    }
+}
+
+pub(super) fn changed_since() -> ToolError {
+    service_error(
+        "conflict",
+        "the file changed since this revision, so nothing was deleted",
+    )
 }
 
 fn owner_params(params: &Value) -> Value {

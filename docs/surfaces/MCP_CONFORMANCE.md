@@ -150,7 +150,7 @@ unroutable.
 | Unix-socket upstreams | the HTTP upstreams' client over a Unix socket; origin-form request targets; bounded JSON/SSE responses; HTTP-equivalent auth, lifecycle, cancellation, and graceful degradation | Labby adapter/connect/cancellation regressions |
 | SEP-2243 headers | rmcp validates method/name headers before dispatch; Labby's HTTP and Unix adapters defensively replace stale method/name mirrors at the wire boundary | HTTP method/name header tests plus Unix adapter/wire tests |
 | Request envelopes | Metadata, input responses, request state, cancellation, and progress association survive proxy routes | request-envelope tests and relay module |
-| Cache hints | Dynamic Labby lists/reads emit `ttlMs: 0` with private scope; immutable embedded contracts use 60 seconds, private scope | tool, prompt, resource, and server serialization tests |
+| Cache hints | Merged lists carry the shortest `ttlMs` of the connected servers behind them (at most 30 seconds, 0 when one gives none); passed-on reads keep the server's `ttlMs`; other Labby lists and reads emit `ttlMs: 0`; always private scope; immutable embedded contracts use 60 seconds, private scope | tool, prompt, resource, and server serialization tests |
 | MRTR | Tool, prompt, and resource intermediate results remain first-class; legacy sessions get them as legacy server-to-client requests, gated on declared capabilities | relay tests, multi-hop driver, and `mcp/legacy_input_tests.rs` |
 | Legacy upstream client requests | A legacy upstream's `elicitation/create`, `sampling/createMessage` and `roots/list` during a relayed request become MRTR `input_required` rounds (single-use, caller-bound, expiring `requestState`) for 2026-07-28 clients and are forwarded to live legacy sessions; only servable capabilities are advertised, the rest get `method_not_found` (`-32602` for sampling with tools); pooled connections advertise and serve none | `labby-gateway` `pool/relay_input_tests.rs`, `pool/legacy_pooled_events_tests.rs` |
 | Tasks | Upstream tasks use durable handles; Code Mode tool tasks (`labby:tooltask:`) are a second, process-scoped, non-durable kind; current owner/route authorization on get/cancel; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
@@ -543,6 +543,15 @@ consistency checks, which is why Labby's `serverInfo` carries the same title,
 description and website as its card.
 
 Move a runner to the released package once its scenarios ship there.
+
+## Written Scenarios: Filesystems
+
+The Filesystems draft has no runnable suite, only written steps for write conflicts
+(`conformance/resource-operations-conflicts.md` at `386ba00`).
+[`filesystem_conflict_conformance`](../../crates/labby/tests/filesystem_conflict_conformance.rs)
+runs all three, `RO-CONFLICT-1` to `RO-CONFLICT-3`, with two connections to a real
+Labby. Each runs against the Stash, and again through a second Labby that has the first
+as a connected server. Replace it with the official suite once there is one.
 
 ## CI and Maintenance
 

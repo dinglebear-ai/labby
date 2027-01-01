@@ -67,7 +67,8 @@ use rmcp::model::{
     CustomResult, GetPromptRequest, GetPromptRequestParams, GetPromptResponse, Implementation,
     ProgressNotificationParam, ProgressToken, ReadResourceRequest, ReadResourceRequestParams,
     ReadResourceResponse, RequestId, RequestMetaObject, ResourceUpdatedNotificationParam,
-    ServerNotification, ServerResult, TaskStatusNotification, TaskStatusNotificationParams,
+    ServerNotification, ServerResult, TaskPayload, TaskStatusNotification,
+    TaskStatusNotificationParams,
 };
 #[allow(deprecated)]
 use rmcp::model::{
@@ -767,6 +768,23 @@ impl RelayClientHandler {
         self.routes.resource_links().task(&mut params.task);
         let task_id = params.task.task.task_id.clone();
         let status = params.task.status();
+        if let TaskPayload::InputRequired { input_requests } = &mut params.task.payload {
+            for request in input_requests.values_mut() {
+                relay_input::drop_approval_mark(request);
+            }
+            // A question the client never said it can answer is not sent; its
+            // next `tasks/get` says which capability is missing.
+            if input_requests.values().any(|request| {
+                relay_input::undeclared_input_error(&self.advertised, request).is_some()
+            }) {
+                tracing::debug!(
+                    upstream = %self.upstream_name,
+                    task_id,
+                    "dropped task notification with a question the client did not declare"
+                );
+                return;
+            }
+        }
         let downstream = self.downstream().await;
         match downstream
             .send_notification(ServerNotification::TaskStatusNotification(
@@ -5134,6 +5152,7 @@ mod tests {
                         "example/do" => pool
                             .custom_request_relayed(
                                 config,
+                                None,
                                 CustomRequest::new("example/do", None),
                                 downstream,
                                 id,
@@ -5356,6 +5375,7 @@ mod tests {
         let extension = pool
             .custom_request_relayed(
                 &config,
+                None,
                 CustomRequest::new("com.example/lookup", None),
                 gw_server.peer().clone(),
                 RequestId::Number(1),
@@ -5512,6 +5532,7 @@ mod tests {
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         };
         (
             RelayCachedConnection {
@@ -6386,6 +6407,7 @@ mod tests {
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),
@@ -6528,6 +6550,7 @@ mod tests {
             header_refresh: Default::default(),
             incarnation: None,
             progress: Default::default(),
+            tools_fresh_until: None,
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),

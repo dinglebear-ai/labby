@@ -5653,6 +5653,12 @@
               "description": "Delete every file you own in exactly this folder, not in folders below it"
             },
             {
+              "name": "if_revision",
+              "ty": "string",
+              "required": false,
+              "description": "With one file: delete it only while it is at this revision, as the filesystems extension gives it"
+            },
+            {
               "name": "owner_kind",
               "ty": "personal|team",
               "required": false,

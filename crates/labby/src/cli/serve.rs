@@ -3786,7 +3786,8 @@ fn build_mcp_service_with_scope(
             &origin_hosts,
             mcp_config.port.unwrap_or(8765),
             resource_url,
-        ));
+        ))
+        .with_max_request_body_bytes(crate::mcp::MAX_REQUEST_BYTES);
     tracing::info!(
         surface = "mcp",
         service = "labby",

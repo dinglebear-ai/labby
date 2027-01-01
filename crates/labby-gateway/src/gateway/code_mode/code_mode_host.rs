@@ -1159,6 +1159,19 @@ impl CodeModeHost for GatewayManager {
         linked.ok().flatten().map(|(link, _)| link)
     }
 
+    async fn resource_operation(
+        &self,
+        operation: &str,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<Value, ToolError> {
+        super::resources::resource_operation(self, operation, params, caller, surface, scope, &ctx)
+            .await
+    }
+
     async fn get_prompt(
         &self,
         prompt: String,
@@ -1193,6 +1206,19 @@ impl CodeModeHost for GatewayManager {
             .await?;
         seen(&result);
         call.respond(result).await.map_err(refused)
+    }
+
+    async fn extension_request(
+        &self,
+        upstream: String,
+        method: String,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        super::extension_request::send(self, &upstream, &method, params, caller, surface, scope)
+            .await
     }
 
     async fn list_skills(
@@ -1757,7 +1783,7 @@ impl GatewayManager {
     /// and forwards a destructive-action confirmation to the person through the
     /// run's input broker, exactly as for an upstream's `input_required`.
     #[allow(clippy::too_many_arguments)]
-    async fn call_native_from_code_mode(
+    pub(super) async fn call_native_from_code_mode(
         &self,
         token: &str,
         provider: &dyn crate::gateway::code_mode::native::CodeModeNativeProvider,
@@ -3247,7 +3273,9 @@ const UPSTREAM_ERROR_DATA_CAP_BYTES: usize = 2048;
 /// outer MCP envelope).
 const MAX_UPSTREAM_MCP_MESSAGE_CHARS: usize = 4096;
 
-fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str, String) {
+pub(super) fn code_mode_capability_error_info(
+    error: &CapabilityCallError,
+) -> (&'static str, String) {
     match error {
         CapabilityCallError::Mcp { data, .. } => {
             let kind = mcp_error_data_kind(data);

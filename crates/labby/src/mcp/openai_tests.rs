@@ -449,7 +449,7 @@ async fn labby_announces_its_own_search_and_leaves_other_routes_to_the_server() 
         let mut capabilities = running.service().get_info().capabilities;
         running
             .service()
-            .merge_upstream_extensions(&mut capabilities)
+            .merge_upstream_extensions(&mut capabilities, &caller(&running, &["lab"]))
             .await;
         capabilities
             .extensions?

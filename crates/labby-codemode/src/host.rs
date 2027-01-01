@@ -228,6 +228,12 @@ pub enum StepDecision {
     Refuse(Box<CodeModeCallError>),
 }
 
+/// Whether a [`CodeModeHost::resource_operation`] changes the resource.
+#[must_use]
+pub fn changes_resource(operation: &str) -> bool {
+    matches!(operation, "write_resource" | "delete_resource")
+}
+
 /// Injects the tool source into the Code Mode kernel.
 ///
 /// Implementations live entirely outside this crate. Methods take the neutral
@@ -333,6 +339,27 @@ pub trait CodeModeHost: Send + Sync {
         async { None }
     }
 
+    /// Look up, list, search, write or delete a resource. `operation` is one of
+    /// `stat_resource`, `list_directory`, `search_resources`, `write_resource`
+    /// and `delete_resource`; `params` holds the `uri` and what the operation
+    /// needs. Hosts that serve none reject the call by default.
+    fn resource_operation(
+        &self,
+        _operation: &str,
+        _params: Value,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+        _ctx: ExecCtx,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "operations on resources are not available".to_string(),
+            })
+        }
+    }
+
     /// Resolve one caller-visible MCP Prompt through the host's existing
     /// exposure and OAuth routing policy. `prompt` accepts the stable catalog
     /// id (`prompt::<upstream>::<name>`) or the gateway's
@@ -352,6 +379,27 @@ pub trait CodeModeHost: Send + Sync {
             Err(ToolError::Sdk {
                 sdk_kind: "not_found".to_string(),
                 message: "Code Mode Prompt retrieval is not available".to_string(),
+            })
+        }
+    }
+
+    /// Send METHOD, which belongs to an MCP extension the host does not
+    /// implement itself, to UPSTREAM with the caller's own sign-in. The host
+    /// must require execution authority, apply the scope, and refuse every
+    /// method of the core protocol and of extensions it implements.
+    fn extension_request(
+        &self,
+        _upstream: String,
+        _method: String,
+        _params: Value,
+        _caller: &CodeModeCaller,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Result<Value, ToolError>> + Send {
+        async {
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "Code Mode extension requests are not available".to_string(),
             })
         }
     }

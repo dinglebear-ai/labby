@@ -10,6 +10,24 @@ codemode.readResource = async function(uri) {
   }
   return callTool("__lab_internal::read_resource", { uri: uri });
 };
+codemode.statResource = async function(uri) {
+  return callTool("__lab_internal::stat_resource", { uri: uri });
+};
+codemode.listDirectory = async function(uri, options) {
+  return callTool("__lab_internal::list_directory", Object.assign({}, options || {}, { uri: uri }));
+};
+codemode.searchResources = async function(uri, options) {
+  return callTool("__lab_internal::search_resources", Object.assign({}, options || {}, { uri: uri }));
+};
+codemode.writeResource = async function(uri, contents, options) {
+  return callTool("__lab_internal::write_resource", Object.assign({}, options || {}, {
+    uri: uri,
+    contents: typeof contents === "string" ? { text: contents } : contents,
+  }));
+};
+codemode.deleteResource = async function(uri, options) {
+  return callTool("__lab_internal::delete_resource", Object.assign({}, options || {}, { uri: uri }));
+};
 codemode.callToolResult = async function(id, params) {
   return callTool(id, params == null ? {} : params, true);
 };
@@ -32,6 +50,22 @@ codemode.getPrompt = async function(prompt, args) {
   return callTool("__lab_internal::get_prompt", {
     prompt: prompt,
     arguments: args || {},
+  });
+};
+codemode.request = async function(upstream, method, params) {
+  if (typeof upstream !== "string" || !upstream.trim()) {
+    throw new TypeError("codemode.request requires a non-empty upstream name");
+  }
+  if (typeof method !== "string" || !method.trim()) {
+    throw new TypeError("codemode.request requires a non-empty method name");
+  }
+  if (params !== undefined && (params === null || typeof params !== "object" || Array.isArray(params))) {
+    throw new TypeError("codemode.request params must be an object");
+  }
+  return callTool("__lab_internal::extension_request", {
+    upstream: upstream,
+    method: method,
+    params: params || {},
   });
 };
 codemode.listSkills = async function() {

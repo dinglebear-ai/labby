@@ -126,7 +126,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
             CodeModeToolRef::Tool { namespace, tool } => {
                 if namespace == LAB_INTERNAL_NAMESPACE {
                     let answer = self
-                        .dispatch_internal_call(&tool, params, &caller, surface, scope)
+                        .dispatch_internal_call(&tool, params, &caller, surface, scope, ctx)
                         .await;
                     return answer
                         .map(|value| ToolCallOutcome {
@@ -176,6 +176,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        ctx: ExecCtx,
     ) -> Result<Value, ToolError> {
         let Some(host) = self.host else {
             return Err(ToolError::Sdk {
@@ -228,6 +229,27 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                     }
                 };
                 host.read_resource(uri.to_string(), caller, surface, scope, &seen)
+                    .await
+            }
+            "stat_resource" | "list_directory" | "search_resources" | "write_resource"
+            | "delete_resource" => {
+                let uri = params
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .filter(|uri| !uri.trim().is_empty())
+                    .ok_or_else(|| ToolError::MissingParam {
+                        message: format!("{tool} requires a non-empty `uri`"),
+                        param: "uri".to_string(),
+                    })?;
+                if uri.len() > MAX_CAPABILITY_IDENTIFIER_BYTES {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "invalid_param".to_string(),
+                        message: format!(
+                            "resource URI exceeds max length {MAX_CAPABILITY_IDENTIFIER_BYTES} bytes"
+                        ),
+                    });
+                }
+                host.resource_operation(tool, params, caller, surface, scope, ctx)
                     .await
             }
             "get_prompt" => {
@@ -283,6 +305,49 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         .note_result(prompt, &sent, &LabelSource::Server(server));
                 }
                 answer
+            }
+            "extension_request" => {
+                let text = |param: &str| {
+                    params
+                        .get(param)
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| ToolError::MissingParam {
+                            message: format!("extension_request requires a non-empty `{param}`"),
+                            param: param.to_string(),
+                        })
+                        .and_then(|value| {
+                            if value.len() > MAX_CAPABILITY_IDENTIFIER_BYTES {
+                                return Err(ToolError::InvalidParam {
+                                    message: format!(
+                                        "`{param}` exceeds max length {MAX_CAPABILITY_IDENTIFIER_BYTES} bytes"
+                                    ),
+                                    param: param.to_string(),
+                                });
+                            }
+                            Ok(value.to_string())
+                        })
+                };
+                let request = params
+                    .get("params")
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Default::default()));
+                if !request.is_object() {
+                    return Err(ToolError::InvalidParam {
+                        message: "extension_request `params` must be an object".to_string(),
+                        param: "params".to_string(),
+                    });
+                }
+                // Boxed: this future sits under every tool call's own.
+                Box::pin(host.extension_request(
+                    text("upstream")?,
+                    text("method")?,
+                    request,
+                    caller,
+                    surface,
+                    scope,
+                ))
+                .await
             }
             "list_skills" => host.list_skills(caller, surface, scope).await,
             "get_skill" => {

@@ -16,18 +16,25 @@
 //! The naming convention, the disagreement rule and the bounds live in
 //! `labby_gateway::upstream::pool::extensions`.
 
+use futures::StreamExt as _;
 use labby_gateway::upstream::pool::extensions::{
     ExtensionRoute, UPSTREAM_META_KEY, UpstreamExtensionDeclaration, aggregate_extensions,
-    client_declares_notification, merge_missing, resolve_extension_route,
+    is_reserved_method, merge_missing, resolve_extension_route,
 };
 use labby_gateway::upstream::pool::{CapabilityCallError, UpstreamPool};
-use rmcp::model::{CustomNotification, CustomRequest, CustomResult, ErrorCode, ServerCapabilities};
+use rmcp::model::{
+    ClientCapabilities, CustomNotification, CustomRequest, CustomResult, ErrorCode,
+    ServerCapabilities,
+};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::config::UpstreamConfig;
+use crate::dispatch::oauth_subject::oauth_upstream_subject_for_request;
+use crate::mcp::context::{auth_context_from_extensions, upstream_uses_capability_relay};
 use crate::mcp::files_extension::{
     FILES_EXTENSION_ID, advertised_settings as advertised_files_settings,
 };
@@ -74,7 +81,11 @@ fn routing_error(message: String, candidates: Vec<String>) -> ErrorData {
     )
 }
 
-fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallError) -> ErrorData {
+pub(super) fn extension_call_error(
+    upstream: &str,
+    method: &str,
+    error: &CapabilityCallError,
+) -> ErrorData {
     if let Some(passthrough) = crate::mcp::upstream::upstream_rpc_error(error) {
         return passthrough;
     }
@@ -103,6 +114,9 @@ fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallErro
         ),
     }
 }
+
+/// Most of a person's servers connected at once to learn their extensions.
+pub(crate) const LEARN_CONCURRENCY: usize = 8;
 
 impl LabMcpServer {
     async fn extension_pool(&self) -> Option<Arc<UpstreamPool>> {
@@ -136,28 +150,26 @@ impl LabMcpServer {
 
     /// Add the extension and experimental keys the caller's visible upstreams
     /// declare. Labby's own entries are never replaced.
-    pub(crate) async fn merge_upstream_extensions(&self, capabilities: &mut ServerCapabilities) {
+    pub(crate) async fn merge_upstream_extensions(
+        &self,
+        capabilities: &mut ServerCapabilities,
+        context: &RequestContext<RoleServer>,
+    ) {
         let Some(pool) = self.extension_pool().await else {
             return;
         };
-        let declarations = pool.upstream_extension_declarations().await;
-        let visible_upstreams = self.extension_visible_upstreams(&declarations).await;
-        let visible = |name: &str| visible_upstreams.contains(name);
-        let mut aggregated = aggregate_extensions(&declarations, visible);
+        let (declarations, _) = self.caller_extension_declarations(&pool, context).await;
+        let mut aggregated = aggregate_extensions(&declarations, |_| true);
         // Files is the one passed-through extension Labby takes part in, so
         // its entry is Labby's own reading of every visible upstream's
         // settings rather than the generic agreed-settings union.
         aggregated.extensions.remove(FILES_EXTENSION_ID);
-        let shown = declarations
-            .iter()
-            .filter(|declaration| visible(&declaration.upstream))
-            .collect::<Vec<_>>();
+        let shown = declarations.iter().collect::<Vec<_>>();
         self.settle_openai_declarations(&mut aggregated, &pool, &shown)
             .await;
         let files = advertised_files_settings(
             declarations
                 .iter()
-                .filter(|declaration| visible(&declaration.upstream))
                 .filter_map(|declaration| declaration.extensions.get(FILES_EXTENSION_ID)),
         );
         merge_missing(&mut capabilities.extensions, aggregated.extensions);
@@ -170,6 +182,82 @@ impl LabMcpServer {
         }
     }
 
+    /// Every declaration this caller may use: those of the shared servers on
+    /// the route, and what their own sign-ins are known to offer. The second
+    /// list holds the servers they may sign in to whose extensions aren't known.
+    pub(crate) async fn caller_extension_declarations(
+        &self,
+        pool: &UpstreamPool,
+        context: &RequestContext<RoleServer>,
+    ) -> (Vec<UpstreamExtensionDeclaration>, Vec<UpstreamConfig>) {
+        if !self.route_scope.exposes_tools() {
+            return Default::default();
+        }
+        // A server with sign-in is only ever the person's own, also where a
+        // shared connection to it is open for Labby itself.
+        let signed_in = self
+            .oauth_upstream_configs()
+            .await
+            .into_iter()
+            .map(|config| config.name)
+            .collect::<HashSet<_>>();
+        let mut declarations = pool.upstream_extension_declarations().await;
+        declarations.retain(|declaration| !signed_in.contains(&declaration.upstream));
+        let visible = self.extension_visible_upstreams(&declarations).await;
+        declarations.retain(|declaration| visible.contains(&declaration.upstream));
+        let Some(subject) = self.extension_subject(context) else {
+            return (declarations, Vec::new());
+        };
+        let own = self
+            .route_scoped_oauth_upstream_configs()
+            .await
+            .into_iter()
+            .filter(|config| config.enabled)
+            .collect::<Vec<_>>();
+        let (known, unknown) = pool.subject_extension_declarations(&own, &subject);
+        let unknown = unknown.into_iter().cloned().collect();
+        declarations.extend(known);
+        declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
+        (declarations, unknown)
+    }
+
+    /// Whose sign-in an extension request or notice of this caller uses.
+    pub(crate) fn extension_subject(&self, context: &RequestContext<RoleServer>) -> Option<String> {
+        self.route_oauth_subject(oauth_upstream_subject_for_request(
+            auth_context_from_extensions(&context.extensions),
+            self.request_subject(context),
+        ))
+        .map(std::borrow::Cow::into_owned)
+    }
+
+    /// Connect the caller's own servers in CONFIGS and add what they declare.
+    async fn learn_extensions(
+        &self,
+        pool: &UpstreamPool,
+        context: &RequestContext<RoleServer>,
+        configs: &[UpstreamConfig],
+        declarations: &mut Vec<UpstreamExtensionDeclaration>,
+    ) {
+        let Some(subject) = self.extension_subject(context) else {
+            return;
+        };
+        // Collected first: a closure inside the stream is not general enough
+        // over lifetimes for the `Send` check of the callers' futures.
+        let connects = configs
+            .iter()
+            .map(|config| pool.learn_subject_extensions(config, &subject))
+            .collect::<Vec<_>>();
+        let learned = futures::stream::iter(connects)
+            .buffer_unordered(LEARN_CONCURRENCY)
+            .filter_map(std::future::ready)
+            .collect::<Vec<_>>();
+        tokio::select! {
+            () = crate::mcp::call_tool_upstream::request_cancellation_token(context).cancelled_owned() => {}
+            learned = learned => declarations.extend(learned),
+        }
+        declarations.sort_by(|a, b| a.upstream.cmp(&b.upstream));
+    }
+
     /// Route a request whose method Labby does not own to the exposed upstream
     /// that declared the owning extension. `None` when no visible upstream
     /// declared one, so the caller keeps returning `-32601`.
@@ -178,14 +266,53 @@ impl LabMcpServer {
         mut request: CustomRequest,
         context: &RequestContext<RoleServer>,
     ) -> Option<Result<CustomResult, ErrorData>> {
+        if is_reserved_method(&request.method) {
+            return None;
+        }
         let pool = self.extension_pool().await?;
-        let declarations = pool.upstream_extension_declarations().await;
-        let visible_upstreams = self.extension_visible_upstreams(&declarations).await;
+        let (mut declarations, unknown) = self.caller_extension_declarations(&pool, context).await;
         let hint = routing_hint(context, &request);
+        // An extension method carries no read-only declaration Labby can
+        // trust, so forwarding one needs the same execute scope as an
+        // unannotated upstream tool.
+        let may_execute = crate::mcp::context::tool_execute_scope_allowed(
+            auth_context_from_extensions(&context.extensions),
+        );
+        // A server that this person signs in to says what it offers only once
+        // it is connected. Ask those that the request could be for.
+        if may_execute {
+            let ask = match hint.as_deref() {
+                // Named, so it is asked also while it is left alone after a
+                // failure.
+                Some(hint)
+                    if !declarations
+                        .iter()
+                        .any(|declaration| declaration.upstream == hint) =>
+                {
+                    self.route_scoped_oauth_upstream_configs()
+                        .await
+                        .into_iter()
+                        .filter(|config| config.enabled && config.name == hint)
+                        .collect()
+                }
+                Some(_) => Vec::new(),
+                None if declarations
+                    .iter()
+                    .any(|declaration| declaration.owns_method(&request.method)) =>
+                {
+                    Vec::new()
+                }
+                None => unknown,
+            };
+            if !ask.is_empty() {
+                self.learn_extensions(&pool, context, &ask, &mut declarations)
+                    .await;
+            }
+        }
         let upstream = match resolve_extension_route(
             &request.method,
             &declarations,
-            |name| visible_upstreams.contains(name),
+            |_| true,
             hint.as_deref(),
         ) {
             ExtensionRoute::NotExtension => return None,
@@ -209,12 +336,7 @@ impl LabMcpServer {
                 )));
             }
         };
-        // An extension method carries no read-only declaration Labby can
-        // trust, so forwarding one needs the same execute scope as an
-        // unannotated upstream tool.
-        if !crate::mcp::context::tool_execute_scope_allowed(
-            crate::mcp::context::auth_context_from_extensions(&context.extensions),
-        ) {
+        if !may_execute {
             return Some(Err(ErrorData::new(
                 ErrorCode::INVALID_REQUEST,
                 format!(
@@ -237,40 +359,9 @@ impl LabMcpServer {
         *rmcp::model::GetMeta::get_meta_mut(&mut request) = meta;
 
         let method = request.method.clone();
-        tracing::debug!(
-            surface = "mcp",
-            service = "upstream",
-            action = "extension.route",
-            upstream = %upstream,
-            method = %method,
-            "routing extension request to its declaring upstream"
-        );
-        let relay_config = match &self.gateway_manager {
-            Some(manager) => manager
-                .upstream_config(&upstream)
-                .await
-                .filter(crate::mcp::context::upstream_uses_capability_relay),
-            None => None,
-        };
-        let cancel = crate::mcp::call_tool_upstream::request_cancellation_token(context);
-        let outcome = match relay_config {
-            Some(config) => {
-                pool.custom_request_relayed(
-                    &config,
-                    request,
-                    context.peer.clone(),
-                    context.id.clone(),
-                    cancel,
-                    self.relay_session_id,
-                    capabilities,
-                )
-                .await
-            }
-            None => {
-                pool.custom_request_pooled(&upstream, request, capabilities, &cancel)
-                    .await
-            }
-        };
+        let outcome = self
+            .send_extension_request(&pool, &upstream, request, capabilities, context)
+            .await;
         Some(match outcome {
             Some(Ok(result)) => Ok(result),
             Some(Err(error)) => Err(extension_call_error(&upstream, &method, &error)),
@@ -280,18 +371,97 @@ impl LabMcpServer {
             )),
         })
     }
+
+    /// Send one extension request to UPSTREAM for this caller: on the
+    /// connection of their own sign-in where the server needs one, else on a
+    /// connection for this client or, if configured so, the shared one.
+    ///
+    /// The caller has already been let through: routing, exposure and the
+    /// execute scope are checked before this. `None` when UPSTREAM can't be
+    /// connected.
+    pub(crate) async fn send_extension_request(
+        &self,
+        pool: &UpstreamPool,
+        upstream: &str,
+        request: CustomRequest,
+        capabilities: ClientCapabilities,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<Result<CustomResult, CapabilityCallError>> {
+        // Gone since it was chosen. Without its settings nothing says whether
+        // the shared connection may be used.
+        let config = self
+            .gateway_manager
+            .as_ref()?
+            .upstream_config(upstream)
+            .await?;
+        let subject = if config.oauth.is_some() {
+            let subject = self.extension_subject(context);
+            if subject.is_none() || !self.route_team_credential_valid(upstream).await {
+                // Never another person's sign-in, and never the shared one.
+                return Some(Err(CapabilityCallError::NotExposed {
+                    message: format!("upstream {upstream} needs a sign-in for this caller"),
+                }));
+            }
+            subject
+        } else {
+            None
+        };
+        tracing::debug!(
+            surface = "mcp",
+            service = "upstream",
+            action = "extension.route",
+            upstream = %upstream,
+            method = %request.method,
+            subject_scoped = subject.is_some(),
+            "routing extension request to its declaring upstream"
+        );
+        let cancel = crate::mcp::call_tool_upstream::request_cancellation_token(context);
+        if upstream_uses_capability_relay(&config) {
+            return pool
+                .custom_request_relayed(
+                    &config,
+                    subject.as_deref(),
+                    request,
+                    context.peer.clone(),
+                    context.id.clone(),
+                    cancel,
+                    self.relay_session_id,
+                    capabilities,
+                )
+                .await;
+        }
+        match subject {
+            Some(subject) => Some(
+                pool.subject_scoped_custom_request(
+                    &config,
+                    &subject,
+                    request,
+                    capabilities,
+                    &cancel,
+                )
+                .await,
+            ),
+            None => {
+                pool.custom_request_pooled(upstream, request, capabilities, &cancel)
+                    .await
+            }
+        }
+    }
 }
 
 /// Deliver an upstream's extension notification (already attributed with
 /// `_meta["ai.dinglebear.labby/upstream"]`) to legacy persistent sessions whose
 /// route exposes `upstream` and whose client declared the owning extension.
 ///
-/// Modern `subscriptions/listen` streams carry only the standard
-/// notifications, so they never receive these. A session that fails or times
+/// A `subscriptions/listen` stream that accepted a fitting extension field gets
+/// them too, but only from an upstream on an older protocol version: a newer one
+/// has a stream per listener (see `extension_notices.rs`), and what it sends
+/// here belongs to somebody's request. A session that fails or times
 /// out is unregistered, as resource-update delivery does.
 pub(crate) async fn notify_extension_peers(
     peers: &crate::mcp::peers::PeerRegistry,
     upstream: &str,
+    legacy_upstream: bool,
     notification: CustomNotification,
 ) {
     let deliveries = crate::mcp::peers::current_peers(peers)
@@ -299,12 +469,7 @@ pub(crate) async fn notify_extension_peers(
         .iter()
         .filter(|registered| {
             registered.contract.route_scope.allows_upstream(upstream)
-                && registered
-                    .target
-                    .legacy_client_capabilities()
-                    .is_some_and(|capabilities| {
-                        client_declares_notification(&capabilities, &notification.method)
-                    })
+                && registered.hears_extension(&notification.method, legacy_upstream)
         })
         .map(|registered| (registered.registration_id, registered.target.clone()))
         .collect::<Vec<_>>();
