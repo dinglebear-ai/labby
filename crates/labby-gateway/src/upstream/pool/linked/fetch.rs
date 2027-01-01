@@ -100,6 +100,9 @@ impl UpstreamPool {
     }
 }
 
+/// Most gaps taken from one list. One is enough to ask about.
+const MAX_GAPS: usize = 64;
+
 fn bounded(error: &str) -> String {
     labby_runtime::agent_error::sanitize_error_text(error, 512)
 }
@@ -156,6 +159,15 @@ async fn fetch_pages(
                     entries,
                 );
                 catalog.leads_back = page.leads_back;
+                for path in page.gaps.into_iter().take(MAX_GAPS) {
+                    if path.len() as u64 <= MAX_LINK_HOPS {
+                        catalog.gaps.insert(
+                            std::iter::once(catalog.instance.clone())
+                                .chain(path)
+                                .collect(),
+                        );
+                    }
+                }
                 return Ok(Fetched::New(catalog, page.partial));
             }
         }
@@ -199,6 +211,7 @@ pub(super) fn build_catalog(
     let exposure = resolve_request_exposure_policy(&config.name, config.expose_tools.clone());
     let mut catalog = LinkedCatalog {
         revision,
+        instance: instance.clone(),
         max_programmatic_response_bytes,
         ..LinkedCatalog::default()
     };
@@ -208,7 +221,9 @@ pub(super) fn build_catalog(
         let is_tool = entry.get("kind").and_then(serde_json::Value::as_str) == Some("tool");
         let Ok(entry) = serde_json::from_value::<LinkedEntry>(entry) else {
             skipped += 1;
-            catalog.unreadable |= is_tool;
+            if is_tool {
+                catalog.gaps.insert(vec![instance.clone()]);
+            }
             continue;
         };
         let through = |path: Vec<String>| {
@@ -232,7 +247,7 @@ pub(super) fn build_catalog(
                     || !address.iter().all(|name| usable_name(name))
                 {
                     skipped += 1;
-                    catalog.unreadable = true;
+                    catalog.gaps.insert(vec![instance.clone()]);
                     continue;
                 }
                 let id = labby_codemode::namespaced_tool_id(&namespace, &name);

@@ -16,22 +16,34 @@ use crate::labels::{
 };
 use crate::upstream::pool::linked::{CODE_MODE_TOOL, LinkedLookup, LinkedState, is_linked_tool};
 use labby_codemode::labels::LabelSource;
+use labby_runtime::gateway_config::UpstreamConfig;
 
 /// Whether a call of NAME on a linked Labby runs code there that can call other
-/// tools.
-fn runs_code(name: &str, arguments: &Map<String, Value>) -> bool {
+/// tools. Without ARGUMENTS, whether some call of it can.
+fn runs_code(name: &str, arguments: Option<&Map<String, Value>>) -> bool {
     let (namespace, tool) = name.rsplit_once("::").unwrap_or(("", name));
     let own = namespace.is_empty() || namespace.rsplit('.').next() == Some(NATIVE_NAMESPACE);
-    let action = arguments.get("action").and_then(Value::as_str);
-    matches!(tool, CODE_MODE_TOOL | "codemode_ui")
-        || (own && tool == "snippets" && action.is_some_and(snippet_action_runs_code))
+    let may = arguments.is_none_or(|arguments| {
+        let action = arguments.get("action").and_then(Value::as_str);
+        action.is_some_and(snippet_action_runs_code)
+    });
+    matches!(tool, CODE_MODE_TOOL | "codemode_ui") || (own && tool == "snippets" && may)
 }
 
-/// Whether the list of what is behind the linked Labby is missing or has gaps.
-/// Another server never gets this far: once connected, it has neither.
+/// Whether the list of what is behind this linked Labby is missing or has gaps.
 fn unknown(state: &LinkedState) -> bool {
-    state.failure.is_some()
-        || ((state.labby || state.pending) && (state.catalog.is_none() || state.partial))
+    state.labby && (state.failure.is_some() || state.catalog.is_none() || state.partial)
+}
+
+/// The label of code that may call tools nobody could list.
+fn unlisted() -> UndoLabel {
+    UndoLabel {
+        undo: Undo::Impossible,
+        scheme: UNDO_SCHEME,
+        value: json!({"undo": "impossible"}),
+        source: LabelSource::Labby,
+        reaches: Reach::Unlisted,
+    }
 }
 
 fn impossible(rules: &LabelRules, called: &CalledTool, tool: &Tool) -> Option<UndoLabel> {
@@ -81,16 +93,17 @@ impl GatewayManager {
     }
 
     /// A linked Labby may list a tool behind it as its own too. Add the names
-    /// that TOOL then has over there to CALLED.
+    /// that TOOL then has over there to CALLED. False means that the server is
+    /// not connected, so whether it is a Labby shows only once it is.
     pub(crate) async fn name_linked_copy(
         &self,
         rules: &LabelRules,
         called: &mut CalledTool,
         tool: &Tool,
         subject: Option<&str>,
-    ) {
-        if is_linked_tool(tool) || !rules.cover_any() {
-            return;
+    ) -> bool {
+        if is_linked_tool(tool) || !(rules.cover_any() || runs_code(&tool.name, None)) {
+            return true;
         }
         // The call connects it anyway.
         let view = Box::pin(self.one_link(&called.server, subject, true)).await;
@@ -103,6 +116,9 @@ impl GatewayManager {
                 called.also(&namespace.remote, &tool.name);
             }
         }
+        view.links
+            .get(&called.server)
+            .is_none_or(|(_, state)| state.connected)
     }
 
     /// Code that TOOL of LINK runs can call tools without this Labby seeing it.
@@ -115,7 +131,7 @@ impl GatewayManager {
         arguments: &Map<String, Value>,
         subject: Option<&str>,
     ) -> Option<UndoLabel> {
-        if !runs_code(&tool.name, arguments) {
+        if !runs_code(&tool.name, Some(arguments)) {
             return None;
         }
         let view = Box::pin(self.one_link(link, subject, true)).await;
@@ -131,14 +147,8 @@ impl GatewayManager {
         if found.is_some() {
             return found;
         }
-        if unknown(state) || catalog.is_some_and(|catalog| catalog.unreadable) {
-            return Some(UndoLabel {
-                undo: Undo::Impossible,
-                scheme: UNDO_SCHEME,
-                value: json!({"undo": "impossible"}),
-                source: LabelSource::Labby,
-                reaches: Reach::Unlisted,
-            });
+        if unknown(state) || catalog.is_some_and(|catalog| !catalog.gaps.is_empty()) {
+            return Some(unlisted());
         }
         if catalog.is_some_and(|catalog| catalog.leads_back) {
             return self.reaches_back(rules, subject).await;
@@ -166,6 +176,19 @@ impl GatewayManager {
         }
         let lookup = LinkedLookup::Connected(Duration::ZERO);
         let view = Box::pin(self.linked_view(None, None, subject, lookup, &BTreeSet::new())).await;
-        impossible_behind(rules, &view)
+        if let Some(label) = impossible_behind(rules, &view) {
+            return Some(label);
+        }
+        // Another person's sign-in can show other tools, and a server that is
+        // down shows none.
+        let (config, pool) = self.published_config_and_pool().await;
+        let pool = pool?;
+        let usable = |upstream: &&UpstreamConfig| upstream.enabled && upstream.priority > 0.0;
+        for upstream in config.upstream.iter().filter(usable) {
+            if upstream.oauth.is_some() || !pool.has_answered(&upstream.name).await {
+                return Some(unlisted());
+            }
+        }
+        None
     }
 }

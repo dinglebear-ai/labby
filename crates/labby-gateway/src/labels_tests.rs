@@ -160,6 +160,21 @@ fn a_tool_behind_a_link_matches_under_every_name_a_person_may_use() {
 }
 
 #[test]
+fn while_a_link_cannot_be_listed_a_rule_counts_by_the_tools_name_alone() {
+    let mut called = CalledTool::new("main", "main::send", "send");
+    assert_eq!(rules(&["mail::send"], &[]).undo(&called), None);
+    called.unlisted = true;
+    let undo = |rules: LabelRules| rules.undo(&called).map(|label| label.undo);
+    assert_eq!(undo(rules(&["mail::send"], &[])), Some(Undo::Impossible));
+    assert_eq!(undo(rules(&["mail::read"], &[])), None);
+    assert_eq!(
+        undo(rules(&["mail::send"], &["main::send"])),
+        Some(Undo::Possible),
+        "your own word about this very tool stands"
+    );
+}
+
+#[test]
 fn what_a_linked_labby_says_about_a_tool_is_a_claim_of_that_labby() {
     let none = LabelRules::default();
     let linked = tool(json!({ LABELS_KEY: {"labels": [

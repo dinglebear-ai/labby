@@ -53,16 +53,21 @@ pub(super) async fn before_call(
         )
         .await?;
     }
+    // Noted before the answer: a call that fails may still have shown it.
+    note_sensitive(run, rules, called);
+    Ok(())
+}
+
+/// Note what the settings say about the answers of CALLED.
+pub(super) fn note_sensitive(run: &RunLabels, rules: &LabelRules, called: &CalledTool) {
     if rules.sensitive(called) {
-        // Noted before the answer: a call that fails may still have shown it.
         run.note_answer(
-            id,
+            &called.shown,
             BASIC_SCHEME,
             json!({"sensitive": true}),
             LabelSource::Settings,
         );
     }
-    Ok(())
 }
 
 /// The same for a call of `state`, `git`, `openapi` or `sandbox`, which no

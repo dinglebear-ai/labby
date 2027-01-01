@@ -10,6 +10,7 @@ use labby_runtime::gateway_config::UpstreamConfig;
 
 use super::snippets::LinkedSnippetTarget;
 use crate::gateway::linked_names::{leading_link, public_names, qualified};
+use crate::upstream::pool::entries::resolve_request_exposure_policy;
 use crate::upstream::pool::linked::{
     CODE_MODE_READ_TOOL, CODE_MODE_TOOL, LinkedCatalog, LinkedState, LinkedTool,
 };
@@ -171,6 +172,25 @@ impl LinkedView {
                 && (matches!(tool, CODE_MODE_TOOL | CODE_MODE_READ_TOOL)
                     || state.catalog.as_ref().is_none_or(|catalog| catalog.lists()))
         })
+    }
+
+    /// The Labbys behind the links whose code can call tools that no row here
+    /// shows, as the way to each.
+    pub(super) fn gaps(&self) -> BTreeSet<Vec<String>> {
+        let mut gaps = BTreeSet::new();
+        for (upstream, state) in self.links.values() {
+            let Some(catalog) = &state.catalog else {
+                continue;
+            };
+            gaps.extend(catalog.gaps.iter().cloned());
+            if !catalog.hidden.is_empty()
+                && resolve_request_exposure_policy(&upstream.name, upstream.expose_tools.clone())
+                    .matches(CODE_MODE_TOOL)
+            {
+                gaps.insert(vec![catalog.instance.clone()]);
+            }
+        }
+        gaps
     }
 
     /// Whether some list is missing or was still being built.

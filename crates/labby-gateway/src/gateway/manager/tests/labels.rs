@@ -27,12 +27,17 @@ use serde_json::{Value, json};
 use super::*;
 use crate::labels::{ACTION_METADATA_KEY, UNDO_SCHEME};
 
-struct Labels {
+pub(super) struct Labels {
     before: Option<PreviousSwitches>,
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Labels {
+    /// Keep the setting off, whatever other tests do meanwhile.
+    pub(super) fn off() -> Self {
+        Self::set(LabelsPreferences::default())
+    }
+
     fn set(labels: LabelsPreferences) -> Self {
         let alone = SWITCHES_TEST_LOCK
             .lock()
@@ -388,7 +393,7 @@ impl ServerHandler for Far {
         let tool = |name| Tool::new(name, "Mail", Arc::new(serde_json::Map::new()));
         let entry = |name| json!({"kind": "tool", "namespace": "mail", "tool": tool(name)});
         let mut list = json!({
-            "instance": "far", "revision": "1",
+            "instance": "far", "revision": "1", "leadsBack": false,
             "entries": [entry("send"), entry("delete"), {"kind": "snippet", "name": "parts"}],
         });
         for (key, value) in more.as_object().expect("object") {

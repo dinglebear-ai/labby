@@ -2024,11 +2024,13 @@ impl GatewayManager {
         }
         // Last before the send: what the person agrees to is what goes out. It
         // can take half an hour, so nothing about the connection is read before.
+        let mut connected = true;
         let labels = match labels {
             Some((run, shown)) => match LabelRules::current() {
                 Some(rules) => {
                     let mut called = CalledTool::new(upstream, shown, tool);
-                    self.name_linked_copy(&rules, &mut called, &previewed_tool.tool, oauth_subject)
+                    connected = self
+                        .name_linked_copy(&rules, &mut called, &previewed_tool.tool, oauth_subject)
                         .await;
                     Some((run, called, rules))
                 }
@@ -2095,6 +2097,39 @@ impl GatewayManager {
         } else {
             None
         };
+        // Only now it shows whether the server is a linked Labby, and with that
+        // what else a rule may call the tool, or what its code can reach.
+        if let Some((run, called, rules)) = &labels
+            && !connected
+            && reconnect_error.is_none()
+            && !undo.as_ref().is_some_and(|label| {
+                label.undo == Undo::Impossible || label.source == LabelSource::Settings
+            })
+        {
+            let known_sensitive = rules.sensitive(called);
+            let mut called = called.clone();
+            self.name_linked_copy(rules, &mut called, &previewed_tool.tool, oauth_subject)
+                .await;
+            if rules
+                .undo(&called)
+                .is_some_and(|label| label.undo == Undo::Impossible)
+                || self
+                    .code_reaches(
+                        rules,
+                        upstream,
+                        &previewed_tool.tool,
+                        &arguments,
+                        oauth_subject,
+                    )
+                    .await
+                    .is_some()
+            {
+                return Err(contract_changed_call_error(&id).into());
+            }
+            if !known_sensitive {
+                super::labels::note_sensitive(run, rules, &called);
+            }
+        }
         let (enabled, upstream_config, pool) = self.published_code_mode_upstream(upstream).await;
         let Some(pool) = pool else {
             return Err(CodeModeCallError::new(

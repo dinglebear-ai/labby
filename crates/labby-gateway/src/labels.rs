@@ -182,14 +182,16 @@ impl LabelRules {
                 .irreversible
                 .iter()
                 .any(|rule| tool.own.iter().any(|(_, name)| rule.tool.matches(name)));
-        let (undo, word) = if may_mean || covered(&self.irreversible, tool) {
-            (Undo::Impossible, "impossible")
-        } else if tool
+        let possible = tool
             .own
             .iter()
-            .any(|name| self.reversible.iter().any(|rule| rule.names(name)))
-        {
+            .any(|name| self.reversible.iter().any(|rule| rule.names(name)));
+        let (undo, word) = if covered(&self.irreversible, tool) {
+            (Undo::Impossible, "impossible")
+        } else if possible {
             (Undo::Possible, "possible")
+        } else if may_mean {
+            (Undo::Impossible, "impossible")
         } else {
             return None;
         };

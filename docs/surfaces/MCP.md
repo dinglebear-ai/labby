@@ -733,7 +733,8 @@ your `irreversible` list. The draft's
 does not see which tools that code calls. It asks before the whole run if a tool
 behind that link is marked as impossible to undo, or if it cannot list them, and
 names the tool. Tools that `expose_tools` hides here count too, since that code can
-still call them, and so do this Labby's own when the other one links back to it.
+still call them, and so do this Labby's own when the other one links back to it, or is too
+old to say whether it does.
 Of the `snippets` service only the actions that run a snippet count. To avoid the question, call the tools by their own names, use
 `codemode_read`, or list `<link>::codemode` under `reversible`. A linked Labby that
 is too old to list its tools is not recognized, so nothing is asked for its code.

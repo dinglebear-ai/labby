@@ -193,11 +193,12 @@ impl GatewayManager {
             result.leads_back = true;
             Vec::new()
         } else {
-            let (entries, partial, leads_back) = self
+            let (entries, said) = self
                 .linked_entries(&params.via, caller, surface, scope, resources)
                 .await?;
-            result.partial = partial;
-            result.leads_back = leads_back;
+            result.partial = said.partial;
+            result.leads_back = said.leads_back;
+            result.gaps = said.gaps;
             entries
         };
         let mut digest = Sha256::new();
@@ -210,6 +211,7 @@ impl GatewayManager {
         }
         digest.update(result.max_programmatic_response_bytes.to_be_bytes());
         digest.update([u8::from(result.leads_back)]);
+        digest.update(format!("{:?}", result.gaps));
         result.revision = hex::encode(digest.finalize());
         if params.revision.as_ref() == Some(&result.revision) {
             result.unchanged = true;
@@ -225,7 +227,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         resources: bool,
-    ) -> Result<(Vec<Value>, bool, bool), ToolError> {
+    ) -> Result<(Vec<Value>, LinkedListResult), ToolError> {
         let (tools, starting) = self.tools_for_linked_labby(caller, surface, scope).await?;
         let view = self.linked_view_for_relay(caller, scope).await;
         let config = self.current_config().await;
@@ -369,7 +371,17 @@ impl GatewayManager {
             .map_err(|error| {
                 ToolError::internal_message(format!("cannot serialize the linked list: {error}"))
             })?;
-        Ok((entries, starting || view.incomplete(), left_out))
+        let said = LinkedListResult {
+            partial: starting || view.incomplete(),
+            leads_back: left_out,
+            gaps: view
+                .gaps()
+                .into_iter()
+                .filter(|path| !leads_back(path))
+                .collect(),
+            ..LinkedListResult::default()
+        };
+        Ok((entries, said))
     }
 
     /// The caller's own catalog, and whether more of it is on its way. A Labby
