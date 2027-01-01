@@ -59,6 +59,23 @@ fn fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
     })
 }
 
+/// Fail when memory was turned off since the caller looked, perhaps in another
+/// program.
+fn still_on(connection: &Connection) -> Result<(), MemoryError> {
+    if is_on(connection)? {
+        Ok(())
+    } else {
+        Err(MemoryError::Off)
+    }
+}
+
+fn is_on(connection: &Connection) -> Result<bool, MemoryError> {
+    Ok(connection
+        .query_row("SELECT is_on FROM settings", [], |row| row.get(0))
+        .optional()?
+        .unwrap_or(true))
+}
+
 fn now() -> String {
     written(jiff::Timestamp::now())
 }
@@ -160,11 +177,7 @@ impl Store {
 
     /// Memory is on until its owner turns it off.
     pub(crate) fn is_on(&self) -> Result<bool, MemoryError> {
-        Ok(self
-            .connection
-            .query_row("SELECT is_on FROM settings", [], |row| row.get(0))
-            .optional()?
-            .unwrap_or(true))
+        is_on(&self.connection)
     }
 
     pub(crate) fn turn(&self, on: bool) -> Result<(), MemoryError> {
@@ -191,14 +204,7 @@ impl Store {
         let change = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Turned off since the caller looked, perhaps in another program.
-        if change
-            .query_row("SELECT is_on FROM settings", [], |row| row.get(0))
-            .optional()?
-            == Some(false)
-        {
-            return Err(MemoryError::Off);
-        }
+        still_on(&change)?;
         let mut count: u32 =
             change.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
         let mut kept = Vec::with_capacity(facts.len());
@@ -276,6 +282,7 @@ impl Store {
         let change = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        still_on(&change)?;
         let Some(current) = change
             .query_row("SELECT id, text, at FROM facts WHERE id = ?1", [id], fact)
             .optional()?

@@ -132,16 +132,22 @@ fn pages_go_back_to_the_oldest_fact_and_memory_has_an_end() {
 }
 
 #[test]
-fn nothing_is_saved_once_memory_is_off() {
+fn nothing_is_saved_or_edited_once_memory_is_off() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open_or_create(root.path(), "ada").unwrap();
     assert!(store.is_on().unwrap());
+    let (fact, _) = save(&mut store, "Lane 2 is slow").unwrap();
     store.turn(false).unwrap();
     assert!(!store.is_on().unwrap());
     assert_eq!(
         store.save(&[("Lane 4 is new", None)]),
         Err(MemoryError::Off)
     );
+    assert_eq!(
+        store.edit(fact.id, &fact.text, "Lane 2 is fast"),
+        Err(MemoryError::Off)
+    );
+    assert_eq!(texts(&store), ["Lane 2 is slow"]);
     store.turn(true).unwrap();
     assert!(save(&mut store, "Lane 4 is new").is_ok());
 }

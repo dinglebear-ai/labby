@@ -1347,6 +1347,10 @@ impl AcpMapper {
                 (live.mapper().active_origin_id().map(str::to_owned), waits)
             })
         };
+        if open().1 {
+            return;
+        }
+        let recalled = context.dispatcher.recalled(context.session, message).await;
         let (mut origin, mut waits) = open();
         if waits {
             return;
@@ -1409,7 +1413,15 @@ impl AcpMapper {
         }
         let chats = attached_chats(context.dispatcher, chat, message);
         match prompt::to_acp_prompt(message, &annotations(context, message), &chats) {
-            Ok(blocks) => {
+            Ok(mut blocks) => {
+                let (dispatcher, session) = (context.dispatcher, context.session);
+                let remembered = dispatcher.remembered_into_turn(
+                    session,
+                    chat,
+                    id,
+                    recalled.unwrap_or_default(),
+                );
+                blocks.extend(remembered.map(|it| json!({"type": "text", "text": it})));
                 let uri = context.dispatcher.session_uri(context.session);
                 context.dispatcher.prompted(&uri);
                 self.spawn_request(
@@ -1474,6 +1486,9 @@ impl AcpMapper {
         if params.get("error").is_some() || !matches!(outcome, Some("injected" | "startedNewTurn"))
         {
             // The steering message stays pending; clients see why.
+            if let Some(pending) = text(params, "pendingId") {
+                dispatcher.steer_not_taken(session, pending);
+            }
             pass_through(
                 dispatcher,
                 session,
@@ -1608,6 +1623,12 @@ impl AcpMapper {
         let update = field(params, "update");
         let child = self.with(session, |live| live.child_of(params));
         self.update_used(dispatcher, session, child.as_deref(), update);
+        if child.is_none()
+            && text(update, "sessionUpdate") == Some("compaction_update")
+            && text(update, "status") == Some("completed")
+        {
+            dispatcher.compacted(session);
+        }
         if text(update, "sessionUpdate") == Some("subagent_update") {
             self.subagent_update(dispatcher, session, child.as_deref(), params);
             return;

@@ -54,10 +54,28 @@ fn only_a_persons_own_words_are_looked_up() {
 fn a_fact_is_told_once_while_its_turn_is_there() {
     let mut told = Told::default();
     assert_eq!(told.with("1"), None);
-    assert_eq!(told.add("1", facts(&["a", "b"]), |_| true), ["a", "b"]);
-    assert_eq!(told.add("2", facts(&["b", "c"]), |_| true), ["c"]);
+    assert_eq!(
+        told.add("1", None, facts(&["a", "b"]), |_| true),
+        ["a", "b"]
+    );
+    assert_eq!(told.add("2", None, facts(&["b", "c"]), |_| true), ["c"]);
     // The same message goes again with the same facts.
     assert_eq!(told.with("1"), Some(&facts(&["a", "b"])[..]));
     // The person went back to before turn 1.
-    assert_eq!(told.add("3", facts(&["a", "c"]), |turn| turn == "2"), ["a"]);
+    let back = told.add("3", None, facts(&["a", "c"]), |turn| turn == "2");
+    assert_eq!(back, ["a"]);
+}
+
+#[test]
+fn a_message_into_a_turn_keeps_its_own_facts() {
+    let mut told = Told::default();
+    told.add("1", None, facts(&["a"]), |_| true);
+    assert_eq!(
+        told.add("1", Some("p"), facts(&["a", "b"]), |_| true),
+        ["b"]
+    );
+    assert_eq!(told.with("1"), Some(&facts(&["a"])[..]));
+    // The agent refused it, so what went along is still to be told.
+    told.not_taken("p");
+    assert_eq!(told.add("2", None, facts(&["a", "b"]), |_| true), ["b"]);
 }

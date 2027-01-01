@@ -4183,20 +4183,27 @@ impl Core {
         Some(record.clone())
     }
 
-    /// Note the `facts` that go to the agent of `uri` with `turn` of `chat`,
-    /// without those it has read. Returns the ones that go.
+    /// Note the `facts` that go to the agent of `uri` with the message that
+    /// starts `turn` of `chat`, or with the message `steer` into it, without
+    /// those it has read. Returns the ones that go.
     pub(super) fn told(
         &mut self,
         uri: &str,
         chat: &str,
         turn: &str,
+        steer: Option<&str>,
         facts: Vec<String>,
     ) -> Vec<String> {
         let state = self.chats.get(chat).map(|chat| &chat.state);
-        let is_there = |id: &str| state.is_some_and(|it| it.turns.iter().any(|turn| turn.id == id));
+        let is_there = |id: &str| {
+            state.is_some_and(|it| {
+                let open = it.active_turn.as_ref().is_some_and(|turn| turn.id == id);
+                open || it.turns.iter().any(|turn| turn.id == id)
+            })
+        };
         self.sessions
             .get_mut(uri)
-            .map(|entry| entry.told.add(turn, facts, is_there))
+            .map(|entry| entry.told.add(turn, steer, facts, is_there))
             .unwrap_or_default()
     }
 

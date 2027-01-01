@@ -1,7 +1,7 @@
 //! Shared dispatch for Memory: save, find, list, edit and forget the facts that
 //! a person keeps in Labby.
 //!
-//! [`crate::memory`] holds the facts and their rules. Every action runs for the
+//! `crate::memory` holds the facts and their rules. Every action runs for the
 //! verified caller and reaches only that person's facts. An agent works for its
 //! person, except that it cannot import facts or turn memory on or off.
 

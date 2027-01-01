@@ -276,15 +276,31 @@ impl Dispatcher {
         turn: &str,
         message: &Value,
     ) -> Option<String> {
+        let uri = self.session_uri(session);
+        {
+            let core = self.lock();
+            if let Some(facts) = core.sessions.get(&uri)?.told.with(turn) {
+                return crate::remembered::block(facts);
+            }
+        }
+        let facts = self.recalled(session, message).await?;
+        let facts = self.lock().told(&uri, chat, turn, None, facts);
+        crate::remembered::block(&facts)
+    }
+
+    /// Every fact that fits the person's `message`. Ask before the message's
+    /// turn is looked up, since that turn can end in the meantime.
+    pub(crate) async fn recalled(
+        &self,
+        session: &SessionId,
+        message: &Value,
+    ) -> Option<Vec<String>> {
         let said = crate::remembered::asked(message)?;
         let uri = self.session_uri(session);
         let (recaller, owner) = {
             let core = self.lock();
-            let entry = core.sessions.get(&uri)?;
-            if let Some(facts) = entry.told.with(turn) {
-                return crate::remembered::block(facts);
-            }
-            (core.recaller.clone()?, entry.owner.clone())
+            let owner = core.sessions.get(&uri)?.owner.clone();
+            (core.recaller.clone()?, owner)
         };
         let recalled = recaller.recall(&owner, said);
         let Ok(facts) = tokio::time::timeout(crate::remembered::WAIT, recalled).await else {
@@ -295,8 +311,38 @@ impl Dispatcher {
             );
             return None;
         };
-        let facts = self.lock().told(&uri, chat, turn, facts);
+        Some(facts)
+    }
+
+    /// The `facts` to send with the message `steer` into the open turn of
+    /// `chat`, without those that the agent has read already.
+    pub(crate) fn remembered_into_turn(
+        &self,
+        session: &SessionId,
+        chat: &str,
+        steer: &str,
+        facts: Vec<String>,
+    ) -> Option<String> {
+        let uri = self.session_uri(session);
+        let turn = self.chat_state(chat)?.active_turn?.id;
+        let facts = self.lock().told(&uri, chat, &turn, Some(steer), facts);
         crate::remembered::block(&facts)
+    }
+
+    /// The agent did not take the message `steer`, nor what went along.
+    pub(crate) fn steer_not_taken(&self, session: &SessionId, steer: &str) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.told.not_taken(steer);
+        }
+    }
+
+    /// The agent has only a summary now of what it read before.
+    pub(crate) fn compacted(&self, session: &SessionId) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.told = crate::remembered::Told::default();
+        }
     }
 
     /// The agent no longer has the prompt with the session's instructions.

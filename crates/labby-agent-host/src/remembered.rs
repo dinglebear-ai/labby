@@ -75,28 +75,52 @@ pub(crate) fn asked(message: &Value) -> Option<&str> {
 /// The facts that went along with a session's messages since its agent started.
 #[derive(Debug, Default)]
 pub(crate) struct Told {
-    turns: Vec<(String, Vec<String>)>,
+    sent: Vec<Sent>,
+}
+
+/// The facts of one message.
+#[derive(Debug)]
+struct Sent {
+    /// The turn that the message starts or goes into.
+    turn: String,
+    /// The message's own id, when it goes into a turn that runs.
+    steer: Option<String>,
+    facts: Vec<String>,
 }
 
 impl Told {
-    /// What went along with the message of `turn`, if it was sent before.
+    /// What went along with the message that starts `turn`, if it was sent
+    /// before.
     pub(crate) fn with(&self, turn: &str) -> Option<&[String]> {
-        let (_, facts) = self.turns.iter().find(|(id, _)| id == turn)?;
-        Some(facts)
+        let mut sent = self.sent.iter();
+        let sent = sent.find(|sent| sent.turn == turn && sent.steer.is_none())?;
+        Some(&sent.facts)
     }
 
-    /// Note that `facts` go along with `turn`, without those that the agent has
+    /// Note that `facts` go along with the message that starts `turn`, or with
+    /// the message `steer` that goes into it, without those that the agent has
     /// read in a turn that `is_there` still. Returns the ones that go.
     pub(crate) fn add(
         &mut self,
         turn: &str,
+        steer: Option<&str>,
         mut facts: Vec<String>,
         is_there: impl Fn(&str) -> bool,
     ) -> Vec<String> {
-        self.turns.retain(|(id, _)| is_there(id));
-        facts.retain(|fact| !self.turns.iter().any(|(_, told)| told.contains(fact)));
-        self.turns.push((turn.to_owned(), facts.clone()));
+        self.sent.retain(|sent| is_there(&sent.turn));
+        facts.retain(|fact| !self.sent.iter().any(|sent| sent.facts.contains(fact)));
+        self.sent.push(Sent {
+            turn: turn.to_owned(),
+            steer: steer.map(str::to_owned),
+            facts: facts.clone(),
+        });
         facts
+    }
+
+    /// The agent did not take the message `steer`, nor its facts.
+    pub(crate) fn not_taken(&mut self, steer: &str) {
+        self.sent
+            .retain(|sent| sent.steer.as_deref() != Some(steer));
     }
 }
 

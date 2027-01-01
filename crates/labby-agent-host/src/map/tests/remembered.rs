@@ -77,3 +77,62 @@ async fn a_replayed_message_shows_without_its_facts() {
     f.notify(HISTORY_LOADED_METHOD, json!({})).await;
     assert_eq!(f.chat_state().turns[0].message.text, "install it");
 }
+
+#[tokio::test]
+async fn a_message_into_a_running_turn_brings_what_the_agent_has_not_read() {
+    let (mut f, memory) = remembering(&["Use pnpm"]).await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "injected"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    memory.facts.lock().unwrap().push("Lane 2 is slow".into());
+    f.dispatch(pending("steering", "p1", "which lane?")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+
+    let sent = f.adapter.calls("_session/steering")[0]["prompt"].clone();
+    assert_eq!(sent[0]["text"], "which lane?");
+    let facts = sent[1]["text"].as_str().unwrap();
+    assert!(facts.contains("- Lane 2 is slow"), "{facts}");
+    assert!(!facts.contains("pnpm"), "{facts}");
+    let active = f.chat_state().active_turn.unwrap();
+    assert_eq!(active.message.text, "which lane?");
+
+    // Both are known in the turn after.
+    f.adapter.release_prompt();
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.start_turn("t2").await;
+    assert_eq!(prompt(&f, 1), ["hi"]);
+}
+
+#[tokio::test]
+async fn facts_of_a_message_the_agent_did_not_take_go_with_the_next() {
+    let (mut f, memory) = remembering(&[]).await;
+    f.adapter
+        .answer("_session/steering", json!({"outcome": "refused"}));
+    f.adapter.hold_prompts();
+    f.start_turn("t1").await;
+    memory.facts.lock().unwrap().push("Lane 2 is slow".into());
+    f.dispatch(pending("steering", "p1", "which lane?")).await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    f.dispatch(pending("steering", "p1", "which lane then?"))
+        .await;
+    f.feed_answer(STEER_RESULT_METHOD).await;
+    let sent = f.adapter.calls("_session/steering")[1]["prompt"].clone();
+    let facts = sent[1]["text"].as_str().unwrap();
+    assert!(facts.contains("- Lane 2 is slow"), "{facts}");
+}
+
+#[tokio::test]
+async fn facts_are_told_again_once_the_agent_compacted_the_conversation() {
+    let (mut f, _) = remembering(&["Use pnpm"]).await;
+    f.adapter
+        .answer("session/prompt", json!({"stopReason": "end_turn"}));
+    f.start_turn("t1").await;
+    f.update(json!({
+        "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed",
+    }))
+    .await;
+    f.feed_answer(PROMPT_RESULT_METHOD).await;
+    f.start_turn("t2").await;
+    assert!(prompt(&f, 1)[1].contains("- Use pnpm"));
+}
