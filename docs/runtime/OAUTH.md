@@ -893,6 +893,13 @@ secret field. Those credentials belong to different authentication boundaries.
 See [Google's custom app guide](https://support.google.com/gemini/answer/17209137)
 and [Google Account Linking registration](https://developers.google.com/identity/account-linking/registration).
 
+### Sign-in provider in the metadata
+
+`/.well-known/oauth-authorization-server` has `sign_in_provider`, a Labby
+extension: `google`, `authelia`, `linear`, `mcp_team` or `oidc`. A signed-out
+client uses it to put the provider's name on its sign-in button. Clients must
+accept its absence and values they don't know, and show a plain sign-in button.
+
 ### Client ID metadata documents
 
 Clients may skip `POST /register` entirely and use a Client ID Metadata
