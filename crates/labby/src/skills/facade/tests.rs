@@ -1429,6 +1429,12 @@ async fn a_route_that_lists_its_skills_has_those_and_no_others() {
     assert_eq!(uris(found), both);
     let narrowed = held.narrowed_to_upstreams(Some(&BTreeSet::new()));
     assert_eq!(uris(list_visible_skills(&narrowed).await), both);
+    // A linked Labby that waits for this list is not asked, listed or not.
+    let waiting = held.asking_only(&BTreeSet::new());
+    assert_eq!(
+        uris(list_visible_skills(&waiting).await),
+        BTreeSet::from([mine.to_string()])
+    );
     let page = list_visible_skills_page(&held, None).await.unwrap();
     let origins = page.meta.as_ref().unwrap()[aggregate::SKILL_ORIGINS_META_KEY].clone();
     assert_eq!(origins["up"], json!([]), "its tools are not in reach");

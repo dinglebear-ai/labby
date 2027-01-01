@@ -27,4 +27,4 @@ pub(crate) use store::{
 };
 pub(crate) use visits::{LinkVisits, PendingVisit};
 #[cfg(feature = "gateway")]
-pub(crate) use watches::{WatchRefused, covers};
+pub(crate) use watches::{StillAllowed, WatchRefused, covers};
