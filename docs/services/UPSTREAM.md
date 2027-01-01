@@ -992,9 +992,7 @@ rules. An already-cancelled caller must not dispatch; cancellation is not a
 circuit-breaker failure. HTTP/Unix cancellation forwarding requires the same
 configured credential as the call and never falls back to anonymous delivery.
 Cancellation delivery is bounded and cooperative, not proof that a remote
-side effect was undone. An abandoned Code Mode Core-provider call also schedules
-a cancellation request when its guard drops; unavailable runtime or delivery
-failures are logged rather than reported as confirmed remote cancellation.
+side effect was undone.
 
 Direct MCP tool proxying and Code Mode use the shared gateway trace injector.
 It derives a child `traceparent`, preserves valid optional `tracestate` and

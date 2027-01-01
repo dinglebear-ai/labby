@@ -116,8 +116,7 @@ fn code_mode_execution_role(
 ///
 /// Everything that can change what the run is allowed to do or whose
 /// authority it runs under must be part of the key. That includes the
-/// per-request context a caller carries (host-provider credential and request
-/// id, Skills context, private-hop context): two runs from the same actor with
+/// per-request context a caller carries (Skills context, private-hop context): two runs from the same actor with
 /// different contexts must each execute under their own. Context tokens are
 /// hashed so no credential is kept in the in-flight map.
 fn code_mode_dedup_key(
@@ -131,7 +130,6 @@ fn code_mode_dedup_key(
     let context = caller.host_context().map(|context| {
         serde_json::json!({
             "private":context.upstream_private_token, "skills":context.skill_context_token,
-            "provider":caller.host_provider_token(), "request":caller.host_provider_request_id(),
         })
     });
     hash_arguments(&serde_json::json!([
@@ -364,12 +362,10 @@ pub(crate) fn code_arg(
     Ok(code)
 }
 
-/// Whether `name` is a namespace served by a built-in provider (Unraid Core or
-/// a local provider) rather than a configured upstream. Owned by the crates
-/// that implement those providers.
+/// Whether `name` is a namespace served by a built-in local provider rather than
+/// a configured upstream.
 fn is_builtin_code_mode_namespace(name: &str) -> bool {
-    name == labby_gateway::core_provider::CORE_PROVIDER_NAMESPACE
-        || labby_codemode::LOCAL_PROVIDER_NAMESPACES.contains(&name)
+    labby_codemode::LOCAL_PROVIDER_NAMESPACES.contains(&name)
 }
 
 /// The single error for a filter name the caller cannot use.
@@ -488,7 +484,6 @@ fn route_scoped_capability_filter(
 pub(super) fn execution_caller_for_mcp(
     scopes: Option<&[String]>,
     sub: Option<String>,
-    host: Option<(&str, &str)>,
     skills: Option<&str>,
 ) -> CodeModeCaller {
     let Some(scopes) = scopes else {
@@ -500,12 +495,6 @@ pub(super) fn execution_caller_for_mcp(
         capabilities,
         host_context: labby_codemode::CodeModeHostContext {
             skill_context_token: skills.map(ToOwned::to_owned),
-            provider: host.map(
-                |(token, request_id)| labby_codemode::CodeModeProviderContext {
-                    token: token.to_owned(),
-                    request_id: request_id.to_owned(),
-                },
-            ),
             upstream_private_token: None,
             shared_subject: false,
             installation_sign_ins: false,
@@ -567,11 +556,8 @@ impl LabMcpServer {
                     .map(std::borrow::Cow::Borrowed),
             )
             .map(std::borrow::Cow::into_owned);
-        let host = self
-            .request_host_provider_token(context)
-            .zip(self.request_host_provider_request_id(context));
         let mut caller =
-            execution_caller_for_mcp(auth.map(|a| a.scopes.as_slice()), sub, host, skill_token);
+            execution_caller_for_mcp(auth.map(|a| a.scopes.as_slice()), sub, skill_token);
         // A Team-bound route's subject is the team's credential subject, the
         // same for every member, so it must not own retrievable artifacts.
         if self.route_scope.bound_team_id().is_some()

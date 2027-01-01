@@ -16,9 +16,6 @@
 //!    load (i.e. `current_pool()` is `Some`). When no manager is wired this
 //!    predicate is skipped (not every deployment uses the gateway).
 //!
-//! 3. **Core provider reachable** — trusted-host mode is not ready unless its
-//!    configured private Core provider answers the negotiated protocol health.
-//!
 //! ## Degraded state
 //!
 //! When every predicate passes but an optional subsystem is unavailable (a
@@ -67,9 +64,6 @@ pub struct HealthResponse {
     /// readiness time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability_profile: Option<&'static str>,
-    /// Private provider protocol accepted by the integrated profile.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider_protocol: Option<&'static str>,
 }
 
 /// Liveness probe. Returns 200 as long as the process is running.
@@ -92,7 +86,6 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         } else {
             "standalone-gateway-v1"
         }),
-        provider_protocol: integrated.then_some("1.0"),
     })
 }
 
@@ -196,17 +189,6 @@ pub(crate) async fn readiness(state: &AppState) -> (StatusCode, HealthResponse) 
             if manager.current_pool().await.is_none() {
                 pending.push("gateway pool not yet initialised".to_string());
             }
-
-            if state.trusted_host_verifier.is_some() {
-                let core_provider_health = tokio::time::timeout(
-                    std::time::Duration::from_secs(1),
-                    manager.core_provider_health(),
-                )
-                .await;
-                if !matches!(core_provider_health, Ok(Ok(()))) {
-                    pending.push("Core provider unavailable or incompatible".to_string());
-                }
-            }
         } else if state.trusted_host_verifier.is_some() {
             pending.push("integrated gateway manager is unavailable".to_string());
         }
@@ -229,7 +211,6 @@ pub(crate) async fn readiness(state: &AppState) -> (StatusCode, HealthResponse) 
                 pending: None,
                 degraded: (!degraded.is_empty()).then_some(degraded),
                 capability_profile: None,
-                provider_protocol: None,
             },
         )
     } else {
@@ -243,7 +224,6 @@ pub(crate) async fn readiness(state: &AppState) -> (StatusCode, HealthResponse) 
                 pending: Some(pending),
                 degraded: None,
                 capability_profile: None,
-                provider_protocol: None,
             },
         )
     }
@@ -268,7 +248,6 @@ mod tests {
             response.0.capability_profile,
             Some("unraid-core-integrated-v1")
         );
-        assert_eq!(response.0.provider_protocol, Some("1.0"));
     }
 
     /// The public probes never carry projection detail; a non-managed process
