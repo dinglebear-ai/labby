@@ -248,11 +248,7 @@ fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
         .and_then(|arguments| arguments.get("action"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    call.name == "snippets"
-        && matches!(
-            action,
-            "snippets.exec" | "snippets.test" | "snippets.replay" | "snippets.preview"
-        )
+    call.name == "snippets" && labby_gateway::labels::snippet_action_runs_code(action)
 }
 
 /// Keep the JSON-RPC error's class (invalid params, a policy denial, …) instead
@@ -338,7 +334,10 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 .await
                 .map_err(|error| native_error(&error))?;
             match response {
-                rmcp::model::ReadResourceResponse::Complete(result) => Ok(result),
+                rmcp::model::ReadResourceResponse::Complete(mut result) => {
+                    super::labels::label_own_answer("stash", "", &mut result.meta);
+                    Ok(result)
+                }
                 _ => Err(ToolError::internal_message(
                     "a Stash read answered with something other than the file",
                 )),

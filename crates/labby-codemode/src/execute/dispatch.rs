@@ -1,4 +1,24 @@
 use super::*;
+use crate::labels::LabelSource;
+
+fn labels_on() -> bool {
+    use labby_runtime::mcp_extensions::{McpExtension, enabled};
+    enabled(McpExtension::Labels)
+}
+
+/// Whose labels a resource carries: the connected server's that serves it, or
+/// Labby's for its own. Any server may serve a `ui://` address, whatever name is
+/// in it.
+fn resource_source(uri: &str) -> LabelSource {
+    if uri.starts_with("ui://") {
+        return LabelSource::Unknown;
+    }
+    uri.strip_prefix("lab://upstream/")
+        .and_then(|rest| rest.split('/').next())
+        .map_or(LabelSource::Labby, |server| {
+            LabelSource::Server(server.to_owned())
+        })
+}
 
 impl<H: CodeModeHost> CodeModeBroker<'_, H> {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -105,9 +125,10 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         match parsed.reference {
             CodeModeToolRef::Tool { namespace, tool } => {
                 if namespace == LAB_INTERNAL_NAMESPACE {
-                    return self
+                    let answer = self
                         .dispatch_internal_call(&tool, params, &caller, surface, scope)
-                        .await
+                        .await;
+                    return answer
                         .map(|value| ToolCallOutcome {
                             full_result: None,
                             value,
@@ -202,8 +223,13 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         ),
                     });
                 }
-                host.read_resource(uri.to_string(), caller, surface, scope)
-                    .await
+                let answer = host
+                    .read_resource(uri.to_string(), caller, surface, scope)
+                    .await?;
+                if labels_on() {
+                    self.labels.note_result(uri, &answer, &resource_source(uri));
+                }
+                Ok(answer)
             }
             "get_prompt" => {
                 let prompt = params
@@ -232,8 +258,22 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         param: "arguments".to_string(),
                     });
                 }
-                host.get_prompt(prompt.to_string(), arguments, caller, surface, scope)
-                    .await
+                let answer = host
+                    .get_prompt(prompt.to_string(), arguments, caller, surface, scope)
+                    .await?;
+                if labels_on() {
+                    let server = prompt
+                        .strip_prefix("prompt::")
+                        .and_then(|rest| rest.split_once("::"))
+                        .or_else(|| prompt.split_once('/'))
+                        .map_or(prompt, |(server, _)| server);
+                    self.labels.note_result(
+                        prompt,
+                        &answer,
+                        &LabelSource::Server(server.to_owned()),
+                    );
+                }
+                Ok(answer)
             }
             "list_skills" => host.list_skills(caller, surface, scope).await,
             "get_skill" => {

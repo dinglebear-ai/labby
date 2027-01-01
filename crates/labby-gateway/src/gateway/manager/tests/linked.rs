@@ -70,6 +70,7 @@ impl ServerHandler for MarkedCalls {
 
 #[tokio::test]
 async fn a_linked_labby_learns_how_far_a_run_came_and_whether_it_only_reads() {
+    let _off = labels::Labels::off();
     let main = fixture_http_upstream("main");
     let (manager, pool) = code_mode_manager_with_pool(main.clone()).await;
     let labby = MarkedCalls::default();

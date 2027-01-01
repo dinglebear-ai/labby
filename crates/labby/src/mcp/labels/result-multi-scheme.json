@@ -1,0 +1,21 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Patient 4411: follow-up scheduled for 2026-12-20."
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol/data-labels": {
+      "schemes": {
+        "basic.v1": { "sensitive": true, "untrusted": false },
+        "ifc.fides.v1": {
+          "integrity": "trusted",
+          "confidentiality": "private"
+        },
+        "data-class.v1": { "class": "confidential", "regulatory": ["hipaa"] }
+      }
+    },
+    "com.example/request-id": "r-123"
+  }
+}

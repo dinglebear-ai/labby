@@ -66,6 +66,15 @@ pub struct LinkedListResult {
     /// Something was still being fetched and is missing: ask again soon.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// Rows that lead back to a Labby in [`LinkedListParams::via`] are left out.
+    /// An older Labby does not say, so a missing field counts as yes.
+    #[serde(default = "unsaid")]
+    pub leads_back: bool,
+    /// Labbys behind the answering one whose tools are not all in this list,
+    /// though code there can call them: each as the instance ids on the way to
+    /// it, nearest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<Vec<String>>,
     /// Largest `_meta["ai.dinglebear.labby/responseBudget"]` a `codemode` call
     /// may ask for. Zero when budgets are off.
     pub max_programmatic_response_bytes: u64,
@@ -76,8 +85,13 @@ pub struct LinkedListResult {
     pub next_cursor: Option<String>,
 }
 
+const fn unsaid() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)] // most entries are tools
 pub enum LinkedEntry {
     #[serde(rename_all = "camelCase")]
     Tool {

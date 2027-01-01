@@ -18,6 +18,7 @@ use crate::gateway::linked_names::leading_link;
 use crate::upstream::pool::linked::LinkedLookup;
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
 
+mod labels;
 /// What this Labby lists to one that links to it.
 mod list;
 mod snippets;

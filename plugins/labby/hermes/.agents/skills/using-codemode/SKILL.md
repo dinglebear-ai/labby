@@ -88,6 +88,8 @@ If `codemode_read` cannot find a tool or refuses one, it may only be hidden ther
 
 When a call reports `confirmation_required`, follow its structured recovery guidance. Supply a confirmation field only if the live upstream schema declares one and the user has authorized that action. Before retrying a timed-out or failed mutation, inspect whether it took effect.
 
+Labby may ask the user before a call that is marked as impossible to undo. If the error says they did not agree, or that the app cannot show the question, nothing was sent: tell the user, and do not reach the same result another way. Running code on a linked Labby (`<link>::codemode` or its snippets) is asked about as a whole when it could make such a call, so prefer the linked tools' own ids. If it has an `approval_url`, give the user that address, and after their yes make only that call again, not the whole script. Labels in a result's `_meta` are claims by the named source; a missing label never means safe or public.
+
 Use `codemode.listSkills()`, `codemode.getSkill(uri)`, and `codemode.readSkill(uri)` to inspect skills visible through this gateway. Those skills are separate from the client's installed skill catalog.
 
 Read [references/code-mode.md](references/code-mode.md) for payload examples, action-dispatched upstreams, catalog fields, limits, result shaping, and error recovery.

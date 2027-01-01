@@ -181,6 +181,9 @@ pub struct ExecCtx {
     /// The run's artifacts, for files-extension file arguments and saved
     /// downloads. `None` outside a runner-driven call.
     pub artifacts: Option<crate::file_handles::RunArtifacts>,
+    /// Where the host notes the labels of tools this run calls and of answers
+    /// it reads.
+    pub labels: crate::labels::RunLabels,
 }
 
 impl ExecCtx {
@@ -196,6 +199,7 @@ impl ExecCtx {
             input: None,
             progress: None,
             artifacts: None,
+            labels: crate::labels::RunLabels::default(),
         }
     }
 }
@@ -220,6 +224,8 @@ pub enum StepDecision {
         /// Human-readable rejection message.
         message: String,
     },
+    /// Reject the call with this complete error.
+    Refuse(Box<CodeModeCallError>),
 }
 
 /// Injects the tool source into the Code Mode kernel.
@@ -418,7 +424,8 @@ pub trait CodeModeHost: Send + Sync {
     ///
     /// `id` is the reserved `<namespace>::<method>` id; `params` are the call
     /// args (the divergence key). The default impl returns [`StepDecision::Execute`]
-    /// so local calls dispatch unchanged; no host currently overrides this hook.
+    /// so local calls dispatch unchanged. The gateway overrides it to ask the
+    /// person before a call its settings mark as impossible to undo.
     fn decide_local(
         &self,
         ctx: ExecCtx,
@@ -669,6 +676,7 @@ mod tests {
             input: None,
             progress: None,
             artifacts: None,
+            labels: crate::labels::RunLabels::default(),
         };
         assert_eq!(ctx.seq, 7);
         assert_eq!(ctx.execution_id.as_deref(), Some("exec_abc"));

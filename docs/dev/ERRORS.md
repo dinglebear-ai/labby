@@ -70,8 +70,12 @@ Consumers must treat unknown kinds as opaque and fall back on `recovery` and
   upstream kept returning `input_required` past Labby's input-round cap
   (including the 10-round cap when Labby answers `input_required` on a legacy
   session's behalf). Labby
-  never returns it for its own confirmation of a proxied upstream tool; it does
-  not confirm those.
+  does not confirm proxied upstream tools, with one exception: with
+  `[mcp.extensions.labels]` on, it is the answer to a Code Mode call that is
+  marked as impossible to undo and that the user did not agree to. Nothing was
+  sent, and `recovery.action` is `do_not_retry`. An app that cannot show that
+  question gets the same kind with an `approval_url` and `expires_in_seconds`, or
+  `input_required_unsupported` where Labby has no address to give.
 - `conflict`: the requested identifier already exists.
 - `forbidden`: caller lacks required scopes; includes `required_scopes`.
 

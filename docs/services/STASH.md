@@ -858,7 +858,8 @@ or declines. After a yes, the agent makes the same call again and it goes ahead,
 once. Only the person whose Stash the agent acts in can open the question, and
 only a browser sign-in with a CSRF token answers it: an access token finds
 nothing at `GET` or `POST /v1/stash/approvals/{id}`. A question ends after 15
-minutes, and so does an answer that is not used. At most 8 wait per person. They
+minutes, and so does an answer that is not used. At most 8 wait per person, together with those of
+[Code Mode calls that cannot be undone](../surfaces/MCP.md#tool-and-data-labels-experimental). They
 are kept in memory, so a restart ends them. Without `LABBY_PUBLIC_URL` there is no
 address to give, and a client without form elicitation cannot delete or share.
 
