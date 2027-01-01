@@ -197,6 +197,37 @@ async fn an_oversized_page_after_an_empty_cursor_is_still_refused() {
     ));
 }
 
+/// Walk a catalog of one row, more than half the byte limit, that the server
+/// sends again after the empty cursor, `repeats` times in all.
+async fn walk_large_repeats(repeats: usize) -> Result<Vec<String>, CatalogPaginationError> {
+    let row = "x".repeat(max_response_bytes() / 2 + 1);
+    let mut requests = 0;
+    collect_bounded(Duration::from_secs(30), 10, |_| {
+        let next = match requests {
+            0 => Some(String::new()),
+            sent if sent < repeats => Some(format!("listing-{sent}")),
+            _ => None,
+        };
+        requests += 1;
+        let answer = Ok((vec![row.clone()], next));
+        async move { answer }
+    })
+    .await
+}
+
+/// A large catalog may be sent twice, but not over and over.
+#[tokio::test]
+async fn rows_sent_again_have_a_byte_limit_too() {
+    let once = walk_large_repeats(1).await;
+    assert_eq!(once.expect("the catalog is complete").len(), 1);
+
+    let twice = walk_large_repeats(2).await;
+    assert!(matches!(
+        twice,
+        Err(CatalogPaginationError::ByteLimit { .. })
+    ));
+}
+
 /// Only the empty cursor is forgiven.
 #[tokio::test]
 async fn a_server_that_refuses_another_cursor_still_fails() {

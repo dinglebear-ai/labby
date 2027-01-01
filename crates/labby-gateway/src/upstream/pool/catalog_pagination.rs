@@ -160,13 +160,25 @@ pub(super) fn serialized_len<T: Serialize>(value: &T) -> usize {
     serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
-/// Remove the rows of `page` that `items` already has, as they appear on the wire.
-fn drop_listed<T: Serialize>(page: &mut Vec<T>, items: &[T]) {
+/// Remove the rows of `page` that `items` already has, as they appear on the wire,
+/// and return how many bytes they took.
+fn drop_listed<T: Serialize>(page: &mut Vec<T>, items: &[T]) -> usize {
     let listed: HashSet<_> = items
         .iter()
         .filter_map(|item| serde_json::to_vec(item).ok())
         .collect();
-    page.retain(|row| serde_json::to_vec(row).map_or(true, |row| !listed.contains(&row)));
+    let mut dropped_bytes = 0usize;
+    page.retain(|row| {
+        let Ok(row) = serde_json::to_vec(row) else {
+            return true;
+        };
+        let keep = !listed.contains(&row);
+        if !keep {
+            dropped_bytes = dropped_bytes.saturating_add(row.len());
+        }
+        keep
+    });
+    dropped_bytes
 }
 
 async fn collect_bounded<T, F, Fut>(
@@ -198,6 +210,9 @@ where
     let byte_limit = max_response_bytes();
     let mut items = Vec::with_capacity(item_limit.min(128));
     let mut total_bytes = 0usize;
+    // Rows sent again have a budget of their own, as large as the catalog's: a
+    // server that starts over once stays within it, and one that never stops doesn't.
+    let mut repeated_bytes = 0usize;
     let mut cursor = None;
     let mut seen_cursors = HashSet::new();
     // The cursors followed up to the empty one, once that has been followed.
@@ -230,7 +245,10 @@ where
             });
         }
         if !start_over_cursors.is_empty() {
-            drop_listed(&mut page, &items);
+            repeated_bytes = repeated_bytes.saturating_add(drop_listed(&mut page, &items));
+            if repeated_bytes > byte_limit {
+                return Err(CatalogPaginationError::ByteLimit { limit: byte_limit });
+            }
             // Back at the empty cursor or one before it: the server started over.
             next_cursor = next_cursor.filter(|next| !start_over_cursors.contains(next));
         }
