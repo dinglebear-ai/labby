@@ -445,7 +445,7 @@ impl LinkCall {
 impl GatewayManager {
     /// One attempt at a script's tool call. CALLED receives the configured
     /// server it goes to, once that is known.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     async fn call_tool_once(
         &self,
         id: &str,

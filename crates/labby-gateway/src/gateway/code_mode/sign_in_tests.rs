@@ -1,7 +1,6 @@
 //! A script's call to a server whose sign-in lapsed, over real HTTP.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -141,7 +140,7 @@ impl Fixture {
                 UpstreamPool::new().with_oauth_client_cache(cache.clone()),
             )))
             .await;
-        let manager = GatewayManager::new(PathBuf::from(dir.path().join("config.toml")), runtime)
+        let manager = GatewayManager::new(dir.path().join("config.toml"), runtime)
             .with_upstream_oauth_managers(managers)
             .with_oauth_client_cache(cache)
             .with_oauth_resources(store, key, callback)
@@ -158,6 +157,7 @@ impl Fixture {
         fixture
     }
 
+    #[allow(clippy::result_large_err)]
     async fn call(
         &self,
         ctx: ExecCtx,
@@ -239,7 +239,7 @@ impl CodeModeInputBroker for App {
                 });
                 action = "accept";
             }
-            Ok([(key, json!({"action": action}))].into_iter().collect())
+            Ok(std::iter::once((key, json!({"action": action}))).collect())
         })
     }
     fn client_capabilities(&self) -> Option<Value> {
@@ -272,11 +272,8 @@ async fn the_same_call_carries_on_after_the_sign_in() {
     fixture.upstream.expire();
     let (app, ctx) = app(&fixture, json!({"url": {}}), "accept");
     let caller = ana();
-    let (first, second) = tokio::join!(
-        fixture.call(ctx.clone(), &caller),
-        fixture.call(ctx, &caller)
-    );
-    for answer in [first, second] {
+    let calls = [ctx.clone(), ctx].map(|ctx| fixture.call(ctx, &caller));
+    for answer in futures::future::join_all(calls).await {
         assert!(answer.unwrap().to_string().contains("milk"));
     }
     assert_eq!(fixture.upstream.runs(), 3);
