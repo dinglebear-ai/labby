@@ -404,7 +404,8 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
                 (work / "target").mkdir()
                 (work / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
                 changes = {"core": {"fingerprint": "f", "summary": "s"}} if failing else {}
-                (work / "target/mcp-upstream-drift.json").write_text(json.dumps(changes), encoding="utf-8")
+                (work / "target/mcp-upstream-drift.json").write_text(
+                    json.dumps({"changes": changes, "errors": []}), encoding="utf-8")
                 workflow = yaml.safe_load((WORKFLOW_DIR / selector).read_text(encoding="utf-8"))
                 script = next(
                     step["with"]["script"] for job in workflow["jobs"].values() for step in job["steps"]
@@ -678,18 +679,21 @@ new AsyncFunction('github', 'context', 'require', fixture.script)(github, contex
         "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": None,
     }
 
-    def writes(self, issues: list[dict], **changes: str) -> list[dict]:
+    def writes(self, issues: list[dict], errors: tuple[str, ...] = (), **changes: str) -> list[dict]:
         """Run the shipped step with `changes` as {specification: fingerprint}."""
         workflow = yaml.safe_load((WORKFLOW_DIR / "mcp-upstream-drift.yml").read_text(encoding="utf-8"))
         step = next(s for s in workflow["jobs"]["inspect"]["steps"] if s.get("name") == "Update the alert issue")
-        self.assertEqual("${{ !inputs.dry_run }}", step["if"])
+        self.assertEqual("${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}", step["if"])
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "target"
             target.mkdir()
             (target / "mcp-upstream-drift.md").write_text("report", encoding="utf-8")
             (target / "mcp-upstream-drift.json").write_text(json.dumps({
-                name: {"fingerprint": fingerprint, "summary": f"{name} changed"}
-                for name, fingerprint in changes.items()
+                "changes": {
+                    name: {"fingerprint": fingerprint, "summary": f"{name} changed"}
+                    for name, fingerprint in changes.items()
+                },
+                "errors": errors,
             }), encoding="utf-8")
             fixture = json.dumps({"script": step["with"]["script"], "issues": issues})
             result = subprocess.run(
@@ -721,6 +725,14 @@ new AsyncFunction('github', 'context', 'require', fixture.script)(github, contex
         self.assertEqual("New since the last check:\n\n- skills changed\n- tasks changed", comment["body"])
         again = self.writes([self.DRIFT | {"body": update["body"]}], core="1", skills="2", tasks="1")
         self.assertEqual(["update"], [write["call"] for write in again])
+
+    def test_a_failed_comparison_neither_closes_the_issue_nor_repeats_old_news(self) -> None:
+        [created] = self.writes([], core="1", skills="1")
+        open_issue = self.DRIFT | {"body": created["body"]}
+        self.assertEqual([], self.writes([open_issue], errors=("core", "skills")))
+        [update] = self.writes([open_issue], errors=("skills",), core="1")
+        recovered = self.writes([self.DRIFT | {"body": update["body"]}], core="1", skills="1")
+        self.assertEqual(["update"], [write["call"] for write in recovered])
 
     def test_the_issue_closes_when_nothing_is_left(self) -> None:
         self.assertEqual([], self.writes([]))

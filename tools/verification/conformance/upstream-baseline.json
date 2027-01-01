@@ -1,9 +1,13 @@
 {
   "mcp_spec": {
     "repository": "modelcontextprotocol/modelcontextprotocol",
-    "ref": "2026-07-28",
+    "ref": "main",
     "commit": "5f5440bb26a62e2cf3440b92da5a667efa03b267",
-    "protocol_version": "2026-07-28"
+    "protocol_version": "2026-07-28",
+    "watched_paths": [
+      "docs/specification/2026-07-28/",
+      "schema/2026-07-28/"
+    ]
   },
   "rmcp": {
     "repository": "modelcontextprotocol/rust-sdk",
@@ -32,12 +36,6 @@
       "crates/labby-gateway/src/upstream/pool/skills.rs",
       "crates/labby/src/mcp/skills.rs"
     ]
-  },
-  "rmcp_production_base": {
-    "repository": "modelcontextprotocol/rust-sdk",
-    "release_tag": "rmcp-v3.9.0",
-    "commit": "5596a8a0bba2a1ec5519cc855cdadf23e4dcecdc",
-    "crate_version": "3.9.0"
   },
   "extensions": [
     {
@@ -132,7 +130,7 @@
       "commit": "74634eac71f64e5e5dbca65c2f427bf01ffd50c9",
       "status": "open, draft",
       "watched_paths": [
-        "seps/2624-interceptors-for-model-context-protocol.md"
+        "seps/2624-*"
       ]
     },
     {
@@ -142,7 +140,8 @@
       "commit": "9b8fbc9fa53873a2a0fb6f1aed8e86eabd58dce2",
       "status": "open, draft",
       "watched_paths": [
-        "seps/0000-file-uploads-downloads-extension.md"
+        "seps/0000-file-uploads-downloads-extension.md",
+        "seps/3635-*"
       ]
     }
   ]

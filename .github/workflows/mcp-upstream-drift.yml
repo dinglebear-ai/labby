@@ -40,13 +40,13 @@ jobs:
             target/mcp-upstream-drift.md
             target/mcp-upstream-drift.json
       - name: Update the alert issue
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
         with:
           script: |
             const fs = require("fs");
             const title = "MCP upstream drift requires Labby updates";
-            const changes = JSON.parse(fs.readFileSync("target/mcp-upstream-drift.json", "utf8"));
+            const { changes, errors } = JSON.parse(fs.readFileSync("target/mcp-upstream-drift.json", "utf8"));
             const ids = Object.keys(changes);
             const repo = { owner: context.repo.owner, repo: context.repo.repo };
             const issues = await github.paginate(github.rest.issues.listForRepo, {
@@ -60,6 +60,7 @@ jobs:
                 && issue.title === title
             );
             if (ids.length === 0) {
+              if (errors.length > 0) return; // not known to be up to date
               if (existing) {
                 const issue_number = existing.number;
                 await github.rest.issues.createComment({
@@ -71,10 +72,13 @@ jobs:
             }
             // GitHub tells nobody that an issue's text was edited, so anything
             // new is also a comment. The marker holds what was already told.
-            const marker = /<!-- told: (\{.*\}) -->/;
+            const marker = /<!-- told: (\{.*\}) -->\s*$/;
             const told = JSON.parse(existing?.body?.match(marker)?.[1] ?? "{}");
             const fresh = ids.filter(id => told[id] !== changes[id].fingerprint);
-            const now = Object.fromEntries(ids.map(id => [id, changes[id].fingerprint]));
+            const now = Object.fromEntries([
+              ...errors.filter(id => id in told).map(id => [id, told[id]]),
+              ...ids.map(id => [id, changes[id].fingerprint]),
+            ]);
             const body = `${fs.readFileSync("target/mcp-upstream-drift.md", "utf8")}\n`
               + `<!-- told: ${JSON.stringify(now)} -->\n`;
             if (!existing) {
@@ -91,3 +95,5 @@ jobs:
               });
             }
             await github.rest.issues.update({ ...repo, issue_number, body });
+      - name: Fail when a specification could not be compared
+        run: jq -e '.errors == []' target/mcp-upstream-drift.json

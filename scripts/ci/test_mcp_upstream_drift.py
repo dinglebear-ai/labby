@@ -83,6 +83,11 @@ class ExtensionTest(unittest.TestCase):
         item = self.inspect({**self.BEFORE, "schema.json": "2"})
         self.assertEqual(item.link, "https://github.com/o/x/commits/new/schema.json")
 
+    def test_an_odd_file_name_cannot_break_out_of_the_report(self):
+        item = self.inspect({**self.BEFORE, "specification/a b) @x `y.md": "1"})
+        self.assertEqual(item.files, ["specification/a b) @x ?y.md (added)"])
+        self.assertTrue(item.link.endswith("/specification/a%20b%29%20%40x%20%60y.md"))
+
     def test_the_fingerprint_follows_the_text_and_not_the_head(self):
         first = self.inspect({**self.BEFORE, "specification/a.md": "2"})
         unrelated = self.inspect({**self.BEFORE, "specification/a.md": "2", "README.md": "9"})
@@ -93,6 +98,8 @@ class ExtensionTest(unittest.TestCase):
     def test_what_cannot_be_compared_is_an_error_and_not_silence(self):
         with self.assertRaisesRegex(ValueError, "none of"):
             self.inspect(self.BEFORE, {**self.PIN, "watched_paths": ["moved/"]})
+        with self.assertRaisesRegex(ValueError, "moved or was removed"):
+            self.inspect({"elsewhere/a.md": "1"})
         with Github({
             "o/x/commits/main": {"sha": "new"},
             "o/x/git/trees/old?recursive=1": tree(self.BEFORE, truncated=True),
@@ -102,18 +109,20 @@ class ExtensionTest(unittest.TestCase):
 
 class ProposalTest(unittest.TestCase):
     PIN = {
-        "name": "P", "repository": "o/p", "pull_request": 7, "commit": "old",
-        "status": "open, draft", "watched_paths": ["seps/7.md"],
+        "id": "proposal:7", "name": "P", "repository": "o/p", "pull_request": 7, "commit": "old",
+        "status": "open, draft", "watched_paths": ["seps/0000-p.md", "seps/7-*"],
     }
 
-    def inspect(self, *, text="1", state="open", merged=False, labels=("SEP", "draft")):
+    def inspect(self, *, text="1", state="open", merged=False, labels=("SEP", "draft"), file="seps/0000-p.md"):
         with Github({
             "o/p/pulls/7": {
-                "state": state, "merged": merged, "head": {"sha": "new"},
+                "state": state, "merged": merged, "head": {"sha": "stale" if merged else "new"},
+                "base": {"ref": "main"},
                 "labels": [{"name": label} for label in labels],
             },
-            "o/p/git/trees/old?recursive=1": tree({"seps/7.md": "1"}),
-            "o/p/git/trees/new?recursive=1": tree({"seps/7.md": text, "other.md": "1"}),
+            "o/p/commits/main": {"sha": "new"},
+            "o/p/git/trees/old?recursive=1": tree({"seps/0000-p.md": "1"}),
+            "o/p/git/trees/new?recursive=1": tree({file: text, "seps/8-q.md": "1"}),
         }):
             return MODULE.inspect_proposal(self.PIN, None)
 
@@ -128,46 +137,60 @@ class ProposalTest(unittest.TestCase):
         both = self.inspect(text="2", labels=("accepted",))
         self.assertEqual(len({text.fingerprint, status.fingerprint, both.fingerprint}), 3)
 
+    def test_a_proposal_that_got_its_number_is_still_followed(self):
+        renamed, edited = (self.inspect(file="seps/7-p.md", text=text) for text in "12")
+        self.assertEqual(len(renamed.files), 2)
+        self.assertNotEqual(renamed.fingerprint, edited.fingerprint)
+
     def test_the_link_leaves_no_mention_on_the_upstream_pull_request(self):
         self.assertEqual(self.inspect().link, "https://redirect.github.com/o/p/pull/7")
 
 
 class ReleaseTest(unittest.TestCase):
-    CORE = {"repository": "o/s", "ref": "2026-07-28", "commit": "c", "protocol_version": "2026-07-28"}
-    RMCP = {"repository": "o/r", "release_tag": "rmcp-v3.9.0", "commit": "r"}
+    CORE = {
+        "id": "core", "name": "MCP", "repository": "o/s", "ref": "main", "commit": "old",
+        "protocol_version": "2026-07-28", "watched_paths": ["docs/2026-07-28/"],
+    }
 
-    def core(self, *tags: str, head: str = "c"):
+    def core(self, *tags: str, text: str = "1"):
         with Github({
-            "o/s/commits/2026-07-28": {"sha": head},
+            "o/s/commits/main": {"sha": "new"},
+            "o/s/git/trees/old?recursive=1": tree({"docs/2026-07-28/a.mdx": "1"}),
+            "o/s/git/trees/new?recursive=1": tree({"docs/2026-07-28/a.mdx": text, "docs/draft/a.mdx": "9"}),
             "o/s/releases?per_page=30": [{"tag_name": tag, "draft": False} for tag in tags],
         }):
-            return MODULE.inspect_core(self.CORE, None).changes
+            return MODULE.inspect_core(self.CORE, None)
 
-    def test_only_later_specification_releases_count(self):
-        self.assertEqual(self.core("2026-07-28", "2026-07-28-RC", "2025-11-25", "2024-11-05-final"), [])
-        self.assertEqual(
-            self.core("2027-03-01", "2027-03-01-RC"),
-            ["new release `2027-03-01`", "new release candidate `2027-03-01-RC`"],
-        )
+    def test_only_the_newest_later_specification_release_counts(self):
+        self.assertEqual(self.core("2026-07-28", "2026-07-28-RC", "2025-11-25", "2024-11-05-final").changes, [])
+        for tags, expected in [
+            (("2027-03-01", "2027-03-01-RC"), "new release `2027-03-01`"),
+            (("2027-03-01-RC.2", "2027-03-01-RC.1"), "new release candidate `2027-03-01-RC.2`"),
+            (("2027-03-01-rc1",), "new release candidate `2027-03-01-rc1`"),
+            (("2027-03-01-final", "2027-03-01-RC"), "new release `2027-03-01-final`"),
+        ]:
+            with self.subTest(tags=tags):
+                self.assertEqual(self.core(*tags).changes, [expected])
 
-    def test_a_moved_release_tag_counts(self):
-        self.assertEqual(self.core(head="d"), ["the dated release was moved to another commit"])
+    def test_corrections_to_the_dated_text_count(self):
+        corrected = self.core(text="2")
+        self.assertEqual(corrected.files, ["docs/2026-07-28/a.mdx (changed)"])
+        both = self.core("2027-03-01", text="2")
+        self.assertEqual(len(both.changes), 2)
+        self.assertNotEqual(both.fingerprint, corrected.fingerprint)
 
     def test_the_sdk_follows_stable_releases_only(self):
         def release(tag, prerelease=False):
             return {"tag_name": tag, "draft": False, "prerelease": prerelease}
 
-        for newest, commit, expected in [
-            ("rmcp-v3.9.0", "r", []),
-            ("rmcp-v3.10.0", "s", ["new release `rmcp-v3.10.0`"]),
-        ]:
+        for newest, expected in [("3.9.0", []), ("3.8.9", []), ("3.10.0", ["new release `3.10.0`"])]:
             with self.subTest(newest=newest), Github({
-                "o/r/releases?per_page=20": [
-                    release("rmcp-v4.0.0", prerelease=True), release("rmcp-macros-v9"), release(newest),
+                f"{MODULE.RMCP_REPOSITORY}/releases?per_page=100": [
+                    release("rmcp-v4.0.0", prerelease=True), release("rmcp-macros-v9.0.0"),
+                    release("rmcp-v3.2.0"), release(f"rmcp-v{newest}"),
                 ],
-                f"o/r/commits/{newest}": {"sha": commit},
             }):
-                self.assertEqual(MODULE.inspect_rmcp(self.RMCP, None).changes, expected)
+                self.assertEqual(MODULE.inspect_rmcp("3.9.0", None).changes, expected)
 
 
 class RegistryTest(unittest.TestCase):
@@ -215,6 +238,11 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("### B", report)
         self.assertIn("| B | `v1` | `v1` | no |", report)
 
+    def test_a_failed_comparison_is_shown_as_unknown(self):
+        report = MODULE.generate_report([MODULE.Item(id="c", name="C", pinned="v1", current="?", error="E: gone")])
+        self.assertIn("## Could not be compared\n\n- C: `E: gone`", report)
+        self.assertIn("| C | `v1` | `?` | unknown |", report)
+
     def test_the_workflow_gets_only_what_changed(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "out/report.md"
@@ -224,7 +252,9 @@ class ReportTest(unittest.TestCase):
                 redirect_stdout(StringIO()),
             ):
                 self.assertEqual(MODULE.main(), 0)
-            changes = json.loads(output.with_suffix(".json").read_text())
+            result = json.loads(output.with_suffix(".json").read_text())
+            self.assertEqual(result["errors"], [])
+            changes = result["changes"]
             self.assertEqual(list(changes), ["a"])
             self.assertEqual(changes["a"]["fingerprint"], "f")
             self.assertIn("new release `v2-RC`", changes["a"]["summary"])
@@ -233,18 +263,18 @@ class ReportTest(unittest.TestCase):
         baseline = json.loads(
             (ROOT / "tools/verification/conformance/upstream-baseline.json").read_text()
         )
-        seen = []
-        with (
-            patch.object(MODULE, "inspect_core"),
-            patch.object(MODULE, "inspect_rmcp"),
-            patch.object(MODULE, "inspect_extension", side_effect=lambda pin, _token: seen.append(pin)),
-            patch.object(MODULE, "inspect_proposal", side_effect=lambda pin, _token: seen.append(pin)),
-        ):
-            MODULE.inspect_all(baseline, RegistryTest.SHIPPED, None)
-        names = [pin["name"] for pin in seen]
-        self.assertEqual(len(names), len(set(names)))
-        for pin in seen:
-            for path in pin.get("code", ()):
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        with patch.object(MODULE, "api_json", side_effect=OSError("offline")):
+            items = MODULE.inspect_all(baseline, RegistryTest.SHIPPED, manifest, None)
+        self.assertEqual(
+            len(items),
+            3 + len(baseline["extensions"]) + len(baseline["proposals"])
+            + len(MODULE.registry_extensions(RegistryTest.SHIPPED)),
+        )
+        self.assertEqual(len(items), len({item.id for item in items}))
+        self.assertEqual({item.error for item in items}, {"OSError: offline"})
+        for pin in [baseline["skills_extension"], *baseline["extensions"]]:
+            for path in pin["code"]:
                 self.assertTrue((ROOT / path).exists(), path)
 
 

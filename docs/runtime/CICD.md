@@ -479,20 +479,22 @@ requirements remain unreviewed or uncovered. See
 
 The advisory `MCP upstream drift` workflow checks every Monday whether a
 specification Labby follows has changed since Labby was last checked against it:
-the MCP specification and its release candidates, rmcp, each extension, and the
+the dated MCP specification, later releases and candidates, rmcp, each extension, and the
 proposals that are still open pull requests. Only the specification text, a
 release or a proposal's status counts; other commits in those repositories do
-not. `scripts/ci/mcp_upstream_drift.py` reads the pins from two places:
+not. `scripts/ci/mcp_upstream_drift.py` reads the pins from three places:
 
 - an extension with a setting of its own: `spec` and `revision` of its
   `ExtensionSpec` in `crates/labby-runtime/src/mcp_extensions.rs`. A new
   extension there is followed without further work;
+- rmcp: its version in `Cargo.toml`;
 - everything else: `tools/verification/conformance/upstream-baseline.json`.
 
 The workflow keeps one issue with the full report. It comments on that issue only
 when something changed that it has not reported before, and closes it when every
-pin is current. A pin it cannot compare fails the run, which
-`merge-path-failures.yml` reports. Run it by hand with `dry_run` to get the
+pin is current. A pin it cannot compare is listed as unknown, does not hide
+changes in the others, and fails the run, which `merge-path-failures.yml`
+reports. Run it by hand with `dry_run` to get the
 report as an artifact without touching the issue.
 
 Move a pin in the PR that adopts the change, or that records why Labby needs
