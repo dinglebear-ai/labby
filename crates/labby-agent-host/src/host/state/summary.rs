@@ -1,4 +1,4 @@
-//! Keeps a session's [summary](crate::summary) up to date in its `_meta`.
+//! Keeps a session's [`summary`] up to date in its `_meta`.
 
 use ahp_types::actions::StateAction;
 use serde_json::{Map, Value};
