@@ -313,7 +313,8 @@ pub(crate) fn proxy_upstream_descriptor(
             meta.0.remove("openai/outputTemplate");
         }
     }
-    super::labels::label_upstream_tool(upstream, &mut tool);
+    let shown = format!("{upstream}::{}", tool.name);
+    labby_gateway::labels::label_listed_tool(upstream, &shown, &mut tool);
     if registry.is_proxy_aggregate() {
         tool.name = format!("{upstream}::{}", tool.name).into();
     }

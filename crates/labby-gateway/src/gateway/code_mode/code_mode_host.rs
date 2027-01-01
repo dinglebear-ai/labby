@@ -28,7 +28,7 @@ use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::manager::linked;
 use crate::gateway::palette::CapabilityContract;
-use crate::labels::{LabelRules, undo_label};
+use crate::labels::{LabelRules, Undo, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
 use crate::upstream::pool::linked::is_linked_tool;
 use crate::upstream::pool::linked_wire::mark;
@@ -1468,9 +1468,25 @@ impl GatewayManager {
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
             ));
         };
+        let input_prefix = format!("cm{}", ctx.seq);
+        if let Some(rules) = LabelRules::current() {
+            super::labels::note_claims(&ctx.labels, &id, &native_tool.tool, &LabelSource::Labby);
+            super::labels::before_call(
+                &ctx.labels,
+                &rules,
+                NATIVE_NAMESPACE,
+                &id,
+                tool,
+                rules.undo(NATIVE_NAMESPACE, &id, tool).as_ref(),
+                &arguments,
+                ctx.input
+                    .as_ref()
+                    .map(|input| (input, input_prefix.as_str())),
+            )
+            .await?;
+        }
         let mut request = CallToolRequestParams::new(tool.to_string());
         request.arguments = Some(arguments);
-        let input_prefix = format!("cm{}", ctx.seq);
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
@@ -1484,7 +1500,7 @@ impl GatewayManager {
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
                 CallToolResponse::Complete(result) => {
-                    super::labels::note_answer(&ctx.labels, &id, &result, LabelSource::Labby);
+                    super::labels::note_own_answer(&ctx.labels, &id, &result);
                     if result.is_error == Some(true) {
                         return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
@@ -1630,12 +1646,30 @@ impl GatewayManager {
             }
             .into());
         }
-        if !params.is_object() {
+        let Some(arguments) = params.as_object() else {
             return Err(ToolError::Sdk {
                 sdk_kind: "invalid_param".to_string(),
                 message: format!("Unraid Core operation `unraid::{tool}` params must be an object"),
             }
             .into());
+        };
+        if let Some(rules) = LabelRules::current() {
+            let namespace = crate::core_provider::CORE_PROVIDER_NAMESPACE;
+            let id = format!("{namespace}::{tool}");
+            let input_prefix = format!("cm{}", ctx.seq);
+            super::labels::before_call(
+                &ctx.labels,
+                &rules,
+                namespace,
+                &id,
+                tool,
+                rules.undo(namespace, &id, tool).as_ref(),
+                arguments,
+                ctx.input
+                    .as_ref()
+                    .map(|input| (input, input_prefix.as_str())),
+            )
+            .await?;
         }
 
         let request_id = format!(
@@ -1988,12 +2022,18 @@ impl GatewayManager {
             .as_ref()
             .and_then(|(_, shown, rules)| undo_label(rules, upstream, shown, &previewed_tool.tool));
         if let Some((run, shown, rules)) = &labels {
+            super::labels::note_claims(
+                run,
+                shown,
+                &previewed_tool.tool,
+                &LabelSource::Server(upstream.to_owned()),
+            );
             super::labels::before_call(
                 run,
                 rules,
                 upstream,
                 shown,
-                &previewed_tool.tool,
+                tool,
                 undo.as_ref(),
                 &arguments,
                 input,
@@ -2134,8 +2174,11 @@ impl GatewayManager {
                 }
                 // The server may have marked the tool since the person was, or
                 // was not, asked.
-                if let Some((_, shown, rules)) = &labels
-                    && undo_label(rules, upstream, shown, &current_tool.tool) != undo
+                if let Some((_, shown, _)) = &labels
+                    && let Some(rules) = LabelRules::current()
+                    && let Some(now) = undo_label(&rules, upstream, shown, &current_tool.tool)
+                    && now.undo == Undo::Impossible
+                    && undo.as_ref() != Some(&now)
                 {
                     return Err(contract_changed_call_error(&id).into());
                 }
@@ -2178,12 +2221,7 @@ impl GatewayManager {
                     (error, _) => map_checked_call_error(error, &id),
                 })?;
         if let Some((run, shown, _)) = &labels {
-            super::labels::note_answer(
-                run,
-                shown,
-                &checked.result,
-                LabelSource::Server(upstream.to_owned()),
-            );
+            super::labels::note_answer(run, shown, &checked.result, upstream);
         }
         let outcome = self
             .finish_dispatched_tool(

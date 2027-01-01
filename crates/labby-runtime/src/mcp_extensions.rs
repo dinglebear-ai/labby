@@ -18,7 +18,7 @@
 //! Extensions that existed before this registry (Tasks, Apps, Skills, Events,
 //! Files) keep their own wiring.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -245,16 +245,32 @@ pub fn restore(previous: PreviousSwitches) {
     drop(apply(previous.bits, previous.labels));
 }
 
+/// Set when labels changed in a way that Labby's tool listing shows.
+static LISTING_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a setting changed what Labby lists since this was last asked. The
+/// gateway reload asks, and then tells clients.
+#[must_use]
+pub fn take_listing_change() -> bool {
+    LISTING_CHANGED.swap(false, Ordering::AcqRel)
+}
+
 fn apply(bits: u32, labels: Arc<LabelsPreferences>) -> PreviousSwitches {
+    let new = Arc::clone(&labels);
     // The lists first: a call that sees the switch on must see its lists.
     let labels = std::mem::replace(
         &mut *LABELS.write().unwrap_or_else(PoisonError::into_inner),
         labels,
     );
-    PreviousSwitches {
+    let previous = PreviousSwitches {
         bits: ENABLED.swap(bits, Ordering::AcqRel),
         labels,
+    };
+    let switched = (previous.bits ^ bits) & McpExtension::Labels.bit() != 0;
+    if switched || *previous.labels != *new {
+        LISTING_CHANGED.store(true, Ordering::Release);
     }
+    previous
 }
 
 /// The label settings in force, or `None` while the extension is off.

@@ -1036,7 +1036,7 @@ impl LabMcpServer {
                 });
                 let mut result = CallToolResult::error(vec![ContentBlock::text(env.to_string())]);
                 result.structured_content = Some(structured);
-                super::labels::label_run(&mut result, labels);
+                super::labels::label_run(&mut result, labels, notice_budget);
                 bound_upstream_content(&mut result, notice_budget);
                 notice_control.attach(&mut result, notice_budget).await;
                 return Ok(result);
@@ -1179,7 +1179,7 @@ impl LabMcpServer {
             &response,
             self.route_scope.exposes_resources(),
         );
-        super::labels::label_run(&mut result, labels);
+        super::labels::label_run(&mut result, labels, notice_budget);
         response_budget::echo(&mut result, response_budget);
         bound_upstream_content(&mut result, notice_budget);
         notice_control.attach(&mut result, notice_budget).await;

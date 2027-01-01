@@ -493,6 +493,7 @@ impl GatewayManager {
         // names and normalized operator hints are intentionally rendered into
         // their descriptions. Snapshot those determinants so hint/name changes
         // publish a real tools/list_changed notification.
+        let labels_changed = labby_runtime::mcp_extensions::take_listing_change();
         let (
             old_code_mode_enabled,
             old_mcp_ui_enabled,
@@ -510,7 +511,8 @@ impl GatewayManager {
                         .code_mode
                         .advertised_surface_differs(&runtime_cfg.code_mode)
                     || current.mcp_apps != runtime_cfg.mcp_apps
-                    || current.protected_mcp_routes != runtime_cfg.protected_mcp_routes,
+                    || current.protected_mcp_routes != runtime_cfg.protected_mcp_routes
+                    || labels_changed,
                 exposure_changes(&current, &runtime_cfg),
             )
         };

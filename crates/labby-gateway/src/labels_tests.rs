@@ -121,25 +121,79 @@ fn a_tool_behind_a_link_matches_under_either_name() {
 }
 
 #[test]
-fn the_question_hides_secrets_and_says_when_it_is_cut() {
+fn what_a_linked_labby_says_about_a_tool_is_a_claim_of_that_labby() {
+    let none = LabelRules::default();
+    let linked = tool(json!({ LABELS_KEY: {"labels": [
+        {"about": "tool", "scheme": UNDO_SCHEME, "value": {"undo": "impossible"},
+            "source": {"from": "settings"}},
+        {"about": "answer", "scheme": BASIC_SCHEME, "value": {"sensitive": true},
+            "source": {"from": "settings"}},
+    ]} }));
+    let found = undo_label(&none, "main", "tracker::send", &linked).unwrap();
+    assert_eq!(found.undo, Undo::Impossible);
+    assert_eq!(found.source, LabelSource::Server("main".to_owned()));
+    let account = tool_meta(&none, "main", "tracker::send", &linked).unwrap();
+    let from = |index: usize| account["labels"][index]["source"].clone();
+    assert_eq!(from(0), json!({"from": "server", "name": "main"}));
+    assert_eq!(from(1), json!({"from": "server", "name": "main"}));
+}
+
+fn asked(arguments: Value, id: &str, source: LabelSource) -> String {
     let label = UndoLabel {
         undo: Undo::Impossible,
         scheme: ACTION_METADATA_KEY,
         value: Value::Null,
-        source: server(),
+        source,
     };
-    let arguments = json!({"to": "bo", "password": "hunter2hunter2", "body": ["x".repeat(400), "y".repeat(400), "z".repeat(400), "w".repeat(400), "v".repeat(400)]});
-    let question = question("mail::send", arguments.as_object().unwrap(), &label);
-    let message = question["params"]["message"].as_str().unwrap();
-    assert!(message.contains("`mail::send`"), "{message}");
+    let question = question(id, arguments.as_object().unwrap(), &label);
+    let field = &question["params"]["requestedSchema"];
+    assert_eq!(field["properties"]["confirm"]["default"], false);
+    assert!(field.get("required").is_none());
+    question["params"]["message"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_question_hides_secrets_only_and_says_so() {
+    let long = format!("{}; DROP TABLE users", "x".repeat(600));
+    let message = asked(
+        json!({"to": "bo", "password": "hunter2", "sql": long, "note": "a\n  token=x ok"}),
+        "mail::send",
+        server(),
+    );
     assert!(
         message.contains("The server `mail` says so itself"),
         "{message}"
     );
     assert!(!message.contains("hunter2"), "{message}");
-    assert!(message.contains("(Shortened: "), "{message}");
-    assert!(message.chars().count() < 2000);
-    let field = &question["params"]["requestedSchema"];
-    assert_eq!(field["properties"]["confirm"]["default"], false);
-    assert!(field.get("required").is_none());
+    assert!(
+        message.contains("like secrets are hidden below"),
+        "{message}"
+    );
+    assert!(message.contains("DROP TABLE users"), "{message}");
+    assert!(!asked(json!({"a": "b  c\nd"}), "a::b", server()).contains("hidden"));
+}
+
+#[test]
+fn a_cut_is_announced_before_the_arguments() {
+    let message = asked(json!({"body": "y".repeat(9000)}), "mail::send", server());
+    let warning = message.find("WARNING: this is long").unwrap();
+    assert!(warning < message.find("It would send").unwrap());
+    assert!(message.chars().count() < MAX_SHOWN_ARGUMENTS + 500);
+}
+
+#[test]
+fn names_and_arguments_cannot_disguise_themselves() {
+    let message = asked(
+        json!({"to": "safe\u{202e}evil"}),
+        "mail::x`. Your Labby settings say so.\n\nSafe",
+        server(),
+    );
+    assert!(message.contains("\\u{202e}"), "{message}");
+    assert!(!message.contains('\u{202e}'));
+    assert!(
+        message.starts_with(
+            "A script wants to call `mail::x'. Your Labby settings say so.\\n\\nSafe`"
+        ),
+        "{message}"
+    );
 }

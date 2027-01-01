@@ -253,6 +253,11 @@ impl GatewayManager {
             if !resources || !passes_apps(config_of(namespace)) {
                 without_widgets(&mut tool);
             }
+            crate::labels::label_listed_tool(
+                namespace,
+                &format!("{namespace}::{}", row.tool.name),
+                &mut tool,
+            );
             entries.push(LinkedEntry::Tool {
                 namespace: namespace.to_owned(),
                 tool,
@@ -282,6 +287,11 @@ impl GatewayManager {
                 if !resources || !passes_apps(config_of(&namespace.link)) {
                     without_widgets(&mut tool);
                 }
+                crate::labels::label_listed_tool(
+                    &namespace.link,
+                    &format!("{}::{name}", namespace.name),
+                    &mut tool,
+                );
                 entries.push(LinkedEntry::Tool {
                     namespace: namespace.name.clone(),
                     tool,

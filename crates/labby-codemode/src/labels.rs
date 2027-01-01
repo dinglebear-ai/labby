@@ -11,9 +11,10 @@
 //! knows and reports every other scheme's value as it came.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// Labels on what a request returned: a result or a content block.
@@ -37,10 +38,12 @@ const MAX_SCHEME_ID_BYTES: usize = 128;
 /// Most content blocks scanned for labels of their own.
 const MAX_BLOCKS: usize = 1024;
 /// Most values kept in one combined list.
-const MAX_LIST: usize = 64;
+const MAX_LIST: usize = 16;
+/// Longest tool id, URI or prompt name kept in a record.
+const MAX_ON_CHARS: usize = 256;
 
 /// Who says so.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "from", content = "name", rename_all = "snake_case")]
 pub enum LabelSource {
     /// A connected server's own claim. Labby has not checked it.
@@ -49,10 +52,12 @@ pub enum LabelSource {
     Labby,
     /// The person who runs Labby, in its settings.
     Settings,
+    /// Some connected server; the name in the URI does not prove which one.
+    Unknown,
 }
 
 /// What a label describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LabelSubject {
     /// The tool that was called.
@@ -62,7 +67,7 @@ pub enum LabelSubject {
 }
 
 /// One label and where it came from.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LabelRecord {
     pub about: LabelSubject,
     /// The tool id, resource URI or prompt the label was on.
@@ -71,6 +76,7 @@ pub struct LabelRecord {
     pub value: Value,
     pub source: LabelSource,
     /// How often the run met this same label.
+    #[serde(default)]
     pub times: u64,
 }
 
@@ -97,6 +103,8 @@ struct State {
 #[derive(Debug, Clone, Default)]
 pub struct RunLabels {
     state: Arc<Mutex<State>>,
+    /// Whether the call this handle was made for noted its answer.
+    noted: Arc<AtomicBool>,
 }
 
 impl RunLabels {
@@ -104,10 +112,59 @@ impl RunLabels {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A handle for one call, which shares the collection. After the call,
+    /// [`Self::settle`] tells whether anyone looked at its answer.
+    #[must_use]
+    pub fn for_call(&self) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+            noted: Arc::default(),
+        }
+    }
+
+    /// The call of this handle answered. Data that nobody looked at for labels
+    /// counts as unlabelled.
+    pub fn settle(&self) {
+        if !self.noted.load(Ordering::Acquire) {
+            self.note_unlabelled();
+        }
+    }
+
+    /// The run read data that carries no labels, so nothing may call the whole
+    /// run public or trusted.
+    pub fn note_unlabelled(&self) {
+        let combined = &mut self.lock().combined;
+        combined.fides_gap = true;
+        combined.class_gap = true;
+    }
+
+    /// Take over the account of a nested run of this same Labby, sources
+    /// included. Never use it for what a connected server sent.
+    pub fn absorb(&self, schemes: &Value, records: &Value) {
+        self.noted.store(true, Ordering::Release);
+        let records = Vec::<LabelRecord>::deserialize(records).unwrap_or_default();
+        let mut state = self.lock();
+        for (scheme, value) in schemes.as_object().into_iter().flatten() {
+            state.combined.add(scheme, value);
+        }
+        state.combined.gaps(|known| schemes.get(known).is_some());
+        for record in records {
+            let times = record.times.max(1);
+            state.note(
+                record.about,
+                &record.on,
+                &record.scheme,
+                record.value,
+                record.source,
+                times,
+            );
+        }
+    }
+
     /// Note a label on a tool the run called.
     pub fn note_tool(&self, id: &str, scheme: &str, value: Value, source: LabelSource) {
         self.lock()
-            .note(LabelSubject::Tool, id, scheme, value, source);
+            .note(LabelSubject::Tool, id, scheme, value, source, 1);
     }
 
     /// Note a label on something the run read that the answer itself did not
@@ -115,33 +172,39 @@ impl RunLabels {
     pub fn note_answer(&self, on: &str, scheme: &str, value: Value, source: LabelSource) {
         let mut state = self.lock();
         state.combined.add(scheme, &value);
-        state.note(LabelSubject::Answer, on, scheme, value, source);
+        state.note(LabelSubject::Answer, on, scheme, value, source, 1);
     }
 
     /// Note every label on ANSWER, a serialized MCP result, and on its blocks.
     pub fn note_result(&self, on: &str, answer: &Value, source: &LabelSource) {
-        let mut labels = Vec::new();
-        collect(answer, &mut labels);
+        self.noted.store(true, Ordering::Release);
+        let mut found = Found::default();
+        let whole = found.item(&[answer]);
+        let mut parts = Vec::new();
         for list in ["content", "contents", "messages"] {
-            for block in answer
-                .get(list)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .take(MAX_BLOCKS)
-            {
-                collect(block, &mut labels);
+            let blocks = answer.get(list).and_then(Value::as_array);
+            let blocks = blocks.map_or(&[][..], Vec::as_slice);
+            found.missed += blocks.len().saturating_sub(MAX_BLOCKS) as u64;
+            for block in blocks.iter().take(MAX_BLOCKS) {
                 // A prompt message holds its block one level down.
-                if let Some(content) = block.get("content") {
-                    collect(content, &mut labels);
-                }
-                if let Some(resource) = block.get("resource") {
-                    collect(resource, &mut labels);
-                }
+                let inner = [block.get("content"), block.get("resource")];
+                let levels: Vec<_> = std::iter::once(block)
+                    .chain(inner.into_iter().flatten())
+                    .collect();
+                parts.push(found.item(&levels));
             }
         }
+        let missed = found.missed;
+        let labels = found.labels;
         let mut state = self.lock();
-        state.combined.answer(&labels);
+        state.omitted = state.omitted.saturating_add(missed);
+        // A label on the result covers its blocks. Without one, each block
+        // needs its own.
+        state.combined.gaps(|scheme| {
+            missed == 0
+                && (whole.contains(scheme)
+                    || (!parts.is_empty() && parts.iter().all(|part| part.contains(scheme))))
+        });
         for (scheme, value) in labels {
             state.combined.add(scheme, value);
             state.note(
@@ -150,6 +213,7 @@ impl RunLabels {
                 scheme,
                 value.clone(),
                 source.clone(),
+                1,
             );
         }
     }
@@ -175,7 +239,9 @@ impl State {
         scheme: &str,
         value: Value,
         source: LabelSource,
+        times: u64,
     ) {
+        let on: String = on.chars().take(MAX_ON_CHARS).collect();
         if let Some(known) = self.records.iter_mut().find(|known| {
             known.about == about
                 && known.on == on
@@ -183,7 +249,7 @@ impl State {
                 && known.value == value
                 && known.source == source
         }) {
-            known.times += 1;
+            known.times = known.times.saturating_add(times);
             return;
         }
         if self.records.len() >= MAX_RECORDS || !fits(&value) {
@@ -192,11 +258,11 @@ impl State {
         }
         let record = LabelRecord {
             about,
-            on: on.to_owned(),
+            on,
             scheme: scheme.to_owned(),
             value,
             source,
-            times: 1,
+            times,
         };
         let bytes = serde_json::to_vec(&record).map_or(usize::MAX, |json| json.len());
         if self.record_bytes.saturating_add(bytes) > MAX_RECORD_BYTES {
@@ -222,8 +288,7 @@ pub fn is_scheme_id(id: &str) -> bool {
             .all(|char| char.is_ascii_alphanumeric() || matches!(char, '.' | '_' | '-' | '/'))
 }
 
-/// The `schemes` of the KEY envelope in META, skipping malformed names.
-pub fn envelope_schemes<'a>(
+fn schemes_of<'a>(
     meta: &'a Map<String, Value>,
     key: &str,
 ) -> impl Iterator<Item = (&'a str, &'a Value)> {
@@ -233,13 +298,47 @@ pub fn envelope_schemes<'a>(
         .into_iter()
         .flatten()
         .filter(|(id, _)| is_scheme_id(id))
-        .take(MAX_SCHEMES)
         .map(|(id, value)| (id.as_str(), value))
 }
 
-fn collect<'a>(item: &'a Value, labels: &mut Vec<(&'a str, &'a Value)>) {
-    if let Some(meta) = item.get("_meta").and_then(Value::as_object) {
-        labels.extend(envelope_schemes(meta, DATA_LABELS_KEY));
+/// The `schemes` of the KEY envelope in META, skipping malformed names. Those
+/// this module combines come first, so padding cannot push them out.
+pub fn envelope_schemes<'a>(
+    meta: &'a Map<String, Value>,
+    key: &str,
+) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    let known = |scheme: &str| [BASIC_SCHEME, DATA_CLASS_SCHEME, FIDES_SCHEME].contains(&scheme);
+    schemes_of(meta, key)
+        .filter(move |(scheme, _)| known(scheme))
+        .chain(schemes_of(meta, key).filter(move |(scheme, _)| !known(scheme)))
+        .take(MAX_SCHEMES)
+}
+
+#[derive(Default)]
+struct Found<'a> {
+    labels: Vec<(&'a str, &'a Value)>,
+    /// Labels or blocks left unread because there were too many.
+    missed: u64,
+}
+
+impl<'a> Found<'a> {
+    /// Collect the labels on one item, given with its inner levels, and say
+    /// which schemes it carries.
+    fn item(&mut self, levels: &[&'a Value]) -> BTreeSet<&'a str> {
+        let mut carries = BTreeSet::new();
+        for meta in levels
+            .iter()
+            .filter_map(|level| level.get("_meta").and_then(Value::as_object))
+        {
+            self.missed += schemes_of(meta, DATA_LABELS_KEY)
+                .count()
+                .saturating_sub(MAX_SCHEMES) as u64;
+            for (scheme, value) in envelope_schemes(meta, DATA_LABELS_KEY) {
+                carries.insert(scheme);
+                self.labels.push((scheme, value));
+            }
+        }
+        carries
     }
 }
 
@@ -256,8 +355,10 @@ struct Combined {
     labels: BTreeSet<String>,
     data_class: bool,
     fides: Option<Fides>,
-    /// Some answer carried no FIDES label, so the run is of mixed origin.
-    unlabelled: bool,
+    /// Some data carried no label of the scheme, so no lenient value holds for
+    /// the whole run.
+    fides_gap: bool,
+    class_gap: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -267,10 +368,13 @@ struct Fides {
 }
 
 const CLASSES: [&str; 4] = ["public", "internal", "confidential", "restricted"];
+const CONFIDENTIAL: usize = 2;
 
 impl Combined {
-    fn answer(&mut self, labels: &[(&str, &Value)]) {
-        self.unlabelled |= !labels.iter().any(|(scheme, _)| *scheme == FIDES_SCHEME);
+    /// Note which schemes one piece of data did not carry.
+    fn gaps(&mut self, carries: impl Fn(&str) -> bool) {
+        self.fides_gap |= !carries(FIDES_SCHEME);
+        self.class_gap |= !carries(DATA_CLASS_SCHEME);
     }
 
     fn add(&mut self, scheme: &str, value: &Value) {
@@ -318,7 +422,12 @@ impl Combined {
         }
         if self.data_class {
             let mut class = Map::new();
-            if let Some(rank) = self.class.filter(|_| !self.unknown_class) {
+            // Beside unlabelled data, a low class would be a promise about it.
+            let floor = if self.class_gap { CONFIDENTIAL } else { 0 };
+            if let Some(rank) = self
+                .class
+                .filter(|rank| !self.unknown_class && *rank >= floor)
+            {
                 class.insert("class".into(), json!(CLASSES[rank]));
             }
             if !self.regulatory.is_empty() {
@@ -332,8 +441,8 @@ impl Combined {
             }
         }
         if let Some(seen) = self.fides {
-            let trusted = seen.trusted && !self.unlabelled;
-            let public = seen.public && !self.unlabelled;
+            let trusted = seen.trusted && !self.fides_gap;
+            let public = seen.public && !self.fides_gap;
             schemes.insert(
                 FIDES_SCHEME.into(),
                 json!({

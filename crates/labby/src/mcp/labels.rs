@@ -6,20 +6,22 @@
 //! Labels go in `_meta` only: the specification keeps them out of content and
 //! `structuredContent`, so a model sees them only if its app shows them.
 
-use labby_codemode::labels::{BASIC_SCHEME, DATA_LABELS_KEY};
-use labby_gateway::labels::{
-    EFFECT_SCHEME, LABELS_KEY, LabelRules, PRIMITIVE_ANNOTATIONS_KEY, tool_meta,
-};
+use labby_codemode::labels::{BASIC_SCHEME, DATA_CLASS_SCHEME, DATA_LABELS_KEY, FIDES_SCHEME};
+use labby_gateway::labels::{EFFECT_SCHEME, LABELS_KEY, PRIMITIVE_ANNOTATIONS_KEY};
 use labby_runtime::mcp_extensions::{McpExtension, enabled};
 use rmcp::model::{CallToolResponse, CallToolResult, JsonObject, MetaObject, Tool};
 use serde_json::{Map, Value, json};
 
-/// What Labby announces: the schemes its own tools and answers use. Labels of
+/// What Labby announces: the schemes of its own tools and answers, and those it
+/// combines on the answer of a Code Mode run. Labels of
 /// other schemes pass through as their server wrote them.
 pub(crate) fn capabilities() -> Vec<(&'static str, JsonObject)> {
     let schemes = |schemes: &[&str]| JsonObject::from_iter([("schemes".into(), json!(schemes))]);
     vec![
-        (DATA_LABELS_KEY, schemes(&[BASIC_SCHEME])),
+        (
+            DATA_LABELS_KEY,
+            schemes(&[BASIC_SCHEME, DATA_CLASS_SCHEME, FIDES_SCHEME]),
+        ),
         (PRIMITIVE_ANNOTATIONS_KEY, schemes(&[EFFECT_SCHEME])),
     ]
 }
@@ -44,21 +46,6 @@ pub(crate) fn label_own_tool(mut tool: Tool) -> Tool {
         json!({ "schemes": schemes }),
     );
     tool
-}
-
-/// Say on a connected server's tool what Labby knows about it and who said so.
-/// The server's own labels stay as they are. An entry it made in Labby's name
-/// goes, or a claim could pass for one of your settings.
-pub(crate) fn label_upstream_tool(upstream: &str, tool: &mut Tool) {
-    let Some(rules) = LabelRules::current() else {
-        return;
-    };
-    if let Some(meta) = tool.meta.as_mut() {
-        meta.0.remove(LABELS_KEY);
-    }
-    if let Some(account) = tool_meta(&rules, upstream, tool) {
-        meta(&mut tool.meta).insert(LABELS_KEY.to_owned(), account);
-    }
 }
 
 /// Take an entry made in Labby's name off a connected server's own answer.
@@ -98,11 +85,38 @@ pub(crate) fn label_own_answer(service: &str, action: &str, meta_of: &mut Option
     }
 }
 
-/// Put the labels of a whole run on its answer.
-pub(crate) fn label_run(result: &mut CallToolResult, labels: Map<String, Value>) {
-    if !labels.is_empty() {
-        meta(&mut result.meta).extend(labels);
+/// Bytes that a run's labels may always take, like the trace beside them, even
+/// when the answer already fills its budget of MAX_BYTES.
+const MIN_LABEL_BYTES: usize = 4096;
+
+/// Put the labels of a whole run on its answer. When they do not fit in
+/// MAX_BYTES, the last of the list go and count as omitted. The combined labels
+/// stay.
+pub(crate) fn label_run(
+    result: &mut CallToolResult,
+    mut labels: Map<String, Value>,
+    max_bytes: usize,
+) {
+    if labels.is_empty() {
+        return;
     }
+    let size = |value: &Value| serde_json::to_vec(value).map_or(0, |json| json.len());
+    let taken = serde_json::to_vec(result).map_or(0, |json| json.len());
+    let room = max_bytes.saturating_sub(taken).max(MIN_LABEL_BYTES);
+    let mut bytes = labels.values().map(size).sum::<usize>();
+    if let Some(account) = labels.get_mut(LABELS_KEY) {
+        let mut dropped = 0;
+        while bytes > room
+            && let Some(record) = account["labels"].as_array_mut().and_then(Vec::pop)
+        {
+            bytes = bytes.saturating_sub(size(&record) + 1);
+            dropped += 1;
+        }
+        if dropped > 0 {
+            account["omitted"] = json!(account["omitted"].as_u64().unwrap_or(0) + dropped);
+        }
+    }
+    meta(&mut result.meta).extend(labels);
 }
 
 /// The label entries of META, to show beside an answer outside MCP.

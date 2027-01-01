@@ -2516,15 +2516,6 @@ impl LabMcpServer {
                 } else {
                     Vec::new()
                 };
-            #[cfg(feature = "gateway")]
-            let run_labels = if service == "snippets" {
-                result
-                    .as_mut()
-                    .map(crate::dispatch::snippets::take_run_meta)
-                    .unwrap_or_default()
-            } else {
-                serde_json::Map::new()
-            };
             let elapsed_ms = start.elapsed().as_millis();
             let input_tokens = estimate_tokens_args(&args);
             let (mut result, outcome) = format_dispatch_result(
@@ -2537,11 +2528,8 @@ impl LabMcpServer {
                 input_tokens,
             );
             #[cfg(feature = "gateway")]
-            {
-                super::labels::label_run(&mut result, run_labels);
-                if result.is_error != Some(true) {
-                    super::labels::label_own_answer(&service, &action, &mut result.meta);
-                }
+            if result.is_error != Some(true) {
+                super::labels::label_own_answer(&service, &action, &mut result.meta);
             }
             for (mime_type, data) in pictures {
                 result.content.push(ContentBlock::image(data, mime_type));

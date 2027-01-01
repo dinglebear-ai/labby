@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use labby_codemode::labels::{DATA_LABELS_KEY, RunLabels};
+use labby_codemode::labels::{DATA_LABELS_KEY, LabelSource, RunLabels};
 use labby_codemode::{
     CodeModeCaller, CodeModeHost as _, CodeModeInputBroker, CodeModeInputError,
     CodeModeInputRequests, CodeModeInputResponses, CodeModeSurface, ExecCtx, RunClock, RunInput,
@@ -284,7 +284,18 @@ async fn the_settings_add_and_lift_the_mark() {
         report.schemes["basic.v1"],
         json!({"sensitive": true, "untrusted": true})
     );
-    assert_eq!(report.records[0].scheme, UNDO_SCHEME);
+    // The server's claim stays visible beside the setting that overrides it.
+    for (scheme, source) in [
+        (ACTION_METADATA_KEY, LabelSource::Server("mail".to_owned())),
+        (UNDO_SCHEME, LabelSource::Settings),
+    ] {
+        assert!(
+            report
+                .records
+                .iter()
+                .any(|record| record.scheme == scheme && record.source == source)
+        );
+    }
 }
 
 #[tokio::test]

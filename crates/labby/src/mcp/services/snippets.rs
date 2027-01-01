@@ -94,10 +94,14 @@ impl LabMcpServer {
             Some(dispatch_context),
         )
         .await;
-        let result = result.map_err(anyhow::Error::from);
+        let mut result = result.map_err(anyhow::Error::from);
+        let labels = result
+            .as_mut()
+            .map(crate::dispatch::snippets::take_run_meta)
+            .unwrap_or_default();
         let elapsed_ms = start.elapsed().as_millis();
         let input_tokens = estimate_tokens_args(args);
-        let (result, outcome) = format_dispatch_result(
+        let (mut result, outcome) = format_dispatch_result(
             result,
             service,
             action,
@@ -106,6 +110,11 @@ impl LabMcpServer {
             actor_key,
             input_tokens,
         );
+        let max_bytes = manager
+            .code_mode_config()
+            .await
+            .response_envelope_max_bytes();
+        crate::mcp::labels::label_run(&mut result, labels, max_bytes);
         self.trace_dispatch_outcome(context, service, action, elapsed_ms, outcome);
         Ok(result)
     }

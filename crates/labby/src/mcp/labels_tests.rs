@@ -152,6 +152,45 @@ fn private_answers_of_labby_are_labelled_and_help_is_not() {
 }
 
 #[test]
+fn annotations_labby_does_not_know_are_listed_only_while_the_setting_is_on() {
+    let tool = || {
+        let mut tool = upstream_tool(json!({}));
+        tool.annotations = Some(
+            ToolAnnotations::new()
+                .with_extra(ACTION_METADATA_KEY, json!({"outcome": "irreversible"})),
+        );
+        let registry = crate::registry::ToolRegistry::new();
+        proxy_upstream_descriptor(&registry, "mail", tool)
+            .annotations
+            .unwrap()
+            .extra
+            .len()
+    };
+    {
+        let _on = Labels::on(&[], &[]);
+        assert_eq!(tool(), 1);
+    }
+    let _alone = SWITCH.lock().unwrap();
+    assert_eq!(tool(), 0);
+}
+
+#[test]
+fn a_full_answer_keeps_the_combined_labels_and_counts_what_it_drops() {
+    let record = json!({"on": "x".repeat(200)});
+    let labels = json!({
+        DATA_LABELS_KEY: {"schemes": {"basic.v1": {"sensitive": true}}},
+        LABELS_KEY: {"labels": vec![record; 100], "omitted": 2},
+    });
+    let mut result = CallToolResult::success(Vec::new());
+    label_run(&mut result, labels.as_object().unwrap().clone(), 10);
+    let meta = result.meta.unwrap().0;
+    assert_eq!(meta[DATA_LABELS_KEY], labels[DATA_LABELS_KEY]);
+    let kept = meta[LABELS_KEY]["labels"].as_array().unwrap().len();
+    assert!(kept > 0 && kept < 30, "{kept}");
+    assert_eq!(meta[LABELS_KEY]["omitted"], json!(2 + 100 - kept));
+}
+
+#[test]
 fn a_server_cannot_answer_in_labbys_name() {
     let answer = || {
         let mut result = CallToolResult::success(Vec::new());

@@ -140,3 +140,86 @@ fn a_server_cannot_flood_or_break_the_report() {
     assert_eq!(report.omitted, 1 + (200 - MAX_RECORDS as u64) + 1);
     assert_eq!(report.schemes[BASIC_SCHEME], json!({"sensitive": true}));
 }
+
+#[test]
+fn unlabelled_data_takes_back_what_would_be_a_promise() {
+    let open = json!({
+        "data-class.v1": {"class": "public"},
+        "ifc.fides.v1": {"integrity": "trusted", "confidentiality": "public"}
+    });
+    let all_labelled = RunLabels::default();
+    all_labelled.note_result("a::b", &labelled(open.clone()), &server("a"));
+    let schemes = all_labelled.report().unwrap().schemes;
+    assert_eq!(schemes[DATA_CLASS_SCHEME], json!({"class": "public"}));
+    assert_eq!(schemes[FIDES_SCHEME]["integrity"], "trusted");
+
+    let careful = |run: &RunLabels| {
+        let schemes = run.report().unwrap().schemes;
+        assert!(!schemes.contains_key(DATA_CLASS_SCHEME), "{schemes:?}");
+        assert_eq!(
+            schemes[FIDES_SCHEME],
+            json!({"integrity": "untrusted", "confidentiality": "private"})
+        );
+    };
+    // One block of two carries no label.
+    let run = RunLabels::default();
+    let blocks = json!({"content": [labelled(open.clone()), {"type": "text"}]});
+    run.note_result("a::b", &blocks, &server("a"));
+    careful(&run);
+    // Another call answered, and nobody looked at it for labels.
+    let run = RunLabels::default();
+    let call = run.for_call();
+    call.note_result("a::b", &labelled(open), &server("a"));
+    call.settle();
+    assert_eq!(
+        run.report().unwrap().schemes[DATA_CLASS_SCHEME],
+        json!({"class": "public"})
+    );
+    run.for_call().settle();
+    careful(&run);
+    // A high class still holds.
+    run.note_result(
+        "a::c",
+        &labelled(json!({"data-class.v1": {"class": "restricted"}})),
+        &server("a"),
+    );
+    assert_eq!(
+        run.report().unwrap().schemes[DATA_CLASS_SCHEME],
+        json!({"class": "restricted"})
+    );
+}
+
+#[test]
+fn padding_cannot_push_out_a_known_label() {
+    let mut schemes = Map::new();
+    for index in 0..40 {
+        schemes.insert(format!("a{index}.v1"), json!(1));
+    }
+    schemes.insert(BASIC_SCHEME.into(), json!({"sensitive": true}));
+    let labels = RunLabels::default();
+    labels.note_result("a::b", &labelled(Value::Object(schemes)), &server("a"));
+    let report = labels.report().unwrap();
+    assert_eq!(report.schemes[BASIC_SCHEME], json!({"sensitive": true}));
+    assert_eq!(report.omitted, 41 - MAX_SCHEMES as u64);
+}
+
+#[test]
+fn a_nested_run_keeps_its_sources() {
+    let inner = RunLabels::default();
+    inner.note_tool("mail::send", "x.v1", json!(1), server("mail"));
+    inner.note_answer(
+        "mail::send",
+        BASIC_SCHEME,
+        json!({"sensitive": true}),
+        LabelSource::Settings,
+    );
+    let report = inner.report().unwrap();
+    let outer = RunLabels::default();
+    outer.absorb(
+        &Value::Object(report.schemes.clone()),
+        &serde_json::to_value(&report.records).unwrap(),
+    );
+    let outer = outer.report().unwrap();
+    assert_eq!(outer.records, report.records);
+    assert_eq!(outer.schemes, report.schemes);
+}

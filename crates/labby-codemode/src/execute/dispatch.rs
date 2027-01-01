@@ -2,10 +2,13 @@ use super::*;
 use crate::labels::LabelSource;
 
 /// Whose labels a resource carries: the connected server's that serves it, or
-/// Labby's for its own.
+/// Labby's for its own. Any server may serve a `ui://` address, whatever name is
+/// in it.
 fn resource_source(uri: &str) -> LabelSource {
+    if uri.starts_with("ui://") {
+        return LabelSource::Unknown;
+    }
     uri.strip_prefix("lab://upstream/")
-        .or_else(|| uri.strip_prefix("ui://"))
         .and_then(|rest| rest.split('/').next())
         .map_or(LabelSource::Labby, |server| {
             LabelSource::Server(server.to_owned())
@@ -106,7 +109,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         caller: CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
-        ctx: ExecCtx,
+        mut ctx: ExecCtx,
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
         let parsed = CodeModeToolId::parse(id).map_err(CodeModeCallError::from)?;
         let Some(host) = self.host else {
@@ -117,9 +120,14 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         match parsed.reference {
             CodeModeToolRef::Tool { namespace, tool } => {
                 if namespace == LAB_INTERNAL_NAMESPACE {
-                    return self
+                    let answer = self
                         .dispatch_internal_call(&tool, params, &caller, surface, scope)
-                        .await
+                        .await;
+                    // Saved data and Skills come without the labels they had.
+                    if matches!(tool.as_str(), "read_artifact" | "get_skill" | "read_skill") {
+                        self.labels.note_unlabelled();
+                    }
+                    return answer
                         .map(|value| ToolCallOutcome {
                             full_result: None,
                             value,
@@ -132,9 +140,12 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 // call (read-only callers cannot run a tool the host marks
                 // destructive); it surfaces a `forbidden` error which passes
                 // straight through.
+                let labels = ctx.labels.for_call();
+                ctx.labels = labels.clone();
                 let outcome = host
                     .call_tool(&id, params, &caller, surface, scope, ctx)
                     .await?;
+                labels.settle();
                 if let Some(ui) = outcome.ui {
                     if let Ok(mut sink) = self.ui_capture.lock() {
                         *sink = Some(ui.clone());

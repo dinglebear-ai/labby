@@ -1,36 +1,43 @@
 //! Labels on the Code Mode call path: note them, and ask before a call that
 //! cannot be undone. The rules are in [`crate::labels`].
 
-use labby_codemode::labels::{BASIC_SCHEME, LabelSource, RunLabels};
+use labby_codemode::labels::{BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSubject, RunLabels};
 use labby_codemode::{CodeModeCallError, RunInput};
 use rmcp::model::{CallToolResult, Tool};
 use serde_json::{Map, Value, json};
 
-use crate::labels::{LabelRules, Undo, UndoLabel, ask_before_irreversible, claimed_annotations};
+use crate::labels::{
+    LABELS_KEY, LabelRules, Undo, UndoLabel, ask_before_irreversible, tool_claims,
+};
 
-/// Note the labels of a tool that is about to be called, and ask the person
-/// first when one says the call cannot be undone. ID is the name the script
-/// used: a tool behind a linked Labby is not called after UPSTREAM.
+/// Note every label in the definition of a tool that is about to be called.
+pub(super) fn note_claims(run: &RunLabels, id: &str, tool: &Tool, source: &LabelSource) {
+    for claim in tool_claims(tool) {
+        match claim.about {
+            LabelSubject::Tool => run.note_tool(id, &claim.scheme, claim.value, source.clone()),
+            LabelSubject::Answer => {
+                run.note_answer(id, &claim.scheme, claim.value, source.clone());
+            }
+        }
+    }
+}
+
+/// Note what the settings say about the tool, and ask the person first when
+/// UNDO says that the call cannot be undone. ID is the name the script used: a
+/// tool behind a linked Labby is not called after UPSTREAM.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn before_call(
     run: &RunLabels,
     rules: &LabelRules,
     upstream: &str,
     id: &str,
-    tool: &Tool,
+    tool: &str,
     undo: Option<&UndoLabel>,
     arguments: &Map<String, Value>,
     input: Option<(&RunInput, &str)>,
 ) -> Result<(), Box<CodeModeCallError>> {
-    if let Some(label) = undo {
-        run.note_tool(id, label.scheme, label.value.clone(), label.source.clone());
-    }
-    for (scheme, value) in claimed_annotations(tool) {
-        run.note_tool(
-            id,
-            scheme,
-            value.clone(),
-            LabelSource::Server(upstream.to_owned()),
-        );
+    if let Some(label) = undo.filter(|label| label.source == LabelSource::Settings) {
+        run.note_tool(id, label.scheme, label.value.clone(), LabelSource::Settings);
     }
     if let Some(label) = undo.filter(|label| label.undo == Undo::Impossible) {
         // `input` holds a prefix that is unique in the run. A server's own
@@ -50,9 +57,44 @@ pub(super) async fn before_call(
     Ok(())
 }
 
-/// Note the labels on ANSWER as it arrived, also when it reports an error.
-pub(super) fn note_answer(run: &RunLabels, id: &str, answer: &CallToolResult, from: LabelSource) {
-    if let Ok(answer) = serde_json::to_value(answer) {
-        run.note_result(id, &answer, &from);
+/// Note the labels on a connected server's ANSWER as it arrived, also when it
+/// reports an error. What a linked Labby says its own run touched is a claim of
+/// that server here.
+pub(super) fn note_answer(run: &RunLabels, id: &str, answer: &CallToolResult, server: &str) {
+    let source = LabelSource::Server(server.to_owned());
+    if let Ok(value) = serde_json::to_value(answer) {
+        run.note_result(id, &value, &source);
     }
+    for label in account(answer)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if label.get("about").and_then(Value::as_str) == Some("tool")
+            && let Some(on) = label.get("on").and_then(Value::as_str)
+            && let Some(scheme) = label.get("scheme").and_then(Value::as_str)
+            && labby_codemode::labels::is_scheme_id(scheme)
+            && let Some(value) = label.get("value")
+        {
+            run.note_tool(on, scheme, value.clone(), source.clone());
+        }
+    }
+}
+
+/// Note the labels on an answer of one of Labby's own services. A nested run's
+/// account keeps the sources it names, since this Labby wrote it.
+pub(super) fn note_own_answer(run: &RunLabels, id: &str, answer: &CallToolResult) {
+    if let Some(records) = account(answer) {
+        let schemes = answer
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.0.get(DATA_LABELS_KEY)?.get("schemes"));
+        run.absorb(schemes.unwrap_or(&Value::Null), records);
+    } else if let Ok(value) = serde_json::to_value(answer) {
+        run.note_result(id, &value, &LabelSource::Labby);
+    }
+}
+
+fn account(answer: &CallToolResult) -> Option<&Value> {
+    answer.meta.as_ref()?.0.get(LABELS_KEY)?.get("labels")
 }

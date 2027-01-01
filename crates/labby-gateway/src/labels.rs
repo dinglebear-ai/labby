@@ -13,7 +13,8 @@
 //! make it skip a question the settings call for.
 
 use labby_codemode::labels::{
-    BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, RunLabels, envelope_schemes,
+    BASIC_SCHEME, DATA_LABELS_KEY, LabelSource, LabelSubject, RunLabels, envelope_schemes,
+    is_scheme_id,
 };
 use labby_codemode::{
     CodeModeCallError, CodeModeErrorOrigin, CodeModeInputError, CodeModeInputRequests,
@@ -21,7 +22,8 @@ use labby_codemode::{
     CodeModeSideEffectRisk, RunInput,
 };
 use labby_runtime::mcp_extensions::LabelsPreferences;
-use rmcp::model::Tool;
+use rmcp::model::{MetaObject, Tool};
+use serde::Deserialize as _;
 use serde_json::{Map, Value, json};
 
 use crate::upstream::types::ToolPattern;
@@ -44,7 +46,9 @@ pub const UNDO_SCHEME: &str = "ai.dinglebear.labby.undo.v1";
 pub const LABELS_KEY: &str = "ai.dinglebear.labby/labels";
 
 /// Most characters of a call's arguments shown in the question.
-const MAX_SHOWN_ARGUMENTS: usize = 1500;
+const MAX_SHOWN_ARGUMENTS: usize = 4000;
+/// Most labels read from a linked Labby's account of one tool.
+const MAX_LINKED_CLAIMS: usize = 16;
 /// Answer field of the question.
 const CONFIRM: &str = "confirm";
 
@@ -85,20 +89,38 @@ impl LabelRules {
         }
     }
 
+    /// What the settings say about undoing a call. "Impossible" wins.
+    #[must_use]
+    pub fn undo(&self, server: &str, shown: &str, tool: &str) -> Option<UndoLabel> {
+        let (undo, word) = if matches(&self.irreversible, server, shown, tool) {
+            (Undo::Impossible, "impossible")
+        } else if matches(&self.reversible, server, shown, tool) {
+            (Undo::Possible, "possible")
+        } else {
+            return None;
+        };
+        Some(UndoLabel {
+            undo,
+            scheme: UNDO_SCHEME,
+            value: json!({"undo": word}),
+            source: LabelSource::Settings,
+        })
+    }
+
     /// Whether the settings call this tool's answers sensitive.
     #[must_use]
-    pub fn sensitive(&self, server: &str, shown: &str, tool: &Tool) -> bool {
+    pub fn sensitive(&self, server: &str, shown: &str, tool: &str) -> bool {
         matches(&self.sensitive, server, shown, tool)
     }
 }
 
 /// A tool behind a linked Labby has two names: the one scripts use (SHOWN) and
 /// the one on the link (SERVER and the tool's own). A rule may use either.
-fn matches(patterns: &[ToolPattern], server: &str, shown: &str, tool: &Tool) -> bool {
+fn matches(patterns: &[ToolPattern], server: &str, shown: &str, tool: &str) -> bool {
     if patterns.is_empty() {
         return false;
     }
-    let sent = format!("{server}::{}", tool.name);
+    let sent = format!("{server}::{tool}");
     patterns
         .iter()
         .any(|pattern| pattern.matches(shown) || pattern.matches(&sent))
@@ -128,19 +150,8 @@ pub struct UndoLabel {
 /// The settings decide over the server. Within each, "impossible" wins.
 #[must_use]
 pub fn undo_label(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Option<UndoLabel> {
-    let from_settings = |undo, word| {
-        Some(UndoLabel {
-            undo,
-            scheme: UNDO_SCHEME,
-            value: json!({"undo": word}),
-            source: LabelSource::Settings,
-        })
-    };
-    if matches(&rules.irreversible, server, shown, tool) {
-        return from_settings(Undo::Impossible, "impossible");
-    }
-    if matches(&rules.reversible, server, shown, tool) {
-        return from_settings(Undo::Possible, "possible");
+    if let Some(label) = rules.undo(server, shown, &tool.name) {
+        return Some(label);
     }
     claimed_undo(tool).map(|(undo, scheme, value)| UndoLabel {
         undo,
@@ -150,57 +161,94 @@ pub fn undo_label(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) ->
     })
 }
 
-fn claimed_undo(tool: &Tool) -> Option<(Undo, &'static str, Value)> {
-    // The draft puts action metadata on `annotations`. An SDK that keeps only
-    // the annotations it knows drops it there, so `_meta` is read as well.
-    let annotations = tool
-        .annotations
-        .as_ref()
-        .and_then(|annotations| serde_json::to_value(annotations).ok());
-    let meta = tool.meta.as_ref().map(|meta| &meta.0);
-    let outcome = annotations
-        .as_ref()
-        .and_then(|annotations| annotations.get(ACTION_METADATA_KEY))
-        .into_iter()
-        .chain(meta.and_then(|meta| meta.get(ACTION_METADATA_KEY)))
-        .find(|action| action.get("outcome").and_then(Value::as_str) == Some("irreversible"));
-    if outcome.is_some() {
-        return Some((
-            Undo::Impossible,
-            ACTION_METADATA_KEY,
-            json!({"outcome": "irreversible"}),
-        ));
+/// Whether a claim says that a call cannot be undone.
+fn says_impossible(scheme: &str, value: &Value) -> bool {
+    match scheme {
+        ACTION_METADATA_KEY => value.get("outcome").and_then(Value::as_str) == Some("irreversible"),
+        UNDO_SCHEME => value.get("undo").and_then(Value::as_str) == Some("impossible"),
+        _ => false,
     }
-    let scheme = |id: &str| {
-        envelope_schemes(meta?, PRIMITIVE_ANNOTATIONS_KEY)
-            .find(|(scheme, _)| *scheme == id)
-            .map(|(_, value)| value)
-    };
-    let own = scheme(UNDO_SCHEME)
-        .and_then(|value| value.get("undo"))
-        .and_then(Value::as_str);
-    match own {
-        Some("impossible") => {
-            return Some((Undo::Impossible, UNDO_SCHEME, json!({"undo": "impossible"})));
-        }
-        Some("possible") => {
-            return Some((Undo::Possible, UNDO_SCHEME, json!({"undo": "possible"})));
-        }
-        _ => {}
-    }
-    scheme(UNDO_COST_SCHEME)
-        .and_then(|value| value.get("undo"))
-        .filter(|undo| undo.is_object())
-        .map(|undo| (Undo::Possible, UNDO_COST_SCHEME, json!({"undo": undo})))
 }
 
-/// Other tool labels of a server's definition, for the run's report.
-pub fn claimed_annotations(tool: &Tool) -> impl Iterator<Item = (&str, &Value)> {
-    tool.meta
+fn claimed_undo(tool: &Tool) -> Option<(Undo, &'static str, Value)> {
+    let claims = tool_claims(tool);
+    for known in [ACTION_METADATA_KEY, UNDO_SCHEME] {
+        if let Some(claim) = claims
+            .iter()
+            .filter(|claim| claim.about == LabelSubject::Tool && claim.scheme == known)
+            .find(|claim| says_impossible(known, &claim.value))
+        {
+            return Some((Undo::Impossible, known, claim.value.clone()));
+        }
+    }
+    let own = |claim: &&ToolClaim| {
+        claim.scheme == UNDO_SCHEME
+            && claim.value.get("undo").and_then(Value::as_str) == Some("possible")
+    };
+    let cost = |claim: &&ToolClaim| {
+        claim.scheme == UNDO_COST_SCHEME && claim.value.get("undo").is_some_and(Value::is_object)
+    };
+    if let Some(claim) = claims.iter().find(own) {
+        return Some((Undo::Possible, UNDO_SCHEME, claim.value.clone()));
+    }
+    claims
+        .iter()
+        .find(cost)
+        .map(|claim| (Undo::Possible, UNDO_COST_SCHEME, claim.value.clone()))
+}
+
+/// One label in a server's definition of a tool.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolClaim {
+    pub about: LabelSubject,
+    pub scheme: String,
+    pub value: Value,
+}
+
+/// Every label in a server's definition of TOOL. A linked Labby says in
+/// [`LABELS_KEY`] what its own settings and servers say. Here that is one more
+/// claim of that server, so its sources are not repeated.
+pub fn tool_claims(tool: &Tool) -> Vec<ToolClaim> {
+    // The draft puts action metadata on `annotations`. Some servers can only
+    // write `_meta`, so it is read there as well.
+    let annotated = tool
+        .annotations
         .as_ref()
+        .and_then(|annotations| annotations.extra.get(ACTION_METADATA_KEY));
+    let meta = tool.meta.as_ref().map(|meta| &meta.0);
+    let action = annotated
         .into_iter()
-        .flat_map(|meta| envelope_schemes(&meta.0, PRIMITIVE_ANNOTATIONS_KEY))
-        .filter(|(scheme, _)| *scheme != UNDO_SCHEME)
+        .chain(meta.and_then(|meta| meta.get(ACTION_METADATA_KEY)))
+        .filter(|action| action.is_object())
+        .map(|action| (LabelSubject::Tool, ACTION_METADATA_KEY, action));
+    let schemes = meta
+        .into_iter()
+        .flat_map(|meta| envelope_schemes(meta, PRIMITIVE_ANNOTATIONS_KEY))
+        .map(|(scheme, value)| (LabelSubject::Tool, scheme, value));
+    let linked = meta
+        .and_then(|meta| meta.get(LABELS_KEY)?.get("labels")?.as_array())
+        .into_iter()
+        .flatten()
+        .take(MAX_LINKED_CLAIMS)
+        .filter_map(|label| {
+            let about = LabelSubject::deserialize(label.get("about")?).ok()?;
+            let scheme = label.get("scheme")?.as_str()?;
+            is_scheme_id(scheme).then_some((about, scheme, label.get("value")?))
+        });
+    let mut claims: Vec<ToolClaim> = Vec::new();
+    for (about, scheme, value) in action.chain(schemes).chain(linked) {
+        if !claims
+            .iter()
+            .any(|claim| claim.about == about && claim.scheme == scheme && claim.value == *value)
+        {
+            claims.push(ToolClaim {
+                about,
+                scheme: scheme.to_owned(),
+                value: value.clone(),
+            });
+        }
+    }
+    claims
 }
 
 /// The `_meta` entries for the final answer of a run: its labels combined, and
@@ -228,18 +276,48 @@ pub fn run_meta(run: &RunLabels) -> Map<String, Value> {
     meta
 }
 
-/// The [`LABELS_KEY`] entry for a tool of SERVER in Labby's own listing.
-/// `None` when there is nothing to add to what the definition says itself.
-#[must_use]
-pub fn tool_meta(rules: &LabelRules, server: &str, tool: &Tool) -> Option<Value> {
-    let shown = format!("{server}::{}", tool.name);
+/// Prepare a tool of SERVER, called SHOWN here, for a listing of Labby's. Its
+/// own labels stay as they are, and a [`LABELS_KEY`] entry says what Labby knows
+/// and from whom. That replaces one the server wrote, which could otherwise pass
+/// for your settings. While the extension is off, annotations Labby does not
+/// know are left out, as they always were.
+pub fn label_listed_tool(server: &str, shown: &str, tool: &mut Tool) {
+    let Some(rules) = LabelRules::current() else {
+        if let Some(annotations) = tool.annotations.as_mut() {
+            annotations.extra.clear();
+        }
+        return;
+    };
+    let account = tool_meta(&rules, server, shown, tool);
+    if let Some(meta) = tool.meta.as_mut() {
+        meta.0.remove(LABELS_KEY);
+    }
+    if let Some(account) = account {
+        tool.meta
+            .get_or_insert_with(|| MetaObject(Map::new()))
+            .0
+            .insert(LABELS_KEY.to_owned(), account);
+    }
+}
+
+/// The [`LABELS_KEY`] entry, or `None` when there is nothing to add to what the
+/// definition says itself.
+fn tool_meta(rules: &LabelRules, server: &str, shown: &str, tool: &Tool) -> Option<Value> {
     let mut labels = Vec::new();
-    if let Some(label) = undo_label(rules, server, &shown, tool) {
+    if let Some(label) = undo_label(rules, server, shown, tool) {
         labels.push(json!({
             "about": "tool", "scheme": label.scheme, "value": label.value, "source": label.source,
         }));
     }
-    if rules.sensitive(server, &shown, tool) {
+    for claim in tool_claims(tool) {
+        if claim.about == LabelSubject::Answer {
+            labels.push(json!({
+                "about": "answer", "scheme": claim.scheme, "value": claim.value,
+                "source": LabelSource::Server(server.to_owned()),
+            }));
+        }
+    }
+    if rules.sensitive(server, shown, &tool.name) {
         labels.push(json!({
             "about": "answer", "scheme": BASIC_SCHEME, "value": {"sensitive": true},
             "source": LabelSource::Settings,
@@ -313,7 +391,7 @@ pub(crate) async fn ask_before_irreversible(
             "The user did not agree to `{id}`, which is marked as impossible to undo. The call was not sent."
         ),
         CodeModeRecoveryAction::DoNotRetry,
-        "The user saw this exact call and did not approve it. Do not repeat it or reach the same result another way unless they ask you to.",
+        "The user was asked about this call and did not approve it. Do not repeat it or reach the same result another way unless they ask you to.",
     ))
 }
 
@@ -338,19 +416,22 @@ fn not_sent(
 
 fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Value {
     let who = match &label.source {
-        LabelSource::Server(server) => {
-            format!("The server `{server}` says so itself; Labby has not checked it.")
-        }
+        LabelSource::Server(server) => format!(
+            "The server `{}` says so itself; Labby has not checked it.",
+            plain(server)
+        ),
         LabelSource::Labby => "Labby says so.".to_owned(),
         LabelSource::Settings => "Your Labby settings say so.".to_owned(),
+        LabelSource::Unknown => "A connected server says so.".to_owned(),
     };
+    let (shown, notice) = shown_arguments(arguments);
     json!({
         "method": "elicitation/create",
         "params": {
             "mode": "form",
             "message": format!(
-                "A script wants to call `{id}`, which cannot be undone. {who}\n\nIt would send:\n{}",
-                shown_arguments(arguments)
+                "A script wants to call `{}`, which cannot be undone. {who}\n\n{notice}It would send:\n{shown}",
+                plain(id)
             ),
             "requestedSchema": {
                 "type": "object",
@@ -367,21 +448,89 @@ fn question(id: &str, arguments: &Map<String, Value>, label: &UndoLabel) -> Valu
     })
 }
 
-/// ARGUMENTS for a person to read: secrets hidden, and cut with a note when
-/// long, so that a cut never looks like the whole.
-fn shown_arguments(arguments: &Map<String, Value>) -> String {
-    let whole = Value::Object(arguments.clone());
-    let shown = labby_runtime::redact::redact_trace_value(&whole, usize::MAX);
-    let text = serde_json::to_string_pretty(&shown).unwrap_or_default();
+/// ARGUMENTS for a person to read, and a notice to put before them when they
+/// are not all there: a cut or a hidden value must never look like the whole.
+fn shown_arguments(arguments: &Map<String, Value>) -> (String, String) {
+    let mut hidden = 0_usize;
+    let shown = Value::Object(
+        arguments
+            .iter()
+            .map(|(key, value)| (key.clone(), without_secrets(key, value, &mut hidden)))
+            .collect(),
+    );
+    let text = visible(&serde_json::to_string_pretty(&shown).unwrap_or_default());
     let count = text.chars().count();
-    if count <= MAX_SHOWN_ARGUMENTS {
-        return text;
+    let mut notice = String::new();
+    if count > MAX_SHOWN_ARGUMENTS {
+        notice.push_str(&format!(
+            "WARNING: this is long. The last {} of {count} characters are not shown.\n",
+            count - MAX_SHOWN_ARGUMENTS
+        ));
     }
-    let cut: String = text.chars().take(MAX_SHOWN_ARGUMENTS).collect();
-    format!(
-        "{cut}…\n(Shortened: {} more characters are not shown.)",
-        count - MAX_SHOWN_ARGUMENTS
-    )
+    if hidden > 0 {
+        notice.push_str(&format!(
+            "{hidden} value(s) that look like secrets are hidden below.\n"
+        ));
+    }
+    if !notice.is_empty() {
+        notice.push('\n');
+    }
+    (text.chars().take(MAX_SHOWN_ARGUMENTS).collect(), notice)
+}
+
+fn without_secrets(key: &str, value: &Value, hidden: &mut usize) -> Value {
+    const HIDDEN: &str = "[hidden]";
+    match value {
+        Value::Null | Value::Bool(_) => value.clone(),
+        _ if labby_runtime::redact::is_sensitive_key(key) => {
+            *hidden += 1;
+            HIDDEN.into()
+        }
+        Value::String(text) => {
+            let redacted = labby_runtime::redact::redact_secret_like_segments(text);
+            // The helper also evens out spaces, which hides nothing.
+            if redacted.split_whitespace().eq(text.split_whitespace()) {
+                return value.clone();
+            }
+            *hidden += 1;
+            redacted.into()
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| without_secrets(key, item, hidden))
+            .collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| (key.clone(), without_secrets(key, value, hidden)))
+            .collect::<Map<_, _>>()
+            .into(),
+        Value::Number(_) => value.clone(),
+    }
+}
+
+/// TEXT with characters that a person cannot see, or that reorder what they
+/// see, written out.
+fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for char in text.chars() {
+        let unseen = (char.is_control() && char != '\n')
+            || matches!(char,
+                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{e0000}'..='\u{e007f}');
+        if unseen {
+            out.extend(char.escape_unicode());
+        } else {
+            out.push(char);
+        }
+    }
+    out
+}
+
+/// A name on one line that cannot close the quotes around it.
+fn plain(name: &str) -> String {
+    let name: String = name.chars().take(200).collect();
+    visible(&name.replace('\n', "\\n").replace('`', "'"))
 }
 
 #[cfg(test)]
