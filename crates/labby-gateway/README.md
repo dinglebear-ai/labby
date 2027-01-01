@@ -55,7 +55,7 @@ Production hosts construct a manager with `GatewayManager::from_config` and
 
 Usage recording, durable task routes, resource registration, and the execution
 capability provider are optional factory inputs. Builders attach Code Mode
-skill, artifact-search, personal-OAuth, OpenAPI, Core-provider, runner-spawn, and
+skill, artifact-search, personal-OAuth, OpenAPI, runner-spawn, and
 step-journal integrations. Providers do not confer implicit caller authority.
 
 The service registry must remain immutable after publication. Replacement

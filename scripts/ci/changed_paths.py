@@ -117,7 +117,6 @@ RUST_TEST_INPUTS = {
     "apps/web/lib/stash/client.ts",
     "docs/access-control/MIGRATION.md",
     "docs/access-control/authority-matrix-v1.json",
-    "docs/contracts/core-provider-protocol-v1.json",
     "docs/contracts/integration-identity-v1.schema.json",
     "docs/runtime/CONFIG.md",
     "docs/runtime/ENV.md",

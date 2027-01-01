@@ -500,26 +500,10 @@ fn code_mode_caller_debug_redacts_private_credentials() {
         capabilities,
         sub: Some("actor".to_string()),
     };
-    let provider = super::CodeModeCaller::Scoped {
-        host_context: crate::CodeModeHostContext {
-            provider: Some(crate::CodeModeProviderContext {
-                token: "provider-secret".to_string(),
-                request_id: "request-1".to_string(),
-            }),
-            ..Default::default()
-        },
-
-        capabilities,
-        sub: Some("actor".to_string()),
-    };
-
     let private_debug = format!("{private:?}");
-    let provider_debug = format!("{provider:?}");
 
     assert!(private_debug.contains("[REDACTED]"));
     assert!(!private_debug.contains("private-secret"));
-    assert!(provider_debug.contains("[REDACTED]"));
-    assert!(!provider_debug.contains("provider-secret"));
 }
 
 #[test]

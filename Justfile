@@ -10,9 +10,10 @@ default:
 check:
     cargo check --workspace --all-features
 
-# Run all tests
+# Run all tests. The stores refuse a path through a link, and macOS has one to its
+# temporary folder, so name where it leads.
 test:
-    cargo nextest run --workspace --all-features
+    TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" cargo nextest run --workspace --all-features
 
 # Incubating verification toolkit: separate workspace and lockfile.
 verify-check:

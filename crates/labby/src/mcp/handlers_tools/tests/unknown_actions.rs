@@ -39,6 +39,10 @@ async fn a_mistyped_action_is_unknown_whatever_the_caller_may_do() {
         ("gateway", "gateway.loadout.lst", "gateway.loadout.list"),
         ("artifacts", "lst", "artifacts.list"),
     ] {
+        // Only Linux has the Stash.
+        if service == "stash" && !cfg!(target_os = "linux") {
+            continue;
+        }
         for scopes in [&["lab:admin"][..], &["lab"], &["lab:read"]] {
             let (failed, text) = call(scopes, service, action).await;
             assert_eq!(failed, Some(true), "{text}");

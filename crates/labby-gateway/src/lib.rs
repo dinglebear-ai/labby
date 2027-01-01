@@ -17,7 +17,6 @@
 
 pub mod codemode_journal;
 pub mod codemode_runs;
-pub mod core_provider;
 pub mod dispatch_helpers;
 pub mod files_transfer;
 pub mod gateway;

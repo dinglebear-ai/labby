@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
 fn stdio_upstream(name: &str, command: &str, args: Vec<&str>) -> UpstreamConfig {
     UpstreamConfig {
         secret_env: Default::default(),
