@@ -2,6 +2,9 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 const INTERNAL_COMMAND: &str = "__stdio-sandbox";
+/// Set for what runs in the sandbox, so that it can say what it cannot do.
+#[cfg(target_os = "linux")]
+pub(crate) const INSIDE: &str = "LABBY_STDIO_SANDBOXED";
 
 pub(crate) fn maybe_run(argv: &[OsString]) -> Option<ExitCode> {
     (argv.get(1).and_then(|arg| arg.to_str()) == Some(INTERNAL_COMMAND)).then(|| run(&argv[2..]))
@@ -41,6 +44,7 @@ mod linux {
                 eprintln!("stdio sandbox backend: bubblewrap");
                 return Err(std::process::Command::new("/usr/bin/bwrap")
                     .args(bubblewrap_args(&read_only, &read_write, command))
+                    .env(INSIDE, "1")
                     .exec()
                     .into());
             }
@@ -71,6 +75,7 @@ mod linux {
             .ok_or_else(|| anyhow!("missing command after --"))?;
         Err(std::process::Command::new(program)
             .args(command_args)
+            .env(INSIDE, "1")
             .exec()
             .into())
     }

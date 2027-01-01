@@ -17,7 +17,8 @@ use super::local;
 #[derive(Debug, Clone)]
 struct SnapshotSkill {
     validated: ValidatedSkill,
-    files: Arc<BTreeMap<String, String>>,
+    files: Arc<BTreeMap<String, Vec<u8>>>,
+    unlisted: bool,
 }
 
 /// Immutable provider whose descriptor and bytes come from one verified snapshot.
@@ -50,7 +51,12 @@ impl SnapshotSkillProvider {
     ) -> Self {
         let skills = skills
             .into_iter()
-            .filter_map(|local::LocalSkill { entry, files }| {
+            .filter_map(|skill| {
+                let local::LocalSkill {
+                    entry,
+                    files,
+                    unlisted,
+                } = skill;
                 let validated = match validate_skill_entry(&entry) {
                     Ok(validated) => validated,
                     Err(reason) => {
@@ -58,7 +64,7 @@ impl SnapshotSkillProvider {
                         return None;
                     }
                 };
-                Some((entry.uri, Arc::new(SnapshotSkill { validated, files })))
+                Some((entry.uri, Arc::new(SnapshotSkill { validated, files, unlisted })))
             })
             .collect();
         Self { id, skills }
@@ -99,6 +105,16 @@ pub(crate) struct FirstPartySkillProviders {
     uri_index: BTreeMap<String, Vec<usize>>,
     collision_rejections: Vec<CollisionRejection>,
     artifact_access: BTreeMap<String, Vec<ArtifactSkillAccess>>,
+}
+
+/// One skill that everyone sees.
+#[derive(Debug, Clone)]
+pub(crate) struct SharedSkill {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) uri: String,
+    /// Its files by their URI, `SKILL.md` included.
+    pub(crate) files: Arc<BTreeMap<String, Vec<u8>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +295,36 @@ impl FirstPartySkillProviders {
         self.artifact_access.get(uri).map(Vec::as_slice)
     }
 
+    /// Whether the skill with this manifest is found only through Code Mode.
+    pub(crate) fn is_unlisted(&self, manifest: &str) -> bool {
+        let skill = self.operator_local.skills.get(manifest);
+        !self.bundled.skills.contains_key(manifest) && skill.is_some_and(|skill| skill.unlisted)
+    }
+
+    /// The skills that everyone who reaches Labby sees listed, with their files.
+    /// Artifact skills are left out: who sees one depends on its owner.
+    pub(crate) fn shared_skills(&self) -> Vec<SharedSkill> {
+        let shared = self.merged.iter().filter_map(|entry| {
+            let uri = entry.descriptor().id.source_id();
+            if self.artifact_access.contains_key(uri) || self.is_unlisted(uri) {
+                return None;
+            }
+            let bundled = self.bundled.skills.get(uri);
+            let skill = bundled.or_else(|| self.operator_local.skills.get(uri))?;
+            let field = |key: &str| {
+                let value = skill.validated.entry.frontmatter.get(key)?.as_str()?;
+                Some(value.to_owned())
+            };
+            Some(SharedSkill {
+                name: field("name")?,
+                description: field("description")?,
+                uri: uri.to_owned(),
+                files: Arc::clone(&skill.files),
+            })
+        });
+        shared.collect()
+    }
+
     pub(crate) fn has_artifact_skills(&self) -> bool {
         !self.artifact_access.is_empty()
     }
@@ -314,6 +360,7 @@ impl FirstPartySkillProviders {
                     local::LocalSkill {
                         entry: skill.validated.entry.clone(),
                         files: Arc::clone(&skill.files),
+                        unlisted: skill.unlisted,
                     },
                     access,
                 ))
@@ -374,7 +421,7 @@ impl FirstPartySkillProviders {
         let mut resources = 0;
         for provider in [&self.bundled, &self.operator_local] {
             for skill in provider.skills.values() {
-                let skill_bytes = skill.files.values().map(String::len).sum::<usize>();
+                let skill_bytes = skill.files.values().map(Vec::len).sum::<usize>();
                 bytes += skill_bytes;
                 max_skill_bytes = max_skill_bytes.max(skill_bytes);
                 resources += skill.files.len();
@@ -545,12 +592,17 @@ impl SkillProvider for SnapshotSkillProvider {
                     limit: request.max_bytes,
                 });
             }
+            let representation = if std::str::from_utf8(bytes).is_ok() {
+                labby_runtime::skills::SkillResourceRepresentation::Text
+            } else {
+                labby_runtime::skills::SkillResourceRepresentation::Blob
+            };
             let result = SkillResourceReadResult {
                 skill_id: request.skill_id.clone(),
                 resource_id: request.resource_id.clone(),
-                bytes: bytes.as_bytes().to_vec(),
+                bytes: bytes.clone(),
                 media_type: None,
-                representation: labby_runtime::skills::SkillResourceRepresentation::Text,
+                representation,
             };
             ensure_deadline(started, request.deadline.timeout)?;
             result.validate_for(request)?;
@@ -579,14 +631,14 @@ mod tests {
             digest: labby_runtime::skills::ResourceDigest::of_bytes(body.as_bytes()).to_wire(),
             size: body.len() as u64,
         }];
-        let mut files = BTreeMap::from([(manifest.clone(), body)]);
+        let mut files = BTreeMap::from([(manifest.clone(), body.into_bytes())]);
         if let Some(uri) = extra_uri {
             resources.push(SkillResource {
                 uri: uri.to_string(),
                 digest: labby_runtime::skills::ResourceDigest::of_bytes(b"extra").to_wire(),
                 size: b"extra".len() as u64,
             });
-            files.insert(uri.to_string(), "extra".to_owned());
+            files.insert(uri.to_string(), b"extra".to_vec());
         }
         let entry = SkillEntry {
             uri: manifest.clone(),
@@ -603,6 +655,7 @@ mod tests {
             skills: BTreeMap::from([(
                 manifest,
                 Arc::new(SnapshotSkill {
+                    unlisted: false,
                     validated,
                     files: Arc::new(files),
                 }),
@@ -614,6 +667,7 @@ mod tests {
         let manifest = format!("skill://labby/{namespace}/{name}/SKILL.md");
         let body = format!("---\nname: {name}\ndescription: {marker}\n---\n{marker}\n");
         local::LocalSkill {
+            unlisted: false,
             entry: SkillEntry {
                 uri: manifest.clone(),
                 frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),
@@ -625,7 +679,7 @@ mod tests {
                 }]),
                 meta: None,
             },
-            files: Arc::new(BTreeMap::from([(manifest, body)])),
+            files: Arc::new(BTreeMap::from([(manifest, body.into_bytes())])),
         }
     }
 
@@ -873,6 +927,7 @@ mod tests {
         let manifest = "skill://labby/operator/using-labby/SKILL.md";
         let body = "---\nname: using-labby\ndescription: collision\n---\n";
         let local = local::LocalSkill {
+            unlisted: false,
             entry: SkillEntry {
                 uri: manifest.to_owned(),
                 frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(body).unwrap(),
@@ -884,7 +939,10 @@ mod tests {
                 }]),
                 meta: None,
             },
-            files: Arc::new(BTreeMap::from([(manifest.to_owned(), body.to_owned())])),
+            files: Arc::new(BTreeMap::from([(
+                manifest.to_owned(),
+                body.as_bytes().to_vec(),
+            )])),
         };
         let access = ArtifactSkillAccess {
             ownership: LibraryOwnership::canonical(
@@ -913,6 +971,7 @@ mod tests {
         let record = |description: &str, actor: &str, visibility: SkillVisibility| {
             let body = format!("---\nname: notes\ndescription: {description}\n---\n");
             let local = local::LocalSkill {
+                unlisted: false,
                 entry: SkillEntry {
                     uri: manifest.to_owned(),
                     frontmatter: labby_runtime::skills::parse_skill_md_frontmatter(&body).unwrap(),
@@ -924,7 +983,7 @@ mod tests {
                     }]),
                     meta: None,
                 },
-                files: Arc::new(BTreeMap::from([(manifest.to_owned(), body)])),
+                files: Arc::new(BTreeMap::from([(manifest.to_owned(), body.into_bytes())])),
             };
             let access = ArtifactSkillAccess {
                 ownership: LibraryOwnership::canonical(

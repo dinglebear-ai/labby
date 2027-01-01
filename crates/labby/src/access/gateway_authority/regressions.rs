@@ -166,3 +166,39 @@ fn login_diagnostic_shared_upstream_denial_preserves_authority() {
     );
     assert!(!gateway_transport_requires_admin("gateway.oauth.authorize"));
 }
+
+/// On a gateway whose owner signs in, no account is linked to the shared token.
+/// The refusal says that, and only then.
+#[tokio::test]
+async fn a_token_without_an_owner_is_told_to_sign_in() {
+    use crate::access::test_support::browser;
+    let directory = crate::access::test_support::secure_tempdir();
+    let runtime = AccessRuntime::initialize(directory.path().join("access.db")).await;
+    runtime
+        .bootstrap_owner(
+            crate::access::BootstrapOwnerInput::new(browser("owner"), "Local", "Default").unwrap(),
+        )
+        .await
+        .unwrap();
+    let refused = authorize_against(&runtime, "gateway.mcp.list").await;
+    assert_eq!(refused.kind(), "forbidden");
+    let told = refused.to_string();
+    for expected in ["LABBY_MCP_HTTP_TOKEN", "no owner behind it", "Sign in"] {
+        assert!(told.contains(expected), "{told}");
+    }
+    let stranger = authorize_gateway_action(
+        &runtime,
+        browser("stranger"),
+        AuthorityCeiling::trusted_local(),
+        Some("installation"),
+        None,
+        "gateway.mcp.list",
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(
+        stranger.user_message(),
+        "Gateway operation is not authorized"
+    );
+}

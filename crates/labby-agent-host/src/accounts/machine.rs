@@ -61,7 +61,10 @@ fn not_open_to(owner: &OwnerId) -> String {
     message
 }
 
-pub(crate) fn is(id: &AccountId) -> bool {
+/// Whether `id` is of the login that a machine has itself. It names the owner
+/// and the folder, so another machine can have the same id for another login.
+#[must_use]
+pub fn is(id: &AccountId) -> bool {
     id.as_str().starts_with(ID_PREFIX)
 }
 

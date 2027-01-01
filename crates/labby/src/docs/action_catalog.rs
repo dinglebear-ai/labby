@@ -109,6 +109,13 @@ const CLI_ACTION_BINDINGS: &[(&str, &str)] = &[
     ("gateway", "gateway.usage.calls"),
     #[cfg(feature = "gateway")]
     ("gateway", "gateway.usage.metrics"),
+    ("oauth_relay", "oauth_relay.add"),
+    ("oauth_relay", "oauth_relay.check"),
+    ("oauth_relay", "oauth_relay.disable"),
+    ("oauth_relay", "oauth_relay.enable"),
+    ("oauth_relay", "oauth_relay.list"),
+    ("oauth_relay", "oauth_relay.remove"),
+    ("oauth_relay", "oauth_relay.update"),
     ("server_logs", "server_logs.query"),
     ("setup", "check"),
     ("setup", "draft.discard"),
@@ -139,6 +146,7 @@ const WEB_ACTION_CLIENT_SOURCES: &[&str] = &[
     include_str!("../../../../apps/web/lib/api/doctor-client.ts"),
     include_str!("../../../../apps/web/lib/api/gateway-client.ts"),
     include_str!("../../../../apps/web/lib/api/metrics-client.ts"),
+    include_str!("../../../../apps/web/lib/api/oauth-relay-client.ts"),
     include_str!("../../../../apps/web/lib/api/server-logs-client.ts"),
     include_str!("../../../../apps/web/lib/api/setup-client.ts"),
     include_str!("../../../../apps/web/lib/api/snippets-client.ts"),
@@ -173,6 +181,7 @@ const CLI_DISPATCH_SOURCES: &[&str] = &[
     include_str!("../cli/gateway/code.rs"),
     include_str!("../cli/gateway/dispatch.rs"),
     include_str!("../cli/gateway/oauth.rs"),
+    include_str!("../cli/oauth.rs"),
     include_str!("../cli/setup.rs"),
     include_str!("../cli/skills.rs"),
     include_str!("../cli/snippets.rs"),
@@ -332,7 +341,7 @@ mod tests {
     #[cfg(feature = "all")]
     #[test]
     fn all_features_cli_action_denominator_excludes_retired_plugin_management() {
-        assert_eq!(CLI_ACTION_BINDINGS.len(), 68);
+        assert_eq!(CLI_ACTION_BINDINGS.len(), 75);
 
         let retired = BTreeSet::from([
             ("setup", "plugin.install"),
@@ -367,6 +376,12 @@ mod tests {
             ("doctor", "auth.check"),
             ("doctor", "oauth.relay.check"),
             ("doctor", "system.checks"),
+            // `labby auth relay registry` changes the registry file itself.
+            ("oauth_relay", "oauth_relay.add"),
+            ("oauth_relay", "oauth_relay.disable"),
+            ("oauth_relay", "oauth_relay.enable"),
+            ("oauth_relay", "oauth_relay.remove"),
+            ("oauth_relay", "oauth_relay.update"),
             ("server_logs", "server_logs.query"),
         ]);
         assert_eq!(

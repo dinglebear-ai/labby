@@ -74,7 +74,7 @@ pub(super) fn resource_proxying_test_upstream_config() -> UpstreamConfig {
     }
 }
 
-pub(super) fn named_test_upstream_config(name: &str) -> UpstreamConfig {
+pub(crate) fn named_test_upstream_config(name: &str) -> UpstreamConfig {
     UpstreamConfig {
         display_name: None,
         lifecycle: None,
@@ -93,7 +93,7 @@ pub(super) fn named_disabled_test_upstream_config(name: &str) -> UpstreamConfig 
     }
 }
 
-pub(super) fn test_tool(name: &str) -> rmcp::model::Tool {
+pub(crate) fn test_tool(name: &str) -> rmcp::model::Tool {
     rmcp::model::Tool::new(name.to_string(), "", Arc::new(serde_json::Map::new()))
 }
 

@@ -26,8 +26,9 @@
 //!
 //! The shared limits are spent in root order. A git skill source that breaks
 //! one is refused whole and gives its room back, so a source never costs the
-//! operator directory, or a source listed before it, anything. The operator
-//! directory itself loads completely or not at all.
+//! operator directory, or a source listed before it, anything. The extra
+//! folders of a source are the exception: each is left out by itself. The
+//! operator directory itself loads completely or not at all.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -48,7 +49,11 @@ const MAX_LOCAL_SKILL_FILE_BYTES: u64 = limits::MAX_SKILL_RESOURCE_BYTES as u64;
 #[derive(Debug, Clone)]
 pub(crate) struct LocalSkill {
     pub(crate) entry: SkillEntry,
-    pub(crate) files: std::sync::Arc<BTreeMap<String, String>>,
+    /// Exact bytes by URI. Only `SKILL.md` has to be text; a skill may carry
+    /// fonts, pictures and other binary files.
+    pub(crate) files: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
+    /// Found only through Code Mode; no client lists it.
+    pub(crate) unlisted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +63,8 @@ pub(crate) struct LocalSkillRejection {
     /// The git skill source whose root held the rejected entry; `None` for the
     /// operator directory and for rejections not tied to one root.
     pub(crate) source: Option<String>,
+    /// The folder of that source, when the rejection is about one folder.
+    pub(crate) folder: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -65,31 +72,89 @@ pub(crate) struct LocalSkillLoad {
     pub(crate) skills: BTreeMap<String, LocalSkill>,
     pub(crate) rejections: Vec<LocalSkillRejection>,
     pub(crate) counters: LocalLoadCounters,
-    /// The git skill source each skill came from; operator skills are absent.
-    pub(crate) skill_sources: BTreeMap<String, String>,
-    /// Git skill sources that broke a limit, none of whose skills are loaded.
-    pub(crate) refused: BTreeMap<String, LocalLoadLimit>,
+    /// The part of a git skill source each skill came from; operator skills
+    /// are absent.
+    pub(crate) skill_units: BTreeMap<String, SourceUnit>,
+    /// Parts of git skill sources that broke a limit, none of whose skills are
+    /// loaded.
+    pub(crate) refused: BTreeMap<SourceUnit, LocalLoadLimit>,
 }
 
-/// The rejection key of a git skill source as a whole. Not a skill name.
+/// What is admitted or refused as one piece of a git skill source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SourceUnit {
+    pub(crate) source: String,
+    /// One extra folder; `None` for the source's main folders, without which
+    /// its extra folders are not served either.
+    pub(crate) folder: Option<String>,
+    /// The skills of that folder that the source does not expose.
+    pub(crate) unlisted: bool,
+}
+
+impl SourceUnit {
+    /// The main folders of `source`.
+    pub(crate) fn main(source: &str) -> Self {
+        Self {
+            source: source.to_string(),
+            folder: None,
+            unlisted: false,
+        }
+    }
+
+    /// Whether refusing this part leaves `root` out.
+    pub(crate) fn covers(&self, root: &SkillRoot) -> bool {
+        root.unit().is_some_and(|unit| {
+            self.source == unit.source && (self.folder.is_none() || *self == unit)
+        })
+    }
+}
+
+/// The rejection key of a git skill source, or of one of its folders, as a
+/// whole. Not a skill name.
 pub(crate) fn source_rejection_key(source: &str) -> String {
     format!("<source:{source}>")
 }
 
+/// The same for the skills of a folder that its source does not expose. It says
+/// nothing of the ones that the source does.
+pub(crate) fn unlisted_rejection_key(source: &str) -> String {
+    format!("<unlisted:{source}>")
+}
+
 impl LocalSkillLoad {
-    /// Record that a whole git skill source was refused for breaking `limit`.
-    /// Publication logs it, so a scan that is not published stays quiet.
-    pub(crate) fn refuse_source(&mut self, source: &str, limit: LocalLoadLimit) {
+    /// Record that a part of a git skill source was refused for breaking
+    /// `limit`. Publication logs it, so a scan that is not published stays quiet.
+    pub(crate) fn refuse(&mut self, unit: SourceUnit, limit: LocalLoadLimit) {
+        let what = match (&unit.folder, unit.unlisted) {
+            (_, true) => "folder's unlisted",
+            (Some(_), false) => "folder's",
+            (None, false) => "source's",
+        };
         let reason = format!(
-            "none of this source's skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
+            "none of this {what} skills are served: together with the skills admitted before it, it breaks the {} limit ({} allowed, at least {} needed)",
             limit.kind, limit.limit, limit.actual
         );
+        let key = if unit.unlisted {
+            unlisted_rejection_key
+        } else {
+            source_rejection_key
+        };
         self.rejections.push(LocalSkillRejection {
-            skill: source_rejection_key(source),
+            skill: key(&unit.source),
             reason,
-            source: Some(source.to_string()),
+            source: Some(unit.source.clone()),
+            folder: unit.folder.clone(),
         });
-        self.refused.insert(source.to_string(), limit);
+        self.refused.insert(unit, limit);
+    }
+
+    /// Whether `name` was loaded from an earlier folder of `source`.
+    fn is_from(&self, name: &str, source: Option<&str>) -> bool {
+        source.is_some()
+            && self
+                .skill_units
+                .get(name)
+                .is_some_and(|unit| Some(unit.source.as_str()) == source)
     }
 }
 
@@ -336,22 +401,22 @@ fn load_skill(
                 counters: *counters,
             }));
         }
-        let body = String::from_utf8(bytes).map_err(|_| {
-            SkillLoadError::Invalid(format!("{} is not valid UTF-8", path.display()))
-        })?;
-        retained_bytes += body.len();
+        retained_bytes += bytes.len();
         let uri = first_party_skill_uri(name, &relative);
         // Digest computed from the same bytes that will be served.
         let hash_started = Instant::now();
-        let resource = SkillResource::from_bytes(uri.clone(), body.as_bytes());
+        let resource = SkillResource::from_bytes(uri.clone(), &bytes);
         counters.hash_nanos = counters
             .hash_nanos
             .saturating_add(hash_started.elapsed().as_nanos() as u64);
         resources.push(resource);
         if relative == SKILL_MD_FILE {
-            skill_md = Some(body.clone());
+            let text = String::from_utf8(bytes.clone()).map_err(|_| {
+                SkillLoadError::Invalid(format!("{} is not valid UTF-8", path.display()))
+            })?;
+            skill_md = Some(text);
         }
-        files.insert(uri, body);
+        files.insert(uri, bytes);
     }
 
     let Some(skill_md) = skill_md else {
@@ -378,6 +443,7 @@ fn load_skill(
     Ok(LocalSkill {
         entry,
         files: files.into(),
+        unlisted: false,
     })
 }
 
@@ -402,6 +468,16 @@ pub(crate) struct SkillRoot {
     /// `None` for the operator directory `$LABBY_HOME/skills`; otherwise the
     /// name of the git skill source whose checkout this is.
     pub(crate) source: Option<String>,
+    /// The folder of the checkout this is, `.` for its top level.
+    pub(crate) folder: String,
+    /// Load only these skill folders, when set.
+    pub(crate) only: Option<BTreeSet<String>>,
+    /// A folder found besides the source's main ones: left out by itself when
+    /// it breaks a limit, instead of refusing the source.
+    pub(crate) extra: bool,
+    /// What the source does not expose: loaded for Code Mode, after every listed
+    /// skill, and listed by no client.
+    pub(crate) unlisted: bool,
     /// Skill folders that are turned off. They are skipped without a rejection
     /// and without using their name, so a later root may provide it.
     pub(crate) off: BTreeSet<String>,
@@ -412,20 +488,55 @@ impl SkillRoot {
         Self {
             path,
             source: None,
+            folder: ".".to_string(),
+            only: None,
+            extra: false,
+            unlisted: false,
             off: BTreeSet::new(),
         }
+    }
+
+    /// `folder` of the checkout of a git skill source, at `path`.
+    pub(crate) fn checkout(path: PathBuf, source: &str, folder: &str) -> Self {
+        Self {
+            path,
+            source: Some(source.to_string()),
+            folder: folder.to_string(),
+            only: None,
+            extra: false,
+            unlisted: false,
+            off: BTreeSet::new(),
+        }
+    }
+
+    /// Whether the skill folder `name` directly under this root is offered.
+    pub(crate) fn offers(&self, name: &str) -> bool {
+        self.only.as_ref().is_none_or(|only| only.contains(name))
+    }
+
+    /// The part of its source this root belongs to; `None` for the operator
+    /// directory.
+    pub(crate) fn unit(&self) -> Option<SourceUnit> {
+        self.source.as_ref().map(|source| SourceUnit {
+            source: source.clone(),
+            folder: (self.extra || self.unlisted).then(|| self.folder.clone()),
+            unlisted: self.unlisted,
+        })
     }
 }
 
 /// Load skills from several roots. Earlier roots win a name collision: the
-/// operator directory comes first, then git sources in configured order.
+/// operator directory comes first, then git sources in configured order. A
+/// name that two folders of one source share is expected, because repositories
+/// ship one skill for several tools; the copy left out is not a rejection.
 ///
 /// Git checkouts are scanned more quietly than the operator directory: a
 /// repository holds more than skills, so hidden directories and directories
 /// without a `SKILL.md` are skipped without a rejection.
 ///
-/// A git source that breaks a limit is refused whole and reported in
-/// `refused`; `Err` means the operator directory itself broke one.
+/// A git source whose main folders break a limit is refused whole, and an extra
+/// folder that breaks one is refused by itself. Both are reported in `refused`;
+/// `Err` means the operator directory itself broke one.
 pub(crate) fn load_skill_roots_bounded(
     roots: &[SkillRoot],
     limits: Option<LocalLoadLimits>,
@@ -461,13 +572,30 @@ fn load_skill_roots_with_hook(
     let mut loaded = LocalSkillLoad::default();
     let mut local_bytes = 0;
     let mut local_resources = 0;
+    // The unit being loaded, with the totals from before its first root.
+    let mut current = None;
+    let mut bytes_before = 0;
+    let mut resources_before = 0;
+    let mut rejections_before = 0;
     'roots: for skill_root in roots {
         let root = skill_root.path.as_path();
         let source = skill_root.source.as_deref();
+        let folder = || source.map(|_| skill_root.folder.clone());
+        let unit = skill_root.unit();
+        if loaded
+            .refused
+            .keys()
+            .any(|refused| refused.covers(skill_root))
+        {
+            continue;
+        }
+        if unit != current {
+            current = unit.clone();
+            bytes_before = local_bytes;
+            resources_before = local_resources;
+            rejections_before = loaded.rejections.len();
+        }
         let before = loaded.skills.len();
-        let bytes_before = local_bytes;
-        let resources_before = local_resources;
-        let rejections_before = loaded.rejections.len();
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -482,6 +610,7 @@ fn load_skill_roots_with_hook(
                     skill: source.map_or_else(|| "<root>".to_string(), source_rejection_key),
                     reason,
                     source: source.map(str::to_string),
+                    folder: folder(),
                 });
                 continue;
             }
@@ -495,6 +624,7 @@ fn load_skill_roots_with_hook(
                     skill: "<directory-entry>".to_string(),
                     reason: format!("cannot inspect operator skill entry: {error}"),
                     source: source.map(str::to_string),
+                    folder: folder(),
                 }),
             }
         }
@@ -511,6 +641,7 @@ fn load_skill_roots_with_hook(
                             .to_string(),
                         reason: format!("cannot inspect operator skill path: {error}"),
                         source: source.map(str::to_string),
+                        folder: folder(),
                     });
                     continue;
                 }
@@ -525,7 +656,24 @@ fn load_skill_roots_with_hook(
                 // Not a skill: a repository's docs, sources, or `.git`.
                 continue;
             }
+            // Before anything else, so that no copy of it is served.
             if skill_root.off.contains(name) {
+                continue;
+            }
+            if !skill_root.offers(name) {
+                continue;
+            }
+            if loaded.is_from(name, source) {
+                tracing::debug!(
+                    skill = %name,
+                    source = source.unwrap_or("operator"),
+                    folder = %skill_root.folder,
+                    "keeping the copy from an earlier folder of the same source"
+                );
+                continue;
+            }
+            if skill_root.unlisted && loaded.skills.contains_key(name) {
+                // Nobody asked for this one, so it gives way without a word.
                 continue;
             }
             if loaded.skills.contains_key(name) {
@@ -541,6 +689,7 @@ fn load_skill_roots_with_hook(
                     skill: name.to_string(),
                     reason,
                     source: source.map(str::to_string),
+                    folder: folder(),
                 });
                 continue;
             }
@@ -548,32 +697,31 @@ fn load_skill_roots_with_hook(
             let admission =
                 limits.map(|limits| (limits, loaded.skills.len(), local_bytes, local_resources));
             match load_skill(name, &path, &mut loaded.counters, admission, after_stat) {
-                Ok(skill) => {
+                Ok(mut skill) => {
+                    skill.unlisted = skill_root.unlisted;
                     local_bytes += skill.byte_len();
                     local_resources += skill.resource_len();
                     loaded.skills.insert(name.to_string(), skill);
-                    if let Some(source) = source {
-                        loaded
-                            .skill_sources
-                            .insert(name.to_string(), source.to_string());
+                    if let Some(unit) = &unit {
+                        loaded.skill_units.insert(name.to_string(), unit.clone());
                     }
                 }
                 Err(SkillLoadError::Limit(mut limit)) => {
                     limit.counters = loaded.counters;
-                    let Some(source) = source else {
+                    let Some(unit) = unit else {
                         return Err(limit);
                     };
-                    // Undo everything this source added, so later sources can
-                    // use its names and its share of the limits.
-                    let owners = &mut loaded.skill_sources;
+                    // Undo everything this unit added, so later ones can use
+                    // its names and its share of the limits.
+                    let owners = &mut loaded.skill_units;
                     loaded
                         .skills
-                        .retain(|name, _| owners.get(name).is_none_or(|owner| owner != source));
-                    owners.retain(|_, owner| owner != source);
+                        .retain(|name, _| owners.get(name).is_none_or(|owner| *owner != unit));
+                    owners.retain(|_, owner| *owner != unit);
                     local_bytes = bytes_before;
                     local_resources = resources_before;
                     loaded.rejections.truncate(rejections_before);
-                    loaded.refuse_source(source, limit);
+                    loaded.refuse(unit, limit);
                     continue 'roots;
                 }
                 Err(SkillLoadError::Invalid(reason)) => {
@@ -587,6 +735,7 @@ fn load_skill_roots_with_hook(
                         skill: name.to_string(),
                         reason,
                         source: source.map(str::to_string),
+                        folder: folder(),
                     });
                 }
             }
@@ -606,7 +755,7 @@ fn load_skill_roots_with_hook(
 
 impl LocalSkill {
     pub(super) fn byte_len(&self) -> usize {
-        self.files.values().map(String::len).sum()
+        self.files.values().map(Vec::len).sum()
     }
 
     fn resource_len(&self) -> usize {

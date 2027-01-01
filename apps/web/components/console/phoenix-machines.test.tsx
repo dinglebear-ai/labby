@@ -13,8 +13,8 @@ Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value:
 const done = (text: string) => ({ id: text, startedAt: '2026-12-19T10:00:00.000Z', duration: 1, state: 'complete', message: { text, origin: { kind: 'user' } }, responseParts: [] })
 const account = { schema: { type: 'object', properties: { account: { type: 'string', title: 'Account', enum: ['a'], enumLabels: ['work'] } } }, values: {} }
 
-/** Phoenix on this machine, with `machines` linked to it. Every one has a chat “Same id” with the same id. */
-async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () => {}, retries = [5] }: { machines?: string[]; prepare?: (name: string, host: ScriptedAgentHost) => void; retries?: number[] } = {}) {
+/** Phoenix on this machine, with `machines` linked to it. Every one has a chat “Same id” with the same id. A page opened `at` an address is left as it comes up. */
+async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () => {}, retries = [5], at, known = true }: { at?: string; known?: boolean; machines?: string[]; prepare?: (name: string, host: ScriptedAgentHost) => void; retries?: number[] } = {}) {
   const stored = new Map([['labby.phoenix.agentHostFolder', '/here']])
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key) } })
   const hosts: Record<string, ScriptedAgentHost> = {}
@@ -37,7 +37,8 @@ async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () 
     if (action === 'agent_host.devices.list') return Response.json({ devices: machines.map((name) => ({ name, ssh: name, state: 'ready' })) })
     return Response.json([])
   }) as typeof fetch
-  __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' })
+  __setBrowserSessionStateForTests(known ? { status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf' } : { status: 'loading' })
+  ;(window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`https://labby.test${at ?? '/'}`)
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
   const view = await renderClient(<PhoenixAvailability/>)
@@ -61,9 +62,11 @@ async function openPhoenix(t: TestContext, { machines = ['attic'], prepare = () 
     await settle()
   }
   const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Phoenix"]')
-  await act(async () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) })
+  if (!at) await act(async () => { window.dispatchEvent(new window.Event(OPEN_PHOENIX_EVENT)) })
   await settle()
   return {
+    title: () => document.querySelector('.phoenix-title')?.textContent,
+    address: () => `${window.location.pathname}${window.location.search}`,
     signIn: async (sub: string) => {
       __setBrowserSessionStateForTests({ status: 'authenticated', user: { sub }, expiresAt: Date.now() + 60_000, csrfToken: sub })
       await view.rerender(<PhoenixAvailability/>)
@@ -335,4 +338,39 @@ test('a message that waits for a dropped connection keeps Phoenix on its machine
   await panel.go('This machine')
   assert.equal(panel.where(), 'On attic')
   assert.match(panel.text(), /Your message is still on its way/)
+})
+
+test('a link to a chat opens it, on this machine or on a linked one', async (t) => {
+  const here = await openPhoenix(t, { at: '/agents/?chat=ahp-session%3A%2Fs1&tab=all' })
+  await here.when(() => here.messages().join() === 'said on this machine')
+  assert.equal(here.where(), undefined)
+  await here.when(() => here.title() === 'Same id')
+  assert.equal(here.address(), '/agents/?tab=all', 'a reload does not open it again')
+  await here.write('goes on')
+  await here.press('Send message')
+  await here.when(() => here.hosts[''].dispatched.length === 1)
+  await here.toggle()
+  assert.equal(here.text(), '')
+})
+
+test('a link to a chat of a linked machine opens it there', async (t) => {
+  const there = await openPhoenix(t, { at: '/?chat=ahp-session%3A%2Fs1&machine=attic' })
+  await there.when(() => there.messages().join() === 'said on attic')
+  assert.equal(there.where(), 'On attic')
+  assert.deepEqual(there.hosts.attic.dispatched, [])
+  assert.equal(there.address(), '/')
+})
+
+test('a link to a chat waits until it is known who opens it', async (t) => {
+  const panel = await openPhoenix(t, { at: '/?chat=ahp-session%3A%2Fs1', known: false })
+  assert.equal(panel.text(), '')
+  await panel.signIn('operator')
+  await panel.when(() => panel.messages().join() === 'said on this machine')
+})
+
+test('a link that names no chat opens nothing', async (t) => {
+  for (const at of ['/?chat=', '/?chat=javascript%3Aalert(1)', '/?machine=attic']) {
+    const panel = await openPhoenix(t, { at })
+    assert.equal(panel.text(), '', at)
+  }
 })

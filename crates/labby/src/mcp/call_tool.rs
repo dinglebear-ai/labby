@@ -1894,8 +1894,28 @@ impl LabMcpServer {
         let mut resolved_upstream_tool = None;
         #[cfg(feature = "gateway")]
         let raw_tool_visibility = self.code_mode_visibility().await;
+        // A Labby that links to this one calls what it was listed by that name.
+        #[cfg(feature = "gateway")]
+        if svc.is_none()
+            && raw_tool_visibility.hides_raw_tools()
+            && let Some(hops) = labby_gateway::upstream::pool::linked_wire::marked_hops(
+                upstream_request.meta.as_ref(),
+            )
+        {
+            let read_only = labby_gateway::upstream::pool::linked_wire::marked_read_only(
+                upstream_request.meta.as_ref(),
+            );
+            match Box::pin(self.resolve_marked_call(&service, hops, read_only, &context)).await {
+                Ok(resolved) => resolved_upstream_tool = Some(resolved),
+                Err(err) => {
+                    let envelope = tool_error_envelope(&service, "call_tool", &err);
+                    return Ok(error_result_from_envelope(envelope).into());
+                }
+            }
+        }
         #[cfg(feature = "gateway")]
         if raw_tool_visibility.hides_raw_tools()
+            && resolved_upstream_tool.is_none()
             && !(svc.is_some()
                 && (crate::mcp::peer_contract::native_router_callable(
                     raw_tool_visibility,
@@ -2135,12 +2155,11 @@ impl LabMcpServer {
                 }
             } {
                 #[cfg(feature = "gateway")]
-                return self
-                    .call_snippets_contextual_impl(
-                        &action, params, &args, start, &subject, actor_key, &context,
-                    )
-                    .await
-                    .map(Into::into);
+                return Box::pin(self.call_snippets_contextual_impl(
+                    &action, params, &args, start, &subject, actor_key, &context,
+                ))
+                .await
+                .map(Into::into);
                 #[cfg(not(feature = "gateway"))]
                 unreachable!("snippet promotion is gateway-only")
             } else if matches!(action.as_str(), "help" | "schema") {
@@ -2460,7 +2479,10 @@ impl LabMcpServer {
             } else if service == "skill_sources" {
                 #[cfg(feature = "skills")]
                 {
-                    crate::dispatch::skill_sources::dispatch_for_agent(&action, params).await
+                    Box::pin(crate::dispatch::skill_sources::dispatch_for_agent(
+                        &action, params,
+                    ))
+                    .await
                 }
                 #[cfg(not(feature = "skills"))]
                 {
@@ -3030,7 +3052,8 @@ fn classify_widget_callback_candidates(
 /// (see `GatewayManager::sole_trusted_app_upstream`). Labby aggregates every
 /// widget under one connection, so with several trusted UI upstreams the
 /// "the human is the caller" argument below no longer identifies *which*
-/// upstream's widget the human is driving.
+/// upstream's widget the human is driving. The same goes for a linked Labby: it
+/// is one upstream with the widgets of many servers behind it.
 ///
 /// This is authorization only. Labby does not confirm proxied upstream tools
 /// on any path; an upstream that wants confirmation asks for it through MRTR.
@@ -3040,7 +3063,9 @@ fn app_only_destructive_callback_exempt(
     tool: &rmcp::model::Tool,
     sole_trusted_app_upstream: Option<&str>,
 ) -> bool {
-    sole_trusted_app_upstream == Some(upstream) && upstream_tool_is_app_only(tool)
+    sole_trusted_app_upstream == Some(upstream)
+        && upstream_tool_is_app_only(tool)
+        && !labby_gateway::upstream::pool::linked_wire::is_linked_tool(tool)
 }
 
 /// True when an upstream tool declares itself callable only by its MCP App

@@ -123,7 +123,7 @@ pub const AUTHELIA_CALLBACK_PATH: &str = "/auth/oidc/callback";
 /// to `/login` there, so that is the return address Labby gives.
 pub const OIDC_CALLBACK_PATH: &str = "/login";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum InboundProviderKind {
     Google,

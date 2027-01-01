@@ -159,6 +159,7 @@ impl IntoResponse for ApiError {
             "device_host_key_changed"
             | "device_host_key_unknown"
             | "conflict"
+            | "agent_host_move_account"
             | "preview_stale"
             | "preview_unavailable"
             | "stale_document"

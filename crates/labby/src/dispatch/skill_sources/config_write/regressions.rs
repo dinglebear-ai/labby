@@ -41,7 +41,7 @@ fn a_skill_switch_edits_one_source_and_survives_an_update_of_it() {
     let mut update = prefs.sources[0].clone();
     update.disabled_skills.clear();
     update.git_ref = Some("next".into());
-    let prefs = upsert(&path, &update).unwrap();
+    let prefs = upsert(&path, &update, false).unwrap();
     assert_eq!(off(&prefs), [vec!["notes".to_string()], none.clone()]);
 
     let prefs = switch_skill(&path, "team", "notes", true).unwrap();

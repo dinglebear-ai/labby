@@ -109,7 +109,9 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
         let lease = pool
             .checkout_for(cfg.caller.subject(), first, deadline)
             .await?;
-        let run = crate::pool::holding_runner(self.run_on_lease(pool, lease, cfg, deadline));
+        // On the heap: calls nest on top of it, down to connecting an upstream.
+        let run = Box::pin(self.run_on_lease(pool, lease, cfg, deadline));
+        let run = crate::pool::holding_runner(run);
         crate::pool::going_first(first, run).await
     }
 

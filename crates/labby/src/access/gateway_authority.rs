@@ -372,9 +372,21 @@ pub(crate) async fn authorize_gateway_action(
             capability,
         )],
     );
-    let lease = authorize_action(&store, request.clone())
-        .await
-        .map_err(|error| map_authority_error(action, error))?;
+    let lease = match authorize_action(&store, request.clone()).await {
+        Ok(lease) => lease,
+        Err(error) => {
+            let error = map_authority_error(action, error);
+            if matches!(error, ToolError::Forbidden { .. })
+                && token_without_owner(&store, &identity).await
+            {
+                return Err(ToolError::Forbidden {
+                    message: TOKEN_WITHOUT_OWNER.into(),
+                    required_scopes: Vec::new(),
+                });
+            }
+            return Err(error);
+        }
+    };
     Ok(Some(GatewayActionAuthorization {
         store,
         identity,
@@ -384,6 +396,19 @@ pub(crate) async fn authorize_gateway_action(
         lease,
         action: action.to_owned(),
     }))
+}
+
+/// Why LABBY_MCP_HTTP_TOKEN is refused on a gateway whose owner signs in.
+const TOKEN_WITHOUT_OWNER: &str = "Gateway operation is not authorized. The shared token (LABBY_MCP_HTTP_TOKEN) lets a program in, but it has no owner behind it on this Labby, so it has nobody's rights. Sign in as the owner instead.";
+
+/// Whether `identity` is the shared token and no account is linked to it.
+async fn token_without_owner(store: &AccessStore, identity: &VerifiedIdentity) -> bool {
+    identity.authenticator() == labby_auth::Authenticator::StaticBearer
+        && matches!(
+            super::resolve_personal_owner(store, identity.clone()).await,
+            Err(crate::access::AccessStoreError::IdentityUnavailable
+                | crate::access::AccessStoreError::NotAuthorized)
+        )
 }
 
 fn now_millis() -> Result<u64, ToolError> {

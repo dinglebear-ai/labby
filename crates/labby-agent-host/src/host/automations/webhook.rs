@@ -120,9 +120,9 @@ struct Calls {
 }
 
 /// A call the owner wrote. In its arguments `{"$event": "/data/id"}` stands for
-/// a short field of the event and `{"$answer": true}` for the answer. Each is
-/// put in as one value and not looked at again, so neither can add an argument,
-/// change another or name the tool.
+/// a short field of the event ([`FromEvent`]) and `{"$answer": true}` for the
+/// answer. Each is put in as one value and not looked at again, so neither can
+/// add an argument, change another or name the tool.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Call {
@@ -134,7 +134,81 @@ pub(crate) struct Call {
 
 const EVENT_MARK: &str = "$event";
 const ANSWER_MARK: &str = "$answer";
-const UNKNOWN_MARK: &str = "a name with `$` in a call's arguments must be `$event` or `$answer`, alone in the object that is an argument's value";
+const UNKNOWN_MARK: &str = "a name with `$` in a call's arguments must be `$event` or `$answer`, alone in the object that is an argument's value, but for `$time` and `$optional` beside `$event`";
+
+/// The unit of a time that an event has as a number.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Unit {
+    Seconds,
+    Milliseconds,
+    Microseconds,
+}
+
+/// A field of the event as an argument.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromEvent {
+    #[serde(rename = "$event")]
+    at: Field,
+    /// Written as RFC 3339, for a tool that takes no number.
+    #[serde(rename = "$time")]
+    time: Option<Unit>,
+    /// The argument is left out when the event does not have the field.
+    #[serde(default, rename = "$optional")]
+    optional: bool,
+}
+
+impl FromEvent {
+    /// `None` when `value` does not stand for a field.
+    fn read(value: &Value) -> Option<Result<Self, &'static str>> {
+        let object = value.as_object()?;
+        let at = object.get(EVENT_MARK)?;
+        let pointers = serde_json::from_value::<Field>(at.clone());
+        if !pointers.is_ok_and(|field| !field.pointers().is_empty()) {
+            return Some(Err("`$event` takes a JSON pointer or a list of them"));
+        }
+        if let Some(unit) = object.get("$time")
+            && serde_json::from_value::<Unit>(unit.clone()).is_err()
+        {
+            return Some(Err(
+                "`$time` must be \"seconds\", \"milliseconds\" or \"microseconds\"",
+            ));
+        }
+        Some(serde_json::from_value(value.clone()).map_err(|_| UNKNOWN_MARK))
+    }
+
+    /// What stands in the argument's place, or `None` when the call cannot be
+    /// made: one with a field that is there and cannot be read could land in
+    /// the wrong place.
+    fn put(&self, event: &Value) -> Option<Put> {
+        let Some(field) = self.at.of(event) else {
+            return self.optional.then_some(Put::Nothing);
+        };
+        let value = match (self.time, field) {
+            (Some(unit), field) => {
+                let at = field.as_i64()?;
+                let at = match unit {
+                    Unit::Seconds => Timestamp::from_second(at),
+                    Unit::Milliseconds => Timestamp::from_millisecond(at),
+                    Unit::Microseconds => Timestamp::from_microsecond(at),
+                };
+                at.ok()?.to_string().into()
+            }
+            (None, Value::String(text)) if text.len() <= MAX_ID => field.clone(),
+            (None, Value::Number(_)) => field.clone(),
+            _ => return None,
+        };
+        Some(Put::Value(value))
+    }
+}
+
+/// What a part of a call's arguments becomes.
+enum Put {
+    Value(Value),
+    /// It is left out, with its name.
+    Nothing,
+}
 
 /// The value of an object that holds `mark` and nothing else.
 fn marked<'a>(value: &'a Value, mark: &str) -> Option<&'a Value> {
@@ -142,52 +216,56 @@ fn marked<'a>(value: &'a Value, mark: &str) -> Option<&'a Value> {
     object.get(mark)
 }
 
-/// `value` with what `put` gives for each part that it knows.
-fn filled(value: &Value, put: &mut impl FnMut(&Value) -> Option<Value>) -> Value {
+/// `value` with what `put` gives for each part that it knows. `None` when it is
+/// to be left out.
+fn filled(value: &Value, put: &mut impl FnMut(&Value) -> Option<Put>) -> Option<Value> {
     if let Some(new) = put(value) {
-        return new;
+        return match new {
+            Put::Value(value) => Some(value),
+            Put::Nothing => None,
+        };
     }
-    match value {
-        Value::Array(items) => items.iter().map(|item| filled(item, put)).collect(),
-        Value::Object(fields) => {
-            let fields = fields.iter();
-            let fields = fields.map(|(name, field)| (name.clone(), filled(field, put)));
-            Value::Object(fields.collect())
-        }
+    Some(match value {
+        Value::Array(items) => items.iter().filter_map(|item| filled(item, put)).collect(),
+        Value::Object(fields) => Value::Object(all_filled(fields, put)),
         other => other.clone(),
-    }
+    })
+}
+
+fn all_filled(
+    fields: &serde_json::Map<String, Value>,
+    put: &mut impl FnMut(&Value) -> Option<Put>,
+) -> serde_json::Map<String, Value> {
+    let fields = fields.iter();
+    fields
+        .filter_map(|(name, field)| Some((name.clone(), filled(field, put)?)))
+        .collect()
 }
 
 impl Call {
-    fn fill(&self, mut put: impl FnMut(&Value) -> Option<Value>) -> Self {
-        let arguments = self.arguments.iter();
-        let arguments = arguments.map(|(name, value)| (name.clone(), filled(value, &mut put)));
+    fn fill(&self, mut put: impl FnMut(&Value) -> Option<Put>) -> Self {
         Self {
             tool: self.tool.clone(),
-            arguments: arguments.collect(),
+            arguments: all_filled(&self.arguments, &mut put),
         }
     }
 
-    /// The call for `event`, or `None` when that lacks a field or has a long
-    /// one there.
+    /// The call for `event`, or `None` when that lacks a field, or has one
+    /// there that is long or not what the call takes.
     fn about(&self, event: &Value) -> Option<Self> {
         let mut missing = false;
         let call = self.fill(|value| {
-            let at = marked(value, EVENT_MARK)?.as_str()?;
-            let field = event.pointer(at).filter(|field| match field {
-                Value::String(text) => text.len() <= MAX_ID,
-                Value::Number(_) => true,
-                _ => false,
-            });
-            missing |= field.is_none();
-            Some(field.cloned().unwrap_or_default())
+            let field = FromEvent::read(value)?.ok()?;
+            let put = field.put(event);
+            missing |= put.is_none();
+            Some(put.unwrap_or(Put::Nothing))
         });
         (!missing).then_some(call)
     }
 
     /// The call with the agent's answer in it.
     pub(crate) fn with_answer(&self, answer: &str) -> Self {
-        self.fill(|value| marked(value, ANSWER_MARK).map(|_| answer.into()))
+        self.fill(|value| marked(value, ANSWER_MARK).map(|_| Put::Value(answer.into())))
     }
 
     /// Refuse one that could never be made, and note the fields it names.
@@ -206,10 +284,10 @@ impl Call {
         }
         let mut wrong = None;
         self.fill(|value| {
-            if let Some(at) = marked(value, EVENT_MARK) {
-                match at.as_str() {
-                    Some(at) => pointers.push(at.to_owned()),
-                    None => wrong = Some("`$event` takes a JSON pointer"),
+            if let Some(field) = FromEvent::read(value) {
+                match field {
+                    Ok(field) => pointers.extend_from_slice(field.at.pointers()),
+                    Err(why) => wrong = Some(why),
                 }
             } else if let Some(on) = marked(value, ANSWER_MARK) {
                 if !answered {
@@ -278,7 +356,7 @@ pub(crate) fn definition() -> AutomationTriggerDefinition {
         "readOnly": {"type": "boolean", "title": "Read only", "default": true,
             "description": "Sessions get Labby's read-only tools and web search, and nothing that changes anything. Claude only. Turn it off only when you alone write what the events say"},
         "calls": {"type": "object", "title": "Calls",
-            "description": "Tools Labby calls itself, each {tool: \"upstream::tool\", arguments}: `received` when an event arrives and `answered` when its run completed. In arguments {\"$event\": pointer} is a field of the event, and {\"$answer\": true} what the agent said last"},
+            "description": "Tools Labby calls itself, each {tool: \"upstream::tool\", arguments}: `received` when an event arrives and `answered` when its run completed. In arguments {\"$event\": pointer} is a field of the event, or the first there is of a list of pointers, and {\"$answer\": true} what the agent said last. Beside $event, $time (seconds, milliseconds or microseconds) writes a number out as a time, and $optional: true leaves the argument out when the field is not there"},
     }});
     AutomationTriggerDefinition {
         r#type: WEBHOOK.to_owned(),

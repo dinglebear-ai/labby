@@ -630,6 +630,20 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         });
     }
 
+    // The relay's public callback routes are always compiled in, so is this.
+    {
+        let meta = crate::dispatch::oauth_relay::META;
+        reg.register(RegisteredService {
+            name: meta.name,
+            description: meta.description,
+            category: category_slug(meta.category),
+            kind: registered_service_kind(meta.name, meta.category),
+            status: "available",
+            actions: crate::dispatch::oauth_relay::ACTIONS,
+            dispatch: dispatch_fn!(crate::dispatch::oauth_relay::dispatch),
+        });
+    }
+
     #[cfg(feature = "skills")]
     {
         let meta = crate::dispatch::skill_sources::META;
@@ -968,6 +982,7 @@ mod tests {
             #[cfg(feature = "skills")]
             s.insert(crate::dispatch::skill_sources::META.name);
             s.insert(crate::dispatch::doctor::META.name); // always-on
+            s.insert(crate::dispatch::oauth_relay::META.name); // always-on
             s.insert(crate::dispatch::server_logs::META.name); // always-on
             s.insert(crate::dispatch::setup::META.name); // always-on
             #[cfg(target_os = "linux")]

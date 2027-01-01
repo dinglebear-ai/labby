@@ -355,9 +355,8 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         "access" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         "doctor" => (false, derived_destructive, true, true),
-        "browser" | "gateway" | "setup" | "snippets" | "artifacts" | "skill_sources" => {
-            (false, derived_destructive, false, true)
-        }
+        "browser" | "gateway" | "oauth_relay" | "setup" | "snippets" | "artifacts"
+        | "skill_sources" => (false, derived_destructive, false, true),
         // `server_logs` is operationally read-only, but advertising it as such
         // would bypass the conservative next-hop gate described above.
         SERVER_LOGS_TOOL_NAME => (false, true, false, false),
@@ -1134,6 +1133,7 @@ mod tests {
         ("browser", false, true, false, true),
         ("gateway", false, true, false, true),
         ("lab_admin", true, false, true, false),
+        ("oauth_relay", false, true, false, true),
         ("server_logs", false, true, false, false),
         ("skill_sources", false, true, false, true),
         ("setup", false, true, false, true),

@@ -25,6 +25,7 @@ const AGENT_WORKSPACES: &str = "agent-host/workspaces";
 const CLAUDE_CODE_HOMES: &str = "agent-host/claude";
 /// The git skill source cache, fetched again from the configured sources.
 const SKILL_SOURCES: &str = "skill-sources";
+const AGENT_LIBRARY: &str = "agent-library";
 /// Log files. The commands that export and restore write to them themselves.
 const LOGS: &str = "logs";
 const AUTH_DATABASE_ENV: &str = "LABBY_AUTH_SQLITE_PATH";
@@ -1313,6 +1314,7 @@ fn is_recreated(relative: &Path) -> bool {
     relative == Path::new(AGENT_WORKSPACES)
         || relative == Path::new(CLAUDE_CODE_HOMES)
         || relative == Path::new(SKILL_SOURCES)
+        || relative == Path::new(AGENT_LIBRARY)
         || relative == Path::new(LOGS)
         // Each Codex account's home has a `tmp` with links to helper programs,
         // and a `.tmp` with a checkout of the plugins Codex offers.

@@ -25,6 +25,9 @@
 #   LABBY_INSTALL_ROLLBACK restore the previous verified binary offline (default: 0)
 #   LABBY_INSTALL_LOCAL_BINARY install an exact local candidate (requires SHA-256)
 #   LABBY_INSTALL_LOCAL_SHA256 expected digest for LABBY_INSTALL_LOCAL_BINARY
+#   LABBY_INSTALL_DOWNLOAD_TO put the verified binary in this file and install nothing
+#   LABBY_INSTALL_TARGET  with LABBY_INSTALL_DOWNLOAD_TO: another system's target
+#                         triple, e.g. aarch64-apple-darwin (default: this one)
 #   LABBY_INSTALL_NO_SETUP skip first-run setup after install (default: 0)
 #   LABBY_SETUP_ROLE      noninteractive role: server|client
 #   LABBY_SETUP_DEPLOYMENT server backend: native
@@ -35,7 +38,8 @@
 #   LABBY_SETUP_OAUTH     none|google|authelia
 #   LABBY_SETUP_NO_BROWSER 1 avoid opening a browser
 #
-# Exit status: 0 done, 3 the binary to install does not run on this system.
+# Exit status: 0 done, 3 the binary to install does not run on this system,
+# 4 there is no such release, or it has no build for this system.
 # First-run setup returns its own status; any other failure is 1.
 
 set -eu
@@ -51,6 +55,8 @@ EXPECTED_VERSION="${LABBY_INSTALL_EXPECTED_VERSION:-}"
 EXPECTED_CHANNEL="${LABBY_INSTALL_EXPECTED_CHANNEL:-}"
 LOCAL_BINARY="${LABBY_INSTALL_LOCAL_BINARY:-}"
 LOCAL_SHA256="${LABBY_INSTALL_LOCAL_SHA256:-}"
+DOWNLOAD_TO="${LABBY_INSTALL_DOWNLOAD_TO:-}"
+TARGET="${LABBY_INSTALL_TARGET:-}"
 NO_SETUP="${LABBY_INSTALL_NO_SETUP:-${LABBY_SKIP_SETUP:-0}}"
 SETUP_ROLE="${LABBY_SETUP_ROLE:-}"
 SETUP_DEPLOYMENT="${LABBY_SETUP_DEPLOYMENT:-}"
@@ -286,6 +292,11 @@ acquire_transaction_lock() {
 }
 
 target_triple() {
+    case "$TARGET" in
+        '') ;;
+        x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu|aarch64-apple-darwin) echo "$TARGET"; return ;;
+        *) fail "LABBY_INSTALL_TARGET has no build: $TARGET" ;;
+    esac
     os="$(uname -s)"
     arch="$(uname -m)"
     case "$os" in
@@ -755,6 +766,21 @@ rollback_offline() {
     say "restored verified installation ${prior_resolved} (${prior_digest}) without network access"
 }
 
+is_missing() {
+    # Whether GitHub says that $1 is not there. Only a definitive 404 does: any
+    # other failure says nothing about it.
+    missing_http=$(curl --head --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -fsSL --connect-timeout 10 --max-time 60 --retry 3 -w '%{http_code}' -o /dev/null "$1") || :
+    [ "$missing_http" = 404 ]
+}
+
+release_is_missing() {
+    # $1 = the archive. A release that lacks only its checksum is not missing.
+    is_missing "$1.sha256" && is_missing "$1" || return 1
+    say "install.sh: there is no release ${resolved_version} with a build for ${TARGET:-$(uname -s)/$(uname -m)}; the installed version was not changed."
+    # Its tag may still be there to build from.
+    [ "$ALLOW_SOURCE_FALLBACK" = 1 ] || exit 4
+}
+
 install_from_release() {
     require_release_prerequisites
     triple="$(target_triple)" || return 1
@@ -791,14 +817,19 @@ install_from_release() {
         # macOS curl can report HTTP errors as CURLE_RECV_ERROR (56).
         # Only a definitive 404 permits authenticated legacy verification.
         22:404|56:404)
-            "$GH_VERIFIER" auth status --hostname github.com >/dev/null 2>&1 ||
+            "$GH_VERIFIER" auth status --hostname github.com >/dev/null 2>&1 || {
+                ! release_is_missing "${base}/${asset}" || return 1
                 fail "This older release has no public provenance bundle; GitHub CLI must be authenticated to fetch Labby release attestations"
+            }
             ;;
         *) fail "release provenance bundle could not be retrieved; refusing authenticated fallback" ;;
     esac
 
     say "downloading ${base}/${asset} ..."
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -fsSL --connect-timeout 10 --max-time 300 --retry 3 -o "$tmp/$asset" "${base}/${asset}" || return 1
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -fsSL --connect-timeout 10 --max-time 300 --retry 3 -o "$tmp/$asset" "${base}/${asset}" || {
+        release_is_missing "${base}/${asset}" || :
+        return 1
+    }
     if curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -fsSL --connect-timeout 10 --max-time 300 --retry 3 -o "$tmp/$asset.sha256" "${base}/${asset}.sha256"; then
         sha256_check "$tmp/$asset" "$tmp/$asset.sha256" \
             || fail "checksum verification FAILED for $asset — aborting"
@@ -813,6 +844,10 @@ install_from_release() {
     bin="$tmp/labby"
     [ -f "$bin" ] && [ ! -L "$bin" ] || fail "archive $asset did not contain a 'labby' binary"
 
+    if [ -n "$DOWNLOAD_TO" ]; then
+        mv "$bin" "$DOWNLOAD_TO" || fail "cannot write $DOWNLOAD_TO"
+        return 0
+    fi
     archive_digest=$(binary_sha256 "$tmp/$asset") || fail "cannot read $asset"
     install_binary_atomic "$bin" release "$resolved_version" "$archive_digest" "$resolved_version"
 }
@@ -923,6 +958,13 @@ note_labby_on_path() {
 
 main() {
     validate_release_channel
+    if [ -n "$DOWNLOAD_TO" ]; then
+        # Never from source: that could only be a build for this system.
+        ALLOW_SOURCE_FALLBACK=0
+        install_from_release || fail "could not download the release"
+        return 0
+    fi
+    [ -z "$TARGET" ] || fail "LABBY_INSTALL_TARGET needs LABBY_INSTALL_DOWNLOAD_TO"
     print_banner
     say "[1/2] Install verified Labby binary"
     acquire_transaction_lock

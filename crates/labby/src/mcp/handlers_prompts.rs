@@ -26,6 +26,8 @@ use labby_runtime::agent_error::{AgentErrorContext, AgentErrorOrigin, AgentSideE
 
 #[cfg(feature = "gateway")]
 use crate::dispatch::upstream::pool::CapabilityCallError;
+#[cfg(feature = "gateway")]
+use labby_gateway::upstream::pool::linked_wire::{marked_via, pass_on};
 
 use crate::mcp::agent_error::{
     internal as internal_agent_error, invalid_params as invalid_params_agent_error,
@@ -48,6 +50,10 @@ use crate::mcp::pagination::{
 use crate::mcp::runtime::PromptProvenance;
 use crate::mcp::runtime::catalog_snapshot_audience;
 use crate::mcp::server::LabMcpServer;
+
+/// How long an answer to a linked Labby waits for upstreams to connect.
+#[cfg(feature = "gateway")]
+const RELAYED_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[cfg(feature = "gateway")]
 fn classify_regular_upstream_prompts(
@@ -288,17 +294,33 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
             let catalog_deadline = tokio::time::Instant::now() + pool.request_timeout();
-            self.ensure_prompt_upstreams_ready_until(&pool, catalog_deadline)
+            let allowed = self.route_scope.allowed_upstreams();
+            // The Labbys that wait for this answer.
+            let via = marked_via(Some(&context.meta));
+            let ready_by = if via.is_empty() {
+                catalog_deadline
+            } else {
+                catalog_deadline.min(tokio::time::Instant::now() + RELAYED_WAIT)
+            };
+            self.ensure_prompt_upstreams_ready_until(&pool, ready_by)
                 .await;
+            if !via.is_empty() {
+                let (_, links) = pool.split_links(allowed, &via).await;
+                pool.ensure_prompt_snapshots_allowed(Some(&links)).await;
+            }
             let builtin_name_refs: Vec<&str> = builtin_names.iter().map(String::as_str).collect();
             let upstream_prompts = pool
                 .list_upstream_prompts_with_provenance_allowed_until(
                     &builtin_name_refs,
-                    self.route_scope.allowed_upstreams(),
+                    allowed,
                     catalog_deadline,
+                    &via,
                 )
                 .await;
-            for listed in upstream_prompts {
+            for mut listed in upstream_prompts {
+                if !pass_on(&mut listed.prompt.meta, &via) {
+                    continue;
+                }
                 regular_prompt_provenance.push(PromptProvenance {
                     upstream: listed.upstream_name,
                     native_name: listed.native_name,
@@ -315,15 +337,18 @@ impl LabMcpServer {
                         oauth_subject.as_ref(),
                         &builtin_name_refs,
                         catalog_deadline,
+                        &via,
                     )
                     .await;
-                for prompt in scoped_prompts.into_iter().filter(|prompt| {
+                for mut prompt in scoped_prompts.into_iter().filter(|prompt| {
                     prompt
                         .name
                         .split_once('/')
                         .is_none_or(|(upstream, _)| self.route_scope.allows_upstream(upstream))
                 }) {
-                    prompts.accept(prompt);
+                    if pass_on(&mut prompt.meta, &via) {
+                        prompts.accept(prompt);
+                    }
                 }
             }
         }

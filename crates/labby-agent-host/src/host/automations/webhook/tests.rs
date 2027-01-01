@@ -286,6 +286,30 @@ fn a_trigger_that_cannot_work_is_refused() {
             "alone",
         ),
         (
+            called("answered", "a::b", json!({"x": {"$event": []}})),
+            "JSON pointer",
+        ),
+        (
+            called("answered", "a::b", json!({"x": {"$event": ["/id", 1]}})),
+            "JSON pointer",
+        ),
+        (
+            called("answered", "a::b", json!({"x": {"$event": ["/id", "at"]}})),
+            "JSON pointer",
+        ),
+        (
+            called(
+                "answered",
+                "a::b",
+                json!({"x": {"$event": "/at", "$time": "days"}}),
+            ),
+            "microseconds",
+        ),
+        (
+            called("answered", "a::b", json!({"x": {"$optional": true}})),
+            "alone",
+        ),
+        (
             called("answered", "a::b", json!({"x": {"$evnt": "/id"}})),
             "alone",
         ),
@@ -362,4 +386,85 @@ fn a_repeated_event_is_one_of_the_same_trigger() {
     };
     assert_eq!(event.request_id("w"), event.request_id("w"));
     assert_ne!(event.request_id("w"), event.request_id("v"));
+}
+
+/// What Roam's reactions and posts take, for a message that starts a thread
+/// and for one inside it.
+#[test]
+fn a_call_names_the_place_of_a_message() {
+    let answers = config(json!({
+        "signature": "standard",
+        "only": {"/type": ["chat.message"]},
+        "calls": {
+            "received": {"tool": "roam::reaction_add", "arguments": {
+                "timestamp": {"$event": "/data/timestamp", "$time": "microseconds"},
+                "threadTimestamp": {"$event": "/data/threadTimestamp",
+                    "$time": "microseconds", "$optional": true}}},
+            "answered": {"tool": "roam::chat_post", "arguments": {
+                "threadTimestamp": {"$event": ["/data/threadTimestamp", "/data/timestamp"]},
+                "text": {"$answer": true}}}
+        }
+    }))
+    .unwrap();
+    let calls = |thread: Value| {
+        let mut event = mention();
+        event["data"]["timestamp"] = json!(1_798_560_829_123_456_i64);
+        event["data"]["threadTimestamp"] = thread;
+        let Verdict::Run(event) = sent(&answers, &event) else {
+            unreachable!("it is asked for");
+        };
+        let answered = event.answered.unwrap().with_answer("Done");
+        (event.received.unwrap().arguments, answered.arguments)
+    };
+    let (received, answered) = calls(Value::Null);
+    assert_eq!(
+        Value::Object(received),
+        json!({"timestamp": "2026-12-29T16:13:49.123456Z"})
+    );
+    assert_eq!(
+        Value::Object(answered),
+        json!({"threadTimestamp": 1_798_560_829_123_456_i64, "text": "Done"})
+    );
+    let (received, answered) = calls(json!(1_798_560_800_000_001_i64));
+    assert_eq!(
+        Value::Object(received),
+        json!({"timestamp": "2026-12-29T16:13:49.123456Z",
+            "threadTimestamp": "2026-12-29T16:13:20.000001Z"})
+    );
+    assert_eq!(
+        answered["threadTimestamp"],
+        json!(1_798_560_800_000_001_i64)
+    );
+}
+
+/// Left out only when it is not there: a field that cannot be read could put
+/// the call in the wrong place.
+#[test]
+fn a_call_is_not_made_up_from_an_unreadable_field() {
+    let call = |argument: Value, field: Value| {
+        let config = config(
+            json!({"signature": "standard", "only": {"/type": ["chat.message"]},
+            "calls": {"received": {"tool": "a::b", "arguments": {"x": argument}}}}),
+        )
+        .unwrap();
+        let mut event = mention();
+        event["data"]["at"] = field;
+        sent(&config, &event)
+    };
+    let time =
+        |optional: bool| json!({"$event": "/data/at", "$time": "seconds", "$optional": optional});
+    for bad in [json!("soon"), json!(1.5), json!(i64::MAX), json!({"a": 1})] {
+        for optional in [false, true] {
+            let verdict = call(time(optional), bad.clone());
+            assert!(matches!(verdict, Verdict::Unreadable(_)), "{bad}");
+        }
+    }
+    assert!(matches!(
+        call(time(false), Value::Null),
+        Verdict::Unreadable(_)
+    ));
+    let Verdict::Run(event) = call(time(true), Value::Null) else {
+        unreachable!("it may be left out");
+    };
+    assert!(event.received.unwrap().arguments.is_empty());
 }
