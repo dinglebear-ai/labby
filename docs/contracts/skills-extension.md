@@ -1,31 +1,28 @@
 ---
 title: Skills extension contract
 created: 2026-08-12
-updated: 2026-12-25
+updated: 2027-01-01
 ---
 
 # Skills Extension Contract (SEP-2640)
 
-> **Status: accepted.** Core Maintainers accepted SEP-2640 on 2026-09-03.
-> Labby implements the accepted Extensions Track contract behind the `skills`
-> cargo feature. The canonical SEP branch, not the working-group mirror, is the
-> normative source.
+> **Status: final.** Core Maintainers accepted SEP-2640 on 2026-09-03. The SEP is
+> now a historical record, and the specification lives in the official Skills
+> repository. Labby implements it behind the `skills` cargo feature.
 
 ## Pinned revision
 
 | What | Value |
 |------|-------|
-| Canonical repo | `modelcontextprotocol/modelcontextprotocol` |
-| **Pinned commit** | **`d6b31a03504c15677d49b922b6b6ace0ef65728d`** (2026-09-03) |
-| Pinned file | `docs/seps/2640-skills-extension.mdx` |
-| Upstream provenance | Accepted PR #2640 on branch `sep/skills-extension` |
-| Upstream PR | [#2640](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640) — accepted |
-| Non-normative companion | `modelcontextprotocol/ext-skills` threat model, rationale, glossary, and implementation findings |
+| Canonical repo | `modelcontextprotocol/ext-skills` |
+| **Pinned commit** | **`1556add740cef9fb4322ee084f6ecaa4574fdece`** (2026-12-18) |
+| Pinned file | `specification/beta/skills.mdx`, with its types in `schema/beta/` |
+| History | [SEP-2640](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640), final. It no longer receives changes |
+| Not normative | The same repository's `docs/`: decision log, rationale and archived findings |
 
-The Working Group repository was renamed from `experimental-ext-skills` to
-`ext-skills`. Its own `AGENTS.md` says the accepted SEP branch is authoritative;
-the synchronized copy and later glossary, findings, and decision records are
-implementation guidance rather than a replacement protocol contract.
+Two requirements are newer than the SEP: `ttlMs` and `cacheScope` are required on
+`skills/get` results, and clients must honor the Agent Skills format's own
+compatibility rules. Sections below that say "SEP" were written from its text.
 
 ## Resolved questions
 
@@ -79,14 +76,16 @@ policy governs independently.
 
 **Yes, narrowly.** Verbatim:
 
-> `resources` MAY be omitted only when a skill's content is generated
-> dynamically, such that stable digests cannot be published. A skill without
-> `resources` offers no content integrity and cannot be content-bound. **Hosts
-> MAY decline to load such skills**, and server authors SHOULD expect that some
-> hosts will.
+> When a skill's content is generated dynamically, such that stable digests
+> cannot be published, the server **MUST** set `resources` to the string
+> `"dynamic"` instead of an array. An entry with no `resources` at all, or with
+> any value other than an array or `"dynamic"`, is invalid, and hosts **MUST
+> NOT** load it.
+
+Hosts may decline to load a `"dynamic"` skill.
 
 **Labby declines them.** This is an explicitly spec-sanctioned host choice, not
-a deviation. `SkillEntry::is_unverifiable` identifies them; ingest rejects them
+a deviation. A `SkillEntry` whose `resources` is `None` is one of them; ingest rejects them
 as `missing_manifest` with the reason surfaced to operators.
 
 ### 4. Which JSON-RPC error codes are defined?
@@ -446,8 +445,8 @@ tools, prompts, and resources — none of which is the method a caller needs.
 
 ## Budgets
 
-Host-chosen, not spec-mandated; SEP-2640 defines no limits and its threat model
-(T6) puts the responsibility on the host. Defined in
+The specification requires hosts to support skills of up to 512 resources and
+16 MiB. The other budgets are Labby's own choice. All are defined in
 `crates/labby-runtime/src/skills/limits.rs`.
 
 | Budget | Value |
@@ -473,8 +472,7 @@ to the code: the pinned SHA, the error-kind table, and the budget table are all
 asserted against their Rust definitions, so editing one without the other fails
 CI.
 
-A scheduled drift watcher (an extension of `scripts/ci/mcp_upstream_drift.py`)
-compares the pinned SHA against the canonical SEP branch and opens or updates an
-issue when a watched normative SEP file changes. **That issue must be triaged
-before any release touching skills aggregation** — a warn-only job nobody reads
-defeats the point of pinning.
+The weekly `MCP upstream drift` workflow compares the pinned commit with the
+official repository and opens a pull request when the specification or its schema
+changes. Deal with that pull request before any release that touches skills
+aggregation.

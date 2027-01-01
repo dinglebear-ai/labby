@@ -86,6 +86,13 @@ impl SqliteCredentialStore {
         self
     }
 
+    /// Let requests find the key of a token that the server bound to one.
+    fn remember_binding(&self, credentials: &StoredCredentials) {
+        if let Some(token) = &credentials.token_response {
+            super::dpop::remember(&self.key, &self.upstream_name, &self.subject, token);
+        }
+    }
+
     /// Restrict runtime loads to one grant configuration; `None` selects legacy PKCE.
     #[must_use]
     pub fn with_grant_binding(mut self, binding: Option<String>) -> Self {
@@ -154,6 +161,7 @@ impl CredentialStore for SqliteCredentialStore {
                     return Ok(None);
                 }
             }
+            self.remember_binding(&creds);
             Ok(Some(creds))
         })
     }
@@ -285,6 +293,7 @@ impl CredentialStore for SqliteCredentialStore {
                 .loaded_blob
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(next_blob);
+            self.remember_binding(&credentials);
             Ok(())
         })
     }
@@ -416,7 +425,7 @@ impl SqliteStateStore {
 }
 
 /// TTL for pending authorization state (5 minutes).
-const STATE_TTL_SECS: i64 = 300;
+pub(super) const STATE_TTL_SECS: i64 = 300;
 
 impl StateStore for SqliteStateStore {
     fn save<'life0, 'life1, 'async_trait>(

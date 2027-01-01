@@ -3404,6 +3404,31 @@
   },
   {
     "service": "gateway",
+    "action": "gateway.interceptors.status",
+    "description": "Show each MCP interceptor set under [mcp.extensions.interceptors] (experimental): whether it works, its resolved policy, and how often it ran, refused, changed or failed",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "platform.manage",
+    "resource_family": "gateway",
+    "params": [],
+    "returns": "InterceptorsStatus",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "gateway",
     "action": "gateway.list",
     "description": "List configured gateways using the current cached runtime snapshot without connecting upstreams",
     "destructive": false,
@@ -6735,7 +6760,7 @@
   {
     "service": "setup",
     "action": "settings.update",
-    "description": "Update non-secret operator settings with validation",
+    "description": "Kept for older clients: saves a retired switch that no longer changes anything. Use settings.config.update for settings",
     "destructive": true,
     "requires_admin": true,
     "required_scopes": [
@@ -6749,7 +6774,7 @@
         "name": "services.built_in_upstream_apis_enabled",
         "ty": "boolean",
         "required": true,
-        "description": "Enable built-in upstream API service integrations"
+        "description": "Retired switch; no built-in service reads it"
       }
     ],
     "returns": "SettingsState",
@@ -6757,7 +6782,7 @@
       "cli": false,
       "mcp": true,
       "api": true,
-      "web_ui": true
+      "web_ui": false
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",
@@ -8065,7 +8090,7 @@
   {
     "service": "stash",
     "action": "stash.download_link",
-    "description": "Make a one-time address that downloads one file without signing in",
+    "description": "Get a file onto a disk: makes a one-time address that downloads it without signing in",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -8149,7 +8174,7 @@
   {
     "service": "stash",
     "action": "stash.grants.create",
-    "description": "Grant one principal read access to an owned file",
+    "description": "Share an owned file with one person, by the principal_id that stash.recipients finds",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -8167,7 +8192,7 @@
         "name": "grantee_principal_id",
         "ty": "string",
         "required": true,
-        "description": "AccessStore-resolved durable PrincipalId"
+        "description": "The person's principal_id, from stash.recipients"
       },
       {
         "name": "owner_kind",
@@ -8299,7 +8324,7 @@
   {
     "service": "stash",
     "action": "stash.list",
-    "description": "List files available to the caller",
+    "description": "List files you can use, newest first; space=agents shows only what agents made",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -8312,6 +8337,12 @@
         "ty": "string",
         "required": false,
         "description": "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled"
+      },
+      {
+        "name": "space",
+        "ty": "agents|yours",
+        "required": false,
+        "description": "agents: only the agents folder, where what agents make goes by itself; yours: everything else"
       },
       {
         "name": "artifact_id",
@@ -8419,7 +8450,7 @@
         "name": "folder",
         "ty": "string",
         "required": true,
-        "description": "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder is kept"
+        "description": "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder or the agents folder is kept"
       },
       {
         "name": "owner_kind",
@@ -8664,6 +8695,38 @@
   },
   {
     "service": "stash",
+    "action": "stash.recipients",
+    "description": "Find people to share a file with by their name",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "resource_capability",
+    "required_capability": "platform.manage",
+    "resource_family": "stash",
+    "params": [
+      {
+        "name": "query",
+        "ty": "string",
+        "required": true,
+        "description": "Part of the person's name, at least 3 characters"
+      }
+    ],
+    "returns": "StashRecipientList",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "stash",
     "action": "stash.rename",
     "description": "Rename an owned file",
     "destructive": false,
@@ -8761,7 +8824,7 @@
   {
     "service": "stash",
     "action": "stash.save_file",
-    "description": "Save a picture or any other file as it is, from a Code Mode artifact or base64",
+    "description": "Save a picture or any other file made in a script, from a Code Mode artifact or base64; for a file on a disk use stash.upload_link",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -8785,7 +8848,7 @@
         "name": "data",
         "ty": "string",
         "required": false,
-        "description": "The file as base64, at most 8 MiB decoded; give this or artifact"
+        "description": "A small file made in a script, as base64, at most 8 MiB decoded; give this or artifact. Use stash.upload_link for a file on a disk"
       },
       {
         "name": "content_type",
@@ -8845,7 +8908,7 @@
   {
     "service": "stash",
     "action": "stash.save_text",
-    "description": "Save a private text or Markdown context document in a virtual folder",
+    "description": "Save a text or Markdown document that you wrote; for a file on a disk use stash.upload_link",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -8863,7 +8926,7 @@
         "name": "content",
         "ty": "string",
         "required": true,
-        "description": "Exact UTF-8 document, at most 512 KiB"
+        "description": "The document itself as UTF-8 text, at most 512 KiB. Never base64 and never one part of a file: use stash.upload_link for a file on a disk"
       },
       {
         "name": "format",
@@ -8894,6 +8957,12 @@
         "ty": "boolean",
         "required": false,
         "description": "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over"
+      },
+      {
+        "name": "keep_base64",
+        "ty": "boolean",
+        "required": false,
+        "description": "Save base64 as the text it is. By default a whole picture, PDF, or archive in base64 is saved as that file"
       },
       {
         "name": "owner_kind",
@@ -9073,7 +9142,7 @@
   {
     "service": "stash",
     "action": "stash.upload_link",
-    "description": "Make a one-time address that stores one uploaded file without signing in",
+    "description": "Send a file from a disk, of any size: makes a one-time address that stores what is sent to it, such as with curl -T",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],

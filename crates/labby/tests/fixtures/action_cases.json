@@ -1023,6 +1023,32 @@
   },
 {
     "service": "gateway",
+    "action": "gateway.interceptors.status",
+    "canonical_action": null,
+    "applicable_surfaces": [
+      "mcp",
+      "api"
+    ],
+    "applicable_features": [
+      "all",
+      "default",
+      "gateway-host"
+    ],
+    "scenario_kind": "live_invoke",
+    "scenario_id": "live_invoke::gateway::gateway_interceptors_status",
+    "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home",
+    "fixture_params": {
+      "fixture": "isolated_gateway_readonly",
+      "parameters": {}
+    },
+    "required": true,
+    "exclusion_reason": null,
+    "persistence_class": "none",
+    "scenario_owner": "surface_action_runner"
+  },
+{
+    "service": "gateway",
     "action": "gateway.list",
     "canonical_action": null,
     "applicable_surfaces": [
@@ -3464,8 +3490,7 @@
     "canonical_action": null,
     "applicable_surfaces": [
       "mcp",
-      "api",
-      "web_ui"
+      "api"
     ],
     "applicable_features": [
       "all",
@@ -4880,6 +4905,14 @@
     "scenario_kind": "destructive_isolated", "scenario_id": "destructive_isolated::stash::stash_delete", "minimum_evidence": "live_state_transition",
     "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_destructive", "parameters": {"file_id": "$fixture.file_id"}},
     "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "stateful_workflow_runner"
+  },
+{
+    "service": "stash", "action": "stash.recipients", "canonical_action": null,
+    "applicable_surfaces": ["mcp", "api"],
+    "applicable_features": ["all", "api-docs", "base", "default", "gateway-host", "lab-admin", "no-default", "skills"],
+    "scenario_kind": "live_invoke", "scenario_id": "live_invoke::stash::stash_recipients", "minimum_evidence": "live_success",
+    "setup_ref": "disposable-home", "fixture_params": {"fixture": "isolated_stash_readonly", "parameters": {"query": "$fixture.query"}},
+    "required": true, "exclusion_reason": null, "persistence_class": "durable", "scenario_owner": "surface_action_runner"
   },
 {
     "service": "stash", "action": "stash.grants.create", "canonical_action": null,

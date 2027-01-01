@@ -24,7 +24,7 @@ Put shared ops in `crates/labby/src/dispatch/` or their runtime. Adapters transl
 
 `labby-gateway` owns upstream pools/discovery/routing, OAuth lifecycle, and the Code Mode host; `dispatch/upstream.rs` is a compatibility shim. `labby-codemode` owns the host-neutral kernel and runner protocol, not gateway catalog wiring.
 
-`labby-apis` remains a pure SDK boundary without ambient configuration or product transports. `labby-model` is never a product dependency; unsafe code stays in `labby-winjob`/`labby-js-heap`.
+`labby-model` is never a product dependency; unsafe code stays in `labby-winjob`/`labby-js-heap`.
 
 Use configured MCP upstreams for external capabilities. Reserve built-ins for Labby state/lifecycle. Follow Service Onboarding and the Architecture crate map.
 
@@ -83,4 +83,4 @@ Plugins own skills/MCP metadata; the binary owns setup/repair and host lifecycle
 
 Regenerate `docs/generated/` with `just docs-generate` after metadata/CLI/schema changes; do not hand-edit catalogs. Keep standalone ACP/Marketplace/Fleet/Deploy retired; AHP host, Artifact discovery and Linux File Stash are separate contracts.
 
-`docs/sessions/` and `docs/superpowers/` are protected history: no edits, moves, or link audits without explicit scope and the `protected-docs-approved` label. `docs/references/` is an untracked cache, not product authority.
+`docs/sessions/` and `docs/superpowers/` live only in Git history. Adding files there needs explicit scope and the `protected-docs-approved` label. `docs/references/` is an untracked cache, not product authority.

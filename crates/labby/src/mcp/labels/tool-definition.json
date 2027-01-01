@@ -1,0 +1,53 @@
+{
+  "name": "book_trip",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "tripId": {
+        "type": "string"
+      }
+    },
+    "required": ["tripId"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "bookingId": {
+        "type": "string"
+      }
+    },
+    "required": ["bookingId"]
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "io.modelcontextprotocol/action-metadata": {
+      "outcome": "consequential"
+    }
+  },
+  "_meta": {
+    "com.example/catalog-id": "travel-1",
+    "io.modelcontextprotocol/primitive-annotations": {
+      "schemes": {
+        "undo-cost.v1": {
+          "undo": {
+            "tool": "cancel_booking",
+            "windowSec": 86400,
+            "argumentsFrom": {
+              "booking_id": "/bookingId"
+            }
+          },
+          "cost": {
+            "currency": "USD",
+            "typical": 38.5,
+            "max": 40
+          }
+        },
+        "com.example.display-group.v1": "Travel",
+        "webmcp.tool-annotations.v1": {
+          "effectHint": "consequential",
+          "outputTrustHint": "trusted"
+        }
+      }
+    }
+  }
+}

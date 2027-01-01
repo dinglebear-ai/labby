@@ -1,0 +1,67 @@
+diff --git a/src/scenarios/client/auth/dpop.ts b/src/scenarios/client/auth/dpop.ts
+index 8b16ba5..2043ae5 100644
+--- a/src/scenarios/client/auth/dpop.ts
++++ b/src/scenarios/client/auth/dpop.ts
+@@ -143,18 +143,17 @@ export class DPoPClientScenario implements Scenario {
+     this.obs = newDpopClientObservations();
+     this.tokenReqObs = newTokenReqObs();
+ 
+-    const authApp = createAuthServer(ctx, this.checks, this.authServer.getUrl, {
++    const authApp = createAuthServer(ctx, this.checks, this.server.getUrl, {
+       dpopSigningAlgValuesSupported: ['ES256'],
+       dpopTokenRequestObs: this.tokenReqObs,
+       dpopRequireNonce: this.requireNonce
+     });
+-    await this.authServer.start(authApp);
+ 
+     const app = createServer(
+       ctx,
+       this.checks,
+       this.server.getUrl,
+-      this.authServer.getUrl,
++      this.server.getUrl,
+       {
+         authMiddleware: createDpopResourceAuth(
+           this.obs,
+@@ -164,13 +163,13 @@ export class DPoPClientScenario implements Scenario {
+         )
+       }
+     );
++    app.use(authApp);
+     await this.server.start(app);
+ 
+     return { serverUrl: `${this.server.getUrl()}/mcp` };
+   }
+ 
+   async stop(): Promise<void> {
+-    await this.authServer.stop();
+     await this.server.stop();
+   }
+ 
+diff --git a/src/scenarios/client/auth/helpers/dpopToken.ts b/src/scenarios/client/auth/helpers/dpopToken.ts
+index afe5632..b9653a1 100644
+--- a/src/scenarios/client/auth/helpers/dpopToken.ts
++++ b/src/scenarios/client/auth/helpers/dpopToken.ts
+@@ -93,7 +93,12 @@ export async function mintDpopBoundToken(
+   const lifetime = options.expiresInSeconds ?? 3600;
+   const exp = options.expired ? iat - 60 : iat + lifetime;
+ 
+-  const payload: Record<string, unknown> = { ...(options.extraClaims ?? {}) };
++  // Claims that the server under test requires in its own tokens.
++  const required = JSON.parse(process.env.DPOP_TOKEN_CLAIMS ?? '{}');
++  const payload: Record<string, unknown> = {
++    ...required,
++    ...(options.extraClaims ?? {})
++  };
+   if (options.scope !== undefined) payload.scope = options.scope;
+   if (!options.omitCnf) {
+     payload.cnf = { jkt: options.jktOverride ?? options.jkt };
+@@ -103,7 +108,7 @@ export async function mintDpopBoundToken(
+     .setProtectedHeader({ alg: options.issuerKey.alg, typ: 'at+jwt' })
+     .setIssuer(options.issuer)
+     .setAudience(options.audience)
+-    .setSubject(options.subject ?? 'conformance-test-subject')
++    .setSubject(options.subject ?? required.sub ?? 'conformance-test-subject')
+     .setIssuedAt(iat)
+     .setExpirationTime(exp)
+     .sign(options.issuerKey.privateKey);

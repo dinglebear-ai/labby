@@ -5,11 +5,11 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::super::codemode_notices::{
-    NoticeError, NoticeLevel, PublishNotice, notice_write_error, now_ms, prune,
+    AlertDetails, NoticeError, NoticeLevel, PublishNotice, notice_write_error, now_ms, prune,
 };
 use super::replay::event_body;
 use super::subscriptions::disable;
-use super::types::{EventError, WebhookSecret, parse_callback};
+use super::types::{EventError, EventKind, WebhookSecret, parse_callback};
 use super::webhook::{DeliveryOutcome, WebhookAttempt};
 use super::{AgentEvents, EventAuthorityDecision};
 
@@ -18,6 +18,7 @@ const MAX_PER_INBOX_IN_FLIGHT: i64 = 4;
 const LEASE_MS: i64 = 30_000;
 const RETRY_DELAYS_MS: [i64; 7] = [1_000, 5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::dispatch) fn enqueue(
     tx: &Connection,
     notice_id: &str,
@@ -26,20 +27,22 @@ pub(in crate::dispatch) fn enqueue(
     expires: i64,
     message_id: Option<&str>,
     seq: i64,
+    alert: Option<&AlertDetails>,
 ) -> Result<(), NoticeError> {
     let map_error = |error| notice_write_error(error, message_id.is_some());
     let queued = tx
         .execute(
             "INSERT INTO agent_event_deliveries(subscription_id,notice_id,generation,next_attempt)
          SELECT id,?1,generation,?2 FROM agent_event_subscriptions
-         WHERE inbox_id=?3 AND active=1 AND expires>?2 AND (source IS NULL OR source=?4)
+         WHERE inbox_id=?3 AND active=1 AND expires>?2 AND (source=?4 OR (source IS NULL AND NOT ?6))
            AND session_messages=?5",
             params![
                 notice_id,
                 now,
                 input.inbox_id,
                 input.source,
-                message_id.is_some()
+                message_id.is_some(),
+                EventKind::of_source(&input.source) != EventKind::Notice
             ],
         )
         .map_err(map_error)?;
@@ -55,9 +58,10 @@ pub(in crate::dispatch) fn enqueue(
             &input.source,
             level,
             &input.message,
-            now,
+            alert.map_or(now, |alert| alert.at),
             expires,
             message_id,
+            alert.map(|alert| &alert.data),
         )?;
         store_body(tx, notice_id, &body).map_err(map_error)?;
     }

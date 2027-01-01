@@ -15,7 +15,9 @@ use crate::gateway::runtime::runtime_origin_tag;
 use crate::gateway::types::GatewayCatalogDiff;
 use crate::upstream::pool::UpstreamPool;
 use crate::upstream::types::UpstreamRuntimeOwner;
-use labby_runtime::catalog_notify::{SOURCE_GATEWAY_RELOAD_FULL, SOURCE_GATEWAY_RELOAD_SELECTIVE};
+use labby_runtime::catalog_notify::{
+    SOURCE_GATEWAY_RELOAD_FULL, SOURCE_GATEWAY_RELOAD_SELECTIVE, SOURCE_MCP_EXTENSIONS_SET,
+};
 use labby_runtime::error::ToolError;
 use labby_runtime::gateway_config::GatewayConfig;
 
@@ -493,6 +495,7 @@ impl GatewayManager {
         // names and normalized operator hints are intentionally rendered into
         // their descriptions. Snapshot those determinants so hint/name changes
         // publish a real tools/list_changed notification.
+        let labels_changed = labby_runtime::mcp_extensions::take_listing_change();
         let (
             old_code_mode_enabled,
             old_mcp_ui_enabled,
@@ -510,7 +513,8 @@ impl GatewayManager {
                         .code_mode
                         .advertised_surface_differs(&runtime_cfg.code_mode)
                     || current.mcp_apps != runtime_cfg.mcp_apps
-                    || current.protected_mcp_routes != runtime_cfg.protected_mcp_routes,
+                    || current.protected_mcp_routes != runtime_cfg.protected_mcp_routes
+                    || labels_changed,
                 exposure_changes(&current, &runtime_cfg),
             )
         };
@@ -945,6 +949,17 @@ impl GatewayManager {
             "gateway reconcile"
         );
         Ok(diff)
+    }
+
+    /// Tell clients to list again after `[mcp.extensions]` changed: an
+    /// extension can bring its own tools and resources.
+    pub fn notify_mcp_extensions_changed(&self) {
+        let diff = GatewayCatalogDiff {
+            tools_changed: true,
+            resources_changed: true,
+            ..GatewayCatalogDiff::default()
+        };
+        self.notify_catalog_changes(&diff, SOURCE_MCP_EXTENSIONS_SET);
     }
 
     /// `source` is the emitting site, carried through to the MCP peer fanout so

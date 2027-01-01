@@ -10,8 +10,6 @@ use std::fmt;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// Standard MCP SEP-414 `_meta` key for W3C `traceparent`.
-pub const MCP_TRACEPARENT_META_KEY: &str = "traceparent";
 /// Standard MCP SEP-414 `_meta` key for W3C `tracestate`.
 pub const MCP_TRACESTATE_META_KEY: &str = "tracestate";
 /// Standard MCP SEP-414 `_meta` key for W3C Baggage.

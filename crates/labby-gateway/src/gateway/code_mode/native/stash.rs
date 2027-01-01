@@ -17,6 +17,7 @@ impl CodeModeNativeProvider for StashFile {
         _request: CallToolRequestParams,
         _scope_restricted: bool,
         _artifacts: Option<RunArtifacts>,
+        _intercepted: Option<Arc<NativeInterception>>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>> {
         unreachable!("a resource read calls no tool")
     }
@@ -73,6 +74,7 @@ async fn a_run_reads_stash_files_only_where_it_could_call_stash() {
             &CodeModeCaller::TrustedLocal,
             CodeModeSurface::Mcp,
             &scope,
+            &|_| {},
         )
         .await
     };
@@ -106,7 +108,7 @@ async fn a_run_hands_over_stash_files_only_where_it_could_call_stash() {
         "file": {"type": "object", "x-mcp-file": {}},
         "body": {"type": "string"}
     }});
-    let hand_over = async |params: serde_json::Value, scope: ToolScope| {
+    let hand_over = async |params: Value, scope: ToolScope| {
         let stash = RunStash {
             manager: &manager,
             surface: CodeModeSurface::Mcp,

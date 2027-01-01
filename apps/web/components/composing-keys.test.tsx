@@ -43,23 +43,6 @@ test('the palette adds a server on Enter, not on a composing Enter', async () =>
   } finally { await view.unmount() }
 })
 
-test('the connect dialog probes on Enter, not on a composing Enter', async () => {
-  const { upstreamOauthApi } = await import('../lib/api/upstream-oauth-client.ts')
-  const { ConnectUpstreamDialog } = await import('./upstream-oauth/connect-upstream-dialog.tsx')
-  const original = upstreamOauthApi.probe
-  const probed: string[] = []
-  upstreamOauthApi.probe = async (url) => { probed.push(url); throw new Error('no answer') }
-  const view = await render(<ConnectUpstreamDialog open onOpenChange={() => {}} onConnected={() => {}}/>)
-  try {
-    const field = document.querySelector<HTMLInputElement>('#upstream-url')!
-    await type(field, 'https://例え.example/mcp')
-    for (const init of COMPOSING) await press(field, 'Enter', init)
-    assert.deepEqual(probed, [])
-    await press(field, 'Enter')
-    assert.deepEqual(probed, ['https://例え.example/mcp'])
-  } finally { await view.unmount(); upstreamOauthApi.probe = original }
-})
-
 test('a workflow step takes its name and dependencies on Enter, not on a composing Enter', async () => {
   const { WorkflowStepEditor } = await import('./snippets/workflow-step-editor.tsx')
   const originalFetch = globalThis.fetch
@@ -134,14 +117,13 @@ test('the command palette demo picks a result on Enter, not on a composing key',
   } finally { await view.unmount() }
 })
 
-test('Escape closes a dialog, alert dialog, sheet, drawer and popover, not while composing', async () => {
-  const [dialog, alert, sheet, drawer, popover] = await Promise.all([import('./ui/dialog.tsx'), import('./ui/alert-dialog.tsx'), import('./ui/sheet.tsx'), import('./ui/drawer.tsx'), import('./ui/popover.tsx')])
+test('Escape closes a dialog, alert dialog, sheet and popover, not while composing', async () => {
+  const [dialog, alert, sheet, popover] = await Promise.all([import('./ui/dialog.tsx'), import('./ui/alert-dialog.tsx'), import('./ui/sheet.tsx'), import('./ui/popover.tsx')])
   const field = <input aria-label="Name"/>
   const layers: Record<string, (open: boolean, onOpenChange: (open: boolean) => void, onEscapeKeyDown: () => void) => React.ReactElement> = {
     dialog: (open, onOpenChange, onEscapeKeyDown) => <dialog.Dialog open={open} onOpenChange={onOpenChange}><dialog.DialogContent onEscapeKeyDown={onEscapeKeyDown}><dialog.DialogTitle>Title</dialog.DialogTitle><dialog.DialogDescription>Body</dialog.DialogDescription>{field}</dialog.DialogContent></dialog.Dialog>,
     'alert dialog': (open, onOpenChange, onEscapeKeyDown) => <alert.AlertDialog open={open} onOpenChange={onOpenChange}><alert.AlertDialogContent onEscapeKeyDown={onEscapeKeyDown}><alert.AlertDialogTitle>Title</alert.AlertDialogTitle><alert.AlertDialogDescription>Body</alert.AlertDialogDescription>{field}</alert.AlertDialogContent></alert.AlertDialog>,
     sheet: (open, onOpenChange, onEscapeKeyDown) => <sheet.Sheet open={open} onOpenChange={onOpenChange}><sheet.SheetContent onEscapeKeyDown={onEscapeKeyDown}><sheet.SheetTitle>Title</sheet.SheetTitle><sheet.SheetDescription>Body</sheet.SheetDescription>{field}</sheet.SheetContent></sheet.Sheet>,
-    drawer: (open, onOpenChange, onEscapeKeyDown) => <drawer.Drawer open={open} onOpenChange={onOpenChange}><drawer.DrawerContent onEscapeKeyDown={onEscapeKeyDown}><drawer.DrawerTitle>Title</drawer.DrawerTitle><drawer.DrawerDescription>Body</drawer.DrawerDescription>{field}</drawer.DrawerContent></drawer.Drawer>,
     popover: (open, onOpenChange, onEscapeKeyDown) => <popover.Popover open={open} onOpenChange={onOpenChange}><popover.PopoverTrigger>Open</popover.PopoverTrigger><popover.PopoverContent onEscapeKeyDown={onEscapeKeyDown}>{field}</popover.PopoverContent></popover.Popover>,
   }
   const closedWhileComposing: string[] = []
@@ -160,19 +142,3 @@ test('Escape closes a dialog, alert dialog, sheet, drawer and popover, not while
   assert.deepEqual(closedWhileComposing, [])
 })
 
-test('the exposure policy takes a pattern on Enter, not on a composing Enter', async () => {
-  const { ExposurePolicyEditor } = await import('./gateway/exposure-policy-editor.tsx')
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () => Response.json({ config: {} })) as typeof fetch
-  const view = await render(<ExposurePolicyEditor gateway={{ id: 'one', name: 'one' } as never}/>)
-  const field = () => labelled('Allowlist pattern')
-  try {
-    for (let left = 100; left && !document.querySelector('[role="switch"]'); left--) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
-    await act(async () => document.querySelector<HTMLElement>('[role="switch"]')!.click())
-    await type(field()!, 'にほん_*')
-    for (const init of COMPOSING) await press(field()!, 'Enter', init)
-    assert.equal(field()!.value, 'にほん_*')
-    await press(field()!, 'Enter')
-    assert.equal(field()!.value, '')
-  } finally { await view.unmount(); globalThis.fetch = originalFetch }
-})

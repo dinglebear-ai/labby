@@ -443,6 +443,7 @@ impl PreparedLocalProxy {
                     authorization_servers: vec![issuer.to_string().trim_end_matches('/').into()],
                     scopes_supported: required_scopes,
                     bearer_methods_supported: vec!["header".to_string()],
+                    dpop_signing_alg_values_supported: labby_auth::dpop::advertised_algorithms(),
                 };
                 let router = if let Some(issuer_router) = issuer_router {
                     mcp_router.merge(issuer_router)

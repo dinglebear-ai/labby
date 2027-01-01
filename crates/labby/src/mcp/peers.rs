@@ -129,6 +129,18 @@ impl NotificationTarget {
         }
     }
 
+    /// The resources that a modern listener was told it will hear of.
+    pub(crate) fn resource_subscriptions(&self) -> &[String] {
+        match self {
+            Self::LegacyPeer(_) => &[],
+            Self::Subscription(sink, _) => sink
+                .accepted()
+                .resource_subscriptions
+                .as_deref()
+                .unwrap_or_default(),
+        }
+    }
+
     pub(crate) fn wants_resource_list_changed(&self) -> bool {
         match self {
             Self::LegacyPeer(_) => true,

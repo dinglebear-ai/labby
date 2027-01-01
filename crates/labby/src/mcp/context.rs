@@ -194,6 +194,27 @@ impl LabMcpServer {
         std::borrow::Cow::Borrowed(self)
     }
 
+    /// The `instructions` for this request's caller.
+    pub(super) async fn caller_instructions(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<String> {
+        let described = self
+            .peer_contract_for_request(context)
+            .instructions_context()
+            .await;
+        #[allow(unused_mut)]
+        let mut instructions = Some(super::instructions::server_instructions(&described));
+        #[cfg(feature = "gateway")]
+        if self.channel_enabled() {
+            super::claude_channel::ChannelSession::add_instructions(
+                &mut instructions,
+                self.route_runtime.local_messages.is_some(),
+            );
+        }
+        instructions
+    }
+
     pub(crate) fn request_usage_attribution(
         &self,
         context: &RequestContext<RoleServer>,

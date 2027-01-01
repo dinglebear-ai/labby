@@ -45,6 +45,20 @@ follow their own schemas.
 Every service also supports shared `help` and `schema` discovery. Generated
 MCP help lives in [../generated/mcp-help.md](../generated/mcp-help.md).
 
+## Server instructions
+
+`crates/labby/src/mcp/instructions.rs` builds the `instructions` sent with
+`initialize` and `server/discover`. Clients cut long instructions off: Claude
+Code at 4,096 characters, and at 2,048 before 2.1.296. OpenAI asks for a first
+512 characters that stand alone. Tests keep the text within 2,048 characters,
+with finding tools, Stash and the safety rules in the first 512. A Claude
+channel appends its notice rules after that.
+
+The text depends on the caller, by the same gates as `tools/list`: it names
+`codemode`, `codemode_read` and Stash only as that caller reaches them, and
+Skills only where the route serves them. `server/discover` is therefore never
+shared or cached. Leave out what a tool description or a skill already says.
+
 ## Code Mode advisory notices
 
 Write-capable Code Mode calls can register a durable inbox with
@@ -322,6 +336,10 @@ immediately, and an upstream that wants confirmation asks through its own MRTR
 retry (the upstream's `requestState` plus `inputResponses`) is forwarded to the
 upstream unchanged. See
 [Confirmation is the upstream's job](../services/UPSTREAM.md#confirmation-is-the-upstreams-job).
+One narrow exception is off by default: with
+[tool and data labels](#tool-and-data-labels-experimental) on, Code Mode asks
+before a call that is marked as impossible to undo. Being destructive is never
+enough for that question.
 
 When the client supports elicitation, destructive service actions use the shared
 2026-07-28 MRTR confirmation flow: the dispatcher returns `input_required` and
@@ -462,6 +480,10 @@ upstream). `resources/subscribe` accepts only a URI an upstream subscription
 covers; `notifications/resources/updated` is sent only for URIs the session
 subscribed to and only while subscribed.
 
+Over HTTP, `subscriptions/listen` also accepts `stash://me/files/<id>` addresses
+of File Stash, and `resourcesListChanged` covers its files. See
+[Hearing about changes](../services/STASH.md#hearing-about-changes).
+
 Hosted HTTP MCP is stateless (`NeverSessionManager`): there is no
 `Mcp-Session-Id`, no standalone `GET`/SSE stream, and rmcp ignores client
 notifications, so nothing can be pushed to a legacy HTTP client. Every push
@@ -547,6 +569,15 @@ is still running.
   empty list on the client's behalf. A legacy stateless HTTP session can
   serve none of them.
 
+### Sign-in questions
+
+A tool call to a server whose sign-in lapsed returns `input_required` with one URL
+elicitation under the key `labby.signin`, if the client declared `elicitation.url`.
+Its `requestState` is bound to the caller and the exact call. `accept` means that the
+person agreed to open the link; the retry then waits for the sign-in itself, and may
+answer with a `requestState` alone, which the client sends back without asking
+anything. See [Sign-in Links](../services/UPSTREAM.md#sign-in-links).
+
 ## Optional Extensions
 
 Extensions that Labby implements itself and that a person can turn on or off are
@@ -562,15 +593,29 @@ enabled = true
 
 | Setting | Specification | Default |
 | --- | --- | --- |
-| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions) | off |
+| `openai` | [openai/mcp-extensions](https://github.com/openai/mcp-extensions), see [OpenAI Extensions](#openai-extensions) | on |
 | `interceptors` | [experimental-ext-interceptors](https://github.com/modelcontextprotocol/experimental-ext-interceptors) | off |
 | `filesystems` | [experimental-ext-filesystems](https://github.com/modelcontextprotocol/experimental-ext-filesystems) | off |
 | `labels` | [experimental-ext-tool-annotations](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations) | off |
 | `dpop` | [ext-auth DPoP](https://github.com/modelcontextprotocol/ext-auth) | off |
 
-The registry only holds the switches. None of the five is implemented yet, so
-turning one on announces nothing and adds no method. Leave them off: an enabled
-one also hides a connected server's own version of the same extension.
+`openai` is implemented: see [OpenAI Extensions](#openai-extensions).
+
+`dpop` is implemented: it ties sign-in tokens to a key, for
+[clients of Labby](../runtime/OAUTH.md#tokens-tied-to-the-client-dpop) and for
+[Labby at connected servers](../services/UPSTREAM.md#tokens-tied-to-labby-dpop).
+It has no capability key; it shows in the OAuth metadata.
+
+`interceptors` is implemented: Labby calls the interceptors of connected servers
+and has more settings for it, see [Interceptors](../services/INTERCEPTORS.md). It
+announces nothing and adds no method.
+
+`labels` is implemented: see
+[Tool and data labels](#tool-and-data-labels-experimental).
+
+`filesystems` is only a switch so far: turning it on announces nothing and adds no
+method. Leave it off: while it is on it also hides a connected server's own
+version of the same extension.
 
 Saving `config.toml` applies a switch without a restart. With
 `LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
@@ -580,6 +625,46 @@ once, at `initialize`, so they see a change after they reconnect, and a
 changes nothing on the wire. While one is on, its server keys belong to Labby
 like those of Tasks or Skills: a connected server's declaration of them is not
 passed on, and its methods are not routed there generically.
+
+## OpenAI Extensions
+
+Labby serves parts of [OpenAI's MCP extensions](https://github.com/openai/mcp-extensions/blob/8ffe0f651cf6118f666f6c3e76904b1d98a86ae9/docs/spec.md)
+(v0.3.0) for ChatGPT. They are on by default. To turn them off:
+
+```toml
+[mcp.extensions.openai]
+enabled = false
+```
+
+| Part | What Labby does |
+| --- | --- |
+| Sidebar and tab | `labby_home` has a `global` and a `thread` entry point. Its page lists the caller's Stash files, searches them, and shows administrators which servers are connected. `/files/<file id>` is a deep link to one file. |
+| File viewer | `labby_open_file` has a `file` entry point for `.md`, `.markdown`, `.json`, `.jsonl`, `.ndjson`, `.csv`, `.tsv`, `.log`, `.toml`, `.yaml` and `.yml`. The page reads the file through ChatGPT, so its contents never reach Labby. It opens Stash files the same way, and only shows files: it does not edit them. |
+| @-mentions | Labby announces `openai/mentions` with the search tool `labby_mentions`. It finds Stash files, Labby's skills, the resources Labby already knows of connected servers, and what servers with an `openai/mentions` search of their own answer within two seconds. It asks only a search tool marked read-only (`readOnlyHint`), because `labby_mentions` itself promises to change nothing. It contacts servers Labby has not reached yet, and offers only what Labby would then read. It leaves out servers the caller signs in to personally, and asks no linked Labby to search. A server that is too slow is left out for 30 seconds. |
+| Richer forms | Where the client declares `openai/elicitation`, Labby's own confirmation is a button named after the action instead of a box to tick. |
+| Icons | Each of Labby's tools has its own icon, in every client and whatever the setting. |
+
+The three tools are read-only, need a read scope, and carry
+`_meta.ui.visibility: ["app"]`, because a person starts them from the app and not
+the model. They are served on the root route, and on protected routes that
+expose Tools, Resources and the `stash` service. A Project-bound caller does not
+get them.
+
+For connected servers:
+
+- Entry points in a tool's `_meta["openai/ui"]` pass through unchanged, also
+  behind Code Mode, for servers whose [apps are trusted](#upstream-mcp-app-trust).
+- Extended forms pass through in both protocol generations. Labby turns
+  `openai/elicitation/create` into the 2026-07-28 form and back.
+- `openai/settings` and a server's own `openai/mentions` name tools that ChatGPT
+  calls directly with the person's authority. Labby announces them only for one
+  server, and only when every named tool is that server's own and listed on the
+  route, so not behind Code Mode. A server's mentions are announced only on a
+  route without Labby's own search.
+
+Inside Code Mode, a connected server can ask with an extended form. A sidebar
+page, a file viewer and @-mentions start in the app's own interface, so a script
+cannot use them.
 
 ## Upstream Extensions
 
@@ -636,8 +721,8 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
 
 Finding servers, skills and plugins is the [`discover`](../services/DISCOVER.md)
 tool. The MCP server does not expose ACP, Marketplace, Registry-browser, Fleet/node,
-Deploy-product, or old Agent Artifact Manager tools. Historical contracts are
-preserved only under [../archive/retired-labby](../archive/retired-labby/).
+Deploy-product, or old Agent Artifact Manager tools. Historical contracts
+remain only in Git history.
 
 On Linux, File Stash uses the ordinary one-tool service shape for
 bounded metadata operations and exposes authorized file reads as
@@ -678,6 +763,135 @@ production upstreams, or test browser OAuth, keyrings or desktop UI.
 Coco can return exit zero for a partial snapshot. Inspect `listFailures` in
 addition to the process exit code. A pre-setup Stash error must stay visible;
 this is not a complete resource catalog or evidence of successful onboarding.
+
+## Tool and data labels (experimental)
+
+Labby implements the Tool Annotations Interest Group's
+[draft](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations)
+at the revision pinned in `labby_runtime::mcp_extensions`. It is off by default:
+
+```toml
+[mcp.extensions.labels]
+enabled = true
+# Your own labels on connected servers' tools. `*` stands for anything.
+irreversible = ["mail::send_*"]   # cannot be undone: Code Mode asks first
+reversible = ["tracker::close"]   # can be undone, whatever its server says
+sensitive = ["mail::*"]           # its answers hold sensitive data
+```
+
+A saved file applies at once. Your labels count over the server's own, and
+`irreversible` wins over `reversible`. The lists also cover Labby's own services
+(`labby::stash`) and Code Mode's `unraid`, `state`, `git` and `openapi`
+providers (`state::writeFile`).
+
+`irreversible` and `sensitive` match a tool behind a linked Labby under the name
+scripts use, `<link>.<server>::<tool>`, and the name it has on the linked Labby,
+however the server part is spelled. `mail::send` can therefore cover both your own
+`mail` and one behind a link. `reversible` takes a question away, so it needs the
+exact name scripts use, or the one with the link in it.
+
+**A label is a claim.** Labby has not checked what a connected server says, so
+every place that shows a label also shows its source: `server` (with its name),
+`labby`, `settings`, or `unknown` for a `ui://` resource, whose address does not
+prove which server sent it. A missing label never means safe, public or undoable.
+
+| Where | What happens while it is on |
+|---|---|
+| Labby as a server | Announces `io.modelcontextprotocol/data-labels` and `io.modelcontextprotocol/primitive-annotations` with the schemes it may write. Its own tools carry `webmcp.tool-annotations.v1` (`effectHint`), set by the furthest-reaching action. Answers of `stash`, `artifacts` and `access` are `basic.v1` `sensitive`, those of `server_logs` and `messages` also `untrusted`, and those of `discover` `untrusted` |
+| Labby as a gateway | Labels of connected servers pass through unchanged, known scheme or not. A listed tool also gets `_meta["ai.dinglebear.labby/labels"]`: whether its calls can be undone and your `sensitive` label, each with its source. A server cannot write that entry on a listed tool or an answer itself; one inside a single content block is not Labby's. A linked Labby passes its entries on, and here they count as that Labby's claims. Labby asks nothing on a direct call: the app sees the labels and decides |
+| Code Mode | Asks before a call marked as impossible to undo, and puts the labels of everything the run touched on the final answer, failed runs included |
+
+**Impossible to undo.** These count: `outcome: "irreversible"` under
+`io.modelcontextprotocol/action-metadata` (in the tool's `annotations`, or in its
+`_meta`), `{"undo": "impossible"}` under Labby's own scheme
+`ai.dinglebear.labby.undo.v1`, either of them passed on by a linked Labby, and
+your `irreversible` list. The draft's
+`undo-cost.v1` can only say how to undo a call, never that it cannot be undone.
+`destructiveHint`, `consequential` and `requiresReview` never raise the question.
+
+**Code on a linked Labby.** A script can also run code over there, with
+`<link>::codemode`, its `snippets` service or one of its saved snippets. This Labby
+does not see which tools that code calls. It asks before the whole run if a tool
+behind that link is marked as impossible to undo, or if it cannot list them, and
+names the tool. Tools that `expose_tools` hides here count too, since that code can
+still call them, and so do this Labby's own when the other one links back to it, or is too
+old to say whether it does.
+Of the `snippets` service only the actions that run a snippet count. To avoid the question, call the tools by their own names, use
+`codemode_read`, or list `<link>::codemode` under `reversible`. A linked Labby that
+is too old to list its tools is not recognized, so nothing is asked for its code.
+
+**The question** is a form (MCP elicitation) that shows the tool, who says it
+cannot be undone, and the arguments. Values that look like secrets are hidden and
+long ones shortened in the middle, each on its own, so that no argument pushes
+another out; lines before the arguments name the ones concerned.
+Invisible and text-reordering characters are written out. Only an accepted
+form with its switch turned on sends the call. A no is `confirmation_required`.
+Each call asks for itself, but a call that the person refused is not asked about
+again in that run, and after three refusals no further one is: they all fail at
+once. Questions already on the screen stay.
+
+An app that cannot show the form, or closes it with `cancel`, gets
+`confirmation_required` with an `approval_url`, as for
+[Stash](../services/STASH.md#operations-and-metadata). Nothing is sent. The person
+signs in there, reads the same question and answers. The run does not wait, so the
+agent then makes the same call again, without the calls of the script that already
+went through. A yes counts once, within 15 minutes, for the same app, caller, tool
+and arguments, and is used up even if the server then cannot be reached. These
+questions and those of Stash share one limit of 8 waiting per person; past it the
+call fails with `rate_limited`. Without `LABBY_PUBLIC_URL`, for a caller that is no person Labby
+knows (such as local stdio), for a run that came over a link (whoever signed the
+link in need not be the person asking), for `labby code run` without a selected daemon, and for a snippet run through
+the `snippets` service there is no address: they get `input_required_unsupported`. If a server or your settings mark the
+tool as impossible to undo only after that check, the call ends with
+`contract_changed`. A change on the far side of a linked Labby is seen at the next
+refresh of its tools.
+
+**The final answer's `_meta`** holds the combined labels in
+`io.modelcontextprotocol/data-labels`. They only ever ask for care: `sensitive`,
+`untrusted`, the data classes `confidential` and `restricted`, and for
+`ifc.fides.v1` always `untrusted` with `private`, once an answer claimed either.
+`data-class.v1` also collects the `regulatory` scopes and other `labels` of all
+answers. A
+claim that data is public, internal or trusted is never made for the whole run.
+Beside it is the full list in `ai.dinglebear.labby/labels`, where such claims do
+appear, each with its source:
+
+```json
+{"labels": [{"about": "tool", "on": "mail::send", "scheme": "io.modelcontextprotocol/action-metadata",
+  "value": {"outcome": "irreversible"}, "source": {"from": "server", "name": "mail"}, "times": 1}]}
+```
+
+`omitted` counts labels and values left out, because the list is long, one server
+sent many, or the answer is near `code_mode.max_response_bytes`. Your own labels and
+those about calls that cannot be undone come first and go last. The combined
+labels, a few KiB at most, always stay.
+CLI and HTTP answers show the same `_meta` as a field.
+
+The draft advises a server to send only the schemes that an app lists, and allows
+others when it cannot know who reads the result later. Labby sends every label,
+because a missing one could pass for harmless. The draft has no test suite that
+runs against a server; `mcp/labels_spec_tests.rs` checks what Labby sends against its
+schemas and examples.
+
+Where it cannot work:
+
+- The draft keeps labels out of text and `structuredContent`, so a person or
+  model sees them only when the app shows `_meta`. Many do not yet.
+- No server labels the local `state`, `git` and `openapi` providers; only
+  your lists do. Data that one run saves and a later one reads has lost its labels.
+- The `upstream_content` of a Code Mode trace holds a connected server's blocks as
+  they came, with the labels it put on them, and no source beside them.
+- A label on the definition of a resource or prompt is passed on but is not part of
+  a run's list. Labels on what the resource or prompt returns are.
+- Labby never marks its own tools as impossible to undo: one tool has many actions.
+  Its destructive actions keep their own confirmation. Listing such a tool under
+  `irreversible` asks before every action of it, so a destructive one asks twice, or more often by
+  link. `writeArtifact` cannot ask, so while `labby::stash` is listed it keeps no
+  copy in the Stash. A page that a hosted agent shows in its chat is still kept
+  for the chat's owner.
+- A failed `labby code run` reports no labels.
+- A direct call through a linked Labby is asked about here or not at all. Code
+  that runs on a linked Labby also asks there, if that Labby has this on.
 
 ## Files extension (SEP-3635)
 
@@ -764,7 +978,8 @@ may read (`{ stash: id }`), and the host checks the file against the parameter's
 `accept` and `maxSize`, sends a `FileInput` in its place, and uploads the bytes
 itself when the upstream asks. A file a tool returns is fetched, checked against its `size` and `digest`,
 and saved as a new artifact; the call's value is then
-`{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`, so one call's
+`{ result, files: [{ artifactId, name, mimeType, size, sha256, stash }] }`, where `stash`
+is its copy in the caller's [File Stash](../services/STASH.md#the-agents-space), so one call's
 output can be the next call's input; files that could not be saved are listed in
 `failedFiles` with a reason. Binary artifacts can be written with
 `writeArtifact(path, base64, { encoding: "base64" })` and read back with

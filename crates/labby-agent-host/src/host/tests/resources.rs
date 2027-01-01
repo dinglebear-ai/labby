@@ -1611,7 +1611,7 @@ fn save(desk: &Desk, run: &str, path: &str, declared: &str, text: &str) {
     std::fs::write(folder.join(path), text).unwrap();
     let session = SessionId::new("s1");
     let dispatcher = desk.host.dispatcher();
-    dispatcher.show_saved(&session, &folder, path, declared);
+    dispatcher.show_saved(&session, &folder, path, declared, true);
 }
 
 #[tokio::test]
@@ -1771,7 +1771,7 @@ async fn what_a_second_chats_agent_saves_shows_in_that_chat_also_once_moved() {
     let show = |name: &str| {
         desk.host
             .dispatcher()
-            .show_saved(&run, &folder, name, "text/html")
+            .show_saved(&run, &folder, name, "text/html", true)
     };
     show("a.html");
     let moved = json!({"channel": "ahp-chat:/two",
@@ -1780,7 +1780,7 @@ async fn what_a_second_chats_agent_saves_shows_in_that_chat_also_once_moved() {
     assert!(moved.get("error").is_none(), "{moved}");
     desk.host
         .dispatcher()
-        .show_saved(&run, &folder, "b.html", "text/html");
+        .show_saved(&run, &folder, "b.html", "text/html", true);
     assert_eq!(
         shown_in(&mut desk, "ahp-chat:/two").await,
         ["a.html", "b.html"]
@@ -1850,6 +1850,13 @@ async fn a_keeper_gets_each_version_as_it_was_when_shown() {
         assert_eq!(one.size, text.len() as u64);
         all.push((text, one));
     }
+    // One that its agent wants no copy of is shown all the same.
+    let folder = desk.top.join("labby/code-mode-artifacts/run3");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("b.html"), "five").unwrap();
+    let session = SessionId::new("s1");
+    let kept = dispatcher.show_saved(&session, &folder, "b.html", "text/html", false);
+    assert_eq!(kept, None);
     assert!(made.try_recv().is_err());
     let texts: Vec<&str> = all.iter().map(|(text, _)| text.as_str()).collect();
     assert_eq!(texts, ["one", "two", "three", "four"]);
@@ -1873,7 +1880,8 @@ async fn a_keeper_gets_each_version_as_it_was_when_shown() {
         .map(|one| desk.host.dispatcher().lock().canvas_state(&one.resource))
         .map(|state| state.unwrap().instance_id)
         .collect();
-    assert_eq!(ids, [first.id.clone(), third.id.clone()]);
+    assert_eq!(ids[..2], [first.id.clone(), third.id.clone()]);
+    assert_eq!(ids.len(), 3);
 }
 
 /// An approval refers to the text of a file change this way.

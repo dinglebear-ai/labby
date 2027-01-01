@@ -549,7 +549,9 @@ async fn an_agent_sees_a_picture_and_a_run_reads_any_file() {
         crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
     let look = async || {
         let request = Fixture::request("stash.view", &look);
-        provider.call(guard.token(), request, false, None).await
+        provider
+            .call(guard.token(), request, false, None, None)
+            .await
     };
     for _ in 0..4 {
         let CallToolResponse::Complete(result) = look().await.unwrap() else {
@@ -573,7 +575,9 @@ async fn an_agent_sees_a_picture_and_a_run_reads_any_file() {
     let view = json!({"file_id":found(&saved, "file_id")});
     let view = async || {
         let request = Fixture::request("stash.view", &view);
-        provider.call(guard.token(), request, false, None).await
+        provider
+            .call(guard.token(), request, false, None, None)
+            .await
     };
     view().await.unwrap();
     assert_eq!(view().await.unwrap_err().kind(), "quota_exceeded");
@@ -724,7 +728,9 @@ async fn an_agent_sees_two_pictures_side_by_side_before_first() {
         crate::mcp::codemode_native::register_native_request(fixture.running.service(), &context);
     let run = async |action: &str, params: &Value| {
         let request = Fixture::request(action, params);
-        provider.call(guard.token(), request, false, None).await
+        provider
+            .call(guard.token(), request, false, None, None)
+            .await
     };
     for _ in 0..2 {
         let CallToolResponse::Complete(result) = run("stash.compare", &compare).await.unwrap()
@@ -797,7 +803,7 @@ async fn an_agent_that_watches_a_folder_is_told_in_its_own_inbox() {
     let guard = crate::mcp::codemode_native::register_native_request(service, &context);
     let request = Fixture::request("stash.watch", &watch);
     let CallToolResponse::Complete(again) = provider
-        .call(guard.token(), request, false, None)
+        .call(guard.token(), request, false, None, None)
         .await
         .unwrap()
     else {
@@ -1075,5 +1081,83 @@ async fn a_picture_that_a_snippet_looks_at_comes_with_its_result() {
         .map(|image| (&*image.mime_type, &*image.data))
         .collect();
     assert_eq!(pictures, [("image/png", PNG)]);
+    fixture.close().await;
+}
+
+/// The sidebar page and the @-mentions show a person their own files only.
+#[tokio::test]
+async fn the_sidebar_page_and_mentions_offer_the_callers_own_files() {
+    async fn ask(
+        fixture: &Fixture,
+        context: RequestContext<RoleServer>,
+        tool: &'static str,
+        arguments: Value,
+    ) -> Value {
+        let request = CallToolRequestParams::new(tool)
+            .with_arguments(arguments.as_object().cloned().unwrap());
+        let (failed, answer) = complete(
+            fixture
+                .running
+                .service()
+                .boxed_call_tool_response_impl(request, context)
+                .await
+                .unwrap(),
+        );
+        assert!(!failed, "{answer}");
+        answer
+    }
+    let names = |answer: &Value, list: &str| {
+        let mut names = answer[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let fixture = fixture().await;
+    let plan = fixture.save("plan.png", "work").await;
+    fixture.save("photo.png", "").await;
+
+    let home = ask(&fixture, fixture.context(), "labby_home", json!({})).await;
+    assert_eq!(names(&home, "files"), ["photo.png", "plan.png"]);
+    let search = json!({"query":"plan"});
+    let home = ask(&fixture, fixture.context(), "labby_home", search.clone()).await;
+    assert_eq!(names(&home, "files"), ["plan.png"]);
+    assert_eq!(home["files"][0]["id"], plan.as_str());
+    let mentions = ask(
+        &fixture,
+        fixture.context(),
+        "labby_mentions",
+        search.clone(),
+    )
+    .await;
+    assert_eq!(
+        mentions["items"][0]["uri"],
+        format!("stash://me/files/{plan}")
+    );
+
+    fixture
+        .access
+        .store()
+        .await
+        .unwrap()
+        .execute_test_statement(
+            "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES('eli-link','eli','external','https://accounts.google.com','eli',NULL,'active',1,1,1,1)",
+        )
+        .await
+        .unwrap();
+    let eli = labby_auth::VerifiedIdentity::external(
+        labby_auth::Authenticator::BrowserSession,
+        "https://accounts.google.com",
+        "eli",
+    )
+    .unwrap();
+    let context = fixture.context_as(&eli, "eli");
+    let home = ask(&fixture, context.clone(), "labby_home", json!({})).await;
+    assert_eq!(home["files"], json!([]));
+    let mentions = ask(&fixture, context, "labby_mentions", search).await;
+    assert!(!mentions.to_string().contains("stash://"), "{mentions}");
     fixture.close().await;
 }

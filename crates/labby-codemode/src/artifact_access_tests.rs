@@ -30,9 +30,15 @@ async fn fixture(store: &Path, sub: &str) -> CodeModeArtifactReceipt {
     )
     .await
     .expect("write fixture");
-    enroll(&root, &mut receipt, &caller(sub), &ToolScope::default())
-        .await
-        .expect("enroll fixture");
+    enroll(
+        &root,
+        &mut receipt,
+        &caller(sub),
+        &ToolScope::default(),
+        Made::Deliberately,
+    )
+    .await
+    .expect("enroll fixture");
     receipt
 }
 
@@ -217,9 +223,15 @@ async fn artifact_access_chunks_preserve_utf8_and_reject_reserved_paths() {
     )
     .await
     .expect("write unicode");
-    enroll(&root, &mut receipt, &caller("alice"), &scope)
-        .await
-        .expect("enroll");
+    enroll(
+        &root,
+        &mut receipt,
+        &caller("alice"),
+        &scope,
+        Made::Deliberately,
+    )
+    .await
+    .expect("enroll");
     let id = receipt.artifact_id.expect("id");
     let first = dispatch_at(
         temp.path(),
@@ -422,29 +434,7 @@ async fn artifact_access_listing_skips_deleted_rows_and_enrollment_invalidates_s
     assert_eq!(listed["artifacts"][0]["artifact_id"], new);
 }
 
-#[tokio::test]
-async fn listing_reports_omitted_runs_and_receipts() {
-    let store = tempfile::tempdir().unwrap();
-    let metadata = store
-        .path()
-        .join(Ulid::new().to_string())
-        .join(METADATA_DIR);
-    std::fs::create_dir_all(&metadata).unwrap();
-    for index in 0..1001 {
-        std::fs::write(metadata.join(format!("{index}.json")), b"{}").unwrap();
-    }
-    assert!(scan_listing(store.path()).await.unwrap().incomplete);
-    let other_store = tempfile::tempdir().unwrap();
-    for index in 0..1001 {
-        std::fs::create_dir(
-            other_store
-                .path()
-                .join(Ulid::from(index as u128).to_string()),
-        )
-        .unwrap();
-    }
-    assert!(scan_listing(other_store.path()).await.unwrap().incomplete);
-}
-
+#[path = "artifact_access_listing_tests.rs"]
+mod listing_tests;
 #[path = "artifact_access_owner_tests.rs"]
 mod owner;

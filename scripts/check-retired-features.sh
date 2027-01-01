@@ -7,18 +7,7 @@ cd "$ROOT"
 failed=0
 
 forbidden_paths=(
-  crates/labby-apis/src/acp.rs
-  crates/labby-apis/src/acp
-  crates/labby-apis/src/acp_registry.rs
-  crates/labby-apis/src/acp_registry
-  crates/labby-apis/src/mcpregistry.rs
-  crates/labby-apis/src/mcpregistry
-  crates/labby-apis/src/marketplace.rs
-  crates/labby-apis/src/marketplace
-  crates/labby-apis/src/device_runtime.rs
-  crates/labby-apis/src/device_runtime
-  crates/labby-apis/src/deploy.rs
-  crates/labby-apis/src/deploy
+  crates/labby-apis
   crates/labby/src/access/dev_container.rs
   crates/labby/src/dispatch/dev_containers.rs
   crates/labby/src/dispatch/dev_containers
@@ -53,7 +42,6 @@ forbidden_paths=(
   crates/labby/src/api/services/fs.rs
   crates/labby/src/mcp/services/fs.rs
   apps/web/lib/fs
-  crates/labby-apis/src/artifact_control.rs
   crates/labby-auth/src/depot_delegation.rs
   crates/labby-auth/src/managed_depot_delegation.rs
   crates/labby-auth/src/reauth.rs
@@ -116,7 +104,7 @@ active_roots=(
   .github
 )
 
-forbidden_pattern='pub mod (acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|feature = "(acp_registry|mcpregistry|marketplace|deploy|stash)"|labby_apis::(acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|mcpregistry.url|ACP_SESSION_CWD|NodeRuntimeRole|DevicePreferences|ResolvedDeviceRuntime|Stash(Component|Revision|Origin|Provider|Target)|marketplace-stash|/v1/(acp|marketplace|nodes|fleet)|/dev/api/marketplace|marketplaceActionUrl|nodeDetailUrl|nodeLogsSearchUrl'
+forbidden_pattern='pub mod (acp|acp_registry|mcpregistry|marketplace|device_runtime|deploy)|feature = "(acp_registry|mcpregistry|marketplace|deploy|stash)"|labby_apis::|mcpregistry.url|ACP_SESSION_CWD|NodeRuntimeRole|DevicePreferences|ResolvedDeviceRuntime|Stash(Component|Revision|Origin|Provider|Target)|marketplace-stash|/v1/(acp|marketplace|nodes|fleet)|/dev/api/marketplace|marketplaceActionUrl|nodeDetailUrl|nodeLogsSearchUrl'
 retired_stash_action_pattern='"(components\.list|component\.(get|create|import|workspace|save|revisions|export|deploy)|provider\.(link|push|pull)|target\.(add|remove))"'
 retired_stash_listing_pattern='"(providers\.list|targets\.list)"'
 

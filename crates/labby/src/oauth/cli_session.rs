@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use failure::{Doing, Failure};
 use labby_auth::config::AuthConfig;
+use labby_auth::upstream::dpop::ProofHttpClient;
 use labby_auth::upstream::runtime::build_upstream_oauth_runtime_with_redirect;
 use labby_runtime::gateway_config::{UpstreamConfig, UpstreamOauthRegistration};
 use sha2::{Digest, Sha256};
@@ -661,7 +662,7 @@ pub(crate) async fn auth_client_for_root(
     root: &Path,
     server: &Url,
     http_client: reqwest::Client,
-) -> Result<Option<rmcp::transport::auth::AuthClient<reqwest::Client>>> {
+) -> Result<Option<rmcp::transport::auth::AuthClient<ProofHttpClient>>> {
     let server = server_url(server.as_str())?;
     client_at_profile(&profile_path_for_root(root, &server)?, &server, http_client)
         .await
@@ -672,7 +673,7 @@ async fn client_at_profile(
     path: &Path,
     server: &Url,
     http_client: reqwest::Client,
-) -> Result<Option<rmcp::transport::auth::AuthClient<reqwest::Client>>> {
+) -> Result<Option<rmcp::transport::auth::AuthClient<ProofHttpClient>>> {
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -701,7 +702,9 @@ async fn client_at_profile(
     if !manager.has_credentials(SUBJECT).await? {
         return Err(rmcp::transport::auth::AuthError::AuthorizationRequired.into());
     }
-    let client = manager.build_auth_client_with(SUBJECT, http_client).await?;
+    let client = manager
+        .build_auth_client_with(SUBJECT, ProofHttpClient(http_client))
+        .await?;
     // Startup refresh is covered by the profile lock above. Subsequent SDK
     // refreshes must use that same cross-process lock through the durable store.
     client.auth_manager.lock().await.set_credential_store(

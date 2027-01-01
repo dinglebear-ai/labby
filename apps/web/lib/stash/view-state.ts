@@ -1,4 +1,23 @@
-import type { StashFile, StashGrant } from './types'
+import type { StashFile, StashGrant, StashSpace } from './types'
+
+const AGENTS_FOLDER = 'agents'
+
+/** Whether a file is in this space of its owner's Stash. */
+export function inSpace(file: StashFile, space: StashSpace): boolean {
+  const folder = file.folder ?? ''
+  const agents = folder === AGENTS_FOLDER || folder.startsWith(`${AGENTS_FOLDER}/`)
+  return file.owned && agents === (space === 'agents')
+}
+
+/** A file that an address of the Stash page names, and the Team whose Stash holds it. */
+export interface LinkedFile { id: string; team?: string }
+
+export function linkedFile(search: string): LinkedFile | undefined {
+  const query = new URLSearchParams(search)
+  const id = query.get('file')
+  const team = query.get('team')
+  return id ? { id, ...(team ? { team } : {}) } : undefined
+}
 
 export function mergeFiles(previous: StashFile[], incoming: StashFile[], append: boolean): StashFile[] {
   if (!append) return incoming

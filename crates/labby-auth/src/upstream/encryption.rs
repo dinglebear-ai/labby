@@ -16,6 +16,21 @@ use thiserror::Error;
 #[derive(Clone)]
 pub struct EncryptionKey(Key);
 
+impl EncryptionKey {
+    /// A 32-byte secret for another use, HMAC-SHA256 over `label` and `parts`.
+    /// The parts keep their boundaries, so no two lists give the same input.
+    pub(crate) fn derive(&self, label: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+        use hmac::{Hmac, Mac as _};
+        let mut mac = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&self.0)
+            .expect("HMAC takes a key of any length");
+        for part in std::iter::once(&label).chain(parts) {
+            mac.update(&(part.len() as u64).to_be_bytes());
+            mac.update(part);
+        }
+        mac.finalize().into_bytes().into()
+    }
+}
+
 impl std::fmt::Debug for EncryptionKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("EncryptionKey(<redacted>)")

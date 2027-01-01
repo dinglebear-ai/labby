@@ -143,7 +143,7 @@ class WorkspaceContract(unittest.TestCase):
         model = next(p for p in self.product["packages"] if p["name"] == "labby-model")
         self.assertTrue({d["name"] for d in model["dependencies"]} <=
                         {"verify-core", "verify-scenario", "serde", "serde_json", "labby-primitives"})
-        self.assertEqual(len(self.product["workspace_members"]), 15)
+        self.assertEqual(len(self.product["workspace_members"]), 14)
 
     def test_core_dependencies_remain_pure_and_backends_are_not_activated(self) -> None:
         assert_pure_leaf_dependencies(self.toolkit["packages"])
@@ -214,8 +214,8 @@ class WorkspaceContract(unittest.TestCase):
                                          "tokio", "reqwest", "rmcp", "aws-lc-sys"}))
         product_lock = read_toml(ROOT / "Cargo.lock")
         product_names = {p["name"] for p in product_lock["package"]}
-        self.assertTrue({"verify-core", "verify-scenario", "labby-model"} <= product_names)
-        self.assertTrue(product_names.isdisjoint({"verify-runner", "labby-verify", "verify-stateright", "verify-report", "stateright", "verify-loom", "loom", "shuttle", "verify-kani", "verify-tla", "verify-alloy"}))
+        self.assertTrue({"verify-core", "labby-model"} <= product_names)
+        self.assertTrue(product_names.isdisjoint({"verify-scenario", "verify-runner", "labby-verify", "verify-stateright", "verify-report", "stateright", "verify-loom", "loom", "shuttle", "verify-kani", "verify-tla", "verify-alloy"}))
 
 
 if __name__ == "__main__":

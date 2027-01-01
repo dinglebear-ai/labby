@@ -32,23 +32,6 @@ pub const RESOURCES_DIRECTORY_READ_METHOD: &str = "resources/directory/read";
 /// MIME type a `SKILL.md` resource should carry.
 pub const SKILL_MD_MIME_TYPE: &str = "text/markdown";
 
-/// Capability payload for `io.modelcontextprotocol/skills`.
-///
-/// An empty object means the extension is supported with no optional features.
-/// Labby advertises directory reads only when the request's route serves native,
-/// manifest-backed Skills without enabled proxied Skills namespaces.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillsCapability {
-    /// Whether the server implements `resources/directory/read`. Clients MUST
-    /// NOT call that method against a server that has not set this.
-    #[serde(rename = "directoryRead", default, skip_serializing_if = "is_false")]
-    pub directory_read: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// One `{uri, digest, size}` entry from a skill's `resources` manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillResource {
@@ -133,12 +116,6 @@ pub struct SkillEntry {
 }
 
 impl SkillEntry {
-    /// True when the entry publishes no manifest, and so cannot be verified.
-    #[must_use]
-    pub fn is_unverifiable(&self) -> bool {
-        self.resources.is_none()
-    }
-
     /// Host-assigned origin parsed from this entry URI.
     #[must_use]
     pub fn origin(&self) -> Option<String> {
@@ -407,7 +384,7 @@ mod tests {
             "resources": "dynamic"
         }))
         .expect("deserializes");
-        assert!(entry.is_unverifiable());
+        assert!(entry.resources.is_none());
         let encoded = serde_json::to_value(&entry).expect("serializes");
         assert_eq!(encoded["resources"], "dynamic");
     }
@@ -481,36 +458,5 @@ mod tests {
 
         assert_eq!(result.cache_scope.as_deref(), Some(CACHE_SCOPE_PUBLIC));
         assert_eq!(result.ttl_ms, Some(60_000));
-    }
-
-    #[test]
-    fn capability_defaults_to_no_optional_features() {
-        let capability = SkillsCapability::default();
-        assert_eq!(
-            serde_json::to_value(capability).expect("serializes"),
-            json!({})
-        );
-    }
-
-    #[test]
-    fn capability_uses_the_camel_case_wire_key() {
-        // A snake_case key would serialize to something no spec-compliant peer
-        // recognizes, and would silently deserialize a real server's
-        // `directoryRead: true` as false via the field default — so the wrong
-        // key fails open, toward calling a method the server never offered.
-        let declared = SkillsCapability {
-            directory_read: true,
-        };
-        assert_eq!(
-            serde_json::to_value(&declared).expect("serializes"),
-            json!({ "directoryRead": true })
-        );
-
-        let parsed: SkillsCapability =
-            serde_json::from_value(json!({ "directoryRead": true })).expect("deserializes");
-        assert!(parsed.directory_read);
-
-        let absent: SkillsCapability = serde_json::from_value(json!({})).expect("deserializes");
-        assert!(!absent.directory_read);
     }
 }

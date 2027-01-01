@@ -25,7 +25,7 @@ The two main runtime layers are:
 supplies upstream OAuth caches, managers, and encrypted persistence.
 `labby-codemode` owns the host-neutral JavaScript kernel and runner lifecycle.
 `labby-openapi` supplies the optional OpenAPI catalog and dispatch provider.
-`labby-primitives` and `labby-apis` provide shared policies and SDK contracts.
+`labby-primitives` provides shared vocabulary and policies.
 The [manifest](Cargo.toml) owns dependency and feature definitions.
 
 Keep product registry types and action dispatch pointers outside this crate.

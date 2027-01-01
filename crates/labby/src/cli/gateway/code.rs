@@ -185,7 +185,12 @@ fn execute_code_mode(
                     None,
                 )
                 .await?;
-            Ok(serde_json::to_value(response)?)
+            let mut response = serde_json::to_value(response)?;
+            let labels = labby_gateway::labels::run_meta(&broker.labels());
+            if !labels.is_empty() {
+                response["_meta"] = labels.into();
+            }
+            Ok(response)
         })
         .await
     })

@@ -260,6 +260,7 @@ async fn granted(auth_state: &labby_auth::state::AuthState) -> Option<String> {
         token_endpoint_auth_methods: Vec::new(),
         jwks: None,
         jwks_uri: None,
+        dpop_bound_access_tokens: false,
     };
     store.register_client(client).await.unwrap();
     let saved = RefreshTokenRow {

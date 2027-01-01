@@ -33,7 +33,8 @@ fn labby_owns_a_key_only_while_its_extension_is_on() {
         is_labby_owned_extension, withholds_client_extension,
     };
     use labby_runtime::mcp_extensions::{
-        ExtensionSwitch, McpExtensionsPreferences, SWITCHES_TEST_LOCK, install, restore,
+        ExtensionSwitch, LabelsPreferences, McpExtensionsPreferences, SWITCHES_TEST_LOCK, install,
+        restore,
     };
     let _switches = SWITCHES_TEST_LOCK.lock().unwrap();
     let key = McpExtension::Filesystems.spec().server_keys[0];
@@ -42,8 +43,9 @@ fn labby_owns_a_key_only_while_its_extension_is_on() {
         filesystems: ExtensionSwitch {
             enabled: Some(true),
         },
-        labels: ExtensionSwitch {
+        labels: LabelsPreferences {
             enabled: Some(true),
+            ..Default::default()
         },
         ..Default::default()
     });

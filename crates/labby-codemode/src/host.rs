@@ -176,9 +176,14 @@ pub struct ExecCtx {
     /// the run's budget while waiting. `None` when the surface installed no
     /// broker: the host then reports the input request as unsupported.
     pub input: Option<crate::input::RunInput>,
+    /// Where the host passes on the server's own progress for this call.
+    pub progress: Option<crate::progress::CallProgress>,
     /// The run's artifacts, for files-extension file arguments and saved
     /// downloads. `None` outside a runner-driven call.
     pub artifacts: Option<crate::file_handles::RunArtifacts>,
+    /// Where the host notes the labels of tools this run calls and of answers
+    /// it reads.
+    pub labels: crate::labels::RunLabels,
 }
 
 impl ExecCtx {
@@ -192,7 +197,9 @@ impl ExecCtx {
             trace_context: None,
             step_ordinal: None,
             input: None,
+            progress: None,
             artifacts: None,
+            labels: crate::labels::RunLabels::default(),
         }
     }
 }
@@ -217,6 +224,8 @@ pub enum StepDecision {
         /// Human-readable rejection message.
         message: String,
     },
+    /// Reject the call with this complete error.
+    Refuse(Box<CodeModeCallError>),
 }
 
 /// Injects the tool source into the Code Mode kernel.
@@ -252,6 +261,27 @@ pub trait CodeModeHost: Send + Sync {
         ctx: ExecCtx,
     ) -> impl Future<Output = Result<ToolCallOutcome, CodeModeCallError>> + Send;
 
+    /// Keep a copy of an artifact that the run just saved in the caller's
+    /// Stash, and answer with what the script is told of it. `None` means that
+    /// there is no place for it, which is fine where the script did not ask.
+    fn keep_artifact(
+        &self,
+        keep: crate::ArtifactToKeep,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+        _artifacts: crate::file_handles::RunArtifacts,
+    ) -> impl Future<Output = Result<Option<Value>, ToolError>> + Send {
+        async move {
+            if keep.choice == crate::StashChoice::Unsaid {
+                return Ok(None);
+            }
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "this run has no Stash to keep the artifact in".to_string(),
+            })
+        }
+    }
+
     /// List resources for one upstream, returning read-ready URIs under the
     /// same caller and namespace restrictions as resource reads.
     fn list_resources(
@@ -274,12 +304,15 @@ pub trait CodeModeHost: Send + Sync {
     /// rules. The returned value is the serialized MCP `ReadResourceResult`.
     ///
     /// Hosts that do not expose resources reject the call by default.
+    /// The host calls `seen` with the answer as its server sent it, before an
+    /// interceptor can change or withhold it.
     fn read_resource(
         &self,
         _uri: String,
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _seen: &(dyn Fn(&Value) + Sync),
     ) -> impl Future<Output = Result<Value, ToolError>> + Send {
         async {
             Err(ToolError::Sdk {
@@ -289,10 +322,23 @@ pub trait CodeModeHost: Send + Sync {
         }
     }
 
+    /// The connected server that answers for PROMPT, when that is not the one
+    /// its id starts with.
+    fn prompt_server(
+        &self,
+        _prompt: &str,
+        _caller: &CodeModeCaller,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
     /// Resolve one caller-visible MCP Prompt through the host's existing
     /// exposure and OAuth routing policy. `prompt` accepts the stable catalog
     /// id (`prompt::<upstream>::<name>`) or the gateway's
     /// `<upstream>/<name>` spelling.
+    /// The host calls `seen` with the answer as its server sent it, before an
+    /// interceptor can change or withhold it.
     fn get_prompt(
         &self,
         _prompt: String,
@@ -300,6 +346,7 @@ pub trait CodeModeHost: Send + Sync {
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _seen: &(dyn Fn(&Value) + Sync),
     ) -> impl Future<Output = Result<Value, ToolError>> + Send {
         async {
             Err(ToolError::Sdk {
@@ -394,7 +441,8 @@ pub trait CodeModeHost: Send + Sync {
     ///
     /// `id` is the reserved `<namespace>::<method>` id; `params` are the call
     /// args (the divergence key). The default impl returns [`StepDecision::Execute`]
-    /// so local calls dispatch unchanged; no host currently overrides this hook.
+    /// so local calls dispatch unchanged. The gateway overrides it to ask the
+    /// person before a call its settings mark as impossible to undo.
     fn decide_local(
         &self,
         ctx: ExecCtx,
@@ -643,7 +691,9 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(2),
             input: None,
+            progress: None,
             artifacts: None,
+            labels: crate::labels::RunLabels::default(),
         };
         assert_eq!(ctx.seq, 7);
         assert_eq!(ctx.execution_id.as_deref(), Some("exec_abc"));

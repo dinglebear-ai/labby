@@ -393,7 +393,7 @@ impl GatewayManager {
         upstream.enabled && upstream.priority > 0.0 && upstream.oauth.is_some()
     }
 
-    fn google_provider_upstream_names(
+    pub(super) fn google_provider_upstream_names(
         config: &labby_runtime::gateway_config::GatewayConfig,
     ) -> Vec<String> {
         config
@@ -808,6 +808,7 @@ impl GatewayManager {
             elapsed_ms = started.elapsed().as_millis(),
             "upstream oauth callback: tokens stored"
         );
+        self.sign_in_finished(upstream, subject).await;
 
         if let Some(oauth_config) = manager.upstream_config().oauth.clone() {
             let _mutation_guard = self.acquire_config_mutation().await?;

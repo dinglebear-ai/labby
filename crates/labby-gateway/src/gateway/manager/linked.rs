@@ -18,6 +18,8 @@ use crate::gateway::linked_names::leading_link;
 use crate::upstream::pool::linked::LinkedLookup;
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
 
+mod labels;
+pub(crate) use labels::runs_code as runs_linked_code;
 /// What this Labby lists to one that links to it.
 mod list;
 mod snippets;
@@ -373,6 +375,15 @@ impl GatewayManager {
         {
             Ok(target) => Ok((target.link, target.tool)),
             Err(_) => Err(unknown()),
+        }
+    }
+
+    /// The configured upstream that a marked call to ID goes to.
+    pub async fn marked_tool_upstream(&self, id: &str, scope: &ToolScope) -> Option<String> {
+        let (namespace, _) = labby_codemode::split_namespaced_id(id)?;
+        match self.canonical_code_mode_upstream(namespace, scope).await {
+            Ok(upstream) => Some(upstream),
+            Err(_) => self.named_link(namespace).await,
         }
     }
 

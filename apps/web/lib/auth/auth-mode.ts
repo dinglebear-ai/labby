@@ -1,8 +1,3 @@
-export function hasApiTokenAuth(_token?: string) {
-  void _token
-  return false
-}
-
 export function isStandaloneBearerAuthMode(
   _token?: string,
 ) {

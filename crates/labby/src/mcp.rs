@@ -1,10 +1,12 @@
-//! MCP transport layer — the translation between `labby-apis` clients and
+//! MCP transport layer — the translation between Labby operations and
 //! the Model Context Protocol. See `crates/labby/src/mcp/CLAUDE.md` for
 //! the full rulebook on dispatch, envelopes, and the shared catalog.
 
 pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;
+#[cfg(feature = "gateway")]
+mod approval_page;
 #[cfg(feature = "gateway")]
 pub(crate) mod bound_access;
 #[cfg(feature = "gateway")]
@@ -19,6 +21,8 @@ pub(crate) mod catalog_churn;
 pub(crate) mod catalog_coalesce;
 pub(crate) mod catalog_notifications;
 #[cfg(feature = "gateway")]
+pub(crate) mod channel_alerts;
+#[cfg(feature = "gateway")]
 pub(crate) mod claude_channel;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_input;
@@ -26,6 +30,8 @@ pub(crate) mod codemode_input;
 pub(crate) mod codemode_input_inline;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_native;
+#[cfg(feature = "gateway")]
+pub(crate) mod codemode_progress;
 pub mod completion;
 pub mod context;
 pub mod elicitation;
@@ -44,10 +50,15 @@ pub mod handlers_resources;
 pub mod handlers_tools;
 #[cfg(feature = "gateway")]
 pub mod in_process_peer;
+mod instructions;
+#[cfg(feature = "gateway")]
+pub(crate) mod labels;
 pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;
 // These tests drive the stdio bridge, which only exists with the gateway.
+#[cfg(feature = "gateway")]
+mod interceptors;
 #[cfg(all(test, feature = "gateway"))]
 mod legacy_input_tests;
 pub mod logging;
@@ -55,6 +66,8 @@ pub mod meta;
 pub(crate) mod native_metadata;
 #[cfg(feature = "gateway")]
 mod notice_identity;
+#[cfg(feature = "gateway")]
+pub(crate) mod openai;
 pub(crate) mod origin_guard;
 pub(crate) mod pagination;
 pub(crate) mod peer_contract;
@@ -72,11 +85,15 @@ pub(crate) mod resource_execution;
 pub mod resource_proxy;
 pub mod result_format;
 pub(crate) mod route_scope;
+#[cfg(feature = "gateway")]
+mod run_alert;
 pub(crate) mod runtime;
 pub mod server;
 pub mod services;
 #[cfg(feature = "gateway")]
 pub(crate) mod session_messages;
+#[cfg(feature = "gateway")]
+pub(crate) mod sign_in;
 #[cfg(feature = "skills")]
 pub mod skills;
 #[cfg(feature = "skills")]
@@ -95,7 +112,5 @@ mod upstream_error_passthrough_tests;
 #[cfg(all(test, feature = "gateway"))]
 mod upstream_resource_links_tests;
 
-#[allow(unused_imports)]
 pub use envelope::{ToolEnvelope, ToolError};
-#[allow(unused_imports)]
 pub use registry::ToolRegistry;

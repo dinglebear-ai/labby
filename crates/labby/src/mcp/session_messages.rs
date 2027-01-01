@@ -113,9 +113,9 @@ pub(super) async fn execute(
         .message_request(binding, input)
         .await
         .map_err(tool_error)?;
-    Ok(CallToolResponse::Complete(CallToolResult::structured(
-        result,
-    )))
+    let mut result = CallToolResult::structured(result);
+    super::labels::label_own_answer(TOOL_NAME, "", &mut result.meta);
+    Ok(CallToolResponse::Complete(result))
 }
 
 pub(super) fn hidden() -> ErrorData {

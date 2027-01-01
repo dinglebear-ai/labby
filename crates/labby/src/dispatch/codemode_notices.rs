@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use super::agent_events::AlertKind;
+
 pub(crate) const MAX_NOTICE_BATCH_BYTES: usize = 1024;
 pub(crate) const MAX_ACKS: usize = 32;
 const MAX_PENDING: i64 = 2_000;
@@ -21,6 +23,17 @@ const MAX_KEPT: i64 = 4_000;
 const MAX_KEPT_PER_RECIPIENT: i64 = 256;
 const MAX_INBOXES: i64 = 2_000;
 const MAX_BATCH: usize = 3;
+/// The producer of alerts about Labby itself.
+const ALERT_PRODUCER: &str = "labby.alerts";
+/// Alerts that wait for one recipient; older ones only stay replayable.
+const MAX_PENDING_ALERTS: i64 = 8;
+/// Alerts one recipient can replay, and all recipients together. They are
+/// counted apart from other notices, which alerts must never crowd out.
+const MAX_ALERTS_PER_RECIPIENT: i64 = 32;
+const MAX_ALERTS: i64 = 2_000;
+/// A `next_attempt` that never comes: not for Code Mode results.
+const NEVER: i64 = i64::MAX;
+const MAX_ALERT_DATA_BYTES: usize = 8 * 1024;
 const INBOX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 pub(crate) const SCHEMA_VERSION: i64 = 5;
 const MAX_CONVERSATION_INBOXES_PER_ACTOR: i64 = 32;
@@ -625,9 +638,37 @@ impl NoticeStore {
             return Err(NoticeError::Forbidden);
         }
         validate_publish(&input)?;
+        // An alert's source is its event type. Only `publish_alert` may use one.
+        if AlertKind::named(&input.source).is_some() {
+            return Err(NoticeError::Invalid);
+        }
         let publisher = self.clone();
         self.run(move |db| {
             let receipt = publish_at(db, &producer.actor, &input, now_ms())?;
+            if !receipt.duplicate {
+                publisher.notify_published([input.inbox_id.as_str()]);
+            }
+            Ok(receipt)
+        })
+        .await
+    }
+
+    /// Publish one alert about Labby itself, with the data its event type
+    /// describes. Nobody has to acknowledge alerts, so only the newest few wait
+    /// in an inbox and the rest leave room for other notices. All of them stay
+    /// readable from a cursor until they expire.
+    pub(crate) async fn publish_alert(
+        &self,
+        input: PublishNotice,
+        alert: AlertDetails,
+    ) -> Result<PublishReceipt, NoticeError> {
+        validate_publish(&input)?;
+        if serde_json::to_vec(&alert.data).map_or(true, |data| data.len() > MAX_ALERT_DATA_BYTES) {
+            return Err(NoticeError::Invalid);
+        }
+        let publisher = self.clone();
+        self.run(move |db| {
+            let receipt = publish_in(db, ALERT_PRODUCER, &input, now_ms(), Some(&alert))?;
             if !receipt.duplicate {
                 publisher.notify_published([input.inbox_id.as_str()]);
             }
@@ -651,11 +692,32 @@ impl NoticeStore {
         &self,
         recipient: NoticeRecipient,
         alternate: Option<NoticeRecipient>,
-        accept: impl FnMut(&NoticeBatch) -> Option<T> + Send + 'static,
+        mut accept: impl FnMut(&NoticeBatch) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, NoticeError> {
         let key = recipient.key()?;
         let alternate = alternate.as_ref().map(NoticeRecipient::key).transpose()?;
-        self.run(move |db| deliver_at(db, &key, alternate.as_deref(), now_ms(), false, accept))
+        let offer = move |batch: &NoticeBatch| {
+            let accepted = accept(batch)?;
+            let ids = batch.notifications.iter().map(|notice| notice.id.clone());
+            Some((accepted, ids.collect::<Vec<_>>()))
+        };
+        let offered = self
+            .run(move |db| deliver_at(db, &key, alternate.as_deref(), now_ms(), false, offer))
+            .await?;
+        let Some((accepted, shown)) = offered else {
+            return Ok(None);
+        };
+        // A step of its own: an offer that came too late to be used stays due.
+        // If this fails, an alert is shown again at worst.
+        if let Err(error) = self.run(move |db| end_alert_offers(db, &shown)).await {
+            tracing::debug!(kind = error.kind(), "shown alerts could not be settled");
+        }
+        Ok(Some(accepted))
+    }
+
+    /// The channel sent NOTICE. If it is an alert, do not offer it again.
+    pub(crate) async fn channel_sent(&self, notice: String) -> Result<(), NoticeError> {
+        self.run_event_settled(move |db| end_alert_offers(db, &[notice]))
             .await
     }
 
@@ -706,6 +768,17 @@ impl NoticeStore {
 /// The durable inbox of the installation at `root`.
 pub(crate) fn inbox_path(root: &Path) -> std::path::PathBuf {
     root.join("agent-notifications").join("inbox.sqlite3")
+}
+
+/// What an alert about Labby itself has beside a notice.
+#[derive(Clone, Debug)]
+pub(crate) struct AlertDetails {
+    pub data: serde_json::Value,
+    /// When it happened, in Unix milliseconds. Its lifetime starts then, also
+    /// when a reader that comes back gets it later.
+    pub at: i64,
+    /// Whether Code Mode results and a channel offer it, as they do notices.
+    pub offered: bool,
 }
 
 /// A location check, not a credential. Salt the canonical root with the
@@ -887,10 +960,20 @@ fn publish_at(
     input: &PublishNotice,
     now: i64,
 ) -> Result<PublishReceipt, NoticeError> {
+    publish_in(db, actor, input, now, None)
+}
+
+fn publish_in(
+    db: &mut Connection,
+    actor: &str,
+    input: &PublishNotice,
+    now: i64,
+    alert: Option<&AlertDetails>,
+) -> Result<PublishReceipt, NoticeError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     prune(&tx, now)?;
     notice_inbox_expiry(&tx, input, now, false)?;
-    let payload = notice_payload(input)?;
+    let payload = notice_payload(input, alert)?;
     let prior: Option<(String, String)> = tx
         .query_row(
             "SELECT id,payload FROM agent_notices WHERE inbox_id=? AND producer=? AND dedupe_key=?",
@@ -908,8 +991,12 @@ fn publish_at(
             duplicate: true,
         });
     }
-    let mut admission = admit_notice_targets(&tx, std::slice::from_ref(&input.inbox_id))?;
-    let receipt = insert_notice_in(&tx, &mut admission, actor, input, now, None)?;
+    let mut admission = if alert.is_some() {
+        admit_alert(&tx, &input.inbox_id, now)?
+    } else {
+        admit_notice_targets(&tx, std::slice::from_ref(&input.inbox_id))?
+    };
+    let receipt = insert_notice_in(&tx, &mut admission, actor, input, now, None, alert)?;
     tx.commit()?;
     tracing::debug!(
         subsystem = "agent_notifications",
@@ -936,14 +1023,54 @@ fn notice_inbox_expiry(
     .ok_or(NoticeError::NotFound)
 }
 
-fn notice_payload(input: &PublishNotice) -> Result<String, NoticeError> {
-    serde_json::to_string(&(
-        input.source.as_str(),
-        input.level,
-        input.message.as_str(),
-        input.ttl_seconds,
-    ))
+fn notice_payload(
+    input: &PublishNotice,
+    alert: Option<&AlertDetails>,
+) -> Result<String, NoticeError> {
+    let (source, message) = (input.source.as_str(), input.message.as_str());
+    match alert {
+        None => serde_json::to_string(&(source, input.level, message, input.ttl_seconds)),
+        Some(alert) => {
+            serde_json::to_string(&(source, input.level, message, input.ttl_seconds, &alert.data))
+        }
+    }
     .map_err(|_| NoticeError::Invalid)
+}
+
+/// Make room for one more alert in this inbox: acknowledge all but the newest
+/// few that still wait, and end the oldest that can be replayed.
+fn admit_alert(tx: &Connection, inbox: &str, now: i64) -> Result<NoticeAdmission, NoticeError> {
+    let kept: i64 = tx.query_row(
+        "SELECT count(*) FROM agent_notices WHERE producer=?",
+        [ALERT_PRODUCER],
+        |row| row.get(0),
+    )?;
+    if kept >= MAX_ALERTS {
+        return Err(NoticeError::Full);
+    }
+    let older = tx
+        .prepare(
+            "SELECT id FROM agent_notices
+             WHERE inbox_id=?1 AND producer=?2 AND acknowledged=0
+             ORDER BY seq DESC LIMIT -1 OFFSET ?3",
+        )?
+        .query_map(
+            params![inbox, ALERT_PRODUCER, MAX_PENDING_ALERTS - 1],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in older {
+        tx.execute("UPDATE agent_notices SET acknowledged=1 WHERE id=?", [&id])?;
+        stop_notice_delivery_in(tx, &id)?;
+    }
+    // Expiry, unlike deletion, waits for a webhook request that is under way.
+    tx.execute(
+        "UPDATE agent_notices SET expires=?3 WHERE id IN
+            (SELECT id FROM agent_notices WHERE inbox_id=?1 AND producer=?2 AND expires>?3
+             ORDER BY seq DESC LIMIT -1 OFFSET ?4)",
+        params![inbox, ALERT_PRODUCER, now, MAX_ALERTS_PER_RECIPIENT - 1],
+    )?;
+    Ok(NoticeAdmission(BTreeSet::from([inbox.to_owned()])))
 }
 
 /// Single-use admission for each target within the caller's write transaction.
@@ -959,8 +1086,9 @@ pub(super) fn admit_notice_targets(
     }
     let counts = |r: &rusqlite::Row<'_>| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
     let (kept, pending) = tx.query_row(
-        "SELECT count(*),count(*) FILTER (WHERE acknowledged=0) FROM agent_notices",
-        [],
+        "SELECT count(*),count(*) FILTER (WHERE acknowledged=0) FROM agent_notices
+         WHERE producer<>?",
+        [ALERT_PRODUCER],
         counts,
     )?;
     let added = ids.len() as i64;
@@ -968,10 +1096,11 @@ pub(super) fn admit_notice_targets(
         return Err(NoticeError::Full);
     }
     let mut owned = tx.prepare(
-        "SELECT count(*),count(*) FILTER (WHERE acknowledged=0) FROM agent_notices WHERE inbox_id=?",
+        "SELECT count(*),count(*) FILTER (WHERE acknowledged=0) FROM agent_notices
+         WHERE inbox_id=? AND producer<>?",
     )?;
     for inbox in &ids {
-        let (kept, pending) = owned.query_row([inbox], counts)?;
+        let (kept, pending) = owned.query_row([inbox.as_str(), ALERT_PRODUCER], counts)?;
         if pending >= MAX_PER_RECIPIENT || kept >= MAX_KEPT_PER_RECIPIENT {
             return Err(NoticeError::Full);
         }
@@ -986,6 +1115,7 @@ pub(super) fn insert_notice_in(
     input: &PublishNotice,
     now: i64,
     message_id: Option<&str>,
+    alert: Option<&AlertDetails>,
 ) -> Result<PublishReceipt, NoticeError> {
     if !admission.0.remove(&input.inbox_id) {
         return Err(NoticeError::Invalid);
@@ -993,7 +1123,13 @@ pub(super) fn insert_notice_in(
     validate_publish_reference(input, message_id)?;
     let inbox_expires = notice_inbox_expiry(tx, input, now, message_id.is_some())?;
     let id = format!("notice_{}", ulid::Ulid::new());
-    let expires = now
+    let created = alert.map_or(now, |alert| alert.at);
+    let next_attempt = if alert.is_none_or(|alert| alert.offered) {
+        0
+    } else {
+        NEVER
+    };
+    let expires = created
         .saturating_add(i64::from(input.ttl_seconds) * 1_000)
         .min(inbox_expires);
     let level = match input.level {
@@ -1011,13 +1147,13 @@ pub(super) fn insert_notice_in(
         .map_err(|error| notice_write_error(error, message_id.is_some()))?;
     tx.execute(
         "INSERT INTO agent_notices
-            (id,inbox_id,producer,dedupe_key,payload,source,level,message,created,expires,message_id,seq)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-        params![id, input.inbox_id, actor, input.dedupe_key, notice_payload(input)?, input.source,
-            level, input.message, now, expires, message_id, seq],
+            (id,inbox_id,producer,dedupe_key,payload,source,level,message,created,expires,message_id,seq,next_attempt)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![id, input.inbox_id, actor, input.dedupe_key, notice_payload(input, alert)?, input.source,
+            level, input.message, created, expires, message_id, seq, next_attempt],
     )
     .map_err(|error| notice_write_error(error, message_id.is_some()))?;
-    super::agent_events::enqueue(tx, &id, input, now, expires, message_id, seq)?;
+    super::agent_events::enqueue(tx, &id, input, now, expires, message_id, seq, alert)?;
     Ok(PublishReceipt {
         id,
         duplicate: false,
@@ -1082,6 +1218,19 @@ pub(super) fn stop_notice_delivery_in(tx: &Connection, id: &str) -> Result<(), N
     )?;
     Ok(())
 }
+
+/// An alert is news, not a task: once shown, it is not offered again, whether
+/// it is acknowledged or not. Other notices keep their retries.
+fn end_alert_offers(db: &Connection, shown: &[String]) -> Result<(), NoticeError> {
+    for id in shown {
+        db.execute(
+            "UPDATE agent_notices SET next_attempt=?1 WHERE id=?2 AND producer=?3",
+            params![NEVER, id, ALERT_PRODUCER],
+        )?;
+    }
+    Ok(())
+}
+
 fn deliver_at<T>(
     db: &mut Connection,
     key: &str,
@@ -1100,10 +1249,10 @@ fn deliver_at<T>(
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let total: i64 = tx.query_row(
-        "SELECT count(*) FROM agent_notices WHERE acknowledged=0 AND expires>?3
+        "SELECT count(*) FROM agent_notices WHERE acknowledged=0 AND expires>?3 AND next_attempt<?5
          AND (?4 OR message_id IS NULL)
          AND inbox_id IN (SELECT id FROM agent_inboxes WHERE recipient IN (?1,?2) AND expires>?3)",
-        params![key, alternate, now, include_message_refs],
+        params![key, alternate, now, include_message_refs, NEVER],
         |r| r.get(0),
     )?;
     let notices = {

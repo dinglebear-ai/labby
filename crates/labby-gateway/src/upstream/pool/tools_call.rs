@@ -319,6 +319,7 @@ fn call_tool_once_with_header_recovery_cancel_aware<'a>(
                 upstream_name,
                 params,
                 options,
+                None,
             )
         };
         match once(params.clone()).await {
@@ -396,6 +397,7 @@ impl UpstreamPool {
             .map_err(|error| {
                 let message = error.to_string();
                 self.rate_limited_connect_error(config, subject, &message)
+                    .or_else(|| super::sign_in_required::sign_in_connect_error(&error))
                     .unwrap_or(CapabilityCallError::Transport { message })
             })?;
         let links = ResourceLinks::for_config(config, &peer);
@@ -448,6 +450,7 @@ impl UpstreamPool {
             .map_err(|error| {
                 let message = error.to_string();
                 self.rate_limited_connect_error(config, subject, &message)
+                    .or_else(|| super::sign_in_required::sign_in_connect_error(&error))
                     .unwrap_or(CapabilityCallError::Transport { message })
             })?;
         let links = ResourceLinks::for_config(config, &peer);
@@ -899,6 +902,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1015,6 +1019,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1103,6 +1108,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1200,6 +1206,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1299,6 +1306,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1411,6 +1419,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1499,6 +1508,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 
@@ -1581,6 +1591,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                progress: Default::default(),
             },
         );
 

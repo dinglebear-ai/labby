@@ -1,8 +1,8 @@
 //! Saves the artifacts that hosted agents make to their owner's Stash.
 //!
 //! The agent host hands over each version, in order and with nobody connected.
-//! It becomes the owner's own item, checked as if the owner saved it, and stays
-//! off for agents until the owner turns it on.
+//! It becomes the owner's own item, checked as if the owner saved it. Agents may
+//! use it, as one made it, until the owner turns it off.
 
 use std::io::{Read as _, Seek as _};
 use std::pin::Pin;

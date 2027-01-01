@@ -8,7 +8,7 @@ const REPO_ROOT = resolve(APP_DIR, '../..')
 const DEFAULT_SOURCE_DIR = join(REPO_ROOT, 'docs')
 const DEFAULT_OUTPUT_DIR = join(APP_DIR, 'public', '_docs')
 
-const EXCLUDED_TOP_LEVEL_DIRECTORIES = new Set(['archive', 'sessions', 'superpowers'])
+const EXCLUDED_TOP_LEVEL_DIRECTORIES = new Set(['sessions', 'superpowers'])
 const EXCLUDED_BASENAMES = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'])
 
 function normalizeDocPath(value) {

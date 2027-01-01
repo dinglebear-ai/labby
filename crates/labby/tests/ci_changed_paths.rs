@@ -245,7 +245,7 @@ fn linux_build_preflight_installs_nothing_when_prerequisites_are_present() {
     );
     assert_eq!(
         fs::read_to_string(&probe_marker).expect("fake pkg-config probes"),
-        "--exists openssl\n--exists dbus-1\n--exists libcap-ng\n",
+        "--exists openssl\n--exists dbus-1\n",
         "the preflight must run each real probe through the fixture executable"
     );
 
@@ -308,8 +308,9 @@ fn verification_workspace_changes_route_to_the_required_jobs() {
     assert_eq!(out["web"], "false");
     assert_eq!(out["release"], "false");
 
-    // The product's M3 model imports verify-core and verify-scenario, so edits
-    // to those shared crates must also exercise the product Rust matrix.
+    // The product's M3 model imports verify-core, and verify-scenario is
+    // routed with it, so edits to either must also exercise the product Rust
+    // matrix.
     let out = classify(
         "pull_request",
         &[
@@ -630,7 +631,6 @@ fn acp_client_dispositions_check_runs_when_its_inputs_change() {
 #[test]
 fn historical_doc_work_products_skip_docs_check() {
     for path in [
-        "docs/archive/retired-labby/README.md",
         "docs/sessions/2026-08-18-example.md",
         "docs/superpowers/plans/example.md",
     ] {
@@ -1403,7 +1403,7 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     let feature_slices = workflow
         .split("  feature-slices:\n")
         .nth(1)
-        .and_then(|section| section.split("\n  gateway-slice-tests:").next())
+        .and_then(|section| section.split("\n  gateway-slice-check:").next())
         .expect("feature-slices job");
     assert!(
         feature_slices
@@ -1527,10 +1527,6 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     let builds = &parsed["jobs"]["test-build"]["strategy"]["matrix"];
     assert_eq!(builds["suite"], serde_json::json!(["labby"]));
     assert_eq!(builds["archive"], serde_json::json!(["integration"]));
-    let gateway = &parsed["jobs"]["gateway-test-build"]["strategy"]["matrix"];
-    assert_eq!(gateway["suite"], serde_json::json!(["gateway"]));
-    assert_eq!(gateway["archive"], builds["archive"]);
-    assert_eq!(gateway["include"], builds["include"]);
     assert_eq!(
         builds["include"],
         serde_json::json!([{"archive": "integration", "targets": "--bins --test '*'"}])
@@ -1547,8 +1543,8 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     for required in [
         "cargo nextest archive --locked --timings --zstd-long",
         "target/cargo-timings/cargo-timing.html",
-        "(matrix.suite == 'gateway' || matrix.archive == 'labby') && '-p labby' || '--workspace'",
-        "matrix.suite == 'gateway' && '--no-default-features --features gateway,proxy-testkit' || '--all-features'",
+        "matrix.archive == 'labby' && '-p labby' || '--workspace'",
+        "--all-features \\",
         "${{ matrix.targets }}",
         "name: nextest-archive-${{ matrix.suite }}-${{ matrix.archive }}",
     ] {
@@ -1569,8 +1565,6 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
         "test",
         "libraries-test-build",
         "libraries-test",
-        "gateway-test-build",
-        "gateway-slice-tests",
     ] {
         let env = &parsed["jobs"][job]["env"];
         // These jobs must NOT pin CARGO_BUILD_JOBS. Cargo forwards it to every
@@ -1821,9 +1815,8 @@ fn nextest_ci_isolates_process_harnesses_and_timing_oracles() {
     }
 }
 
-/// Keep long suites parallel, build the workspace tests once, and keep the
-/// duplicated gateway-only runtime suite on the merge path (main pushes and
-/// the nightly run) while pull requests compile that slice.
+/// Keep long suites parallel, build the workspace tests once, and compile
+/// the gateway-only slice on pull requests.
 #[test]
 fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
     let text = ci_workflow_text();
@@ -1932,7 +1925,7 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
         text.split("  doctests:\n")
             .nth(1)
             .is_some_and(|job| job.contains("scripts/ci/run-test-shard.sh doctests")),
-        "workspace doctests must run in their own required job"
+        "workspace doctests must run in their own job"
     );
 
     let coverage = fs::read_to_string(repo_root().join(".github/workflows/rust-coverage.yml"))
@@ -1942,32 +1935,6 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             && !coverage.contains("pull_request:")
             && !coverage.contains("push:"),
         "coverage must run on its nightly schedule, outside pull-request and push CI"
-    );
-    let gateway_slices = text
-        .split("  gateway-slice-tests:\n")
-        .nth(1)
-        .and_then(|section| section.split("\n  gateway-slice-check:").next())
-        .expect("gateway-slice-tests job");
-    let gateway_shards = workflow["jobs"]["gateway-slice-tests"]["strategy"]["matrix"]["shard"]
-        .as_array()
-        .expect("gateway-only suite declares a shard matrix");
-    assert_eq!(
-        gateway_shards
-            .iter()
-            .map(|shard| shard.as_str().expect("gateway shard name"))
-            .collect::<Vec<_>>(),
-        test_shards
-            .iter()
-            .copied()
-            .filter(|shard| !shard.starts_with("crates"))
-            .collect::<Vec<_>>(),
-        "both suites must cover the same Labby archive partitions"
-    );
-    assert!(
-        gateway_slices.contains("scripts/ci/run-test-shard.sh \"$SHARD\" archive")
-            && gateway_slices.contains("needs.changes.outputs.extended == 'true'")
-            && gateway_slices.contains("needs.changes.outputs.rust_compile == 'true'"),
-        "the full gateway-only suite must run in required shards on extended runs"
     );
     let gateway_check = text
         .split("  gateway-slice-check:\n")
@@ -1979,13 +1946,18 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             && gateway_check.contains("--features gateway,proxy-testkit --all-targets --locked"),
         "every Rust pull request must still compile every gateway-only target"
     );
+    let feature_slices = text
+        .split("  feature-slices:\n")
+        .nth(1)
+        .and_then(|section| section.split("\n  gateway-slice-check:").next())
+        .expect("feature-slices job");
     for required in [
-        "--no-default-features --features \"gateway,proxy-testkit\" --locked --profile ci",
-        "unit_packages=(-p labby)",
+        "--test action_matrix_completeness",
+        "compiled_feature_shape_has_expected_conditional_groups",
     ] {
         assert!(
-            shard_runner.contains(required),
-            "gateway-only shard runner must keep `{required}`"
+            feature_slices.contains(required),
+            "the gateway slice must run `{required}`, which all-features cannot cover"
         );
     }
 

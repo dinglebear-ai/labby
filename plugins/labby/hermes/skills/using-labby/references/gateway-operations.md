@@ -95,6 +95,15 @@ and Codex marketplaces, and the repositories in Stash:
    it into Labby's own app.
 4. `sign_in: true` needs a browser: continue with `gateway.oauth.start`.
 
+## A Server That Needs a New Sign-in
+
+A call that ends in `oauth_needs_reauth` did not run. In an app that can open links
+Labby asks the person itself and then carries on with the call. Otherwise the error
+says what to do: pass on `sign_in_url` whole when there is one, and make the same
+call again once the person says they have signed in. The link lasts 15 minutes and
+works only in a browser signed in to Labby with the account the message names.
+Without a link, use the `gateway` action it names.
+
 ## Limiting What Agents Can Use
 
 "Read only" or "only these tools" is an allowlist on the upstream: `expose_tools`,
@@ -103,14 +112,19 @@ everything, and `[]` exposes nothing. `labby server add` and `labby server set`
 have no flag for these, so use the `gateway` service actions through MCP or
 `POST /v1/gateway`:
 
-1. `gateway.add` with `"expose_tools": []` in the spec, so nothing is open while
+1. For a server that is already connected, skip this step. For a new one,
+   `gateway.add` with `"expose_tools": []` in the spec, so nothing is open while
    you look. Turn off `proxy_resources` and `proxy_prompts` if they are not wanted.
 2. `gateway.discovered_tools` to read the real names.
-3. `gateway.update` with the exact names, for example `"expose_tools": ["read_note"]`.
+3. `gateway.update` with the exact names, as in
+   `{ "name": "notes", "patch": { "expose_tools": ["read_note"] } }`.
    A `*` also lets in tools the server adds later.
 4. `gateway.discovered_tools` again. Check that only the intended tools are
    exposed, since a misspelled field may be ignored without an error.
 5. Call one allowed tool. Do not test the block with a destructive tool.
+
+An agent that connects as an administrator can change the list back. Tell the person:
+only access without `lab:admin` rules that out.
 
 Who may use the server is a separate setting. One that runs a local command or
 uses a saved credential is for administrators only until
@@ -277,6 +291,7 @@ reads when fields are marked secret.
 | Symptom | First check |
 | --- | --- |
 | Upstream missing from Code Mode search | `labby server status --json`, then `gateway.schema` |
+| A local (stdio) server does not start | `labby server test <name> --json` for its error, then `labby server get <name> --json` for the command it runs. Fix that with `labby server set`; `--arg` replaces all arguments, so give every one |
 | OAuth works in browser but runtime fails | `labby server auth status <name> --json` |
 | Tool absent from one upstream | `gateway.discovered_tools`, exposure policy, reload |
 | Stale process or old schema | `labby server cleanup <name> --dry-run --json` |

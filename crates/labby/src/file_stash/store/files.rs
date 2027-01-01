@@ -134,6 +134,7 @@ async fn search_covers_every_file_and_only_its_name() {
             folder: folder.map(Into::into),
             artifact_id: None,
             search: Some(query.into()),
+            in_agents_space: None,
         };
         store.list_matching_files("owner".into(), None, limit, filter)
     };

@@ -178,6 +178,7 @@ fn build_protocol_router(state: &AuthState, include_browser: bool) -> Router<Aut
 /// list AND consider whether the change is intentional — silently
 /// drifting the headless subset is the bug this snapshot exists to catch
 /// (REVIEW-APPLIED #9).
+#[cfg(test)]
 #[must_use]
 pub fn bearer_only_router_paths(
     provider: crate::config::InboundProviderKind,
@@ -200,6 +201,7 @@ pub fn bearer_only_router_paths(
 /// by the snapshot test. Headless MCP clients have no browser to complete a
 /// native-app OAuth flow with, so `/native/callback`/`/native/poll` belong
 /// here alongside the browser-only/DCR-only endpoints.
+#[cfg(test)]
 pub const BEARER_ONLY_ROUTER_FORBIDDEN_PATHS: &[(&str, &str)] = &[
     ("GET", "/auth/login"),
     ("POST", "/register"),

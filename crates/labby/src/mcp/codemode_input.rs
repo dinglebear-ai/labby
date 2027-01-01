@@ -17,18 +17,26 @@
 //! broker bounds each wait with `code_mode.input_wait_ms`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use labby_codemode::{
     CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses,
 };
+use labby_gateway::upstream::pool::openai_forms;
+use labby_runtime::mcp_extensions::{McpExtension, enabled};
 use rmcp::ErrorData;
-use rmcp::model::{CallToolResponse, InputRequest, InputRequests, InputResponses, JsonObject};
+use rmcp::model::{
+    CallToolResponse, ElicitationCapability, InputRequest, InputRequests, InputResponses,
+    JsonObject,
+};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use crate::mcp::codemode_input_inline::{self, InlineInput, RunFuture, run_with_inline_input};
+use crate::mcp::codemode_progress;
+use crate::mcp::run_alert::RunAlert;
 use crate::mcp::server::LabMcpServer;
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -57,6 +65,30 @@ pub(crate) struct ChannelInputBroker {
     asks: mpsc::Sender<InputAsk>,
     capabilities: Value,
     max_wait: Duration,
+    /// Calls whose person is finishing something outside the app.
+    outside: Arc<Outside>,
+}
+
+/// What the surface and the calls of a run tell each other about that.
+#[derive(Default)]
+pub(crate) struct Outside {
+    pub(crate) calls: AtomicUsize,
+    /// One of them came back since a request last looked. What the run does
+    /// next should not have to fit in the rest of that request.
+    pub(crate) ended: AtomicBool,
+    /// The client has no more rounds for it.
+    pub(crate) over: CancellationToken,
+}
+
+impl Outside {
+    pub(crate) fn finishing(&self, busy: bool) {
+        if busy {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.ended.store(true, Ordering::SeqCst);
+            self.calls.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl CodeModeInputBroker for ChannelInputBroker {
@@ -65,6 +97,7 @@ impl CodeModeInputBroker for ChannelInputBroker {
         requests: CodeModeInputRequests,
     ) -> BoxFuture<'_, Result<CodeModeInputResponses, CodeModeInputError>> {
         Box::pin(async move {
+            self.check_shown(&requests)?;
             let (reply, answer) = oneshot::channel();
             self.asks
                 .try_send(InputAsk { requests, reply })
@@ -85,10 +118,48 @@ impl CodeModeInputBroker for ChannelInputBroker {
     fn client_capabilities(&self) -> Option<Value> {
         Some(self.capabilities.clone())
     }
+
+    fn finishing_outside(&self, busy: bool) {
+        self.outside.finishing(busy);
+    }
+
+    fn outside_over(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.outside.over.cancelled())
+    }
 }
 
-/// Build a broker when the caller can answer form elicitation on the
-/// 2026-07-28 protocol, the only way Labby's stateless transports can ask.
+impl ChannelInputBroker {
+    /// Refuse a question in a form the caller's app said it cannot show. One
+    /// of them would otherwise end a run that has others to ask.
+    fn check_shown(&self, requests: &CodeModeInputRequests) -> Result<(), CodeModeInputError> {
+        let elicitation = self
+            .capabilities
+            .get("elicitation")
+            .and_then(|value| serde_json::from_value::<ElicitationCapability>(value.clone()).ok())
+            .unwrap_or_default();
+        for request in requests.values() {
+            let link = request
+                .pointer("/params/mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| mode == "url");
+            let shown = if link {
+                elicitation.supports_url()
+            } else {
+                elicitation.supports_form()
+            };
+            if !shown {
+                let what = if link { "links" } else { "forms" };
+                return Err(CodeModeInputError::Unavailable(format!(
+                    "the calling app cannot show {what}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Build a broker when the caller can answer elicitation, as a form or a link,
+/// on the 2026-07-28 protocol, the only way Labby's stateless transports can ask.
 pub(crate) fn broker_for(
     context: &RequestContext<RoleServer>,
     max_wait: Duration,
@@ -101,17 +172,26 @@ pub(crate) fn broker_for(
         .meta
         .client_capabilities()
         .and_then(|capabilities| capabilities.elicitation)
-        .filter(rmcp::model::ElicitationCapability::supports_form)?;
+        .filter(|elicitation| elicitation.supports_form() || elicitation.supports_url())?;
     if !modern {
         return None;
     }
-    let capabilities = serde_json::json!({ "elicitation": elicitation });
+    let mut capabilities = serde_json::json!({ "elicitation": elicitation });
+    // A server inside the run may use OpenAI's richer forms where the app
+    // shows them; its form reaches the app unchanged.
+    if enabled(McpExtension::OpenAi)
+        && openai_forms::supported(&context.meta.client_capabilities().unwrap_or_default())
+    {
+        capabilities["extensions"] =
+            serde_json::json!({ (openai_forms::ELICITATION_EXTENSION): { "form": {} } });
+    }
     let (asks, receiver) = mpsc::channel(MAX_QUEUED_ASKS);
     Some((
         Arc::new(ChannelInputBroker {
             asks,
             capabilities,
             max_wait,
+            outside: Arc::default(),
         }),
         receiver,
     ))
@@ -146,7 +226,6 @@ pub(crate) fn parse_requests(
 pub(crate) async fn serve_ask_on_task(task: TaskContext, ask: InputAsk) {
     let result = async {
         let requests = parse_requests(&ask.requests)?;
-        task.set_status_message("Waiting for your answer to an upstream request");
         let answers = futures::future::join_all(requests.into_iter().map(|(key, request)| {
             let task = task.clone();
             async move { (key.clone(), task.request_input(key, request).await) }
@@ -164,7 +243,6 @@ pub(crate) async fn serve_ask_on_task(task: TaskContext, ask: InputAsk) {
                 }
             }
         }
-        task.set_status_message("Working");
         Ok(responses)
     }
     .await;
@@ -207,9 +285,18 @@ impl LabMcpServer {
                 answers,
                 &self.tool_task_owner(&context),
                 &call_binding(&service, &args),
+                &codemode_progress::of(&context),
             )
             .await;
         }
+        // Intercept the run, not the request: a run that is promoted to a task or
+        // parked for input answers later. Resuming it is not a new call.
+        let (run_args, intercepted) = self
+            .intercept_codemode(&service, args.clone(), &context)
+            .await?;
+        let max_bytes = config.as_ref().map_or(usize::MAX, |config| {
+            crate::mcp::call_tool_codemode::response_budget::envelope_limit(config, &context.meta)
+        });
         let promote_after = config
             .as_ref()
             .filter(|config| {
@@ -222,11 +309,23 @@ impl LabMcpServer {
         let input = wait
             .filter(|_| self.caller_can_resume(&context))
             .and_then(|wait| broker_for(&context, wait).map(|found| (found, wait)));
+        let alert = RunAlert::new(self, &context);
         if promote_after.is_none() && input.is_none() {
-            return self
-                .call_tool_codemode_impl(&service, &args, &context)
-                .await
-                .map(Into::into);
+            let run = self.call_tool_codemode_impl(&service, &run_args, &context);
+            let result = match Box::pin(run).await {
+                Ok(result) => {
+                    super::interceptors::respond_within(
+                        intercepted.as_ref(),
+                        result,
+                        max_bytes,
+                        &context,
+                    )
+                    .await
+                }
+                failed => failed,
+            };
+            alert.ended(&result, context.ct.is_cancelled());
+            return result.map(Into::into);
         }
         // The run owns its own cancellation. Before promotion or parking a
         // request cancel is forwarded to it; after that only tasks/cancel, an
@@ -234,6 +333,7 @@ impl LabMcpServer {
         let cancel = CancellationToken::new();
         let mut run_context = crate::mcp::tool_tasks::run_context(&context, &cancel);
         let input = input.map(|((broker, asks), wait)| {
+            let outside = Arc::clone(&broker.outside);
             run_context.extensions.insert(CodeModeInputHandle(broker));
             InlineInput {
                 asks,
@@ -241,13 +341,27 @@ impl LabMcpServer {
                 owner: self.tool_task_owner(&context),
                 binding: call_binding(&service, &args),
                 wait,
+                progress: codemode_progress::of(&context),
+                outside,
             }
         });
         let server = self.clone();
         let run = async move {
-            server
-                .call_tool_codemode_impl(&service, &args, &run_context)
-                .await
+            let run = server.call_tool_codemode_impl(&service, &run_args, &run_context);
+            let result = match Box::pin(run).await {
+                Ok(result) => {
+                    super::interceptors::respond_within(
+                        intercepted.as_ref(),
+                        result,
+                        max_bytes,
+                        &run_context,
+                    )
+                    .await
+                }
+                failed => failed,
+            };
+            alert.ended(&result, run_context.ct.is_cancelled());
+            result
         };
         if let Some(after) = promote_after {
             return self
@@ -313,6 +427,7 @@ mod tests {
                 asks,
                 capabilities: json!({"elicitation": {"form": {}}}),
                 max_wait,
+                outside: Arc::default(),
             }),
             receiver,
         )

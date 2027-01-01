@@ -12,10 +12,17 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **file stash:** the metadata database moves to schema v7 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
-- **sign-in:** the auth database moves to schema v23 at the first start. Older
-  binaries refuse to open it, so back it up first. A sign-in to a connected
+- **sign-in:** the auth database moves to schema v24 at the first start, also from
+  a recent build that is at v23. Older binaries refuse to open it, so back it up
+  first. A sign-in to a connected
   server that is open during the upgrade has to be started again; servers that
   are already signed in stay signed in.
+- **code-mode:** `codemode.sandbox.run()` is gone, with its setting
+  `LABBY_CODE_MODE_SANDBOX_PROFILE_JSON` and the build feature
+  `codemode-microsandbox`. Saved scripts and snippets that call it fail. An
+  upstream named `sandbox` now has its helpers under `codemode.sandbox`, no longer
+  `codemode.sandbox_`. Running Code Mode itself in a Microsandbox guest
+  (`LABBY_CODE_MODE_RUNNER_BACKEND=microsandbox`) works as before.
 
 ### Skills
 
@@ -23,13 +30,51 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Added
 
+- **codemode:** a long run says what it is doing. Clients that send a `progressToken`
+  get the current step, the running call and that server's own progress; a run that
+  became a task shows the same line in its `statusMessage`. See
+  [Progress during a run](docs/dev/CODE_MODE.md#progress-during-a-run).
+- **mcp:** Labby in ChatGPT, through OpenAI's MCP extensions: a page in the
+  sidebar with your Stash files and server status, a viewer for Markdown, JSON,
+  CSV and other text files, Labby items to @-mention, and confirmations with a
+  named button. On by default; `[mcp.extensions.openai] enabled = false` turns it
+  off. Labby's tools now have their own icons. See
+  [OpenAI Extensions](docs/surfaces/MCP.md#openai-extensions).
+- **stash:** agents have their own space, `agents/`, in the person's Stash. What a
+  script writes with `writeArtifact` is also kept there for 30 days, with a link
+  that opens it; `{ stash: false }` keeps no copy. Files sent as base64 text are
+  stored as the files they are. See [Stash](docs/services/STASH.md).
+- **sign-in (experimental, off by default):** tokens tied to the client that got
+  them (DPoP, RFC 9449), for clients of Labby and for Labby at connected servers.
+  Turn it on with `[mcp.extensions.dpop]`. See
+  [OAuth](docs/runtime/OAUTH.md#tokens-tied-to-the-client-dpop).
+- **events:** apps that follow MCP Events hear about Labby itself: a long Code Mode
+  run that finished, a connected server that went down or came back, and one that
+  needs a new sign-in. See [Events](docs/surfaces/MCP.md).
+- **labels (experimental, off by default):** tool and data labels from the draft MCP
+  extensions. Code Mode asks before a call marked as impossible to undo, in the app or by
+  a sign-in link where the app cannot ask, and its final
+  answer's `_meta` lists every label the run touched with who made it. Connected
+  servers' labels pass through, including annotations Labby does not know. Errors in
+  Code Mode now keep the `approval_url` of a Stash question, too. Turn it on
+  and add your own labels under `[mcp.extensions.labels]`. See
+  [Tool and data labels](docs/surfaces/MCP.md#tool-and-data-labels-experimental).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is
   turned on. See [Discover](docs/services/DISCOVER.md). A skill source can name the only
   skills it uses with `only_skills`; an older Labby refuses a config file with that key.
+- **gateway:** when a connected server needs a new sign-in, the app shows a link and
+  Labby then carries on with the same call, also in Code Mode. Apps that cannot show
+  links get the link and the steps in the error. See
+  [Sign-in Links](docs/services/UPSTREAM.md#sign-in-links).
 - **gateway:** `secret_header_values` keeps the value of any request header, such as
   `X-API-Key`, outside the config file, like bearer tokens and environment values.
+- **stash:** apps hear when a file or an artifact changes. MCP's
+  `subscriptions/listen` takes `stash://me/files/<id>` addresses and tells when the
+  list of files changes. `GET /v1/stash/changes` tells a signed-in app the same,
+  also for artifacts that are off for agents. See
+  [Hearing about changes](docs/services/STASH.md#hearing-about-changes).
 - **stash:** public links. `stash.public_links.create` makes an address,
   `/s/<slug>`, that opens one file for whoever has it. The owner can choose the
   slug and set an end, a password, email domains a visitor must sign in with, and
@@ -37,6 +82,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   and turn off links. An agent makes one without a question from Labby, in any app,
   and it ends after 7 days unless the agent says otherwise. See
   [Public links](docs/services/STASH.md#public-links).
+- **interceptors (experimental, off by default):** Labby can have interceptors that a
+  connected server hosts check, change or record tool calls, prompts and resource
+  reads, in direct calls and in Code Mode (draft SEP-2624). Turn it on with
+  `[mcp.extensions.interceptors]`; `gateway.interceptors.status` shows what each one
+  did. See [Interceptors](docs/services/INTERCEPTORS.md).
 - **stash:** an agent can delete and share from an app that cannot show Labby's
   question. Labby gives it an address where the person signs in and approves, and
   the agent makes the same call again. It needs `LABBY_PUBLIC_URL`. See
@@ -250,8 +300,6 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **code-mode:** upstreams, tools, and snippet input defaults that use a name
   JavaScript objects already know, such as `__proto__`, stay ordinary
   properties of the generated `codemode` helpers and catalog.
-- **code-mode:** an upstream named `sandbox` no longer hides the built-in
-  `codemode.sandbox.run()`; its helpers are listed under `codemode.sandbox_`.
 - **code-mode:** reconcile failed Microsandbox cleanup records against the live
   labeled guest inventory before opening the creation circuit permanently, and
   repair active-runner accounting when a previously failed cleanup is proven

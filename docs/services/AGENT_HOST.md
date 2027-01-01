@@ -2171,7 +2171,7 @@ it. A chat lists the 8 of these that were saved last, and they make room for wha
 the agent shows on purpose. Labby knows the
 session by the token its agent called with, so nobody else's run shows there. The
 file stays in Labby's artifact store and goes when that prunes it; its File Stash
-item stays. Files in the
+item, in `agents/artifacts`, stays, and agents can use it unless its owner turns that off. Files in the
 file stash, files that a tool returned, and those of a snippet that runs outside
 Code Mode do not show by themselves.
 

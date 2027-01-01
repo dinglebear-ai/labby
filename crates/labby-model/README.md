@@ -6,9 +6,9 @@ exploration, and comparison with product observations. Production code must
 never depend on it; the product uses it only as a development dependency.
 
 The crate belongs to the root Cargo workspace, while its pinned `verify-core`
-and `verify-scenario` path dependencies belong to the separately managed
+path dependency belongs to the separately managed
 [verification workspace](../../tools/verification/README.md). Root crate checks
-can build these pure leaves without building that workspace's runner, host,
+can build that pure leaf without building that workspace's runner, host,
 or verifier backends. [Cargo.toml](Cargo.toml) declares no features, runtime,
 network, or filesystem dependencies. Model transitions do not read ambient
 configuration, start services, or execute page callbacks.

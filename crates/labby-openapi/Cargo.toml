@@ -22,7 +22,6 @@ tokio = { workspace = true, features = ["sync", "time", "rt", "net", "fs", "io-u
 reqwest = { workspace = true }
 rustls.workspace = true
 futures = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

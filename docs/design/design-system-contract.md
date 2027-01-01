@@ -305,19 +305,6 @@ These utility names stand for a token above and follow its theme:
 
 A utility or variable that no theme defines paints nothing and raises no build error. `apps/web/app/theme-names.test.ts` compiles every Aurora class used in the web code and checks every variable it reads, so a new name has to be added to `app/globals.css` first. A token mixed from another token is also declared again under `.light [data-dark-island]`, or an island inherits its light colour. Prefer the token's own name in new code.
 
-### Live-Preview Tokens (restricted scope)
-
-These tokens intentionally sit brighter than the Aurora muted family. They exist so a real-time visualization surface can signal `allowed` / `unmatched` / `highlight` states at a glance. They are **not** general-purpose status colors.
-
-- `--aurora-preview-allowed: #00e676`
-- `--aurora-preview-unmatched: #ff9100`
-- `--aurora-preview-highlight: #ffea00`
-
-Sanctioned use:
-
-- the exposure-policy editor's live-preview surface (`components/gateway/exposure-policy-editor.tsx`)
-
-These are the only place in Labby where saturated/neon color and decorative gradients are allowed. Any new use must be added to this list — do not reach for these tokens for routine status display.
 
 ### Status Guidance
 
@@ -606,7 +593,7 @@ The Overview warning banner is not a standalone pattern; it must migrate to the 
 
 Product pages should reach for shared Aurora primitives before assembling long class strings.
 
-- `StatCard` is the target shared primitive for dashboard metrics, including helper text and icon-tone variants. The current product implementation is `StatTile` in `components/dashboard/stat-tile.tsx`, with `default | success | warning | error | info` tones, loading skeletons, and no helper-text prop. `components/aurora/stat-card.tsx` is a proposed extraction destination, not an existing import.
+- `StatCard` is the target shared primitive for dashboard metrics, including helper text and icon-tone variants. `components/aurora/stat-card.tsx` is a proposed extraction destination, not an existing import.
 - `TonedIconBox` owns the recurring centered icon container: tone (`accent | success | warn | error | neutral`), size (`sm | md | lg`), radius, tint, and icon color. Use it in stat cards, recent gateway rows, empty states, and command-palette rows.
 - `Eyebrow` renders the canonical `AURORA_MUTED_LABEL`; product code should not hand-roll `text-xs uppercase tracking-*`.
 - `MutedLabel` is the non-heading muted metadata label companion for dense surfaces.

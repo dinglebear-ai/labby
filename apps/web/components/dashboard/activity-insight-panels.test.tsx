@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { FanOutPanel, MostActivePanel, LeastUsedPanel } from './activity-insight-panels.tsx'
+import { MostActivePanel, LeastUsedPanel } from './activity-insight-panels.tsx'
 
 test('least-used panel shows four compact supplied rows and the authoritative distinct count', () => {
   const html = renderToStaticMarkup(<LeastUsedPanel tools={Array.from({ length: 6 }, (_, index) => ({ name: `tool-${index}`, label: `Tool ${index}`, calls: index + 1, failed: 0 }))} distinct={481}/>)
@@ -29,7 +29,7 @@ test('actor comparison bars use reported calls with compact identity chips', () 
   assert.doesNotMatch(emptyCounts, /NaN|Infinity/)
 })
 
-test('persisted usage labels actors as subjects and fan-out as uncollected', () => {
+test('persisted usage labels actors as subjects', () => {
   const actors = {
     agent: { active: 1, top: [{ id: 'codex', label: 'codex', kind: 'agent' as const, calls: 3 }] },
     device: { active: 0, top: [] },
@@ -43,16 +43,9 @@ test('persisted usage labels actors as subjects and fan-out as uncollected', () 
       onSelectActor={() => undefined}
     />,
   )
-  const fanOut = renderToStaticMarkup(
-    <FanOutPanel
-      collected={false}
-      fanOut={{ runs: 0, total_calls: 0, avg_calls_per_run: 0, max_calls_in_run: 0, timeout_rate: 0, truncation_rate: 0, artifact_writes: 0 }}
-    />,
-  )
 
   assert.match(subjects, /Most active subjects/)
   assert.doesNotMatch(subjects, /Devices/)
-  assert.match(fanOut, /Fan-out telemetry is not collected/)
 })
 
 test('known client and unknown identity facets use truthful names and expose provenance', () => {

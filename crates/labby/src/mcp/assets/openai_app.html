@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Labby</title>
+<style>
+:root{color-scheme:light;
+--bg:var(--color-background-primary,#fff);--soft:var(--color-background-secondary,#f3f6f8);
+--text:var(--color-text-primary,#10212c);--muted:var(--color-text-secondary,#556b78);
+--line:var(--color-border-primary,#d8e1e7);--accent:#0b78b0;--ok:#1f8a5b;--warn:#a86400;--bad:#b3261e;
+--sans:var(--font-sans,system-ui,-apple-system,"Segoe UI",sans-serif);
+--mono:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);
+font:15px/1.5 var(--sans);color:var(--text);background:var(--bg)}
+:root[data-theme=dark]{color-scheme:dark;
+--bg:var(--color-background-primary,#0b161e);--soft:var(--color-background-secondary,#13232e);
+--text:var(--color-text-primary,#e6f1f7);--muted:var(--color-text-secondary,#9db2bf);
+--line:var(--color-border-primary,#22394a);--accent:#4dbdf5;--ok:#5fd3a0;--warn:#f0b454;--bad:#ff8a80}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0}
+main{max-width:920px;margin:0 auto;padding:24px 20px 32px}
+h1{font-size:20px;line-height:1.3;margin:0}
+h2{font-size:14px;margin:28px 0 8px;color:var(--muted);font-weight:600}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+button:hover{background:var(--soft)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bar h1{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+input[type=search]{flex:1 1 260px;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+#status{min-height:22px;margin:10px 0 0;color:var(--muted);font-size:14px}
+#status.bad{color:var(--bad)}
+ul.rows{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+ul.rows>li{border-bottom:1px solid var(--line)}
+.row{display:flex;align-items:baseline;gap:12px;width:100%;padding:10px 4px;text-align:left}
+button.row{border:0;border-radius:0;background:none}
+button.row:hover{background:var(--soft)}
+.row .what{flex:1;min-width:0}
+.row .name{display:block;font-weight:500;overflow-wrap:anywhere}
+.row .more{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.row .side{flex:none;color:var(--muted);font-size:13px}
+.ok{color:var(--ok)!important}.warn{color:var(--warn)!important}
+.empty{color:var(--muted);padding:16px 4px;margin:0}
+#more{margin-top:12px}
+article{margin-top:16px;overflow-wrap:anywhere}
+article img{max-width:100%;height:auto}
+article pre{margin:0 0 14px;padding:14px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--soft);font:13px/1.55 var(--mono);white-space:pre;overflow-wrap:normal}
+article pre.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+article code{font:.9em var(--mono);padding:1px 5px;border-radius:5px;background:var(--soft)}
+article pre code{padding:0;background:none;font:inherit}
+.md{max-width:72ch}
+.md h1{font-size:24px;margin:24px 0 10px}.md h2{font-size:19px;margin:24px 0 8px;color:inherit}
+.md h3,.md h4,.md h5,.md h6{font-size:16px;margin:20px 0 6px}
+.md p,.md ul,.md ol,.md blockquote{margin:0 0 12px}
+.md blockquote{padding-left:14px;border-left:3px solid var(--line);color:var(--muted)}
+.md hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+a{color:var(--accent)}
+.scroll{overflow:auto;margin:0 0 14px;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;font-size:13.5px;min-width:100%}
+th,td{padding:7px 11px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);overflow-wrap:normal}
+th{background:var(--soft);font-weight:600;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+</style>
+</head>
+<body>
+<main>
+  <section id="home">
+    <div class="bar">
+      <h1>Labby</h1>
+      <input id="search" type="search" placeholder="Search your Stash" aria-label="Search your Stash" autocomplete="off">
+    </div>
+    <p id="status" role="status"></p>
+    <h2 id="files-title">Stash files</h2>
+    <ul class="rows" id="files"></ul>
+    <p class="empty" id="files-empty" hidden></p>
+    <button id="more" type="button" hidden>Show more</button>
+    <div id="servers-part" hidden>
+      <h2>Connected servers</h2>
+      <ul class="rows" id="servers"></ul>
+    </div>
+  </section>
+  <section id="viewer" hidden>
+    <div class="bar">
+      <button id="back" type="button">Back</button>
+      <h1 id="file-name" tabindex="-1"></h1>
+      <button id="raw" type="button" aria-pressed="false" hidden>Source</button>
+      <button id="attach" type="button" hidden>Use in chat</button>
+    </div>
+    <p id="viewer-status" role="status" class="empty"></p>
+    <article id="content"></article>
+  </section>
+</main>
+<script>window.__LABBY_APP_INFO={name:"LabbyHome",version:"1.0.0"};window.__LABBY_APP_CAPABILITIES={availableDisplayModes:["inline","fullscreen"]};</script>
+<script src="/apps/assets/labby-app-host.js"></script>
+<script>
+(()=>{
+"use strict";
+const MAX_SHOWN=2_000_000,MAX_TABLE_ROWS=1000,MAX_TABLE_COLUMNS=100;
+// Past these, a crafted file could keep the formatting busy for minutes.
+const MAX_MARKDOWN=300_000,MAX_LINE=10_000,MAX_JSON_DEPTH=100;
+const $=id=>document.getElementById(id);
+const host=window.LabbyAppHost;
+let capabilities={},context={},generation=0,nextCursor=null,current=null,started=false,canGoHome=false;
+
+function el(tag,props,...children){
+  const node=document.createElement(tag);
+  for(const [key,value] of Object.entries(props||{}))if(value!=null)key==="class"?node.className=value:node[key]=value;
+  // One at a time: a long file has more children than a call takes arguments.
+  for(const child of children.flat())if(child!=null)node.append(child);
+  return node;
+}
+function say(node,text,bad){node.textContent=text||"";node.classList.toggle("bad",!!bad)}
+function reason(error){return error&&error.message?error.message:"Labby did not answer."}
+
+/* ---- host ---- */
+function applyContext(change){
+  context={...context,...change};
+  const root=document.documentElement;
+  const theme=context.theme||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+  root.dataset.theme=theme;
+  const variables=context.styles&&context.styles.variables;
+  for(const [name,value] of Object.entries(variables||{}))
+    if(/^--[\w-]+$/.test(name)&&typeof value==="string")root.style.setProperty(name,value);
+  // Keep the end of the page clear of the app's floating composer.
+  const rects=context["openai/occludingRects"];
+  const covered=Array.isArray(rects)?Math.max(0,...rects.map(rect=>innerHeight-Number(rect&&rect.y)||0)):0;
+  document.body.style.paddingBottom=covered?Math.ceil(covered)+"px":"";
+}
+window.addEventListener("message",event=>{
+  if(event.source!==window.parent||!event.data||event.data.jsonrpc!=="2.0"||!event.data.method)return;
+  const {method,params={}}=event.data;
+  if(method==="ui/notifications/tool-input")toolInput(params.arguments);
+  else if(method==="ui/notifications/tool-result")toolResult(params);
+  else if(method==="ui/notifications/host-context-changed"){
+    const before=context["openai/deepLink"]&&context["openai/deepLink"].url;
+    applyContext(params);
+    const link=params["openai/deepLink"];
+    if(link&&link.url!==before)navigate(link.url);
+  }
+  else if(method==="openai/notifications/navigate")navigate(params.url);
+  else if(method==="notifications/resources/updated"&&current&&params.uri===current.uri)void load(current);
+});
+
+/* ---- home ---- */
+function toolInput(args){if(args&&args.file)openFile({name:args.file.name,uri:args.file.resourceUri,fromHost:true})}
+function toolResult(result){
+  const answer=result&&result.structuredContent;
+  if(!answer||started)return;
+  if(answer.file)toolInput(answer);
+  else if("files" in answer){started=true;canGoHome=true;showHome(answer,false)}
+}
+async function home(args){
+  const result=await host.request("tools/call",{name:"labby_home",arguments:args},30000);
+  if(result&&result.isError){
+    const error=result.structuredContent&&result.structuredContent.error;
+    throw new Error(error&&error.message||"Labby could not list your files.");
+  }
+  return result.structuredContent;
+}
+function size(bytes){
+  if(!(bytes>=0))return "";
+  const units=["B","KB","MB","GB"];let unit=0;
+  while(bytes>=1000&&unit<units.length-1){bytes/=1000;unit++}
+  return (unit&&bytes<10?bytes.toFixed(1):Math.round(bytes))+" "+units[unit];
+}
+function when(seconds){
+  const date=new Date(seconds*1000);
+  return isNaN(date)?"":date.toLocaleDateString([],{day:"numeric",month:"short",year:date.getFullYear()===new Date().getFullYear()?undefined:"numeric"});
+}
+function fileRow(file){
+  const more=[file.folder,file.owned?null:"Shared with you",file.snippet].filter(Boolean).join(" · ");
+  const button=el("button",{type:"button",class:"row"},
+    el("span",{class:"what"},el("span",{class:"name",textContent:file.name}),more?el("span",{class:"more",textContent:more}):null),
+    el("span",{class:"side",textContent:[size(file.size_bytes),when(file.updated_at)].filter(Boolean).join(" · ")}));
+  button.addEventListener("click",()=>openFile({name:file.name,uri:file.uri,type:file.content_type}));
+  return el("li",null,button);
+}
+function serverRow(server){
+  const [text,tone]=!server.enabled?["Off",null]:!server.connected?["Not connected","warn"]:server.warnings?["Connected, needs attention","warn"]:["Connected","ok"];
+  return el("li",null,el("div",{class:"row"},el("span",{class:"what"},el("span",{class:"name",textContent:server.name})),el("span",{class:"side "+(tone||""),textContent:text})));
+}
+function showHome(answer,append){
+  const files=answer.files;
+  if(!append)$("files").replaceChildren();
+  $("files").append(...(files||[]).map(fileRow));
+  nextCursor=answer.next_cursor||null;
+  $("more").hidden=!nextCursor;
+  const searching=!!$("search").value.trim();
+  const empty=!$("files").childElementCount;
+  $("files-empty").hidden=!empty;
+  $("files-empty").textContent=answer.files_error||(!files?"Sign in to Labby with your own account to see your Stash here.":searching?"No file matches.":"Your Stash is empty. Files you or your agents save to it appear here.");
+  if(answer.servers){
+    $("servers").replaceChildren(...answer.servers.map(serverRow));
+    $("servers-part").hidden=!answer.servers.length;
+  }
+  say($("status"),answer.servers_error?"Your servers could not be listed. "+answer.servers_error:"",!!answer.servers_error);
+}
+async function refresh(append){
+  const turn=++generation,query=$("search").value.trim();
+  started=canGoHome=true;
+  const args={};
+  // A cursor belongs to the search it came from.
+  if(!append){nextCursor=null;$("more").hidden=true}
+  if(query)args.query=query;
+  if(append&&nextCursor)args.cursor=nextCursor;
+  say($("status"),query?"Searching…":"Loading…");
+  try{const answer=await home(args);if(turn===generation)showHome(answer,append)}
+  catch(error){if(turn===generation)say($("status"),reason(error),true)}
+}
+let typing;
+$("search").addEventListener("input",()=>{clearTimeout(typing);typing=setTimeout(()=>void refresh(false),250)});
+$("more").addEventListener("click",()=>void refresh(true));
+
+/* ---- deep links ---- */
+function navigate(url){
+  const match=/^\/files\/([0-9A-Za-z]{26})(?:[?]|$)/.exec(String(url||""));
+  if(match)openFile({name:"Stash file",uri:"stash://me/files/"+match[1]});
+  else if(current)goHome();
+}
+
+/* ---- viewer ---- */
+function openFile(file){
+  if(!file||!file.uri||current&&current.uri===file.uri)return;
+  leave();
+  current={...file,raw:false};
+  $("home").hidden=true;$("viewer").hidden=false;
+  // A tab that ChatGPT opened on one file has no page to go back to.
+  $("back").hidden=!!file.fromHost&&!canGoHome;
+  $("file-name").textContent=document.title=file.name||"File";
+  $("attach").hidden=!!file.fromHost||!(capabilities.updateModelContext&&capabilities.updateModelContext.resourceLink);
+  $("attach").textContent="Use in chat";
+  $("raw").hidden=true;
+  $("content").replaceChildren();
+  $("file-name").focus({preventScroll:true});scrollTo(0,0);
+  void load(current);
+  if(file.fromHost)host.request("resources/subscribe",{uri:file.uri}).catch(()=>{});
+}
+function leave(){
+  if(current&&current.fromHost)host.request("resources/unsubscribe",{uri:current.uri}).catch(()=>{});
+  current=null;
+}
+function goHome(){
+  leave();document.title="Labby";
+  $("viewer").hidden=true;$("home").hidden=false;
+  if(!$("files").childElementCount)void refresh(false);
+}
+$("back").addEventListener("click",goHome);
+$("raw").addEventListener("click",()=>{if(current){current.raw=!current.raw;show(current)}});
+$("attach").addEventListener("click",async()=>{
+  const file=current;if(!file)return;
+  $("attach").disabled=true;
+  try{
+    await host.request("ui/update-model-context",{content:[{type:"resource_link",uri:file.uri,name:file.name,...(file.type?{mimeType:file.type}:{})}]});
+    if(file===current)$("attach").textContent="Added to chat";
+  }catch(error){if(file===current)say($("viewer-status"),reason(error),true)}
+  finally{$("attach").disabled=false}
+});
+async function load(file){
+  const turn=file.turn=(file.turn||0)+1;
+  say($("viewer-status"),file.text==null&&!file.bytes?"Opening…":"");
+  try{
+    const image=imageType(file);
+    const result=await host.request("resources/read",{uri:file.uri,_meta:{"openai/resource":{representation:image?"blob":"text"}}},60000);
+    if(file!==current||turn!==file.turn)return;
+    const item=result&&result.contents&&result.contents[0];
+    if(!item)throw new Error("The file came back empty.");
+    file.type=item.mimeType||file.type;
+    if(typeof item.text==="string"){file.text=item.text;file.bytes=null}
+    else{file.bytes=decode(item.blob||"");file.text=imageType(file)?null:asText(file.bytes)}
+    show(file);
+  }catch(error){if(file===current&&turn===file.turn)say($("viewer-status"),"This file could not be opened. "+reason(error),true)}
+}
+function decode(blob){const raw=atob(blob),bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);return bytes}
+function asText(bytes){
+  try{const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);return text.includes("\0")?null:text}catch(_){return null}
+}
+function extension(file){const match=/\.([a-z0-9]+)$/i.exec(file.name||"");return match?match[1].toLowerCase():""}
+function mime(file){return String(file.type||"").split(";")[0].trim().toLowerCase()}
+function imageType(file){
+  const byName={png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",webp:"image/webp",avif:"image/avif",svg:"image/svg+xml"}[extension(file)];
+  const type=mime(file);
+  return /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/.test(type)?type:byName||null;
+}
+function kind(file){
+  const type=mime(file),ext=extension(file);
+  if(ext==="md"||ext==="markdown"||type==="text/markdown")return "markdown";
+  if(ext==="csv"||type==="text/csv")return "csv";
+  if(ext==="tsv"||type==="text/tab-separated-values")return "tsv";
+  if(ext==="jsonl"||ext==="ndjson"||type==="application/x-ndjson")return "jsonl";
+  if(ext==="json"||type==="application/json")return "json";
+  return "text";
+}
+function show(file){
+  const body=$("content"),image=imageType(file);
+  say($("viewer-status"),"");$("raw").hidden=true;
+  if(image&&(file.bytes||image==="image/svg+xml")){
+    // Inside <img> an SVG cannot run scripts or load anything.
+    const bytes=file.bytes||new TextEncoder().encode(file.text);
+    const reader=new FileReader();
+    reader.onload=()=>{if(file===current)body.replaceChildren(el("img",{src:reader.result,alt:file.name}))};
+    reader.readAsDataURL(new Blob([bytes],{type:image}));
+    return;
+  }
+  if(file.text==null){body.replaceChildren(el("p",{class:"empty",textContent:"Labby can't show this type of file."}));return}
+  let text=file.text;
+  if(text.length>MAX_SHOWN){text=text.slice(0,MAX_SHOWN);say($("viewer-status"),"Showing the first "+size(MAX_SHOWN)+" of this file.")}
+  let view=null;
+  try{if(!file.raw)view=render(kind(file),text)}catch(_){/* Show its source. */}
+  $("raw").hidden=!view&&!file.raw;
+  $("raw").setAttribute("aria-pressed",String(file.raw));
+  body.replaceChildren(view||(text?el("pre",{class:"wrap",textContent:text}):el("p",{class:"empty",textContent:"This file is empty."})));
+}
+/** The richer view of a file, or null to show its source. */
+function render(type,text){
+  if(!text.trim())return null;
+  if(type==="markdown"){
+    if(text.length<=MAX_MARKDOWN)return markdown(text);
+    say($("viewer-status"),"This file is too long to format, so this is its source.");return null;
+  }
+  if(type==="csv"||type==="tsv")return grid(parseTable(text,type==="csv"?",":"\t"));
+  // Not valid JSON throws, and the source says more than an error would.
+  if(type==="json")return deep(text)?null:pretty(JSON.parse(text));
+  if(type==="jsonl"){
+    const lines=text.split("\n").filter(line=>line.trim()),first=lines.slice(0,MAX_TABLE_ROWS);
+    if(first.some(deep))return null;
+    const shown=first.map(line=>pretty(JSON.parse(line)));
+    if(lines.length>shown.length)say($("viewer-status"),"Showing the first "+shown.length+" lines.");
+    return el("div",null,shown);
+  }
+  return null;
+}
+/** Whether brackets nest so deep that indenting them would swell the file. */
+function deep(text){
+  let depth=0,quoted=false;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(quoted){if(c==="\\")i++;else if(c==='"')quoted=false}
+    else if(c==='"')quoted=true;
+    else if(c==="["||c==="{"){if(++depth>MAX_JSON_DEPTH)return true}
+    else if(c==="]"||c==="}")depth--;
+  }
+  return false;
+}
+function pretty(value){return el("pre",{textContent:JSON.stringify(value,null,2)})}
+function parseTable(text,separator){
+  const rows=[];let row=[],cell="",quoted=false;
+  for(let i=0;i<text.length&&rows.length<=MAX_TABLE_ROWS;i++){
+    const c=text[i];
+    if(quoted){if(c!=='"')cell+=c;else if(text[i+1]==='"'){cell+='"';i++}else quoted=false}
+    else if(c==='"'&&!cell)quoted=true;
+    else if(c===separator){row.push(cell);cell=""}
+    else if(c==="\n"||c==="\r"){if(c==="\r"&&text[i+1]==="\n")i++;row.push(cell);cell="";if(row.length>1||row[0])rows.push(row);row=[]}
+    else cell+=c;
+  }
+  if(cell||row.length){row.push(cell);rows.push(row)}
+  return rows;
+}
+function grid(rows){
+  return table(rows,cell=>[document.createTextNode(cell)]);
+}
+function table(rows,show=cell=>cell){
+  const wide=rows.some(row=>row.length>MAX_TABLE_COLUMNS),long=rows.length>MAX_TABLE_ROWS;
+  if(long)rows=rows.slice(0,MAX_TABLE_ROWS);
+  rows=rows.map(row=>row.slice(0,MAX_TABLE_COLUMNS).map(show));
+  if(long||wide)say($("viewer-status"),"Showing the first "+[long?MAX_TABLE_ROWS+" rows":null,wide?MAX_TABLE_COLUMNS+" columns":null].filter(Boolean).join(" and ")+".");
+  const head=rows[0]||[],rest=rows.slice(1);
+  return el("div",{class:"scroll",tabIndex:0},el("table",null,
+    el("thead",null,el("tr",null,head.map(cell=>el("th",null,cell)))),
+    el("tbody",null,rest.map(row=>el("tr",null,row.map(cell=>el("td",null,cell)))))));
+}
+
+/* ---- Markdown: built from nodes, never from HTML ---- */
+function inline(text){
+  if(text.length>MAX_LINE)return [text];
+  const out=[],rule=/(`+)([\s\S]+?)\1(?!`)|!?\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\s](?:[^*]*[^*\s])?)\*|(?<![\w])_([^_\s](?:[^_]*[^_\s])?)_(?![\w])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])|\\([\\`*_{}\[\]()#+.!~|>-])/g;
+  let last=0,found;
+  while((found=rule.exec(text))){
+    if(found.index>last)out.push(text.slice(last,found.index));
+    last=rule.lastIndex;
+    const [all,,code,label,target,strong,strong2,struck,em,em2,url,escaped]=found;
+    if(code!=null)out.push(el("code",{textContent:code.trim()||code}));
+    else if(target!=null)out.push(link(target,inline(label||target)));
+    else if(strong||strong2)out.push(el("strong",null,inline(strong||strong2)));
+    else if(struck)out.push(el("del",null,inline(struck)));
+    else if(em||em2)out.push(el("em",null,inline(em||em2)));
+    else if(url)out.push(link(url,[url]));
+    else out.push(escaped!=null?escaped:all);
+  }
+  if(last<text.length)out.push(text.slice(last));
+  return out;
+}
+function link(target,children){
+  if(!/^(https?:|mailto:)/i.test(target))return el("span",{title:target},...children);
+  const node=el("a",{href:target,rel:"noreferrer noopener",target:"_blank"},...children);
+  node.addEventListener("click",event=>{event.preventDefault();host.request("ui/open-link",{url:node.href}).catch(()=>{})});
+  return node;
+}
+const LIST=/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+function cells(line){if(line.length>MAX_LINE)return [[line]];return line.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(cell=>inline(cell.trim().replace(/\\\|/g,"|")))}
+function markdown(text){
+  let lines=text.replace(/\r\n?/g,"\n").split("\n");
+  if(lines[0]==="---"){const end=lines.indexOf("---",1);if(end>0)lines=lines.slice(end+1)}
+  return el("div",{class:"md"},blocks(lines,0));
+}
+function blocks(lines,depth){
+  const out=[];let i=0;
+  while(i<lines.length){
+    const line=lines[i];let found;
+    if(!line.trim()){i++;continue}
+    if(line.length>MAX_LINE||(lines[i+1]||"").length>MAX_LINE&&line.includes("|")){out.push(el("pre",{class:"wrap",textContent:line}));i++;continue}
+    if((found=/^ {0,3}(`{3,}|~{3,})/.exec(line))){
+      const fence=found[1],code=[];i++;
+      while(i<lines.length&&!lines[i].trim().startsWith(fence))code.push(lines[i++]);
+      i++;out.push(el("pre",null,el("code",{textContent:code.join("\n")})));continue;
+    }
+    if((found=/^ {0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(line))){out.push(el("h"+found[1].length,null,inline(found[2])));i++;continue}
+    if(/^ {0,3}([-*_])(\s*\1){2,}\s*$/.test(line)){out.push(el("hr"));i++;continue}
+    if(/^ {0,3}>/.test(line)&&depth<8){
+      const quote=[];
+      while(i<lines.length&&/^ {0,3}>/.test(lines[i]))quote.push(lines[i++].replace(/^ {0,3}> ?/,""));
+      out.push(el("blockquote",null,blocks(quote,depth+1)));continue;
+    }
+    if(line.includes("|")&&/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i+1]||"")){
+      const rows=[cells(line)];i+=2;
+      while(i<lines.length&&lines[i].includes("|")&&lines[i].trim())rows.push(cells(lines[i++]));
+      out.push(table(rows));continue;
+    }
+    if((found=LIST.exec(line))&&depth<8){
+      const indent=found[1].length,ordered=/\d/.test(found[2]),list=el(ordered?"ol":"ul");
+      if(ordered)list.start=parseInt(found[2],10);
+      while(i<lines.length&&(found=LIST.exec(lines[i]))&&found[1].length===indent&&/\d/.test(found[2])===ordered){
+        const item=[found[3]];i++;
+        while(i<lines.length&&(!lines[i].trim()?/^\s/.test(lines[i+1]||"")&&!!(lines[i+1]||"").trim():lines[i].search(/\S/)>indent))item.push(lines[i++].slice(Math.min(indent+2,Math.max(0,lines[i-1].search(/\S/)))));
+        const task=/^\[([ xX])\]\s+/.exec(item[0]);
+        if(task)item[0]=item[0].slice(task[0].length);
+        const children=blocks(item,depth+1);
+        // A tight item needs no paragraph of its own.
+        if(children[0]&&children[0].tagName==="P")children.splice(0,1,...children[0].childNodes);
+        if(task)children.unshift(el("input",{type:"checkbox",checked:task[1]!==" ",disabled:true})," ");
+        list.append(el("li",null,children));
+        while(i<lines.length&&!lines[i].trim()&&LIST.test(lines[i+1]||""))i++;
+      }
+      out.push(list);continue;
+    }
+    const paragraph=[line.trim()];i++;
+    while(i<lines.length&&lines[i].trim()&&!/^ {0,3}(#{1,6}\s|>|`{3,}|~{3,})/.test(lines[i])&&!LIST.test(lines[i]))paragraph.push(lines[i++].trim());
+    out.push(el("p",null,inline(paragraph.join("\n"))));
+  }
+  return out;
+}
+
+/* ---- start ---- */
+applyContext({});
+new ResizeObserver(()=>host.requestResize({height:Math.ceil(document.documentElement.scrollHeight)})).observe(document.querySelector("main"));
+say($("status"),"Loading…");
+host.connect().then(result=>{
+  capabilities=result&&result.hostCapabilities||{};
+  applyContext(result&&result.hostContext||{});
+  const link=context["openai/deepLink"];
+  if(link&&link.url&&link.url!=="/")navigate(link.url);
+  // The app normally passes on the tool's own answer first.
+  setTimeout(()=>{if(!started&&!(current&&current.fromHost)){started=true;canGoHome=true;void refresh(false)}},1500);
+}).catch(error=>say($("status"),reason(error),true));
+})();
+</script>
+</body>
+</html>

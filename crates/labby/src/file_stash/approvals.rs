@@ -118,6 +118,12 @@ impl StashApprovals {
         })
     }
 
+    /// Forget the question about this call, answered or not.
+    pub(crate) fn withdraw(&self, person: &str, binding: &str) {
+        self.live(Instant::now())
+            .retain(|held| held.person != person || held.binding != binding);
+    }
+
     /// `None` also for a question that is someone else's.
     pub(crate) fn view(&self, person: &str, id: &str) -> Option<ApprovalView> {
         let now = Instant::now();

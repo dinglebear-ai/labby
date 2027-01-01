@@ -114,6 +114,39 @@ async fn credential_injected_server_side() {
 }
 
 #[tokio::test]
+async fn a_per_request_credential_sees_the_finished_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users/7"))
+        .and(wiremock::matchers::header("x-proof", "GET /users/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "7" })))
+        .mount(&server)
+        .await;
+    let credential = OpenApiCredential::PerRequest(std::sync::Arc::new(|request| {
+        Box::pin(async move {
+            let (client, request) = request.build_split();
+            let mut request = request?;
+            let proof = format!("{} {}", request.method(), request.url().path());
+            request
+                .headers_mut()
+                .insert("x-proof", proof.parse().unwrap());
+            client.execute(request).await
+        })
+    }));
+    let reg = registry_from_handle("vendor", get_user_handle(&server.uri(), Some(credential)));
+    let out = dispatch_openapi_call(
+        &reg,
+        &loopback_client(),
+        "vendor",
+        "getUser",
+        json!({ "id": "7" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["id"], "7");
+}
+
+#[tokio::test]
 async fn subject_scoped_operation_fails_closed_without_resolved_credential() {
     let server = MockServer::start().await;
     let mut handle = get_user_handle(&server.uri(), None);

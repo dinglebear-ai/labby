@@ -62,7 +62,6 @@ build as a routine workaround.
 | Change | Start here |
 | --- | --- |
 | Shared action vocabulary, SSRF primitives | `crates/labby-primitives` |
-| Pure setup/doctor SDK contracts | `crates/labby-apis` |
 | Auth, OAuth, credential/session lifecycle | `crates/labby-auth` |
 | Upstream connections, catalog, routing, gateway Code Mode host | `crates/labby-gateway` |
 | Host-neutral JavaScript execution and snippets | `crates/labby-codemode` |

@@ -43,8 +43,7 @@ pub use availability::{
 pub use core::{SkillDescriptor, SkillId, SkillProviderId, SkillProviderKind};
 pub use digest::{DIGEST_ALGORITHM, ResourceDigest, parse_digest};
 pub use frontmatter::{
-    RESERVED_METADATA_PREFIX, compare_frontmatter, is_valid_skill_name, parse_skill_md_frontmatter,
-    validate_frontmatter,
+    compare_frontmatter, is_valid_skill_name, parse_skill_md_frontmatter, validate_frontmatter,
 };
 pub use manifest::{
     SkillRejection, SkillRejectionDetail, ValidatedSkill, validate_skill_entry,
@@ -63,8 +62,8 @@ pub use uri::{
 };
 pub use wire::{
     RESOURCES_DIRECTORY_READ_METHOD, SKILL_MD_MIME_TYPE, SKILLS_EXTENSION_KEY, SKILLS_GET_METHOD,
-    SKILLS_LIST_METHOD, SkillEntry, SkillResource, SkillsCapability, SkillsGetParams,
-    SkillsGetResult, SkillsListParams, SkillsListResult,
+    SKILLS_LIST_METHOD, SkillEntry, SkillResource, SkillsGetParams, SkillsGetResult,
+    SkillsListParams, SkillsListResult,
 };
 
 /// Stable error kind for a skill file whose bytes disagree with the digest its

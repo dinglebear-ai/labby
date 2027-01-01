@@ -26,14 +26,14 @@ use tracing::Instrument as _;
 
 use crate::dispatch::error::ToolError;
 #[cfg(feature = "gateway")]
-use crate::dispatch::gateway::manager::CallbackToolLookup;
+use crate::dispatch::gateway::manager::{CallbackLookupError, CallbackToolLookup};
 use crate::dispatch::helpers::require_params_object;
 #[cfg(feature = "gateway")]
 use crate::dispatch::upstream::types::UpstreamTool;
 #[cfg(feature = "gateway")]
 use crate::mcp::bound_access::{ProjectExecutionBinding, project_execution_binding};
 #[cfg(feature = "gateway")]
-use crate::mcp::call_tool_upstream::PreResolvedUpstreamTool;
+use crate::mcp::call_tool_upstream::{PreResolvedUpstreamTool, UpstreamTarget};
 use crate::mcp::catalog::SERVER_LOGS_TOOL_NAME;
 #[cfg(feature = "gateway")]
 use crate::mcp::catalog::{
@@ -59,6 +59,8 @@ use crate::mcp::result_format::{
     error_result_from_envelope, estimate_tokens_args, format_dispatch_result, tool_error_envelope,
 };
 use crate::mcp::server::LabMcpServer;
+#[cfg(feature = "gateway")]
+use crate::mcp::sign_in::SignInNeeded;
 
 /// Check the `action` + `params` envelope of one of Labby's own tools.
 ///
@@ -521,7 +523,7 @@ impl LabMcpServer {
                     .insert(crate::mcp::trace_context::RequestTraceContext(Arc::clone(
                         &inbound.context,
                     )));
-                self.call_tool_response_impl_inner(request, context)
+                self.call_tool_intercepted(request, context)
                     .instrument(tracing::info_span!(
                         "mcp.request",
                         trace_id = %trace_id,
@@ -595,21 +597,22 @@ impl LabMcpServer {
             "dispatch start"
         );
         let access_context_unavailable = binding.is_none();
-        let execution = async {
-            match (binding, self.gateway_manager.as_deref()) {
-                (Some((transport, identity)), Some(manager)) => {
-                    crate::mcp::tool_execution::execute_transport_bound_project_complete_tool(
-                        self.access_runtime.as_ref(),
-                        manager,
-                        transport,
-                        identity,
-                        request,
+        let execution =
+            async {
+                match (binding, self.gateway_manager.as_deref()) {
+                    (Some((transport, identity)), Some(manager)) => Box::pin(
+                        crate::mcp::tool_execution::execute_transport_bound_project_complete_tool(
+                            self.access_runtime.as_ref(),
+                            manager,
+                            transport,
+                            identity,
+                            request,
+                        ),
                     )
-                    .await
+                    .await,
+                    _ => Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Unavailable),
                 }
-                _ => Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Unavailable),
-            }
-        };
+            };
         let cancellation = super::call_tool_upstream::request_cancellation_token(context);
         let result = tokio::select! {
             biased;
@@ -626,11 +629,17 @@ impl LabMcpServer {
                     elapsed_ms,
                     DispatchLogOutcome::Success,
                 );
+                let mut result = result;
+                super::labels::drop_forged_account(&mut result.meta);
                 Ok(CallToolResponse::Complete(result))
+            }
+            Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Interceptor(refusal)) => {
+                Err(self.interceptor_refusal(&refusal, &service, start, context))
             }
             Err(error) => {
                 use crate::mcp::tool_execution::ToolExecutionResolutionError as E;
                 let (kind, message, extra, level) = match error {
+                    E::Interceptor(_) => unreachable!("handled above"),
                     E::Unavailable => (
                         "not_found",
                         "Tool is unavailable.",
@@ -719,7 +728,48 @@ impl LabMcpServer {
         }
     }
 
-    async fn call_tool_response_impl_inner(
+    /// The rows of `gateway.list` this caller may see on this route.
+    #[cfg(feature = "gateway")]
+    pub(super) async fn gateway_status_rows(
+        &self,
+        context: &RequestContext<RoleServer>,
+        refresh: bool,
+    ) -> Result<Value, ToolError> {
+        let authority = synthetic_gateway_authority(self, context, "gateway.list").await?;
+        let manager = self
+            .gateway_manager
+            .as_ref()
+            .expect("availability requires a gateway manager");
+        let enrichment_scope = crate::dispatch::gateway::GatewayEnrichmentScope {
+            route_visible_upstreams: self.route_scope.allowed_upstreams().cloned(),
+            oauth_subject: self
+                .route_oauth_subject(crate::mcp::context::oauth_upstream_subject_for_request(
+                    auth_context_from_extensions(&context.extensions),
+                    self.request_subject(context),
+                ))
+                .map(std::borrow::Cow::into_owned),
+        };
+        if refresh {
+            manager
+                .refresh_gateway_status_catalog(&enrichment_scope, None)
+                .await?;
+        }
+        let response = Box::pin(crate::dispatch::gateway::dispatch_with_manager_scoped(
+            manager,
+            "gateway.list",
+            serde_json::json!({}),
+            enrichment_scope,
+        ))
+        .await;
+        if let Some(authority) = authority {
+            authority.validate_after_external_effect().await?;
+        }
+        let mut rows = response?;
+        retain_route_visible_gateway_status_rows(&mut rows, &self.route_scope);
+        Ok(rows)
+    }
+
+    pub(super) async fn call_tool_response_impl_inner(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
@@ -734,8 +784,7 @@ impl LabMcpServer {
         match project_execution_binding(&context.extensions, SystemTime::now()) {
             ProjectExecutionBinding::Legacy => {}
             ProjectExecutionBinding::Unavailable => {
-                return self
-                    .call_project_regular_tool_terminal(request, &context, None)
+                return Box::pin(self.call_project_regular_tool_terminal(request, &context, None))
                     .await;
             }
             // Project discovery proves only AssetDiscover. Every Bound call enters the exact
@@ -764,13 +813,12 @@ impl LabMcpServer {
                     return Box::pin(self.call_tool_response_dispatch_impl(request, context, true))
                         .await;
                 }
-                return self
-                    .call_project_regular_tool_terminal(
-                        request,
-                        &context,
-                        Some((transport, identity)),
-                    )
-                    .await;
+                return Box::pin(self.call_project_regular_tool_terminal(
+                    request,
+                    &context,
+                    Some((transport, identity)),
+                ))
+                .await;
             }
         }
         #[cfg(feature = "gateway")]
@@ -1458,12 +1506,19 @@ impl LabMcpServer {
                     );
                     return Ok(error_result_from_envelope(envelope).into());
                 }
-                return Box::pin(self.call_tool_codemode_routed(
-                    service,
-                    args,
+                return Box::pin(crate::mcp::codemode_progress::reporting(
                     context,
-                    upstream_request.request_state.clone(),
-                    upstream_request.input_responses.clone(),
+                    |context| {
+                        // Boxed here, so that the large future is not copied
+                        // through the frames that wrap it.
+                        Box::pin(self.call_tool_codemode_routed(
+                            service,
+                            args,
+                            context,
+                            upstream_request.request_state.clone(),
+                            upstream_request.input_responses.clone(),
+                        ))
+                    },
                 ))
                 .await;
             }
@@ -1657,6 +1712,12 @@ impl LabMcpServer {
                 return Ok(result.into());
             }
 
+            if super::openai::is_tool(&service) && self.openai_visible(&context) {
+                return Ok(Box::pin(self.call_openai_tool(&upstream_request, &context))
+                    .await
+                    .into());
+            }
+
             let handles_gateway_status = service == GATEWAY_STATUS_TOOL_NAME
                 && admin_app_resources_visible(auth_context_from_extensions(&context.extensions))
                 && self.gateway_status_app_available_on_mcp().await;
@@ -1677,53 +1738,8 @@ impl LabMcpServer {
                 }
                 let result = match synthetic_action {
                     "open" | "refresh" => {
-                        async {
-                            let authority =
-                                synthetic_gateway_authority(self, &context, "gateway.list").await?;
-                            let manager = self
-                                .gateway_manager
-                                .as_ref()
-                                .expect("availability requires a gateway manager");
-                            let enrichment_scope =
-                                crate::dispatch::gateway::GatewayEnrichmentScope {
-                                    route_visible_upstreams: self
-                                        .route_scope
-                                        .allowed_upstreams()
-                                        .cloned(),
-                                    oauth_subject: self
-                                        .route_oauth_subject(
-                                            crate::mcp::context::oauth_upstream_subject_for_request(
-                                                auth_context_from_extensions(&context.extensions),
-                                                self.request_subject(&context),
-                                            ),
-                                        )
-                                        .map(std::borrow::Cow::into_owned),
-                                };
-                            if synthetic_action == "refresh" {
-                                manager
-                                    .refresh_gateway_status_catalog(&enrichment_scope, None)
-                                    .await?;
-                            }
-                            let response =
-                                Box::pin(crate::dispatch::gateway::dispatch_with_manager_scoped(
-                                    manager,
-                                    "gateway.list",
-                                    serde_json::json!({}),
-                                    enrichment_scope,
-                                ))
-                                .await;
-                            if let Some(authority) = authority {
-                                authority.validate_after_external_effect().await?;
-                            }
-                            response.map(|mut value| {
-                                retain_route_visible_gateway_status_rows(
-                                    &mut value,
-                                    &self.route_scope,
-                                );
-                                value
-                            })
-                        }
-                        .await
+                        self.gateway_status_rows(&context, synthetic_action == "refresh")
+                            .await
                     }
                     _ => Err(ToolError::UnknownAction {
                         message: format!("unknown Gateway Status action `{synthetic_action}`"),
@@ -1888,126 +1904,27 @@ impl LabMcpServer {
 
         // Upstream widget-callback resolution is a gateway-only concern (it
         // proxies to upstream MCP tools). Without the gateway feature there are
-        // no upstream tools, so this resolution and the upstream tail below are
-        // both compiled out.
+        // no upstream tools, so this and the upstream tail below are both
+        // compiled out.
         #[cfg(feature = "gateway")]
-        let mut resolved_upstream_tool = None;
-        #[cfg(feature = "gateway")]
-        let raw_tool_visibility = self.code_mode_visibility().await;
-        // A Labby that links to this one calls what it was listed by that name.
-        #[cfg(feature = "gateway")]
-        if svc.is_none()
-            && raw_tool_visibility.hides_raw_tools()
-            && let Some(hops) = labby_gateway::upstream::pool::linked_wire::marked_hops(
-                upstream_request.meta.as_ref(),
-            )
-        {
-            let read_only = labby_gateway::upstream::pool::linked_wire::marked_read_only(
-                upstream_request.meta.as_ref(),
-            );
-            match Box::pin(self.resolve_marked_call(&service, hops, read_only, &context)).await {
-                Ok(resolved) => resolved_upstream_tool = Some(resolved),
-                Err(err) => {
-                    let envelope = tool_error_envelope(&service, "call_tool", &err);
-                    return Ok(error_result_from_envelope(envelope).into());
-                }
-            }
-        }
-        #[cfg(feature = "gateway")]
-        if raw_tool_visibility.hides_raw_tools()
-            && resolved_upstream_tool.is_none()
-            && !(svc.is_some()
-                && (crate::mcp::peer_contract::native_router_callable(
+        let hides_raw_tools = {
+            let raw_tool_visibility = self.code_mode_visibility().await;
+            let hides = raw_tool_visibility.hides_raw_tools();
+            if hides
+                && svc.is_some()
+                && !crate::mcp::peer_contract::native_router_callable(
                     raw_tool_visibility,
                     &service,
                     self.native_stash_caller(&context),
-                ) || crate::mcp::codemode_native::is_native_code_mode_dispatch(&context)))
-        {
-            let widget_callback = if svc.is_none() {
-                match self.resolve_widget_callback_gate(&service, &context).await {
-                    Ok(gate) => gate,
-                    Err(err) => {
-                        let envelope = tool_error_envelope(&service, "call_tool", &err);
-                        return Ok(error_result_from_envelope(envelope).into());
-                    }
-                }
-            } else {
-                None
-            };
-            match widget_callback {
-                Some(WidgetCallbackGate::Destructive { resolved }) => {
-                    if !tool_execute_scope_allowed(auth_context_from_extensions(
-                        &context.extensions,
-                    )) {
-                        let envelope = build_error_extra(
-                            &service,
-                            &action,
-                            "forbidden",
-                            "destructive MCP App callbacks require one of scopes: lab, lab:admin",
-                            &serde_json::json!({
-                                "required_scopes": ["lab", "lab:admin"],
-                            }),
-                        );
-                        return Ok(error_result_from_envelope(envelope).into());
-                    }
-                    resolved_upstream_tool = Some(*resolved);
-                }
-                Some(WidgetCallbackGate::Ambiguous { valid }) => {
-                    let envelope = build_error_extra(
-                        &service,
-                        &action,
-                        "ambiguous_tool",
-                        &format!("tool `{service}` matched multiple MCP App sibling tools"),
-                        &serde_json::json!({ "valid": valid }),
-                    );
-                    return Ok(error_result_from_envelope(envelope).into());
-                }
-                Some(WidgetCallbackGate::Allowed {
-                    resolved,
-                    requires_scope_check,
-                }) => {
-                    if requires_scope_check
-                        && !tool_execute_scope_allowed(auth_context_from_extensions(
-                            &context.extensions,
-                        ))
-                    {
-                        let envelope = build_error_extra(
-                            &service,
-                            &action,
-                            "forbidden",
-                            "hidden-tool widget callbacks require one of scopes: lab, lab:admin",
-                            &serde_json::json!({
-                                "required_scopes": ["lab", "lab:admin"],
-                            }),
-                        );
-                        return Ok(error_result_from_envelope(envelope).into());
-                    }
-                    tracing::info!(
-                        surface = "mcp",
-                        service = %service,
-                        action = %action,
-                        upstream = %resolved.upstream_name,
-                        route = resolved.route,
-                        "code_mode raw-tool gate bypassed for MCP App widget callback"
-                    );
-                    resolved_upstream_tool = Some(*resolved);
-                }
-                None => {
-                    // Say "hidden" only for a tool that exists for this caller.
-                    let message = if svc.is_some()
-                        || Box::pin(self.upstream_tool_hidden_from_caller(&service, &context)).await
-                    {
-                        format!("tool `{service}` is hidden while code_mode mode is enabled")
-                    } else {
-                        format!(
-                            "tool `{service}` was not found among the tools available to this caller"
-                        )
-                    };
-                    let envelope = build_error(&service, &action, "not_found", &message);
-                    return Ok(error_result_from_envelope(envelope).into());
-                }
+                )
+                && !crate::mcp::codemode_native::is_native_code_mode_dispatch(&context)
+            {
+                let message = format!("tool `{service}` is hidden while code_mode mode is enabled");
+                let envelope = build_error(&service, &action, "not_found", &message);
+                return Ok(error_result_from_envelope(envelope).into());
             }
-        }
+            hides
+        };
 
         if matches!(service.as_str(), "skills" | "artifacts")
             && !matches!(action.as_str(), "help" | "schema")
@@ -2282,7 +2199,7 @@ impl LabMcpServer {
             } else if self.registry.dispatch_capability(&service)
                 == Some(crate::registry::DispatchCapability::CallerBound)
             {
-                self.dispatch_caller_bound_service(&service, &action, params, &context)
+                Box::pin(self.dispatch_caller_bound_service(&service, &action, params, &context))
                     .await
             } else if service == "gateway" {
                 #[cfg(feature = "gateway")]
@@ -2527,6 +2444,10 @@ impl LabMcpServer {
                 actor_key,
                 input_tokens,
             );
+            #[cfg(feature = "gateway")]
+            if result.is_error != Some(true) {
+                super::labels::label_own_answer(&service, &action, &mut result.meta);
+            }
             for (mime_type, data) in pictures {
                 result.content.push(ContentBlock::image(data, mime_type));
             }
@@ -2560,13 +2481,23 @@ impl LabMcpServer {
                 &service,
                 &action,
                 *upstream_request,
-                resolved_upstream_tool,
+                if hides_raw_tools {
+                    UpstreamTarget::BehindCodeMode
+                } else {
+                    UpstreamTarget::Named
+                },
                 start,
                 &subject,
                 actor_key,
                 &context,
             )
             .await
+            .map(|mut response| {
+                if let CallToolResponse::Complete(result) = &mut response {
+                    super::labels::drop_forged_account(&mut result.meta);
+                }
+                response
+            })
         }
         #[cfg(not(feature = "gateway"))]
         {
@@ -2917,11 +2848,116 @@ impl LabMcpServer {
         false
     }
 
+    /// The upstream tool that a call may reach although Code Mode hides raw
+    /// tools, or the answer to give instead, with the sign-in that would help.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn resolve_behind_code_mode(
+        &self,
+        service: &str,
+        action: &str,
+        meta: Option<&rmcp::model::RequestMetaObject>,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<PreResolvedUpstreamTool, (CallToolResponse, Option<SignInNeeded>)> {
+        let refuse = |envelope: Value| (error_result_from_envelope(envelope).into(), None);
+        let needs = |upstream: Option<String>| {
+            let subject =
+                self.route_oauth_subject(crate::mcp::context::oauth_upstream_subject_for_request(
+                    auth_context_from_extensions(&context.extensions),
+                    self.request_subject(context),
+                ))?;
+            Some(SignInNeeded {
+                upstream: upstream?,
+                subject: subject.into_owned(),
+            })
+        };
+        // A Labby that links to this one calls what it was listed by that name.
+        if let Some(hops) = labby_gateway::upstream::pool::linked_wire::marked_hops(meta) {
+            let read_only = labby_gateway::upstream::pool::linked_wire::marked_read_only(meta);
+            return match self
+                .resolve_marked_call(service, hops, read_only, context)
+                .await
+            {
+                Ok(resolved) => Ok(resolved),
+                Err((error, upstream)) => {
+                    let envelope = tool_error_envelope(service, "call_tool", &error);
+                    Err((refuse(envelope).0, needs(upstream)))
+                }
+            };
+        }
+        let forbidden = |message: &str| {
+            refuse(build_error_extra(
+                service,
+                action,
+                "forbidden",
+                message,
+                &serde_json::json!({ "required_scopes": ["lab", "lab:admin"] }),
+            ))
+        };
+        let may_execute =
+            || tool_execute_scope_allowed(auth_context_from_extensions(&context.extensions));
+        let gate = self
+            .resolve_widget_callback_gate(service, context)
+            .await
+            .map_err(|failed| {
+                let envelope = tool_error_envelope(service, "call_tool", &failed.error);
+                (refuse(envelope).0, needs(failed.sign_in))
+            })?;
+        match gate {
+            Some(WidgetCallbackGate::Destructive { resolved }) => {
+                if !may_execute() {
+                    return Err(forbidden(
+                        "destructive MCP App callbacks require one of scopes: lab, lab:admin",
+                    ));
+                }
+                Ok(*resolved)
+            }
+            Some(WidgetCallbackGate::Ambiguous { valid }) => Err(refuse(build_error_extra(
+                service,
+                action,
+                "ambiguous_tool",
+                &format!("tool `{service}` matched multiple MCP App sibling tools"),
+                &serde_json::json!({ "valid": valid }),
+            ))),
+            Some(WidgetCallbackGate::Allowed {
+                resolved,
+                requires_scope_check,
+            }) => {
+                if requires_scope_check && !may_execute() {
+                    return Err(forbidden(
+                        "hidden-tool widget callbacks require one of scopes: lab, lab:admin",
+                    ));
+                }
+                tracing::info!(
+                    surface = "mcp",
+                    service = %service,
+                    action = %action,
+                    upstream = %resolved.upstream_name,
+                    route = resolved.route,
+                    "code_mode raw-tool gate bypassed for MCP App widget callback"
+                );
+                Ok(*resolved)
+            }
+            None => {
+                // Say "hidden" only for a tool that exists for this caller.
+                let message = if Box::pin(self.upstream_tool_hidden_from_caller(service, context))
+                    .await
+                {
+                    format!("tool `{service}` is hidden while code_mode mode is enabled")
+                } else {
+                    format!(
+                        "tool `{service}` was not found among the tools available to this caller"
+                    )
+                };
+                Err(refuse(build_error(service, action, "not_found", &message)))
+            }
+        }
+    }
+
     async fn resolve_widget_callback_gate(
         &self,
         service: &str,
         context: &RequestContext<RoleServer>,
-    ) -> Result<Option<WidgetCallbackGate>, ToolError> {
+    ) -> Result<Option<WidgetCallbackGate>, CallbackLookupError> {
         let Some(manager) = &self.gateway_manager else {
             return Ok(None);
         };

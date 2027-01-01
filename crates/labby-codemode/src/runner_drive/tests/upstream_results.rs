@@ -66,6 +66,7 @@ impl CodeModeHost for McpHost {
         _: &CodeModeCaller,
         _: CodeModeSurface,
         _: &ToolScope,
+        _: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
         self.effects.fetch_add(1, Ordering::SeqCst);
         Ok(json!({"contents":[]}))
@@ -77,6 +78,7 @@ impl CodeModeHost for McpHost {
         _: &CodeModeCaller,
         _: CodeModeSurface,
         _: &ToolScope,
+        _: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
         self.effects.fetch_add(1, Ordering::SeqCst);
         Ok(json!({"messages":[]}))

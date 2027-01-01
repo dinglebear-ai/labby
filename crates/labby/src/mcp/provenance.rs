@@ -40,7 +40,11 @@ pub(crate) fn stamp_call_tool_response(mut response: CallToolResponse) -> CallTo
 
 pub(crate) fn stamp_get_prompt_response(mut response: GetPromptResponse) -> GetPromptResponse {
     match &mut response {
-        GetPromptResponse::Complete(GetPromptResult { meta, .. }) => stamp_meta(meta),
+        GetPromptResponse::Complete(GetPromptResult { meta, .. }) => {
+            #[cfg(feature = "gateway")]
+            super::labels::drop_forged_account(meta);
+            stamp_meta(meta);
+        }
         GetPromptResponse::InputRequired(InputRequiredResult { meta, .. }) => stamp_meta(meta),
         _ => {}
     }
@@ -53,7 +57,11 @@ pub(crate) fn stamp_read_resource_response(
     match &mut response {
         // rmcp fills a missing `resultType` for 2026-07-28 peers and strips
         // it for older ones when the response is sent.
-        ReadResourceResponse::Complete(result) => stamp_meta(&mut result.meta),
+        ReadResourceResponse::Complete(result) => {
+            #[cfg(feature = "gateway")]
+            super::labels::drop_forged_account(&mut result.meta);
+            stamp_meta(&mut result.meta);
+        }
         ReadResourceResponse::InputRequired(InputRequiredResult { meta, .. }) => stamp_meta(meta),
         _ => {}
     }

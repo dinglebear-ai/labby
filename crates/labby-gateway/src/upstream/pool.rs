@@ -94,9 +94,12 @@ mod notifications_tests;
 mod oauth_invalidation;
 #[cfg(test)]
 mod pooled_cancellation_tests;
+mod pooled_progress;
 mod probe;
 mod rate_limit;
 pub(crate) use rate_limit::connect_failure_kind;
+mod mention_limits;
+pub mod openai_forms;
 #[cfg(test)]
 mod probe_active_calls_tests;
 mod prompts_exposure;
@@ -135,6 +138,7 @@ mod resource_links;
 mod resources_exposure_tests;
 mod resources_list;
 mod resources_read;
+pub(crate) mod sign_in_required;
 mod skills;
 mod skills_exposure;
 mod skills_read;
@@ -149,6 +153,8 @@ pub(crate) use skills_exposure::{SkillExposureDecision, SkillExposureReason};
 mod capability_observation;
 mod scoped_inventory;
 mod scoped_summary;
+mod server_health;
+pub use server_health::{ServerHealth, ServerHealthObservation};
 mod skills_cache;
 #[cfg(feature = "skills")]
 mod skills_discovery;
@@ -221,7 +227,8 @@ pub use helpers::{
 pub(crate) use helpers::{
     cached_upstream_tool, classify_upstream_error, install_max_response_bytes_default,
     install_upstream_discovery_concurrency_default, published_max_response_bytes_default,
-    published_upstream_discovery_concurrency_default, upstream_discovery_timeout,
+    published_upstream_discovery_concurrency_default, upstream_call_concurrency,
+    upstream_discovery_timeout,
 };
 pub use list_changed_refresh::{
     LIST_CHANGED_COALESCE_WINDOW, ListChangedKinds, ListChangedRefresher,
@@ -453,6 +460,8 @@ pub struct UpstreamPool {
     /// Per-upstream single-flight gates. Only registry lookup holds this mutex;
     /// disjoint snapshots never queue behind another upstream's network I/O.
     resource_snapshot_warmup: Arc<helpers::SnapshotFlights>,
+    /// Limits on the @-mention searches that reach upstreams.
+    mention_limits: Arc<mention_limits::MentionLimits>,
     /// Per-upstream single-flight gates for cold prompt snapshot warm-up.
     prompt_snapshot_warmup: Arc<helpers::SnapshotFlights>,
     /// Last failed prompt warm-up per upstream, keyed to the connection it ran
@@ -540,9 +549,18 @@ pub struct UpstreamPool {
     /// evicted. Identity-scoped views read it so an OAuth upstream whose
     /// subject cannot connect shows why instead of an empty `last_error`.
     subject_connect_errors: Arc<RwLock<HashMap<(String, String), SubjectConnectErrorEntry>>>,
+    /// Outlives `subject_connections`, so a bare tool name still finds the
+    /// upstream its caller has to sign in to again.
+    known_subject_tools: Arc<sign_in_required::KnownSubjectTools>,
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
+    /// Whether shared servers answered when alerts last asked. Kept apart from
+    /// their health, which decides about calls. See `server_health.rs`.
+    shared_checks: Arc<std::sync::Mutex<HashMap<String, server_health::SharedCheck>>>,
+    /// When a relayed request of `(upstream, subject)` last failed, until one
+    /// works or the server was asked. No circuit counts these.
+    relay_failures: Arc<std::sync::Mutex<HashMap<(String, String), Instant>>>,
     /// Per-`(upstream, subject)` single-flight locks so concurrent first-requests
     /// for the same key do not open duplicate OAuth connections (mirrors the
     /// `lazy_connect_locks` gate used by the normal pool path).
@@ -723,6 +741,8 @@ where
     pub(crate) runtime: UpstreamRuntimeMetadata,
     header_refresh: Arc<Mutex<Option<Instant>>>,
     incarnation: Option<incarnation::ConnectionIncarnation>,
+    /// Who hears the progress this server reports on a shared connection.
+    pub(super) progress: pooled_progress::PooledProgress,
 }
 
 impl UpstreamConnection<()> {
@@ -785,6 +805,7 @@ where
             runtime,
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         }
     }
 }
@@ -857,6 +878,7 @@ impl UpstreamPool {
             notification_tx,
             subscription_tasks: Arc::new(RwLock::new(HashMap::new())),
             resource_snapshot_warmup: Arc::default(),
+            mention_limits: Arc::default(),
             prompt_snapshot_warmup: Arc::default(),
             prompt_warmup_failures: Arc::default(),
             subscription_refresh_pending: Arc::new(Mutex::new(BTreeSet::new())),
@@ -880,7 +902,7 @@ impl UpstreamPool {
             )),
             call_semaphores: Arc::new(RwLock::new(HashMap::new())),
             legacy_subscriptions: legacy_subscriptions::LegacySubscriptions::default(),
-            call_concurrency: helpers::upstream_call_concurrency(),
+            call_concurrency: upstream_call_concurrency(),
             lazy_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             pending_reconciles: bounded_connect::PendingReconciles::default(),
             skills_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -892,7 +914,10 @@ impl UpstreamPool {
             lifecycle_tasks: TaskTracker::new(),
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
+            known_subject_tools: Arc::default(),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
+            shared_checks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            relay_failures: Arc::new(std::sync::Mutex::new(HashMap::new())),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),
             relay_connect_locks: Arc::new(RwLock::new(HashMap::new())),

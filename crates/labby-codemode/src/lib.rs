@@ -29,6 +29,7 @@ pub mod error {
     pub use labby_runtime::error::ToolError;
 }
 
+pub mod approval;
 mod artifact_access;
 mod artifacts;
 mod broker;
@@ -41,18 +42,20 @@ mod git;
 pub mod host;
 pub mod input;
 mod js;
+mod keeping;
+pub mod labels;
 mod local_provider;
 mod namespace_alias;
 mod normalize;
 mod pool;
 mod preamble;
+mod progress;
 mod protocol;
 mod runner;
 mod runner_backend;
 mod runner_drive;
 mod runner_exe;
 mod runner_io;
-pub mod sandbox;
 mod schema;
 mod shape;
 pub mod snippet;
@@ -100,8 +103,7 @@ pub use discovery::{
     CodeModeDescribeResponse, CodeModeSearchHit, CodeModeSearchResponse,
     DESCRIBE_RESPONSE_MAX_BYTES, DESCRIPTION_MAX_BYTES, DTS_MAX_BYTES, QUERY_MAX_BYTES,
     SEARCH_RESPONSE_MAX_BYTES, SIGNATURE_MAX_BYTES, TAG_MAX_BYTES, TAGS_MAX, TARGET_MAX_BYTES,
-    describe_visible_catalog, describe_visible_tool, search_visible_catalog,
-    search_visible_catalog_with_kinds, search_visible_tools,
+    describe_visible_tool, search_visible_catalog_with_kinds, search_visible_tools,
 };
 /// Single source of truth for the discovery-catalog scope formulas. Hosts
 /// recomputing the sandbox's scope-filtered entry set (e.g. a gateway's
@@ -118,9 +120,10 @@ pub use host::{
 };
 pub use input::{
     ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,
-    CodeModeInputResponses, RunClock, RunInput,
+    CodeModeInputResponses, LABBY_INPUT_KEY_PREFIX, OutsideWait, RunClock, RunInput, RunMark,
 };
 /// Re-export so hosts can name the config type from one crate path.
+pub use keeping::{ArtifactToKeep, StashChoice};
 pub use labby_runtime::CodeModeConfig;
 pub use local_provider::LOCAL_PROVIDER_NAMESPACES;
 pub use namespace_alias::{
@@ -132,6 +135,7 @@ pub use pool::{
     RunnerPool, RunnerSpawn, client_goes_first, goes_first, going_first, holding_runner,
     in_code_mode_run, kept_for_first,
 };
+pub use progress::{CallProgress, RunProgress};
 /// Synchronous runner-subprocess entrypoint. Re-exported unchanged: the
 /// consuming binary wires this into its hidden `internal code-mode-runner`
 /// subcommand.
@@ -148,6 +152,5 @@ pub use types::{
     CodeModeSourceStore, CodeModeSurface, CodeModeToolAccess, CodeModeToolSafety, ToolScope,
     UiLink, destructive_permitted, namespaced_tool_id, split_namespaced_id,
 };
-pub use util::serialized_catalog_size;
 
 mod response_artifacts;

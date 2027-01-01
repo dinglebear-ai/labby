@@ -16,9 +16,11 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tracing::{debug, info, warn};
 
+use crate::dpop::server::TokenRequestProof;
 use crate::error::AuthError;
 use crate::google::{GoogleExchange, merge_google_scopes};
 use crate::jwt::AccessClaims;
+use crate::sqlite::dpop::DpopBoundStep;
 use crate::state::AuthState;
 use crate::types::{RefreshTokenRow, RevocationRequest, TokenRequest, TokenResponse};
 use crate::util::{
@@ -78,6 +80,7 @@ pub async fn token(
     {
         request.client_id = Some(data.claims.sub);
     }
+    let proof = TokenRequestProof::from_headers(&state, &headers);
     debug!(
         grant_type_id = %fingerprint(&request.grant_type),
         client_id = %request.client_id.as_deref().map(fingerprint).unwrap_or_else(|| "<missing>".to_string()),
@@ -88,22 +91,24 @@ pub async fn token(
         .grant_type
         .as_str()
     {
-        "authorization_code" => authorization_code_grant(state, request)
+        "authorization_code" => authorization_code_grant(state, request, &proof)
             .await
             .map(|response| TokenResponseWithCache(Json(response)))
             .map_err(TokenEndpointError::Auth),
-        "refresh_token" => refresh_token_grant(state, request)
+        "refresh_token" => refresh_token_grant(state, request, &proof)
             .await
             .map(|response| TokenResponseWithCache(Json(response)))
             .map_err(TokenEndpointError::Auth),
-        "client_credentials" => client_credentials_grant(state, request)
+        "client_credentials" => client_credentials_grant(state, request, &proof)
             .await
             .map(|response| TokenResponseWithCache(Json(response)))
             .map_err(TokenEndpointError::Auth),
-        "urn:ietf:params:oauth:grant-type:jwt-bearer" => enterprise_managed_grant(state, request)
-            .await
-            .map(|response| TokenResponseWithCache(Json(response)))
-            .map_err(TokenEndpointError::Auth),
+        "urn:ietf:params:oauth:grant-type:jwt-bearer" => {
+            enterprise_managed_grant(state, request, &proof)
+                .await
+                .map(|response| TokenResponseWithCache(Json(response)))
+                .map_err(TokenEndpointError::Auth)
+        }
         other => {
             warn!(grant_type_id = %fingerprint(other), "oauth token rejected: unsupported grant type");
             Err(TokenEndpointError::UnsupportedGrantType(other.to_string()))
@@ -132,6 +137,7 @@ struct IdJagClaims {
 async fn enterprise_managed_grant(
     state: AuthState,
     request: TokenRequest,
+    proof: &TokenRequestProof,
 ) -> Result<TokenResponse, AuthError> {
     let assertion = require_field(request.assertion, "assertion")?;
     let header = decode_header(&assertion)
@@ -203,7 +209,7 @@ async fn enterprise_managed_grant(
             "ID-JAG client_id is not authorized".to_string(),
         ));
     }
-    authenticate_oauth_client(
+    let client = authenticate_oauth_client(
         &state,
         &client_id,
         request.client_secret.as_deref(),
@@ -211,6 +217,7 @@ async fn enterprise_managed_grant(
         request.client_assertion.as_deref(),
     )
     .await?;
+    let key = proof.key(None, client.requires_dpop)?;
     if !state
         .consume_assertion_jti(&claims.iss, &claims.jti, claims.iat, claims.exp)
         .await?
@@ -254,6 +261,7 @@ async fn enterprise_managed_grant(
             None,
             None,
             TokenIdentity::ExternalIssuer(claims.iss),
+            key,
         );
     }
     build_token_response(
@@ -265,6 +273,7 @@ async fn enterprise_managed_grant(
         None,
         None,
         TokenIdentity::ExternalIssuer(claims.iss),
+        key,
     )
 }
 
@@ -482,6 +491,7 @@ async fn load_remote_jwks_within_deadline(
 async fn client_credentials_grant(
     state: AuthState,
     request: TokenRequest,
+    proof: &TokenRequestProof,
 ) -> Result<TokenResponse, AuthError> {
     let client_id = require_field(request.client_id, "client_id")?;
     let client = state
@@ -543,6 +553,7 @@ async fn client_credentials_grant(
         None,
         None,
         TokenIdentity::LocalCredential(format!("machine-client:{client_id}")),
+        proof.key(None, false)?,
     )
 }
 
@@ -583,13 +594,22 @@ async fn authenticate_machine_client(
     Ok(())
 }
 
+/// What client authentication says about DPoP.
+struct AuthenticatedClient {
+    /// It may ask for tokens without a credential of its own, also if it used
+    /// one this time, so its refresh tokens need its key.
+    public: bool,
+    /// It registered as a client that always uses DPoP.
+    requires_dpop: bool,
+}
+
 async fn authenticate_oauth_client(
     state: &AuthState,
     client_id: &str,
     client_secret: Option<&str>,
     client_assertion_type: Option<&str>,
     client_assertion: Option<&str>,
-) -> Result<(), AuthError> {
+) -> Result<AuthenticatedClient, AuthError> {
     if let Some(client) = state
         .config
         .machine_clients
@@ -603,7 +623,11 @@ async fn authenticate_oauth_client(
             client_assertion_type,
             client_assertion,
         )
-        .await;
+        .await
+        .map(|()| AuthenticatedClient {
+            public: false,
+            requires_dpop: false,
+        });
     }
     let client = crate::cimd::resolve_client(state, client_id)
         .await?
@@ -653,8 +677,15 @@ async fn authenticate_oauth_client(
         );
         return Err(invalid_client());
     }
+    let authenticated = AuthenticatedClient {
+        public: published("none"),
+        // A registration says so only if the extension was on, and that holds.
+        // A metadata document says so to every server.
+        requires_dpop: client.dpop_bound_access_tokens
+            && (crate::dpop::enabled() || !crate::cimd::is_metadata_document_client_id(client_id)),
+    };
     match presented {
-        "none" => Ok(()),
+        "none" => Ok(authenticated),
         "private_key_jwt"
             if client_secret.is_none()
                 && client_assertion_type
@@ -681,6 +712,7 @@ async fn authenticate_oauth_client(
                 source,
             )
             .await
+            .map(|()| authenticated)
         }
         _ => {
             // Reachable when the presented method is published but its
@@ -992,6 +1024,7 @@ pub async fn revoke(
 async fn authorization_code_grant(
     state: AuthState,
     request: TokenRequest,
+    proof: &TokenRequestProof,
 ) -> Result<TokenResponse, AuthError> {
     // The code stores the canonical resource validate_resource returned at
     // /authorize, so redeem with that same spelling.
@@ -1006,7 +1039,7 @@ async fn authorization_code_grant(
     let client_id = require_field(request.client_id, "client_id")?;
     let redirect_uri = require_field(request.redirect_uri, "redirect_uri")?;
     let code_verifier = require_field(request.code_verifier, "code_verifier")?;
-    authenticate_oauth_client(
+    let client = authenticate_oauth_client(
         &state,
         &client_id,
         request.client_secret.as_deref(),
@@ -1014,6 +1047,12 @@ async fn authorization_code_grant(
         request.client_assertion.as_deref(),
     )
     .await?;
+    // Before the code is used up, so a request without the key cannot spend it.
+    let bound = state
+        .store
+        .dpop_step_key(DpopBoundStep::Code(&code))
+        .await?;
+    let key = proof.key(bound.as_deref(), client.requires_dpop)?;
     let auth_code_id = secret_diagnostic_id("oauth.code.v1", &code);
     info!(
         grant_type = "authorization_code",
@@ -1045,6 +1084,12 @@ async fn authorization_code_grant(
             );
             error
         })?;
+    if bound.is_some() {
+        state
+            .store
+            .forget_dpop_step(DpopBoundStep::Code(&code))
+            .await?;
+    }
     let binding = bound_row.binding;
     let row = bound_row.value;
     if matches!(
@@ -1103,6 +1148,12 @@ async fn authorization_code_grant(
             binding.clone(),
         )
         .await?;
+    if let Some(key) = key.as_deref().filter(|_| client.public) {
+        state
+            .store
+            .bind_refresh_token_dpop_key(&refresh_token, key)
+            .await?;
+    }
     info!(
         grant_type = "authorization_code",
         client_id = %fingerprint(&row.client_id),
@@ -1129,6 +1180,7 @@ async fn authorization_code_grant(
         refresh_token,
         grant_family,
         TokenIdentity::ExternalIssuer(binding.identity_issuer),
+        key,
     )
 }
 
@@ -1146,6 +1198,7 @@ fn build_token_response(
     refresh_token: Option<String>,
     grant_family: Option<String>,
     identity: TokenIdentity,
+    dpop_key: Option<String>,
 ) -> Result<TokenResponse, AuthError> {
     let issuer = crate::metadata::public_base_url(state);
     let now = timestamp_usize(now_unix(), "current unix timestamp")?;
@@ -1176,6 +1229,7 @@ fn build_token_response(
         identity_issuer,
         identity_credential_id,
         grant_family,
+        cnf: dpop_key.clone().map(|jkt| crate::jwt::Confirmation { jkt }),
     })?;
     info!(
         client_id = %fingerprint(&client_id),
@@ -1184,11 +1238,12 @@ fn build_token_response(
         scope_id = %fingerprint(&scope),
         expires_in_secs = state.config.access_token_ttl.as_secs(),
         refresh_token_issued = refresh_token.is_some(),
+        dpop_bound = dpop_key.is_some(),
         "oauth token response minted access token"
     );
     Ok(TokenResponse {
         access_token,
-        token_type: "Bearer".to_string(),
+        token_type: if dpop_key.is_some() { "DPoP" } else { "Bearer" }.to_string(),
         expires_in: state.config.access_token_ttl.as_secs(),
         refresh_token,
         scope,
@@ -1204,7 +1259,7 @@ fn pkce_challenge(code_verifier: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use axum::body::Body;
@@ -2012,6 +2067,7 @@ mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -2289,7 +2345,7 @@ mod tests {
         assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     }
 
-    fn assertion_key() -> (EncodingKey, serde_json::Value) {
+    pub(crate) fn assertion_key() -> (EncodingKey, serde_json::Value) {
         let key = SigningKey::from_bytes(&[7_u8; 32]);
         let der = key.to_pkcs8_der().unwrap();
         let encoding = EncodingKey::from_ed_der(der.as_bytes());
@@ -2306,7 +2362,7 @@ mod tests {
         (encoding, jwks)
     }
 
-    fn sign_assertion<T: serde::Serialize>(
+    pub(crate) fn sign_assertion<T: serde::Serialize>(
         key: &EncodingKey,
         claims: &T,
         typ: Option<&str>,
@@ -3695,6 +3751,7 @@ mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();
@@ -3708,6 +3765,7 @@ mod tests {
                 token_endpoint_auth_methods: Vec::new(),
                 jwks: None,
                 jwks_uri: None,
+                dpop_bound_access_tokens: false,
             })
             .await
             .unwrap();

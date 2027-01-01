@@ -14,6 +14,7 @@ fn automatic_result_marker_points_to_complete_saved_json() {
         content_type: "application/json".into(),
         bytes: serialized.len(),
         sha256: hex::encode(Sha256::digest(serialized.as_bytes())),
+        stash: None,
     };
     for compact in [false, true] {
         let marker = truncation_marker(&value, 4, std::slice::from_ref(&receipt), 512, compact);
@@ -47,6 +48,7 @@ fn a_matching_final_result_path_requires_matching_bytes_digest_and_handle() {
         content_type: "application/json".into(),
         bytes: serialized.len(),
         sha256: hex::encode(Sha256::digest(serialized.as_bytes())),
+        stash: None,
     };
     let mut bad_digest = valid.clone();
     bad_digest.sha256 = hex::encode(Sha256::digest(unrelated.as_bytes()));

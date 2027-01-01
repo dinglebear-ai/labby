@@ -63,11 +63,11 @@ use futures::future::BoxFuture;
 use rmcp::model::LoggingMessageNotificationParam;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResponse, CancelledNotificationParam,
-    ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, GetPromptRequest,
-    GetPromptRequestParams, GetPromptResponse, Implementation, ProgressNotificationParam,
-    ProgressToken, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResponse, RequestId,
-    RequestMetaObject, ResourceUpdatedNotificationParam, ServerNotification, ServerResult,
-    TaskStatusNotification, TaskStatusNotificationParams,
+    ClientCapabilities, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
+    CustomResult, GetPromptRequest, GetPromptRequestParams, GetPromptResponse, Implementation,
+    ProgressNotificationParam, ProgressToken, ReadResourceRequest, ReadResourceRequestParams,
+    ReadResourceResponse, RequestId, RequestMetaObject, ResourceUpdatedNotificationParam,
+    ServerNotification, ServerResult, TaskStatusNotification, TaskStatusNotificationParams,
 };
 #[allow(deprecated)]
 use rmcp::model::{
@@ -106,6 +106,7 @@ use super::logging::{
     log_upstream_request_finish, log_upstream_request_start,
 };
 use super::notifications::UpstreamNotificationEvent;
+use super::openai_forms;
 use super::relay_cache::{
     RelayCacheKey, RelayCachedConnection, capability_fingerprint, evict_relay_lru_over_cap,
 };
@@ -825,6 +826,28 @@ impl ClientHandler for RelayClientHandler {
         .await
     }
 
+    /// Answer an OpenAI extended form from a server on an older connection.
+    /// Labby knows no other request a server may send here.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleClient>,
+    ) -> Result<CustomResult, McpError> {
+        if request.method == openai_forms::LEGACY_METHOD
+            && let Some(form) = openai_forms::from_older_server(&request)
+        {
+            let answer: ElicitResult = self.answer_upstream_input(form, context).await?;
+            return serde_json::to_value(answer)
+                .map(CustomResult::new)
+                .map_err(|error| McpError::internal_error(error.to_string(), None));
+        }
+        Err(McpError::new(
+            rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+            request.method,
+            None,
+        ))
+    }
+
     #[allow(deprecated)]
     async fn create_message(
         &self,
@@ -1338,7 +1361,9 @@ impl UpstreamPool {
         subject: Option<&str>,
         error: impl Into<String>,
     ) {
-        if subject.is_none() {
+        if let Some(subject) = subject {
+            self.note_relay_failure(upstream_name, subject, &error.into());
+        } else {
             self.record_failure_for(upstream_name, capability, error)
                 .await;
         }
@@ -1350,7 +1375,9 @@ impl UpstreamPool {
         capability: UpstreamCapability,
         subject: Option<&str>,
     ) {
-        if subject.is_none() {
+        if let Some(subject) = subject {
+            self.forget_relay_failure(upstream_name, subject);
+        } else {
             self.record_success_for(upstream_name, capability).await;
         }
     }
@@ -1878,6 +1905,9 @@ impl UpstreamPool {
                     kind,
                     started.elapsed().as_millis(),
                 );
+                if subject.is_some() && super::sign_in_required::request_needs_sign_in(&error) {
+                    return Some(Err(super::CapabilityCallError::SignInRequired { message }));
+                }
                 Some(Err(
                     super::capability_call::capability_error_with_passthrough(
                         super::capability_call::upstream_error_passthrough(&error),
@@ -3060,7 +3090,11 @@ impl UpstreamPool {
                     )
                     .await;
                 }
-                return Err(self.rate_limited_connect_error(config, hold_subject, &error_text));
+                return Err(self
+                    .rate_limited_connect_error(config, hold_subject, &error_text)
+                    .or_else(|| {
+                        subject.and_then(|_| super::sign_in_required::sign_in_connect_error(&error))
+                    }));
             }
         };
         self.settle_held_connect(config, hold_subject, hold_epoch, None);
@@ -3084,7 +3118,9 @@ impl UpstreamPool {
                 .await;
                 conn.shutdown(&config.name, "relay.cancellation_sender.error")
                     .await;
-                return Err(None);
+                return Err(
+                    subject.and_then(|_| super::sign_in_required::sign_in_connect_error(&error))
+                );
             }
         };
         let peer = conn.peer.clone();
@@ -5098,7 +5134,7 @@ mod tests {
                         "example/do" => pool
                             .custom_request_relayed(
                                 config,
-                                rmcp::model::CustomRequest::new("example/do", None),
+                                CustomRequest::new("example/do", None),
                                 downstream,
                                 id,
                                 cancel,
@@ -5320,7 +5356,7 @@ mod tests {
         let extension = pool
             .custom_request_relayed(
                 &config,
-                rmcp::model::CustomRequest::new("com.example/lookup", None),
+                CustomRequest::new("com.example/lookup", None),
                 gw_server.peer().clone(),
                 RequestId::Number(1),
                 CancellationToken::new(),
@@ -5475,6 +5511,7 @@ mod tests {
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         };
         (
             RelayCachedConnection {
@@ -6348,6 +6385,7 @@ mod tests {
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),
@@ -6489,6 +6527,7 @@ mod tests {
             runtime: UpstreamRuntimeMetadata::default(),
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         };
         pool.relay_connections.write().await.insert(
             relay_cache_key(&config.name, 1, None),
@@ -6626,9 +6665,9 @@ mod tests {
 
         async fn on_custom_request(
             &self,
-            request: rmcp::model::CustomRequest,
+            request: CustomRequest,
             context: RequestContext<RoleServer>,
-        ) -> Result<rmcp::model::CustomResult, ErrorData> {
+        ) -> Result<CustomResult, ErrorData> {
             use rmcp::model::GetMeta as _;
             assert_eq!(request.method, "events/stream");
             let tagged = |method: &str, params: serde_json::Value, id: RequestId| {
@@ -6664,7 +6703,7 @@ mod tests {
                 "io.modelcontextprotocol/subscriptionId".to_string(),
                 own.into_json_value(),
             );
-            Ok(rmcp::model::CustomResult(serde_json::json!({
+            Ok(CustomResult(serde_json::json!({
                 "resultType": "complete",
                 "_meta": meta,
             })))

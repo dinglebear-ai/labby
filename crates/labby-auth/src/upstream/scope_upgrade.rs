@@ -68,7 +68,7 @@ fn auth_token(byte: u8) -> bool {
 /// Separate challenge schemes without treating quoted commas or auth-parameter
 /// whitespace as a scheme boundary. Check the complete field before selecting
 /// a challenge so trailing unterminated quotes cannot be ignored.
-fn authentication_challenges(header: &str) -> Option<Vec<&str>> {
+pub(super) fn authentication_challenges(header: &str) -> Option<Vec<&str>> {
     if header.len() > 8192 || header.chars().any(|ch| ch.is_control() && ch != '\t') {
         return None;
     }
@@ -128,18 +128,21 @@ fn authentication_challenges(header: &str) -> Option<Vec<&str>> {
     Some(challenges)
 }
 
-/// Select a complete Bearer insufficient-scope challenge from a bounded field.
+/// Select a complete Bearer or DPoP insufficient-scope challenge from a bounded field.
 /// Parameters belong to their own scheme; quoted text and duplicate parameters
 /// cannot inject a permission through another challenge.
 pub fn required_scope_from_challenge(header: &str) -> Option<String> {
     authentication_challenges(header)?
         .into_iter()
-        .find_map(required_scope_from_bearer_challenge)
+        .find_map(required_scope_from_token_challenge)
 }
 
-fn required_scope_from_bearer_challenge(header: &str) -> Option<String> {
+fn required_scope_from_token_challenge(header: &str) -> Option<String> {
     let (scheme, mut rest) = header.trim().split_once(char::is_whitespace)?;
-    if !scheme.eq_ignore_ascii_case("Bearer") {
+    if !["Bearer", "DPoP"]
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known))
+    {
         return None;
     }
     let mut parameters = BTreeMap::new();

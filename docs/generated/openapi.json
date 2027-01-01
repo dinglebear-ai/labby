@@ -3213,6 +3213,131 @@
         ]
       }
     },
+    "/v1/stash/changes": {
+      "get": {
+        "tags": [
+          "stash"
+        ],
+        "summary": "Hear when caller-visible File Stash files change",
+        "parameters": [
+          {
+            "name": "owner_kind",
+            "in": "query",
+            "description": "Stash to hear of: personal or team",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner_id",
+            "in": "query",
+            "description": "Team ID, for a team's Stash",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stream of MCP resource notifications",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed File Stash request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "File or grant was not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Filename or grant conflicts with existing state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "File or request exceeds a configured limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "File Stash validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "File Stash capacity is busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "File Stash is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/stash/files/{file_id}": {
       "get": {
         "tags": [
@@ -7267,6 +7392,7 @@
               "gateway.remove",
               "gateway.reload",
               "gateway.status",
+              "gateway.interceptors.status",
               "gateway.discovered_tools",
               "gateway.discovered_resources",
               "gateway.discovered_prompts",
@@ -9427,6 +9553,7 @@
               "stash.restore_version",
               "stash.set_agent_access",
               "stash.delete",
+              "stash.recipients",
               "stash.grants.create",
               "stash.grants.list",
               "stash.grants.revoke"
@@ -9930,6 +10057,13 @@
               "personal",
               "team"
             ]
+          },
+          "space": {
+            "type": "string",
+            "enum": [
+              "agents",
+              "yours"
+            ]
           }
         }
       },
@@ -10088,6 +10222,17 @@
           }
         }
       },
+      "StashStashRecipientsParams": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        }
+      },
       "StashStashRenameParams": {
         "type": "object",
         "required": [
@@ -10202,6 +10347,9 @@
               "markdown",
               "text"
             ]
+          },
+          "keep_base64": {
+            "type": "boolean"
           },
           "owner_id": {
             "type": "string"

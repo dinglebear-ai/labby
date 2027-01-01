@@ -137,6 +137,10 @@ pub(crate) enum CodeModeRunnerOutput {
         /// the content is the artifact's UTF-8 text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         encoding: Option<String>,
+        /// What `options.stash` said: whether, where, and for how long the
+        /// host's Stash keeps the artifact. Absent when the script said nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stash: Option<Value>,
     },
     SnippetResolve {
         seq: u64,
@@ -184,6 +188,11 @@ pub(crate) enum CodeModeRunnerOutput {
     /// a script cannot compute on the clock of a person's think time.
     Idle {
         replies: u64,
+        /// `codemode.step` boundaries whose function threw since the last idle
+        /// frame. They send no `StepResult`, so this is how the host learns
+        /// that they are over.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_steps: Vec<u64>,
     },
     Error {
         // As with `CodeModeRunnerInput::ToolError`, no `#[serde(default)]`:

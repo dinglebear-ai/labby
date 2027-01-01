@@ -24,6 +24,7 @@ pub(super) fn input(source: &str, endpoint: usize) -> ValidatedSubscription {
             EventFilter {
                 source: Some(source.into()),
                 session_messages: false,
+                event: EventKind::default(),
             },
             "webhook",
             &format!("https://example.com/callback/{endpoint}"),
@@ -36,6 +37,7 @@ pub(super) fn input(source: &str, endpoint: usize) -> ValidatedSubscription {
             filter: EventFilter {
                 source: Some(source.into()),
                 session_messages: false,
+                event: EventKind::default(),
             },
         },
         enrollment: None,
@@ -839,6 +841,7 @@ async fn unsubscribe_cancels_in_flight_request_and_joins_worker() {
                     Arc::new(EventAuthority::StaticBearer),
                     serde_json::from_value(subscribe_request(url)).unwrap(),
                     None,
+                    None,
                 )
                 .await,
         )
@@ -926,6 +929,7 @@ async fn receiver_can_ack_before_http_response() {
                     Arc::new(EventAuthority::StaticBearer),
                     serde_json::from_value(subscribe_request_with_secret(&callback, &secret))
                         .unwrap(),
+                    None,
                     None,
                 )
                 .await,
@@ -1046,7 +1050,7 @@ async fn revocation_between_attempt_and_body_release_blocks_the_offer() {
     let recipient = owner("revoked-during-connect").recipient;
     let params = serde_json::from_value(subscribe_request("https://example.com/events")).unwrap();
     let enrolled = events
-        .subscribe(recipient.clone(), grant.clone(), params, None)
+        .subscribe(recipient.clone(), grant.clone(), params, None, None)
         .await
         .unwrap();
     let notice = store
@@ -1180,6 +1184,7 @@ async fn slow_offer_commit_still_releases_the_body() {
                     Arc::new(EventAuthority::StaticBearer),
                     serde_json::from_value(subscribe_request("https://example.com/events"))
                         .unwrap(),
+                    None,
                     None,
                 )
                 .await,

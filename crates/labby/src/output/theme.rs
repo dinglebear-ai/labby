@@ -30,7 +30,7 @@ pub mod aurora {
     pub const SUCCESS: u8 = 115; // --aurora-success       #7dd3c7 (125,211,199)
     pub const WARN: u8 = 180; // --aurora-warn          #c6a36b (198,163,107)
     pub const ERROR: u8 = 174; // --aurora-error         #c78490 (199,132,144)
-    pub const NEUTRAL: u8 = 109; // --aurora-neutral       #91a8b6 (145,168,182)
+    // --aurora-neutral       #91a8b6 (145,168,182)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -250,13 +250,6 @@ impl CliTheme {
         paint((249, 168, 196), aurora::SERVICE_NAME, text, self.ctx)
     }
 
-    /// `--aurora-accent-violet` — AI / automation identity.
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn violet(self, text: &str) -> String {
-        paint((167, 139, 250), aurora::VIOLET, text, self.ctx)
-    }
-
     /// `--aurora-text-primary` — headings, body, control labels.
     #[must_use]
     pub fn primary(self, text: &str) -> String {
@@ -312,23 +305,10 @@ impl CliTheme {
         paint((199, 132, 144), aurora::ERROR, text, self.ctx)
     }
 
-    /// `--aurora-neutral` — neutral/idle status (slate).
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn neutral(self, text: &str) -> String {
-        paint((145, 168, 182), aurora::NEUTRAL, text, self.ctx)
-    }
-
     #[must_use]
     #[allow(dead_code)]
     pub fn panel(self, text: &str) -> String {
         paint_bg((16, 35, 48), 235, text, self.ctx)
-    }
-
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn panel_strong(self, text: &str) -> String {
-        paint_bg((19, 41, 58), 236, text, self.ctx)
     }
 
     #[must_use]
@@ -603,12 +583,10 @@ mod tests {
         let cases = [
             (t.accent("x"), "38;2;41;182;246"), // accent-primary #29b6f6
             (t.service_name("x"), "38;2;249;168;196"), // accent-pink    #f9a8c4
-            (t.violet("x"), "38;2;167;139;250"), // accent-violet  #a78bfa
             (t.info("x"), "38;2;114;200;245"),  // info           #72c8f5
             (t.success("x"), "38;2;125;211;199"), // success        #7dd3c7
             (t.warn("x"), "38;2;198;163;107"),  // warn           #c6a36b
             (t.error("x"), "38;2;199;132;144"), // error          #c78490
-            (t.neutral("x"), "38;2;145;168;182"), // neutral        #91a8b6
         ];
         for (rendered, escape) in cases {
             assert!(
@@ -623,9 +601,7 @@ mod tests {
         let t = theme_at(ColorLevel::Ansi256);
         let cases = [
             (t.service_name("x"), aurora::SERVICE_NAME),
-            (t.violet("x"), aurora::VIOLET),
             (t.info("x"), aurora::INFO),
-            (t.neutral("x"), aurora::NEUTRAL),
         ];
         for (rendered, idx) in cases {
             assert!(
@@ -638,12 +614,7 @@ mod tests {
     #[test]
     fn plain_level_strips_all_accent_escapes() {
         let t = theme_at(ColorLevel::Plain);
-        for rendered in [
-            t.violet("x"),
-            t.info("x"),
-            t.neutral("x"),
-            t.service_name("x"),
-        ] {
+        for rendered in [t.info("x"), t.service_name("x")] {
             assert_eq!(rendered, "x", "plain mode must not emit escapes");
         }
     }

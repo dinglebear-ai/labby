@@ -1,4 +1,5 @@
 //! Durable MCP webhook subscriptions for the Code Mode inbox.
+mod alerts;
 mod authority;
 mod replay;
 mod stream;
@@ -24,12 +25,15 @@ use super::{
 use types::*;
 use webhook::{HttpsWebhookSender, WebhookSender};
 
+#[cfg(test)]
+pub(crate) use alerts::tests as test_alerts;
+pub(crate) use alerts::{AlertKind, AlertReader, FinishedRun, LONG_RUN, RunOutcome};
 pub(crate) use authority::{
     EventAuthority, EventAuthorityDecision, EventAuthorizer, recheck_authority, require_current,
 };
 pub(crate) use stream::EventSink;
 pub(crate) use types::{
-    DELIVERY_MODES, EventError, EventsListParams, EventsPollParams, EventsStreamParams,
+    DELIVERY_MODES, EventError, EventKind, EventsListParams, EventsPollParams, EventsStreamParams,
     EventsSubscribeParams, EventsUnsubscribeParams, check_proxied_callback,
 };
 pub(super) use worker::enqueue;
@@ -53,6 +57,7 @@ pub(crate) struct AgentEvents {
     edits: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     verifications: Mutex<HashMap<[u8; 32], VerificationFlight>>,
     streams: stream::StreamSlots,
+    alerts: alerts::Alerts,
     /// Whether `events/subscribe` may enroll webhooks (`labby serve
     /// --mcp-events`). Poll and push streams do not depend on it.
     webhooks: bool,
@@ -69,6 +74,7 @@ impl AgentEvents {
             edits: Mutex::new(HashMap::new()),
             verifications: Mutex::new(HashMap::new()),
             streams: stream::StreamSlots::default(),
+            alerts: alerts::Alerts::default(),
             webhooks: true,
         }
     }
@@ -120,9 +126,11 @@ impl AgentEvents {
         check: Arc<dyn EventAuthorizer>,
         params: EventsSubscribeParams,
         enrollment: Option<MessageEnrollment>,
+        reader: Option<Arc<dyn AlertReader>>,
     ) -> Result<serde_json::Value, EventError> {
         let (target, key, ttl, replay) = params.validate()?;
         let ordinary_notice = !target.filter.session_messages;
+        let event = target.filter.event;
         if target.filter.session_messages != enrollment.is_some()
             || target.filter.session_messages
                 != matches!(recipient.consumer, NoticeConsumer::MessageSession { .. })
@@ -192,6 +200,13 @@ impl AgentEvents {
                 saved
             })
             .await?;
+        if let (EventKind::Alert(kind), Some(reader)) = (event, reader) {
+            // A subscription that was there already is a refresh, which after a
+            // restart is also how its owner comes back.
+            let refreshed = saved.replaced_authority.is_some();
+            self.follow_alerts_until(&saved.inbox_id, kind, reader, saved.expires, refreshed)
+                .await;
+        }
         let mut result = serde_json::json!({
             "resultType": "complete",
             "id": saved.id,

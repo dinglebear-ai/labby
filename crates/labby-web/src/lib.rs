@@ -12,8 +12,7 @@
 //! # async fn demo() -> Result<(), labby_web::AssetError> {
 //! use labby_web::{serve_asset, AssetSource};
 //!
-//! // Configured directory wins; otherwise fall back to the embedded bundle.
-//! let source = AssetSource::from_configured_dir_or_embedded(None);
+//! let source = AssetSource::Embedded;
 //! let asset = serve_asset("/", &source).await?;
 //! assert_eq!(asset.content_type, "text/html; charset=utf-8");
 //! # Ok(())

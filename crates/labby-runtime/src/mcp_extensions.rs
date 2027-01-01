@@ -22,9 +22,14 @@
 //! Extensions that existed before this registry (Tasks, Apps, Skills, Events,
 //! Files) keep their own wiring.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+pub mod interceptors;
+
+use interceptors::InterceptorsConfig;
 
 /// An optional extension with a setting of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,7 +78,7 @@ impl McpExtension {
                 setting: "openai",
                 spec: "https://github.com/openai/mcp-extensions/blob/main/docs/spec.md",
                 revision: "8ffe0f651cf6118f666f6c3e76904b1d98a86ae9", // v0.3.0
-                on_by_default: false, // true once Labby implements it
+                on_by_default: true,
                 server_keys: &["openai/mentions"],
                 client_keys: &["openai/elicitation"],
             },
@@ -133,14 +138,62 @@ pub struct ExtensionSwitch {
     pub enabled: Option<bool>,
 }
 
+/// `[mcp.extensions.labels]`: tool and data labels.
+///
+/// The lists put labels of your own on connected servers' tools. An entry is
+/// `server::tool`, where `*` stands for anything. They count over what the
+/// server says about itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LabelsPreferences {
+    /// Turn the extension on or off. Unset keeps its default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Tools whose calls cannot be undone. Code Mode asks before each one.
+    #[serde(
+        deserialize_with = "tool_patterns",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub irreversible: Vec<String>,
+    /// Tools whose calls can be undone, whatever their server says.
+    /// `irreversible` wins where both match.
+    #[serde(
+        deserialize_with = "tool_patterns",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub reversible: Vec<String>,
+    /// Tools whose answers hold sensitive data.
+    #[serde(
+        deserialize_with = "tool_patterns",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub sensitive: Vec<String>,
+}
+
+/// A pattern that names no server would silently match nothing, so it fails.
+fn tool_patterns<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let patterns = Vec::<String>::deserialize(deserializer)?;
+    for pattern in &patterns {
+        let named = pattern
+            .split_once("::")
+            .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty());
+        if !named || pattern.trim() != pattern {
+            return Err(serde::de::Error::custom(
+                "each entry must be written `server::tool`, where `*` stands for anything",
+            ));
+        }
+    }
+    Ok(patterns)
+}
+
 /// `[mcp.extensions]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpExtensionsPreferences {
     pub openai: ExtensionSwitch,
-    pub interceptors: ExtensionSwitch,
+    pub interceptors: InterceptorsConfig,
     pub filesystems: ExtensionSwitch,
-    pub labels: ExtensionSwitch,
+    pub labels: LabelsPreferences,
     pub dpop: ExtensionSwitch,
 }
 
@@ -174,10 +227,15 @@ const fn default_bits() -> u32 {
 
 static ENABLED: AtomicU32 = AtomicU32::new(default_bits());
 
-/// The switches as they were before [`install`], to put back with [`restore`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+static LABELS: LazyLock<RwLock<Arc<LabelsPreferences>>> = LazyLock::new(RwLock::default);
+
+/// The settings as they were before [`install`], to put back with [`restore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
-pub struct PreviousSwitches(u32);
+pub struct PreviousSwitches {
+    bits: u32,
+    labels: Arc<LabelsPreferences>,
+}
 
 /// Apply the configuration to this process: at startup, and again whenever
 /// `config.toml` is saved. Read [`enabled`] at each use instead of keeping its
@@ -187,12 +245,57 @@ pub fn install(preferences: &McpExtensionsPreferences) -> PreviousSwitches {
         .into_iter()
         .filter(|extension| preferences.enabled(*extension))
         .fold(0, |bits, extension| bits | extension.bit());
-    PreviousSwitches(ENABLED.swap(bits, Ordering::AcqRel))
+    apply(bits, Arc::new(preferences.labels.clone()))
+}
+
+/// The switches as they are now, to compare with later ones.
+pub fn switches() -> PreviousSwitches {
+    let labels = Arc::clone(&LABELS.read().unwrap_or_else(PoisonError::into_inner));
+    PreviousSwitches {
+        bits: ENABLED.load(Ordering::Acquire),
+        labels,
+    }
 }
 
 /// Undo an [`install`] whose configuration did not apply after all.
 pub fn restore(previous: PreviousSwitches) {
-    ENABLED.store(previous.0, Ordering::Release);
+    drop(apply(previous.bits, previous.labels));
+}
+
+/// Set when labels changed in a way that Labby's tool listing shows.
+static LISTING_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a setting changed what Labby lists since this was last asked. The
+/// gateway reload asks, and then tells clients.
+#[must_use]
+pub fn take_listing_change() -> bool {
+    LISTING_CHANGED.swap(false, Ordering::AcqRel)
+}
+
+fn apply(bits: u32, labels: Arc<LabelsPreferences>) -> PreviousSwitches {
+    let new = Arc::clone(&labels);
+    // The lists first: a call that sees the switch on must see its lists.
+    let labels = std::mem::replace(
+        &mut *LABELS.write().unwrap_or_else(PoisonError::into_inner),
+        labels,
+    );
+    let previous = PreviousSwitches {
+        bits: ENABLED.swap(bits, Ordering::AcqRel),
+        labels,
+    };
+    let switched = (previous.bits ^ bits) & McpExtension::Labels.bit() != 0;
+    let on = bits & McpExtension::Labels.bit() != 0;
+    if switched || (on && *previous.labels != *new) {
+        LISTING_CHANGED.store(true, Ordering::Release);
+    }
+    previous
+}
+
+/// The label settings in force, or `None` while the extension is off.
+#[must_use]
+pub fn labels() -> Option<Arc<LabelsPreferences>> {
+    enabled(McpExtension::Labels)
+        .then(|| Arc::clone(&LABELS.read().unwrap_or_else(PoisonError::into_inner)))
 }
 
 /// Whether `extension` is on in this process.

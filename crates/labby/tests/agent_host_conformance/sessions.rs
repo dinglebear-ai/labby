@@ -1782,10 +1782,11 @@ async fn lent_tool(host: &Host, peer: &Peer, chat: &str) -> [Check; 3] {
     };
     let text = |text: &str| json!([{"type": "text", "text": text}]);
     let progress = async {
-        ensure(
-            told("conformance_tool"),
-            "the agent was never offered the client's tool",
-        )?;
+        // The host accepts the client before the agent hears of its tools.
+        host.until("the agent to be offered the client's tool", || {
+            told("conformance_tool").then_some(())
+        })
+        .await?;
         let words = "conformance_tool conformance_tool";
         let mut turn = started("tools");
         turn["message"]["text"] = json!(words);

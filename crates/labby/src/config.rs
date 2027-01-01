@@ -204,7 +204,11 @@ fn resolved_catalog_notification_timeout_cell() -> &'static Mutex<Option<u64>> {
 /// the result process-wide. Call once after `config.toml` and the canonical
 /// `.env` load but before dispatch — see `entrypoint.rs`.
 pub(crate) fn install_resolved_preferences(config: &LabConfig) {
-    let _ = labby_runtime::mcp_extensions::install(&config.mcp.extensions);
+    drop(labby_runtime::mcp_extensions::install(
+        &config.mcp.extensions,
+    ));
+    // Nobody was listed anything yet, so there is no change to tell.
+    let _ = labby_runtime::mcp_extensions::take_listing_change();
     RESOLVED_SHOW_ALL.store(
         env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
         Ordering::Release,
@@ -344,7 +348,7 @@ pub struct LabConfig {
     /// Retired; see [`RetiredDepotTable`].
     #[serde(default)]
     pub depot: RetiredDepotTable,
-    /// Default output format for CLI commands that print tables.
+    /// CLI rendering defaults.
     #[serde(default)]
     pub output: OutputPreferences,
     /// Non-secret operator CLI destinations, in the existing host configuration.
@@ -362,7 +366,7 @@ pub struct LabConfig {
     /// Logging preferences (overridden by `LABBY_LOG` / `LABBY_LOG_FORMAT` env vars).
     #[serde(default)]
     pub log: LogPreferences,
-    /// Local Labby server-log subsystem preferences.
+    /// Retired; see [`LocalLogsPreferences`].
     #[serde(default)]
     pub local_logs: Option<LocalLogsPreferences>,
     /// HTTP API preferences.
@@ -629,6 +633,7 @@ impl LabConfig {
             loadouts: self.loadouts.clone(),
             protected_mcp_routes: self.protected_mcp_routes.clone(),
             gateway: self.gateway.clone(),
+            interceptors: self.mcp.extensions.interceptors.clone(),
         }
     }
 
@@ -665,6 +670,11 @@ impl LabConfig {
                 section: "skills",
                 reason,
             })?;
+        self.mcp
+            .extensions
+            .interceptors
+            .validate()
+            .map_err(|(section, reason)| ConfigError::InvalidSection { section, reason })?;
         self.file_stash.validate()?;
         self.proxy
             .validate()
@@ -725,11 +735,19 @@ impl LabConfig {
     ///
     /// One more inner deadline rides on a single hosted request and is covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it).
+    /// `/mcp` request that started it). Interceptors run before and after that
+    /// work, each time within their own total.
     pub fn http_request_timeout(&self) -> Duration {
+        let interceptors = &self.mcp.extensions.interceptors;
+        let around = if interceptors.is_active() {
+            interceptors.total_timeout().saturating_mul(2)
+        } else {
+            Duration::ZERO
+        };
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
+            .saturating_add(around)
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -1065,7 +1083,6 @@ fn invalid_protected_route(
 // Some entries are only referenced from tests after the gateway runtime moved to
 // `labby-gateway`; keep them as the public `labby::config` surface and silence the
 // bin-target unused-import lint.
-#[allow(unused_imports)]
 pub use labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX;
 pub use labby_runtime::gateway_config::{
     CodeModeConfig, CodeModeResultShapePolicy, ConfigError, GatewayConfig, GatewayImportMode,
@@ -1079,14 +1096,13 @@ pub use labby_runtime::gateway_config::{
 // Re-exported for the public `labby::config` API surface (consumed by the
 // `upstream_oauth` integration test); not referenced within the binary build,
 // so silence the bin-target unused-import lint.
-#[allow(unused_imports)]
 pub use labby_runtime::gateway_config::canonicalize_upstream_url;
 
 /// Table/json formatting defaults.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputPreferences {
-    /// Default format: `human` or `json`. Honored unless `--json` overrides.
+    /// Retired: accepted so existing files load, never used.
     #[serde(default)]
     pub format: Option<String>,
     /// Symbol set for CLI output: `"unicode"` (default) or `"ascii"`.
@@ -1963,7 +1979,7 @@ fn insert_if_some(target: &mut HashMap<String, String>, key: &str, value: Option
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogPreferences {
-    /// Tracing filter directive (e.g. `"labby=info,labby_apis=warn"`).
+    /// Tracing filter directive (e.g. `"labby=info,rmcp=warn"`).
     /// Overridden by `LABBY_LOG` env var.
     #[serde(default)]
     pub filter: Option<String>,
@@ -1985,7 +2001,7 @@ pub struct LogPreferences {
     pub dir: Option<PathBuf>,
 }
 
-/// Local-master log store and retention preferences.
+/// Retired with the old log store: accepted so existing files load, never used.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalLogsPreferences {
@@ -2440,10 +2456,9 @@ pub struct AdminPreferences {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServicePreferences {
-    /// Enable built-in integrations that call external service APIs.
-    ///
-    /// Default: true. When false, runtime registries keep bootstrap/operator
-    /// tools available but remove built-in upstream API integrations.
+    /// Retired: no built-in service calls an external API any more, so this has
+    /// nothing to switch. Accepted so existing files load, and still written by
+    /// `settings.update` for older clients. Not a field of `settings.schema`.
     #[serde(default = "default_true")]
     pub built_in_upstream_apis_enabled: bool,
     /// Tailscale preferences.
@@ -2464,8 +2479,7 @@ impl Default for ServicePreferences {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TailscalePreferences {
-    /// Tailnet name. Overridden by `TAILSCALE_TAILNET` env var.
-    /// Default: `"-"` (auto-detect).
+    /// Retired: accepted so existing files load, never used.
     #[serde(default)]
     pub tailnet: Option<String>,
 }
@@ -3173,37 +3187,12 @@ fn sync_config_parent(_parent: &Path) -> std::io::Result<()> {
 
 pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_json::Value {
     match path {
-        "output.format" => serde_json::json!(cfg.output.format),
         "mcp.transport" => serde_json::json!(cfg.mcp.transport),
         "mcp.host" => serde_json::json!(cfg.mcp.host),
         "mcp.port" => serde_json::json!(cfg.mcp.port),
         "mcp.allowed_hosts" => serde_json::json!(cfg.mcp.allowed_hosts),
         "log.filter" => serde_json::json!(cfg.log.filter),
         "log.format" => serde_json::json!(cfg.log.format),
-        "local_logs.retention_days" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.retention_days)
-            )
-        }
-        "local_logs.max_bytes" => {
-            serde_json::json!(cfg.local_logs.as_ref().and_then(|value| value.max_bytes))
-        }
-        "local_logs.queue_capacity" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.queue_capacity)
-            )
-        }
-        "local_logs.subscriber_capacity" => {
-            serde_json::json!(
-                cfg.local_logs
-                    .as_ref()
-                    .and_then(|value| value.subscriber_capacity)
-            )
-        }
         "api.cors_origins" => serde_json::json!(cfg.api.cors_origins),
         "web.assets_dir" => {
             serde_json::json!(
@@ -3221,10 +3210,6 @@ pub(crate) fn config_json_value_for_path(cfg: &LabConfig, path: &str) -> serde_j
                 .as_ref()
                 .and_then(|value| value.mcp_gateway.clone())
         ),
-        "services.built_in_upstream_apis_enabled" => {
-            serde_json::json!(cfg.services.built_in_upstream_apis_enabled)
-        }
-        "services.tailscale.tailnet" => serde_json::json!(cfg.services.tailscale.tailnet),
         "admin.enabled" => serde_json::json!(cfg.admin.enabled),
         "code_mode.trace_params" => serde_json::json!(cfg.code_mode.trace_params),
         "code_mode.timeout_ms" => serde_json::json!(cfg.code_mode.timeout_ms),
@@ -6965,6 +6950,9 @@ mod gateway_bearer_reload_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod interceptor_timeout_tests;
 
 #[cfg(test)]
 #[path = "config/mcp_team_onboarding_tests.rs"]
