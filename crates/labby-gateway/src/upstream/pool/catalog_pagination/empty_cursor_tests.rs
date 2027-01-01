@@ -155,6 +155,21 @@ async fn a_catalog_of_the_most_pages_may_end_in_an_empty_cursor() {
     assert_eq!(result.expect("the catalog is complete"), [""; 0]);
 }
 
+/// Dropping repeated rows must not bring a page back under its limit.
+#[tokio::test]
+async fn an_oversized_page_after_an_empty_cursor_is_still_refused() {
+    let result = walk(|cursor| match cursor {
+        None => page(&["only"], Some("")),
+        _ => page(&["only"; MAX_ITEMS_PER_PAGE + 1], Some("")),
+    })
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(CatalogPaginationError::PageItemLimit { .. })
+    ));
+}
+
 /// Only the empty cursor is forgiven.
 #[tokio::test]
 async fn a_server_that_refuses_another_cursor_still_fails() {

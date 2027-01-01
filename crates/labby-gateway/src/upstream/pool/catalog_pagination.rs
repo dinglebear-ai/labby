@@ -222,17 +222,17 @@ where
             }
             fetched => fetched?,
         };
+        if page.len() > MAX_ITEMS_PER_PAGE {
+            return Err(CatalogPaginationError::PageItemLimit {
+                limit: MAX_ITEMS_PER_PAGE,
+            });
+        }
         if seen_cursors.contains("") {
             drop_listed(&mut page, &items);
             // A cursor that comes round again cannot lead anywhere new.
             next_cursor = next_cursor.filter(|next| !seen_cursors.contains(next));
         }
 
-        if page.len() > MAX_ITEMS_PER_PAGE {
-            return Err(CatalogPaginationError::PageItemLimit {
-                limit: MAX_ITEMS_PER_PAGE,
-            });
-        }
         for item in page {
             if items.len() >= item_limit {
                 tracing::warn!(
