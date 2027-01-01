@@ -1,12 +1,150 @@
 use super::*;
+use rmcp::ErrorData;
 
-/// Some servers send an empty cursor instead of leaving it out.
+type Page = Result<(Vec<&'static str>, Option<String>), ServiceError>;
+
+/// Walk a catalog whose server answers each cursor with `answer`.
+async fn walk(
+    answer: fn(Option<&str>) -> Page,
+) -> Result<Vec<&'static str>, CatalogPaginationError> {
+    collect_bounded(Duration::from_secs(1), 10, |params| {
+        let page = answer(params.and_then(|params| params.cursor).as_deref());
+        async move { page }
+    })
+    .await
+}
+
+fn page(rows: &[&'static str], next: Option<&str>) -> Page {
+    Ok((rows.to_vec(), next.map(str::to_owned)))
+}
+
+/// MCP 2026-07-28: clients must not treat an empty cursor as the end of results.
 #[tokio::test]
-async fn an_empty_cursor_ends_the_catalog() {
-    let result = collect_bounded(Duration::from_secs(1), 10, |_| async {
-        Ok::<_, ServiceError>((vec!["only"], Some(String::new())))
+async fn an_empty_cursor_leads_to_the_next_page() {
+    let result = walk(|cursor| match cursor {
+        None => page(&["first"], Some("")),
+        Some("") => page(&["second"], Some("3")),
+        _ => page(&["third"], None),
+    })
+    .await;
+
+    assert_eq!(
+        result.expect("the catalog is complete"),
+        ["first", "second", "third"]
+    );
+}
+
+/// Some servers send an empty cursor instead of leaving it out. Asked for it,
+/// they start over.
+#[tokio::test]
+async fn a_server_that_starts_over_has_no_more_rows() {
+    let one_page = walk(|_| page(&["only"], Some(""))).await;
+    assert_eq!(one_page.expect("the catalog is complete"), ["only"]);
+
+    let two_pages = walk(|cursor| match cursor {
+        Some("2") => page(&["second"], Some("")),
+        _ => page(&["first"], Some("2")),
+    })
+    .await;
+    assert_eq!(
+        two_pages.expect("the catalog is complete"),
+        ["first", "second"]
+    );
+
+    let no_rows = walk(|_| page(&[], Some(""))).await;
+    assert_eq!(no_rows.expect("the catalog is complete"), [""; 0]);
+
+    let then_empty =
+        walk(|cursor| page(if cursor.is_none() { &["only"] } else { &[] }, Some(""))).await;
+    assert_eq!(then_empty.expect("the catalog is complete"), ["only"]);
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_its_empty_cursor_has_no_more_rows() {
+    let result = walk(|cursor| match cursor {
+        None => page(&["only"], Some("")),
+        _ => Err(ServiceError::McpError(ErrorData::invalid_params(
+            "bad cursor",
+            None,
+        ))),
     })
     .await;
 
     assert_eq!(result.expect("the catalog is complete"), ["only"]);
+}
+
+#[tokio::test]
+async fn a_server_that_starts_over_in_another_order_lists_each_row_once() {
+    let result = walk(|cursor| {
+        let rows: &[&str] = if cursor.is_none() {
+            &["a", "b"]
+        } else {
+            &["b", "c", "a"]
+        };
+        page(rows, Some(""))
+    })
+    .await;
+
+    assert_eq!(result.expect("the catalog is complete"), ["a", "b", "c"]);
+}
+
+/// A server that filters after it pages can send several pages without rows.
+#[tokio::test]
+async fn empty_pages_do_not_hide_what_follows_them() {
+    let result = walk(|cursor| match cursor {
+        None => page(&[], Some("")),
+        Some("") => page(&[], Some("3")),
+        _ => page(&["late"], None),
+    })
+    .await;
+
+    assert_eq!(result.expect("the catalog is complete"), ["late"]);
+}
+
+#[tokio::test]
+async fn a_failure_after_an_empty_cursor_is_not_the_end_of_the_catalog() {
+    let result = walk(|cursor| match cursor {
+        None => page(&["first"], Some("")),
+        _ => Err(ServiceError::McpError(ErrorData::internal_error(
+            "try again",
+            None,
+        ))),
+    })
+    .await;
+
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn a_catalog_of_the_most_pages_may_end_in_an_empty_cursor() {
+    let result = walk(|cursor| match cursor {
+        Some("") => page(&[], Some("")),
+        cursor => {
+            let number = cursor.map_or(1, |cursor| cursor.parse::<usize>().expect("a page number"));
+            let next = if number == MAX_CATALOG_PAGES {
+                String::new()
+            } else {
+                (number + 1).to_string()
+            };
+            page(&[], Some(&next))
+        }
+    })
+    .await;
+
+    assert_eq!(result.expect("the catalog is complete"), [""; 0]);
+}
+
+/// Only the empty cursor is forgiven.
+#[tokio::test]
+async fn a_server_that_refuses_another_cursor_still_fails() {
+    let result = walk(|cursor| match cursor {
+        None => page(&["first"], Some("2")),
+        _ => Err(ServiceError::McpError(ErrorData::invalid_params(
+            "bad cursor",
+            None,
+        ))),
+    })
+    .await;
+
+    assert!(result.is_err());
 }

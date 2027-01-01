@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rmcp::RoleClient;
-use rmcp::model::{MetaObject, PaginatedRequestParams, Prompt, Resource, ResourceTemplate, Tool};
+use rmcp::model::{
+    ErrorCode, MetaObject, PaginatedRequestParams, Prompt, Resource, ResourceTemplate, Tool,
+};
 use rmcp::service::{Peer, ServiceError};
 use serde::Serialize;
 use thiserror::Error;
@@ -158,6 +160,15 @@ pub(super) fn serialized_len<T: Serialize>(value: &T) -> usize {
     serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
+/// Remove the rows of `page` that `items` already has, as they appear on the wire.
+fn drop_listed<T: Serialize>(page: &mut Vec<T>, items: &[T]) {
+    let listed: HashSet<_> = items
+        .iter()
+        .filter_map(|item| serde_json::to_vec(item).ok())
+        .collect();
+    page.retain(|row| serde_json::to_vec(row).map_or(true, |row| !listed.contains(&row)));
+}
+
 async fn collect_bounded<T, F, Fut>(
     deadline: Duration,
     item_limit: usize,
@@ -190,13 +201,36 @@ where
     let mut cursor = None;
     let mut seen_cursors = HashSet::new();
 
-    for page_index in 0..MAX_CATALOG_PAGES {
+    for page_index in 0..=MAX_CATALOG_PAGES {
+        // One request more, in case the last page's empty cursor meant the end.
+        if page_index == MAX_CATALOG_PAGES && cursor.as_deref() != Some("") {
+            break;
+        }
         let params = Some(PaginatedRequestParams::default().with_cursor(cursor.clone()));
-        let (page, next_cursor) = tokio::time::timeout_at(deadline_at, fetch(params))
+        let fetched = tokio::time::timeout_at(deadline_at, fetch(params))
             .await
             .map_err(|_| CatalogPaginationError::Deadline {
                 deadline_ms: deadline.as_millis(),
-            })??;
+            })?;
+        // An empty cursor is a valid one and must be followed. Some servers send
+        // it to say that there is no more, and then refuse it or start over.
+        let after_empty = cursor.as_deref() == Some("");
+        let (mut page, mut next_cursor) = match fetched {
+            Err(ServiceError::McpError(error))
+                if after_empty && error.code == ErrorCode::INVALID_PARAMS =>
+            {
+                return Ok(items);
+            }
+            fetched => fetched?,
+        };
+        if after_empty
+            && next_cursor
+                .as_ref()
+                .is_some_and(|next| seen_cursors.contains(next))
+        {
+            drop_listed(&mut page, &items);
+            next_cursor = None;
+        }
 
         if page.len() > MAX_ITEMS_PER_PAGE {
             return Err(CatalogPaginationError::PageItemLimit {
@@ -224,8 +258,7 @@ where
             items.push(item);
         }
 
-        // Some servers send an empty cursor instead of leaving it out.
-        let Some(next) = next_cursor.filter(|next| !next.is_empty()) else {
+        let Some(next) = next_cursor else {
             return Ok(items);
         };
         if next.len() > MAX_CURSOR_BYTES {
