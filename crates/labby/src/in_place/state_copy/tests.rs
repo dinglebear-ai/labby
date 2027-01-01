@@ -158,3 +158,13 @@ fn files_that_vanish_meanwhile_leave_no_gap() {
         assert_eq!(fs::read_to_string(copy_of(&folder, at)).unwrap(), name);
     }
 }
+
+#[test]
+fn every_file_system_is_written_out_once() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path().join("a"), "a", 0o600);
+    let file = root.path().join("a");
+    // Another one that is there on every Linux.
+    let paths = [root.path(), &file, Path::new("/proc")];
+    assert_eq!(write_out(paths.into_iter()).unwrap(), 2);
+}

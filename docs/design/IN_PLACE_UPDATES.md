@@ -40,7 +40,7 @@ not waited for. They lose their connection and connect again.
 | Code Mode script | it has a runner | it gives it back, also in the background |
 | Agent turn | a turn is open in a chat, or an agent starts or is asked for something | the turn ends, or it has answered |
 | Event delivery | the delivery is attempted | it succeeded or failed |
-| Terminal command | it is in the terminal's foreground | the prompt is back |
+| Terminal command | it is in the foreground, or has replaced the shell with `exec` | the prompt is back |
 
 An event stream that a client asked for with `GET`, an MCP `subscriptions/listen`
 and a WebSocket stop counting as requests once they are established, since they

@@ -208,8 +208,23 @@ pub(crate) fn put_back(root: &Path, order: &str) -> Result<bool> {
                 .with_context(|| format!("put back {}", link.display()))?;
         }
     }
-    rustix::fs::syncfs(fs::File::open(root)?).context("write the state to disk")?;
+    let folders = list.folders.keys().map(PathBuf::as_path);
+    write_out(folders.chain(kept)).context("write the state to disk")?;
     Ok(true)
+}
+
+/// Have every file system that one of `paths` is on write to disk what it was
+/// given. Returns how many those are.
+fn write_out<'a>(paths: impl Iterator<Item = &'a Path>) -> Result<usize> {
+    let mut written = BTreeSet::new();
+    for path in paths {
+        if written.insert(fs::symlink_metadata(path)?.dev()) {
+            fs::File::open(path)
+                .and_then(|open| Ok(rustix::fs::syncfs(open)?))
+                .with_context(|| path.display().to_string())?;
+        }
+    }
+    Ok(written.len())
 }
 
 fn copy_of(folder: &Path, at: usize) -> PathBuf {

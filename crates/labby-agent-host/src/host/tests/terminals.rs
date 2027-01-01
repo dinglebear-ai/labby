@@ -1020,4 +1020,11 @@ async fn an_update_waits_for_a_command_but_not_for_a_prompt() {
     terminals_at_work(1).await;
     client.dispatch(T1, 3, input("\u{3}")).await;
     terminals_at_work(0).await;
+    // Another shell in its place waits at its prompt as well.
+    client.dispatch(T1, 4, input("exec bash\r")).await;
+    client.dispatch(T1, 5, input("echo ag''ain\r")).await;
+    shows(&mut client, T1, "again").await;
+    terminals_at_work(0).await;
+    client.dispatch(T1, 6, input("exec sleep 600\r")).await;
+    terminals_at_work(1).await;
 }
