@@ -206,6 +206,7 @@ fn no_rule_answers_a_question_that_says_it_is_about_safety_or_a_hook() {
         "runs outside the sandbox",
         "Dangerous rm",
         "Hook: made-up asks first",
+        "Git in a bare repository needs a check for enhanced security",
     ] {
         for ask in each() {
             assert!(
@@ -327,6 +328,16 @@ fn an_mcp_tool_needs_a_server_that_the_person_or_labby_set_up() {
 }
 
 #[test]
+fn a_server_of_claude_ai_goes_by_the_name_claude_gives_it() {
+    let mut ask = mcp("mcp__claude_ai_Made_Up__look", "claudeai");
+    ask.server["name"] = json!("claude.ai Made (Up)");
+    assert!(ask.answerable());
+    // Any other keeps each sign.
+    ask.server["name"] = json!("claude-ai Made (Up)");
+    assert!(!ask.answerable());
+}
+
+#[test]
 fn an_mcp_tool_that_runs_commands_has_no_rule() {
     for tool in [
         "mcp__remote__exec",
@@ -367,6 +378,27 @@ fn an_mcp_tool_that_runs_commands_has_no_rule() {
         "mcp__x__push_files",
         "mcp__x__delete_repository",
         "mcp__x__mcp_app",
+        "mcp__labby__gateway",
+        "mcp__labby__setup",
+        "mcp__claude_ai_Labby__snippets",
+        "mcp__x__computer",
+        "mcp__x__SQLQuery",
+        "mcp__x__runquery",
+        "mcp__x__terraform_apply",
+        "mcp__x__install_package",
+        "mcp__x__add_server",
+        "mcp__x__workflow_dispatch",
+        "mcp__x__fetch_and_run",
+        "mcp__x__find_and_run_tests",
+        "mcp__x__list_and_kill_process",
+        "mcp__x__get_shell",
+        "mcp__x__insert_after_symbol",
+        "mcp__x__reformat_file",
+        "mcp__x__modify_file",
+        "mcp__x__trash_file",
+        "mcp__x__set_config_value",
+        "mcp__x__truncate_table",
+        "mcp__x__delete_issue",
     ] {
         assert!(!is_mcp_rule(tool), "{tool}");
     }
@@ -377,6 +409,10 @@ fn an_mcp_tool_that_runs_commands_has_no_rule() {
         "mcp__x__list_runs",
         "mcp__x__get_transcript",
         "mcp__x__create_issue",
+        "mcp__x__issue_write",
+        "mcp__x__query-docs",
+        "mcp__x__get_workflow_run",
+        "mcp__labby__create_issue",
         "mcp__labby__codemode_read",
     ] {
         assert!(is_mcp_rule(tool), "{tool}");

@@ -59,7 +59,7 @@ pub struct SharedSettings {
 }
 
 /// While this is held, whose settings are taken here does not change.
-pub(super) type Held = tokio::sync::OwnedMutexGuard<()>;
+pub(super) type Held = Arc<tokio::sync::OwnedMutexGuard<()>>;
 
 impl SharedSettings {
     pub fn new(file: PathBuf, offer_acp_v2: Arc<dyn Fn(bool) + Send + Sync>) -> Self {
@@ -92,16 +92,21 @@ impl SharedSettings {
     }
 
     /// Use the approval rules `given` by the Labby that `owner` follows, and no
-    /// others of it. `None` when it follows none any more.
+    /// others of it. `None` when it follows none any more. `held` is let go when
+    /// that is done, also when nobody waits for it: so nothing that was under
+    /// way still writes once the owner stopped it.
     pub(super) async fn take_rules(
         &self,
         owner: &OwnerId,
         given: Option<Vec<Rule>>,
+        held: &Held,
     ) -> Result<(), crate::dispatch::error::ToolError> {
         let Some(approvals) = &self.approvals else {
             return Ok(());
         };
-        let taken = approvals.follow(owner, given.unwrap_or_default()).await;
+        let taken = approvals
+            .follow(owner, given.unwrap_or_default(), Arc::clone(held))
+            .await;
         taken.inspect_err(rules_failed).map_err(super::tool_error)
     }
 
@@ -123,7 +128,7 @@ impl SharedSettings {
     /// whoever changes that. So once a person has stopped it, nothing that was
     /// under way still writes.
     pub(super) async fn hold(&self) -> Held {
-        Arc::clone(&self.choice).lock_owned().await
+        Arc::new(Arc::clone(&self.choice).lock_owned().await)
     }
 
     /// What this Labby's file says now.
@@ -199,6 +204,13 @@ impl SharedSettings {
         taken.refused.extend(refused);
         Ok(taken)
     }
+}
+
+/// The rules the main Labby sent. One that a newer Labby says in another way is
+/// left out: to keep the old list for it would also keep what was removed there.
+pub(super) fn readable(rules: Vec<Value>) -> Vec<Rule> {
+    let read = |rule| serde_json::from_value(rule).ok();
+    rules.into_iter().filter_map(read).collect()
 }
 
 fn rules_failed(error: &labby_agent_host::AgentHostError) {

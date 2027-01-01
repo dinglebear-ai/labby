@@ -676,10 +676,10 @@ impl Relay {
     }
 
     async fn choose_settings(&self, owner: &OwnerId, follow: bool) -> Result<(), ToolError> {
-        let _held = self.settings.hold().await;
+        let held = self.settings.hold().await;
         // First, so that none is left where this fails.
         if !follow {
-            self.settings.take_rules(owner, None).await?;
+            self.settings.take_rules(owner, None, &held).await?;
         }
         let labby = self
             .accounts
@@ -728,8 +728,8 @@ impl Relay {
             }
             None => false,
         };
-        let _held = self.settings.hold().await;
-        self.settings.take_rules(owner, None).await?;
+        let held = self.settings.hold().await;
+        self.settings.take_rules(owner, None, &held).await?;
         self.accounts
             .forget_joined(owner)
             .await

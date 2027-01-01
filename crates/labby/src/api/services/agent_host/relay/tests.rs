@@ -1487,7 +1487,7 @@ async fn settings_never_go_in_a_circle_and_a_broken_file_keeps_no_account_away()
 /// they follow it. The folders they trust are each machine's own.
 #[tokio::test]
 async fn approval_rules_go_where_the_settings_do_and_folders_stay() {
-    let (_folder, main, _server, laptop, _work) = two().await;
+    let (folder, main, _server, laptop, _work) = two().await;
     // Not in the folder with Labby's own data, which nobody can trust.
     let other = tempfile::tempdir().unwrap();
     let app = other.path().join("app");
@@ -1546,5 +1546,18 @@ async fn approval_rules_go_where_the_settings_do_and_folders_stay() {
     laptop.ask("relay.follow_settings", json!({})).await;
     has(&["git diff", "git log"]).await;
     main.ask("relay.remove", json!({"machine": "laptop"})).await;
+    has(&["git log"]).await;
+
+    // Labby stopped before they were gone.
+    let rules = main.approvals.to_followers(&main.owner).await.unwrap();
+    laptop
+        .approvals
+        .follow(&laptop.owner, rules, ())
+        .await
+        .unwrap();
+    let list = laptop.ask("approvals.list", json!({})).await;
+    assert_eq!(named(&list), ["git diff", "git log"]);
+    let again = Labby::start(&folder, "laptop");
+    again.relay.connect_joined().await.unwrap();
     has(&["git log"]).await;
 }

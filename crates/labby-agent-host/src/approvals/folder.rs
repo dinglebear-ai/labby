@@ -112,12 +112,35 @@ fn is_settings(name: &str) -> bool {
         || SETTINGS_FILES.contains(&name)
         || keys.iter().any(|start| name.starts_with(start))
         || key_files.iter().any(|end| name.ends_with(end))
+        // `prod.env`, and `prod.env.local`.
+        || name.ends_with(".env")
+        || name.contains(".env.")
         // Some disks take a letter of another alphabet for a plain one.
         || (name.starts_with('.') && !name.is_ascii())
 }
 
 fn lower(path: &Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+/// Which file or folder is at `path`, also where another path leads to it: a
+/// bind mount, or `/System/Volumes/Data/Users` on a Mac.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether `outer` is `inner` or holds it, by what is on the disk and not by
+/// what it is called.
+fn holds(outer: &Path, inner: &Path) -> bool {
+    identity(outer).is_some_and(|outer| inner.ancestors().any(|at| identity(at) == Some(outer)))
 }
 
 fn is_inside(path: &Path, folder: &Path) -> bool {
@@ -181,8 +204,9 @@ impl Machine {
         };
         let system = SYSTEM_FOLDERS
             .iter()
-            .any(|one| lower(&at) == Path::new(one));
-        if at.parent().is_none() || is_inside(&home, &at) || system {
+            .any(|one| lower(&at) == Path::new(one))
+            || is_inside(&at, Path::new("/system/volumes"));
+        if at.parent().is_none() || is_inside(&home, &at) || holds(&at, &home) || system {
             return Err(format!(
                 "{shown} is too wide to trust: pick a project folder inside it"
             ));
@@ -212,7 +236,10 @@ impl Machine {
     /// Whether `at` is in Labby's own folder, or around it.
     fn is_private(&self, at: &Path) -> bool {
         self.private.as_deref().is_some_and(|private| {
-            real(private).is_none_or(|own| is_inside(at, &own) || is_inside(&own, at))
+            real(private).is_none_or(|own| {
+                let by_name = is_inside(at, &own) || is_inside(&own, at);
+                by_name || holds(&own, at) || holds(at, &own)
+            })
         })
     }
 
@@ -272,6 +299,25 @@ impl Machine {
     }
 }
 
+/// Whether `git` run in `cwd` takes its settings from files that are not in a
+/// `.git`: a folder with `HEAD`, `objects` and `refs` in it is a repository
+/// itself, and its `config` can name a program to run.
+pub(super) fn is_bare_repository(cwd: &Path) -> bool {
+    let Some(own) = real(cwd) else {
+        return true;
+    };
+    for folder in own.ancestors() {
+        let git = folder.join(".git");
+        if git.is_file() || git.join("HEAD").exists() {
+            return false;
+        }
+        if folder.join("HEAD").exists() {
+            return true;
+        }
+    }
+    false
+}
+
 impl Machine {
     /// Whether `word` of a command run in `cwd` is somewhere else, or the chat
     /// has no folder of its own.
@@ -319,6 +365,10 @@ fn without_sets(pattern: &str) -> Option<String> {
     while let Some((before, set)) = rest.split_once('[') {
         plain.push_str(before);
         plain.push('?');
+        // A `]` right at the start is in the set and does not close it.
+        if set.trim_start_matches(['!', '^']).starts_with(']') {
+            return None;
+        }
         rest = set.split_once(']')?.1;
     }
     Some(plain + rest)
@@ -326,23 +376,33 @@ fn without_sets(pattern: &str) -> Option<String> {
 
 /// Whether a pattern of `*`, `?` and letters fits all of `name`.
 fn fits(pattern: &[u8], name: &[u8]) -> bool {
-    match (pattern.split_first(), name.split_first()) {
-        (None, None) => true,
-        (Some((b'*', rest)), _) => {
-            fits(rest, name)
-                || name
-                    .split_first()
-                    .is_some_and(|(_, name)| fits(pattern, name))
+    // For each part of the name from its start, whether the pattern so far fits.
+    let mut fit = vec![false; name.len() + 1];
+    fit[0] = true;
+    for &one in pattern {
+        if one == b'*' {
+            for at in 1..fit.len() {
+                fit[at] |= fit[at - 1];
+            }
+        } else {
+            for at in (1..fit.len()).rev() {
+                fit[at] = fit[at - 1] && (one == b'?' || one == name[at - 1]);
+            }
+            fit[0] = false;
         }
-        (Some((b'?', rest)), Some((_, name))) => fits(rest, name),
-        (Some((one, rest)), Some((other, name))) => one == other && fits(rest, name),
-        _ => false,
     }
+    fit[name.len()]
 }
+
+/// The longest pattern that is looked at.
+const MAX_PATTERN: usize = 1000;
 
 /// Whether a pattern of file names stays in the folder it is used in, and away
 /// from settings.
 pub(super) fn is_tame(pattern: &str) -> bool {
+    if pattern.len() > MAX_PATTERN {
+        return false;
+    }
     let lower = pattern.to_lowercase();
     let starts = |c: char| matches!(c, '{' | ',' | '!' | '(' | '|');
     let climbs = lower.contains("..") || lower.contains('\\') || lower.contains('~');

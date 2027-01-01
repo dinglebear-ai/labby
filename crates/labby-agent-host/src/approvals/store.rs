@@ -123,7 +123,9 @@ impl Store {
             }
             other => other?,
         };
-        let mut connection = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        // After a crash in the middle of a change, only a connection that may
+        // write can undo it. Where the file is write-protected, this one reads.
+        let mut connection = connect(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let tx = connection.transaction()?;
         if !is_ready(&tx)? {
             return Ok(Default::default());

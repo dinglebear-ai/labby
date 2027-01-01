@@ -13,7 +13,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::folder::{Machine, is_tame};
+use super::folder::{Machine, is_bare_repository, is_tame};
 use super::{command, text};
 use crate::ProviderKind;
 
@@ -40,6 +40,8 @@ const SPECIAL: &[&str] = &[
     "hook",
     "ask rule",
     "suspicious",
+    "security",
+    "bare repo",
 ];
 /// Labby's own tool that runs scripts which only read.
 const CODE_MODE_READ: &str = "mcp__labby__codemode_read";
@@ -50,10 +52,65 @@ const READS: &[&str] = &[
 /// Parts of the name of an MCP tool that runs what it is given: a rule for the
 /// tool would allow everything it can run.
 const RUNS: &[&str] = &[
-    "run", "sh", "ssh", "code", "sql", "cmd", "js", "repl", "patch", "stdin", "batch", "invoke",
-    "call", "launch", "spawn", "start", "process", "key", "keys", "input", "diff", "push",
-    "kubectl", "query", "use", "app", "drop", "generic",
+    "run",
+    "sh",
+    "ssh",
+    "code",
+    "sql",
+    "cmd",
+    "js",
+    "repl",
+    "patch",
+    "stdin",
+    "batch",
+    "invoke",
+    "call",
+    "launch",
+    "spawn",
+    "start",
+    "process",
+    "key",
+    "keys",
+    "input",
+    "diff",
+    "push",
+    "kubectl",
+    "query",
+    "use",
+    "app",
+    "drop",
+    "generic",
+    "computer",
+    "tinker",
+    "php",
+    "ruby",
+    "node",
+    "docker",
+    "make",
+    "deploy",
+    "terraform",
+    "ansible",
+    "helm",
+    "install",
+    "uninstall",
+    "trigger",
+    "dispatch",
+    "kill",
+    "stop",
+    "reset",
+    "truncate",
+    "trash",
+    "rm",
+    "mv",
+    "server",
+    "servers",
+    "admin",
+    "config",
+    "setting",
+    "settings",
 ];
+/// Parts that run something also after a word such as `find`.
+const RUNS_ALWAYS: &[&str] = &["run", "shell", "invoke", "launch", "spawn", "kill"];
 /// The same, wherever they are in it.
 const RUNS_ANYWHERE: &[&str] = &["exec", "eval", "codemode", "runcode"];
 /// Parts that say it changes something, also after a word such as `find`.
@@ -79,11 +136,16 @@ const RUNS_UNLESS_READ: &[&str] = &[
     "subprocess",
 ];
 /// Parts of the name of one that changes files.
-const FILES: &[&str] = &["file", "folder", "director", "path", "document", "text"];
+const FILES: &[&str] = &[
+    "file", "folder", "director", "path", "document", "text", "symbol",
+];
 const CHANGES: &[&str] = &[
     "write", "edit", "delete", "remove", "move", "rename", "create", "update", "append", "insert",
-    "replace", "copy", "save", "put", "upload", "patch", "set",
+    "replace", "copy", "save", "put", "upload", "patch", "set", "modify", "change", "format",
+    "trash",
 ];
+/// What a tool can write without changing files.
+const NOTES: &[&str] = &["issue", "issues", "comment", "comments", "label", "labels"];
 /// What a `Bash` call can have. Anything else may change what it does.
 const BASH_INPUT: &[&str] = &[
     "command",
@@ -135,6 +197,10 @@ pub(super) fn is_mcp_rule(tool: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
     };
+    // Labby's own tools of one word, such as `gateway`, do all of a part's actions.
+    if server.to_ascii_lowercase().ends_with("labby") && parts(name).len() < 2 {
+        return false;
+    }
     // A server's name can have `__` in it too, so look at every end.
     let runs = tool
         .match_indices("__")
@@ -147,9 +213,12 @@ pub(super) fn is_mcp_rule(tool: &str) -> bool {
 fn parts(name: &str) -> Vec<String> {
     let mut parts = vec![String::new()];
     let mut before = ' ';
-    for c in name.chars() {
-        let starts =
-            matches!(c, '_' | '-') || (c.is_ascii_uppercase() && before.is_ascii_lowercase());
+    for (at, c) in name.char_indices() {
+        let next = name[at + c.len_utf8()..].chars().next().unwrap_or(' ');
+        // `SQLQuery` is `sql` and `query`.
+        let starts = matches!(c, '_' | '-')
+            || (c.is_ascii_uppercase()
+                && (before.is_ascii_lowercase() || next.is_ascii_lowercase()));
         before = c;
         if starts {
             parts.push(String::new());
@@ -171,17 +240,32 @@ fn runs_or_writes(name: &str) -> bool {
     let holds = |of: &[&str]| of.iter().any(|one| whole.contains(one));
     let reads = parts
         .first()
-        .is_some_and(|first| READS.contains(&first.as_str()));
+        .is_some_and(|first| READS.contains(&first.as_str()))
+        // `fetch_and_run` does not only fetch.
+        && !has(&["and", "then"]);
+    let writes = has(ALTERS) && !(has(NOTES) && !has(&["delete", "remove", "purge", "destroy"]));
+    // `query-docs` asks something, and `runquery` runs it. `list_runs` lists.
+    let asks = has(&["docs", "documentation"]) && has(&["query"]);
+    let run = parts.iter().any(|part| {
+        part.starts_with("run") && !matches!(part.as_str(), "runs" | "runner" | "runners")
+    });
     parts.is_empty()
         || holds(RUNS_ANYWHERE)
-        || has(ALTERS)
-        || (!reads && (has(RUNS) || holds(RUNS_UNLESS_READ)))
+        || writes
+        || (!reads && !asks && (run || has(RUNS) || holds(RUNS_UNLESS_READ)))
+        || (has(RUNS_ALWAYS) && !is_look(&parts))
         || (holds(FILES) && holds(CHANGES))
+}
+
+/// Whether a name such as `get_workflow_run` ends with what it gets.
+fn is_look(parts: &[String]) -> bool {
+    let first = parts.first().map(String::as_str);
+    matches!(first, Some("get" | "list" | "view" | "show")) && parts.len() > 2
 }
 
 /// An MCP server's name as it is in the names of its tools.
 fn in_tool_name(server: &str) -> String {
-    server
+    let name: String = server
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
@@ -190,7 +274,13 @@ fn in_tool_name(server: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    // Claude does this for those of claude.ai alone.
+    if server.starts_with("claude.ai ") {
+        let parts = name.split('_').filter(|part| !part.is_empty());
+        return parts.collect::<Vec<_>>().join("_");
+    }
+    name
 }
 
 impl<'a> Question<'a> {
@@ -256,6 +346,13 @@ impl<'a> Question<'a> {
         }
         let action = command::action(command)?;
         if sensitive() {
+            return None;
+        }
+        if command::is_git(&action) && is_bare_repository(self.cwd) {
+            return None;
+        }
+        if command::may_be_files(command).any(|word| self.cwd.join(word).symlink_metadata().is_ok())
+        {
             return None;
         }
         // What is usual in the chat's folder is not elsewhere.

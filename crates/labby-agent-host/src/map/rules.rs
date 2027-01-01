@@ -16,7 +16,7 @@ use super::{AcpMapper, config};
 use crate::approvals::{Answer, Approvals, LASTING, NewRule, Question};
 use crate::host::Dispatcher;
 use crate::provider::MARK;
-use crate::{OwnerId, ProviderKind, SessionId, summary};
+use crate::{AgentHostError, OwnerId, ProviderKind, SessionId, summary};
 
 /// The id of the host's own lasting yes.
 const ALWAYS: &str = "labby:always-allow";
@@ -246,7 +246,15 @@ impl AcpMapper {
             return;
         };
         let label = rule.label();
-        match approvals.add_rule(&asker.owner, rule).await {
+        // The agent waits for its answer, and Stop behind it.
+        let saving = tokio::time::timeout(JUDGE_LIMIT, approvals.add_rule(&asker.owner, rule));
+        let saved = saving.await.unwrap_or_else(|_| {
+            approvals.rest();
+            Err(AgentHostError::Unavailable(
+                "the disk did not answer in time; see Settings \u{203a} Approvals for whether it was saved after all".into(),
+            ))
+        });
+        match saved {
             Ok(rule) => {
                 tracing::info!(surface = "agent_host", %session, rule = rule.id,
                     "a person allowed a kind of call for good");
@@ -255,7 +263,7 @@ impl AcpMapper {
                 tracing::warn!(surface = "agent_host", %session, kind = error.kind(), %error,
                     "an approval rule could not be saved");
                 let text = format!(
-                    "{label} was allowed this time only, because the rule could not be saved: {error}"
+                    "{label} was allowed this time. The rule for it could not be saved: {error}"
                 );
                 dispatcher.notify(
                     &dispatcher.session_uri(session),

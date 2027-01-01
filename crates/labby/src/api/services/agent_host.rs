@@ -302,7 +302,9 @@ async fn handle_action(
     }
     // An agent can be given an access credential, and would then allow itself
     // what it likes.
-    if withdrawable && accounts::approvals::changes(&request.action, &request.params) {
+    if !is_person(&auth, identity.as_ref())
+        && accounts::approvals::changes(&request.action, &request.params)
+    {
         return Err(ApiError::new(ToolError::Forbidden {
             message: "what agents may do unasked is changed by a person who signed in, or with this Labby's own token, not with an access credential".into(),
             required_scopes: vec!["lab:admin".into()],
@@ -358,12 +360,25 @@ async fn handle_action(
 /// session that was made from one. An agent can have been given it.
 fn is_withdrawable(auth: &AuthContext, identity: Option<&VerifiedIdentity>) -> bool {
     identity.is_some_and(|identity| identity.authenticator() == Authenticator::ProductCredential)
-        || (auth.via_session && made_by(identity).is_none())
+        // A browser that signed in with this Labby's own token is no such one.
+        || (auth.via_session
+            && made_by(identity).is_none()
+            && !identity
+                .is_some_and(|identity| identity.authenticator() == Authenticator::StaticBearer))
+}
+
+/// Whether the caller is a person who signed in, or has this Labby's own token.
+/// A token from before Labby kept who it is for does not say.
+fn is_person(auth: &AuthContext, identity: Option<&VerifiedIdentity>) -> bool {
+    identity.is_some() && !is_withdrawable(auth, identity)
 }
 
 /// Whether the caller may answer an agent's question for good.
-fn rights(auth: &AuthContext, identity: Option<&VerifiedIdentity>) -> Rights {
-    if is_withdrawable(auth, identity) {
+///
+/// A Labby that opens this one as its device signs in with this one's own token,
+/// whoever asked it to, and says in a header when they may not.
+fn rights(auth: &AuthContext, identity: Option<&VerifiedIdentity>, headers: &HeaderMap) -> Rights {
+    if !is_person(auth, identity) || headers.contains_key(accounts::devices::ONCE) {
         Rights::Once
     } else {
         Rights::ForGood
@@ -610,7 +625,7 @@ async fn upgrade(
         }));
     }
     let identity = identity.map(|Extension(identity)| identity);
-    let rights = rights(&auth, identity.as_ref());
+    let rights = rights(&auth, identity.as_ref(), &headers);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     signed_in.admit().await?;
     let (host, tokens) = host(&state).await.map_err(ApiError::new)?;
@@ -656,6 +671,7 @@ async fn peer_upgrade(
     let identity = identity.map(|Extension(identity)| identity);
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity.clone()).await?;
     signed_in.admit().await?;
+    let rights = rights(&auth, identity.as_ref(), &headers);
     let links = Links::new(state.gateway_manager.clone(), &auth.sub, identity.as_ref());
     // Linked Labbys do not depend on the devices.
     let devices = accounts::devices::installation_devices()
@@ -678,7 +694,7 @@ async fn peer_upgrade(
             }));
         }
         let device = devices
-            .open_socket(&owner, &upstream)
+            .open_socket(&owner, &upstream, rights)
             .await
             .map_err(ApiError::new)?;
         return Ok(upgrade.on_upgrade(move |socket| async move {

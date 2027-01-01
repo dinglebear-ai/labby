@@ -451,7 +451,8 @@ async fn approval_rules_are_changed_by_a_person_who_signed_in() {
         "relay.join",
     ] {
         // An access credential, and a browser's session that came from one.
-        for (session, who) in [(false, Some(credential())), (true, None)] {
+        // Nor an old token that does not say whose it is.
+        for (session, who) in [(false, Some(credential())), (true, None), (false, None)] {
             let refused = ask(change, "lab:admin", session, who).await.unwrap_err();
             assert!(refused.contains(REFUSED), "{change}: {refused}");
         }
@@ -498,7 +499,22 @@ fn only_a_person_who_signed_in_answers_an_agent_for_good() {
         (true, Some(&credential), Rights::Once),
         // This Labby's own token.
         (false, Some(&token), Rights::ForGood),
+        // A browser that signed in with it.
+        (true, Some(&token), Rights::ForGood),
+        // An old token that does not say whose it is.
+        (false, None, Rights::Once),
     ] {
-        assert_eq!(rights(&caller(session), who), may, "{session} {who:?}");
+        let none = HeaderMap::new();
+        assert_eq!(
+            rights(&caller(session), who, &none),
+            may,
+            "{session} {who:?}"
+        );
+        // A Labby that opens this one for somebody who may not says so.
+        let once = HeaderMap::from_iter([(
+            axum::http::HeaderName::from_static(accounts::devices::ONCE),
+            axum::http::HeaderValue::from_static("1"),
+        )]);
+        assert_eq!(rights(&caller(session), who, &once), Rights::Once);
     }
 }

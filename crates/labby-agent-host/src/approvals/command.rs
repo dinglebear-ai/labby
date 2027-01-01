@@ -62,6 +62,8 @@ const RUN_OTHERS: &[&str] = &[
     "coproc",
     "alias",
     "watch",
+    "noglob",
+    "run-parts",
     "entr",
     "watchexec",
     "nodemon",
@@ -309,12 +311,31 @@ const RUN_OTHERS: &[&str] = &[
     "labby",
 ];
 
+/// Programs that show keys and passwords, or everything in the environment.
+const SECRETS: &[&str] = &[
+    "printenv",
+    "security",
+    "secret-tool",
+    "keyctl",
+    "gpg",
+    "pass",
+    "op",
+    "bw",
+    "vault",
+    "sops",
+    "age",
+];
+
 /// Programs that end or delete what they are given: in another folder, the same
 /// words can be about something else.
 const DESTROY: &[&str] = &[
     "rm", "rmdir", "unlink", "shred", "truncate", "srm", "trash", "kill", "pkill", "killall",
     "skill", "shutdown", "reboot", "halt", "poweroff", "mkfs", "fdisk", "parted", "wipefs",
-    "diskutil",
+    "diskutil", "dropdb", "dropuser",
+];
+/// Words that say a command does, whatever its program.
+const DESTROY_WORDS: &[&str] = &[
+    "delete", "destroy", "remove", "rm", "rmi", "erase", "purge", "prune", "wipe", "drop",
 ];
 
 /// A command whose rule also covers its usual options and other words.
@@ -334,7 +355,7 @@ struct General {
 const GENERAL: &[General] = &[
     General {
         name: "ls",
-        short: "aAbBcCdfFgGhHiklLmnNopqQrRsStTuUvwxXZ1",
+        short: "aAbBcCdfFgGhiklmnNopqQrRsStTuUvwxXZ1",
         long: &[
             "all",
             "almost-all",
@@ -399,11 +420,10 @@ const GENERAL: &[General] = &[
     },
     General {
         name: "diff",
-        short: "abBdiNqrstuUwy0123456789",
+        short: "abBdiNqstuUwy0123456789",
         long: &[
             "brief",
             "ignore-all-space",
-            "recursive",
             "side-by-side",
             "stat",
             "unified",
@@ -1278,7 +1298,7 @@ fn runs_others(name: &str) -> bool {
 
 /// Whether one of a command's later words could run something, or have the
 /// program read its instructions from elsewhere.
-fn is_risky(program: &str, word: &str) -> bool {
+fn is_risky(program: &str, act: Option<&str>, word: &str) -> bool {
     let git = program == "git";
     let Some(option) = word.strip_prefix('-') else {
         // `make test SHELL=x`, and git's `ext::program` addresses.
@@ -1298,7 +1318,14 @@ fn is_risky(program: &str, word: &str) -> bool {
             return true;
         }
     }
-    let short = if git { "xucS" } else { "xucSCefdIro" };
+    // What these letters stand for is another thing in each action.
+    let short = match act {
+        _ if !git => "xucSCefdIro",
+        Some("clone") => "uc",
+        Some("fetch" | "ls-remote" | "pull") => "uS",
+        Some("log" | "diff" | "show" | "cherry-pick") => "",
+        _ => "xS",
+    };
     !option.starts_with('-') && option.contains(|c| short.contains(c))
 }
 
@@ -1327,19 +1354,25 @@ fn is_forced(action: &str, words: &[&str]) -> bool {
         }
         "reset" => long(&["--h", "--me", "--k"]),
         "branch" | "tag" => long(&["--d", "--f", "--mo"]) || short(&['d', 'D', 'f', 'M', 'C']),
-        // `git checkout a.txt` takes back what was changed in the file.
+        // `git checkout a.txt` takes back what was changed in the file. Without
+        // a `.`, only the folder tells a file from a branch: see `may_be_files`.
         "checkout" | "switch" => {
-            long(&["--", "-"])
+            words.contains(&"--")
+                || long(&["--f", "--di", "--ou", "--th", "--pat"])
                 || words.iter().any(|word| word.contains('.'))
-                || short(&['f', 'B', 'C'])
+                || short(&['f', 'B', 'C', 'p'])
         }
+        "fetch" => long(&["--fo", "--pru", "+"]) || short(&['f', 'p', 'P']),
         "restore" | "rm" => true,
         "stash" => !matches!(
             first,
             None | Some("push" | "save" | "list" | "show" | "apply")
         ),
         // A strategy is a program of that name.
-        "merge" | "pull" => long(&["--str"]) || short(&['s', 'X']),
+        "merge" | "pull" | "cherry-pick" | "revert" => {
+            long(&["--str", "--ab", "--sk", "--quit", "--fo", "--pru", "+"])
+                || short(&['s', 'X', 'f', 'p'])
+        }
         "worktree" => {
             !matches!(first, Some("list" | "add")) || long(&["--f"]) || short(&['f', 'B'])
         }
@@ -1382,7 +1415,7 @@ fn general(words: &[&str]) -> Option<&'static str> {
 /// A word that can only be an option's value where no other word can be.
 fn is_value(word: &str) -> bool {
     word.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ',' | ':'))
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ',' | ':' | '='))
 }
 
 /// Whether the rule `name` covers more than that very command.
@@ -1409,7 +1442,9 @@ pub(super) fn action(command: &str) -> Option<String> {
             c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | '+')
         });
     let script = [".exe", ".cmd", ".bat", ".com", ".sh", ".ps1"];
-    let refused = runs_others(program) || DESTROY.contains(&program);
+    // `mkfs.ext4` is `mkfs`.
+    let family = program.split('.').next().unwrap_or(program);
+    let refused = runs_others(program) || DESTROY.contains(&family) || SECRETS.contains(&program);
     if !plain_name || script.iter().any(|end| program.ends_with(end)) || refused {
         return None;
     }
@@ -1419,10 +1454,13 @@ pub(super) fn action(command: &str) -> Option<String> {
     if let Some(name) = general(&all) {
         return Some(name.to_owned());
     }
-    if words.iter().any(|word| is_risky(program, word)) {
+    let second = words.first().copied();
+    if words.iter().any(|word| DESTROY_WORDS.contains(word)) {
         return None;
     }
-    let second = words.first().copied();
+    if words.iter().any(|word| is_risky(program, second, word)) {
+        return None;
+    }
     if program == "gh" {
         let (area, act) = (second?, words.get(1).copied()?);
         if !GH.contains(&area) || !is_action(act) {
@@ -1436,19 +1474,30 @@ pub(super) fn action(command: &str) -> Option<String> {
         if program == "git" && is_forced(act, &words[1..]) {
             return None;
         }
-    } else if let Some(act) = words.iter().find(|word| !word.starts_with('-')) {
-        // `xvfb-run sudo x` is as little as `sudo x`.
-        if RUN_ACTIONS.contains(act) || runs_others(act) || DESTROY.contains(act) {
+    } else {
+        // `xvfb-run sudo x` is as little as `sudo x`, and the action can come
+        // after an option's value: `pnpm --filter web exec x`.
+        let runs =
+            |act: &&str| RUN_ACTIONS.contains(act) || runs_others(act) || DESTROY.contains(act);
+        if words.iter().any(runs) {
             return None;
         }
     }
     Some(all.join(" "))
 }
 
-/// The words of a command that can name a file, for [`super::folder`] to judge.
+/// The words of a command that can name a file, for [`super::folder`] to judge:
+/// each whole, and the parts of one such as `--to=a:b`.
 pub(super) fn paths(command: &str) -> impl Iterator<Item = &str> {
     command
-        .split([' ', '\t', '=', ':', ','])
+        .split([' ', '\t'])
+        .flat_map(|word| {
+            let value = word.split_once('=').map(|(_, value)| value);
+            [Some(word), value]
+                .into_iter()
+                .flatten()
+                .chain(word.split(['=', ':', ',']))
+        })
         // `-t.git` is the option `-t` with `.git`.
         .flat_map(|word| {
             [
@@ -1459,6 +1508,19 @@ pub(super) fn paths(command: &str) -> impl Iterator<Item = &str> {
         })
         .flatten()
         .filter(|word| !word.is_empty())
+}
+
+/// The words of a `git checkout` that take back what was changed in a file or
+/// folder, where there is one of that name.
+pub(super) fn may_be_files(command: &str) -> impl Iterator<Item = &str> {
+    let mut words = command.split([' ', '\t']).filter(|word| !word.is_empty());
+    let checks_out = words.next() == Some("git") && words.next() == Some("checkout");
+    words.filter(move |word| checks_out && !word.starts_with('-'))
+}
+
+/// Whether a command is one of `git`, which reads its settings from the folder.
+pub(super) fn is_git(name: &str) -> bool {
+    name == "git" || name.starts_with("git ")
 }
 
 #[cfg(test)]

@@ -205,6 +205,24 @@ require_present() {
   fi
 }
 
+# A test that is there, runs and is not empty.
+require_test() {
+  local name="$1" file="$2" message="$3"
+  require_present "^(async )?fn ${name}\\(" "$file" "$message"
+  if [[ -f "$file" ]] && ! awk -v name="$name" '
+    /^#\[/ { attributes = attributes $0; next }
+    $0 ~ "^(async )?fn " name "\\(" {
+      if (attributes !~ /test/ || attributes ~ /ignore|cfg/) exit 1
+      getline
+      exit ($0 ~ /^}/ || $0 ~ /^[[:space:]]*(return;|\/\/.*)?$/)
+    }
+    { attributes = "" }
+  ' "$file"; then
+    printf 'retired-feature guard: %s (it is ignored, empty or no test)\n' "$message" >&2
+    failed=1
+  fi
+}
+
 require_absent() {
   local pattern="$1" file="$2" message="$3"
   if [[ -f "$file" ]] && grep -qE -- "$pattern" "$file"; then
@@ -281,8 +299,12 @@ for limit in \
   crates/labby-agent-host/src/approvals/folder/tests.rs:a_folder_of_settings_or_keys_is_never_trusted \
   crates/labby-agent-host/src/approvals/folder/tests.rs:a_trusted_folder_never_covers_settings_in_it \
   crates/labby/src/api/services/agent_host/regressions.rs:approval_rules_are_changed_by_a_person_who_signed_in \
-  crates/labby/src/api/services/agent_host/regressions.rs:only_a_person_who_signed_in_answers_an_agent_for_good; do
-  require_present "^(async )?fn ${limit#*:}\(" "${limit%%:*}" \
+  crates/labby/src/api/services/agent_host/regressions.rs:only_a_person_who_signed_in_answers_an_agent_for_good \
+  crates/labby-agent-host/src/approvals/tests.rs:a_folder_made_to_look_like_a_repository_gets_no_git_rule \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_client_cannot_say_that_a_rule_allowed_a_call \
+  crates/labby/src/dispatch/agent_host/approvals/tests.rs:every_action_but_the_list_needs_a_person_who_signed_in \
+  crates/labby/src/api/services/agent_host/relay/tests.rs:approval_rules_go_where_the_settings_do_and_folders_stay; do
+  require_test "${limit#*:}" "${limit%%:*}" \
     "Agent host must keep the test ${limit#*:}, a limit of what it approves"
 done
 require_present '^fn claude_is_told_to_keep_old_chats_whatever_else_it_is_told\(' \

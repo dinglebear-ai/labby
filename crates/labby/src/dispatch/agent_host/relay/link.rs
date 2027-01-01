@@ -33,7 +33,7 @@ use super::{
     TICKET_HEADER, ToMachine, UsageCopied, UsageCopy, invalid, pipe,
 };
 use crate::dispatch::agent_host::pulse::{self, Pulse, SILENT_FOR};
-use crate::dispatch::agent_host::shared_settings::{Given, SharedSettings};
+use crate::dispatch::agent_host::shared_settings::{Given, SharedSettings, readable};
 use crate::dispatch::agent_host::{SERVICE, tool_error};
 use crate::dispatch::error::ToolError;
 
@@ -427,6 +427,10 @@ impl Link {
             let copying = Arc::clone(&link);
             let stop = link.cancel.clone();
             tokio::spawn(stop.run_until_cancelled_owned(copying.keep_usage_copied()));
+        } else {
+            // Labby can have stopped, or the disk failed, before that was done.
+            let (ended, stop) = (Arc::clone(&link), link.cancel.clone());
+            tokio::spawn(stop.run_until_cancelled_owned(async move { ended.drop_rules().await }));
         }
         link
     }
@@ -821,6 +825,17 @@ impl Link {
         Ok(ours)
     }
 
+    /// Forget the approval rules of the main Labby. A failure is in the log, and
+    /// it is tried again when Labby starts.
+    async fn drop_rules(&self) {
+        let held = self.settings.hold().await;
+        drop(
+            self.settings
+                .take_rules(&self.joined.owner, None, &held)
+                .await,
+        );
+    }
+
     /// The main Labby does not know this machine any more.
     async fn end(&self) {
         let why = self.why_ended();
@@ -840,8 +855,7 @@ impl Link {
                     reason = %why,
                     "the Labby this machine joined does not take it any more; its accounts are withdrawn"
                 );
-                let _held = self.settings.hold().await;
-                drop(self.settings.take_rules(&self.joined.owner, None).await);
+                self.drop_rules().await;
             }
             Err(error) => tracing::error!(
                 service = SERVICE,
@@ -1415,15 +1429,18 @@ impl Link {
         match self.accounts.settings_from().await {
             Ok(Some((follower, _))) if follower == *owner => {}
             Ok(_) => {
-                drop(self.settings.take_rules(owner, None).await);
+                drop(self.settings.take_rules(owner, None, &held).await);
                 self.state().settings = Settings::default();
                 return;
             }
             Err(error) => return self.settings_failed(error.to_string()),
         }
-        match rules.map(serde_json::from_value).transpose() {
+        match rules.map(serde_json::from_value::<Vec<Value>>).transpose() {
             Ok(None) => {}
-            Ok(rules) => drop(self.settings.take_rules(owner, rules).await),
+            Ok(Some(rules)) => {
+                let rules = Some(readable(rules));
+                drop(self.settings.take_rules(owner, rules, &held).await);
+            }
             Err(error) => tracing::warn!(
                 service = SERVICE,
                 event = "relay.approvals",

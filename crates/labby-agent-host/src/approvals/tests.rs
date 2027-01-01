@@ -139,6 +139,68 @@ async fn a_rule_covers_usual_options_only_in_the_chats_own_folder() {
 }
 
 #[tokio::test]
+async fn a_rule_does_not_follow_a_link_with_a_sign_in_its_name() {
+    let s = setup();
+    for known in ["cat", "diff"] {
+        s.approvals.add_rule(&s.me, rule(known)).await.unwrap();
+    }
+    std::fs::write(s.root.join("home/key"), "made up").unwrap();
+    for name in ["a,b", "a:b", "a=b", "a=b:c"] {
+        let link = s.root.join("home/code/app").join(name);
+        std::os::unix::fs::symlink(s.root.join("home/key"), link).unwrap();
+        assert!(!s.runs(&format!("cat {name}")), "{name}");
+    }
+    assert!(s.runs("cat x,y") && s.runs("diff a b") && !s.runs("diff -r a b"));
+}
+
+#[tokio::test]
+async fn a_folder_made_to_look_like_a_repository_gets_no_git_rule() {
+    let s = setup();
+    for known in ["git status", "ls"] {
+        s.approvals.add_rule(&s.me, rule(known)).await.unwrap();
+    }
+    assert!(s.runs("git status"));
+    std::fs::write(s.root.join("home/code/app/HEAD"), "").unwrap();
+    assert!(!s.runs("git status") && s.runs("ls"));
+}
+
+#[tokio::test]
+async fn a_checkout_of_what_is_there_goes_to_the_person() {
+    let s = setup();
+    for known in ["git checkout src", "git checkout HEAD src"] {
+        s.approvals.add_rule(&s.me, rule(known)).await.unwrap();
+    }
+    assert!(s.runs("git checkout src") && s.runs("git checkout HEAD src"));
+    std::fs::create_dir(s.root.join("home/code/app/src")).unwrap();
+    assert!(!s.runs("git checkout src") && !s.runs("git checkout HEAD src"));
+}
+
+#[tokio::test]
+async fn a_change_that_a_crash_cut_short_is_undone_by_the_next_look() {
+    let s = setup();
+    let rules = ["git status", "git log"];
+    s.approvals.add_rule(&s.me, rule(rules[0])).await.unwrap();
+    let (file, journal) = (s.file(), s.root.join("labby/approvals.sqlite3-journal"));
+    let writer = rusqlite::Connection::open(&file).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA cache_size = 1; BEGIN IMMEDIATE;
+             UPDATE approval_rules SET made_in = hex(zeroblob(200000)), is_on = 0;",
+        )
+        .unwrap();
+    let (half, undo) = (
+        std::fs::read(&file).unwrap(),
+        std::fs::read(&journal).unwrap(),
+    );
+    drop(writer);
+    std::fs::write(&file, half).unwrap();
+    std::fs::write(&journal, undo).unwrap();
+    assert!(s.runs("git status"));
+    let list = s.approvals.list(&s.me).await.unwrap();
+    assert_eq!(list.rules[0].made_in, None);
+}
+
+#[tokio::test]
 async fn a_rule_turned_off_here_also_stops_the_one_from_the_main_labby() {
     let s = setup();
     let saved = s.approvals.add_rule(&s.me, rule("git status")).await;
@@ -154,7 +216,7 @@ async fn a_rule_turned_off_here_also_stops_the_one_from_the_main_labby() {
         ..mains.clone()
     };
     let given = vec![mains, mains_off];
-    s.approvals.follow(&s.me, given).await.unwrap();
+    s.approvals.follow(&s.me, given, ()).await.unwrap();
     assert!(s.runs("git status"));
     assert!(!s.runs("git diff"));
     s.approvals.set_rule(&s.me, &saved.id, false).await.unwrap();
@@ -332,7 +394,8 @@ async fn an_import_keeps_what_passes_and_names_the_rest() {
             {"id": "f", "tool": "Bash", "match": "git diff", "on": true, "made": 9, "agent": "codex"},
             {"id": "g", "tool": "Bash", "match": "git show"},
         ],
-        "folders": [{"path": s.app(), "on": true, "made": 5}, {"path": "/", "on": true, "made": 5}],
+        "folders": [{"path": s.app(), "on": true, "made": 5}, {"path": "/", "on": true, "made": 5},
+            {"path": s.root.join("home/code/later"), "on": true}],
     });
     let done = s
         .approvals
@@ -347,7 +410,8 @@ async fn an_import_keeps_what_passes_and_names_the_rest() {
             "Bash node a.js",
             "network made-up.example",
             "Bash git diff",
-            "/"
+            "/",
+            s.root.join("home/code/later").to_str().unwrap(),
         ]
     );
     assert!(s.runs("git status") && s.reads("app/a.txt"));
@@ -393,7 +457,7 @@ async fn a_follower_gets_the_rules_that_are_on_and_no_folders() {
         .unwrap();
 
     let sent = main.approvals.to_followers(&main.me).await.unwrap();
-    other.approvals.follow(&other.me, sent).await.unwrap();
+    other.approvals.follow(&other.me, sent, ()).await.unwrap();
     assert!(other.runs("git status") && other.runs("ls") && !other.runs("git log"));
     let list = other.approvals.list(&other.me).await.unwrap();
     assert_eq!(list.folders, []);
@@ -409,7 +473,11 @@ async fn a_follower_gets_the_rules_that_are_on_and_no_folders() {
     let on = other.approvals.to_followers(&other.me).await.unwrap();
     assert_eq!(on.len(), 1);
 
-    other.approvals.follow(&other.me, Vec::new()).await.unwrap();
+    other
+        .approvals
+        .follow(&other.me, Vec::new(), ())
+        .await
+        .unwrap();
     assert!(!other.runs("git status") && other.runs("ls"));
 }
 
@@ -429,11 +497,15 @@ async fn a_follower_checks_the_rules_it_gets() {
     let rules = vec![
         sent("Bash", "sudo"),
         sent("WebFetch", ""),
-        sent("Bash", "git log"),
+        Rule {
+            made_in: Some("x\n".repeat(5000)),
+            ..sent("Bash", "git log")
+        },
     ];
-    s.approvals.follow(&s.me, rules).await.unwrap();
+    s.approvals.follow(&s.me, rules, ()).await.unwrap();
     let list = s.approvals.list(&s.me).await.unwrap();
     assert_eq!(list.rules.len(), 1);
+    assert_eq!((list.rules[0].made_at, &list.rules[0].made_in), (1, &None));
     assert!(s.runs("git log") && !s.runs("sudo ls"));
 }
 

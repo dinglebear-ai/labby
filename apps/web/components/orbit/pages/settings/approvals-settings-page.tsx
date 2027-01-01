@@ -178,7 +178,7 @@ export function ApprovalsSettingsPage(): React.ReactElement {
           </SettingsCard>
           {followed.length ? (
             <SettingsCard title={`From ${from}`}>
-              <p className="hs-card-desc" style={{ paddingBottom: 14 }}>{`These are used here because this machine uses ${from}’s settings. Change them there.`}</p>
+              <p className="hs-card-desc" style={{ paddingBottom: 14 }}>{`These are used here because this machine uses ${from}’s settings. Change them there. To stop one on this machine only, add the same rule here and turn it off.`}</p>
               {followed.map((rule) => <SettingsRow key={rule.id} label={<span className="font-mono [overflow-wrap:anywhere]">{ruleName(rule)}</span>} description={kind(rule)} />)}
             </SettingsCard>
           ) : null}

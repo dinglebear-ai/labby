@@ -580,7 +580,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "agent_host.approvals.remove",
-        description: "Remove a rule or a trusted folder, so that Claude asks again. Needs a person who signed in",
+        description: "Remove a rule or a trusted folder. Claude then asks again, unless the Labby this one follows has the same rule on. Needs a person who signed in",
         destructive: false,
         requires_admin: true,
         params: &[APPROVAL_RULE, APPROVED_FOLDER],

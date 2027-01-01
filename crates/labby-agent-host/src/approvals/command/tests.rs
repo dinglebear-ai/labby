@@ -1,4 +1,4 @@
-use super::{GENERAL, action, is_general};
+use super::{GENERAL, action, is_general, paths};
 
 fn named(command: &str, name: &str) {
     assert_eq!(action(command).as_deref(), Some(name), "{command}");
@@ -29,7 +29,7 @@ fn any_other_command_is_named_by_all_its_words() {
         "mytool build",
         "mytool build --release src/a.rs",
         "just lint",
-        "make lint deploy",
+        "make lint docs",
         "make deploy.prod",
         "mix deps.get",
         "mix ecto.drop",
@@ -49,6 +49,13 @@ fn any_other_command_is_named_by_all_its_words() {
         "pip list --log x",
         "git branch x",
         "cp a b",
+        "git checkout -b x",
+        "git checkout x",
+        "git switch -c x",
+        "git push -u origin x",
+        "git pull --ff-only",
+        "git fetch --quiet",
+        "ls -L a",
     ] {
         named(command, command);
         assert!(!is_general(command), "{command}");
@@ -74,6 +81,14 @@ fn a_command_that_deletes_or_stops_something_has_no_name() {
         "kill 1",
         "pkill a",
         "reboot",
+        "mkfs.ext4 x",
+        "dropdb x",
+        "zfs destroy x",
+        "aws s3 rm x",
+        "gh repo delete x --yes",
+        "gh release delete v1 --yes",
+        "gh cache delete --all",
+        "cargo remove x",
     ]);
 }
 
@@ -84,7 +99,30 @@ fn a_program_that_a_wrapper_this_list_does_not_know_runs_is_still_refused() {
         "mywrap -q bash x",
         "mywrap rm a",
         "mywrap deploy",
+        "pnpm --filter web exec tsc",
+        "npm -w web run build",
+        "yarn workspace web exec tsc",
+        "mix do run x",
+        "noglob x",
+        "run-parts d",
     ]);
+}
+
+#[test]
+fn a_program_that_shows_keys_has_no_name() {
+    nameless(&[
+        "printenv",
+        "security find-generic-password -w",
+        "gpg --decrypt a",
+    ]);
+}
+
+#[test]
+fn a_name_with_a_sign_in_it_is_also_looked_at_whole() {
+    let words: Vec<&str> = paths("cat a,b --to=c:d").collect();
+    for word in ["a,b", "a", "--to=c:d", "c:d", "d"] {
+        assert!(words.contains(&word), "{word} in {words:?}");
+    }
 }
 
 #[test]
@@ -291,6 +329,7 @@ fn an_option_that_runs_a_program_takes_the_name_away_however_it_is_spelled() {
     named("git log --reverse", "git log");
     named("git diff --stat --cached", "git diff");
     named("pip list --outdated", "pip list");
+    named("docker ps --filter name=x", "docker ps");
 }
 
 #[test]
@@ -328,5 +367,12 @@ fn a_git_command_that_throws_work_away_has_no_name() {
         "git merge -s x y",
         "git merge --strategy x y",
         "git pull -X x",
+        "git merge --abort",
+        "git cherry-pick --ab",
+        "git revert --skip",
+        "git fetch --prune",
+        "git fetch -f",
+        "git fetch origin +a:b",
+        "git checkout --ours x",
     ]);
 }

@@ -1,7 +1,7 @@
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{Machine, is_tame, real};
+use super::{Machine, holds, is_bare_repository, is_tame, real};
 
 /// A made-up disk: `home`, with a project in it, and Labby's own folder.
 struct Disk {
@@ -211,6 +211,8 @@ fn a_word_of_a_command_is_judged_where_it_leads() {
         "~/.git-credentials",
         "~me/.labby/x",
         ".env",
+        "config/prod.env",
+        "prod.env.local",
     ] {
         assert!(disk.machine.is_sensitive(&app, word), "{word}");
     }
@@ -261,9 +263,50 @@ fn a_pattern_stays_in_its_folder() {
         "*it/config",
         "?gi?/config",
         ".{g}it/x",
+        "[]x.]git/config",
+        "[!]x]git/config",
+        "*.env",
     ] {
         assert!(!is_tame(pattern), "{pattern}");
     }
+}
+
+#[test]
+fn a_long_or_slow_pattern_is_answered_at_once() {
+    let started = std::time::Instant::now();
+    for pattern in ["*".repeat(300) + "x", "*?".repeat(400), "*a".repeat(499)] {
+        is_tame(&pattern);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(!is_tame(&"a".repeat(1001)));
+    assert!(is_tame(&"a".repeat(1000)));
+}
+
+#[test]
+fn a_folder_is_known_by_what_it_is_and_not_by_its_name() {
+    let disk = disk();
+    let inner = disk.at("home/one/src");
+    std::fs::create_dir_all(&inner).unwrap();
+    assert!(holds(&disk.at("home"), &inner));
+    assert!(holds(&inner, &inner));
+    assert!(!holds(&inner, &disk.at("home")));
+    assert!(!holds(&disk.at("nowhere"), &inner));
+}
+
+#[test]
+fn a_folder_that_is_a_repository_itself_is_told_from_one_with_a_git_folder() {
+    let disk = disk();
+    let app = disk.at("home/made-up");
+    std::fs::create_dir_all(app.join("sub")).unwrap();
+    assert!(!is_bare_repository(&app));
+    std::fs::write(app.join("HEAD"), "").unwrap();
+    assert!(is_bare_repository(&app));
+    assert!(is_bare_repository(&app.join("sub")));
+    // An empty `.git` is none to git.
+    std::fs::create_dir(app.join(".git")).unwrap();
+    assert!(is_bare_repository(&app));
+    std::fs::write(app.join(".git/HEAD"), "").unwrap();
+    assert!(!is_bare_repository(&app.join("sub")));
 }
 
 #[test]

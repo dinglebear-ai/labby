@@ -189,6 +189,9 @@ pub struct Approvals {
     /// Nobody waits for the rules until then, since the disk hung.
     rests_until: Arc<Mutex<Option<Instant>>>,
     machine: Machine,
+    /// How long the disk of a test hangs.
+    #[cfg(test)]
+    pub(crate) hangs: Duration,
 }
 
 fn now() -> i64 {
@@ -280,6 +283,8 @@ impl Approvals {
                 home,
                 private: Some(private),
             },
+            #[cfg(test)]
+            hangs: Duration::ZERO,
         }
     }
 
@@ -289,9 +294,13 @@ impl Approvals {
         work: impl FnOnce(&Self) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let this = self.clone();
-        tokio::task::spawn_blocking(move || work(&this))
-            .await
-            .map_err(|error| AgentHostError::Unavailable(format!("approval rules: {error}")))?
+        tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            std::thread::sleep(this.hangs);
+            work(&this)
+        })
+        .await
+        .map_err(|error| AgentHostError::Unavailable(format!("approval rules: {error}")))?
     }
 
     /// Everything `owner` has allowed for good.
@@ -328,19 +337,23 @@ impl Approvals {
         .await
     }
 
+    /// The folder at `path` as it is kept, or why it can't be trusted: where it
+    /// leads now, so that a link cannot be turned elsewhere. One that is not
+    /// there could be anything once it is.
+    fn folder(&self, path: &Path) -> std::result::Result<String, String> {
+        let at = self.machine.trustable(path)?;
+        if !at.is_dir() {
+            return Err(format!("{} is not a folder", path.display()));
+        }
+        let path = at.to_str().ok_or("the folder's path is not plain text")?;
+        Ok(path.to_owned())
+    }
+
     /// Trust a folder of this machine. One that is there already is turned on.
     pub async fn add_folder(&self, owner: &OwnerId, path: &str) -> Result<Folder> {
         let (owner, path) = (owner.clone(), PathBuf::from(path));
         self.run(move |this| {
-            // Where it leads now, so that a link cannot be turned elsewhere.
-            let at = this.machine.trustable(&path).map_err(invalid)?;
-            if !at.is_dir() {
-                return Err(invalid(format!("{} is not a folder", path.display())));
-            }
-            let path = at
-                .to_str()
-                .ok_or_else(|| invalid("the folder's path is not plain text"))?
-                .to_owned();
+            let path = this.folder(&path).map_err(invalid)?;
             this.store.change(|tx| {
                 let folders = store::folders(tx, &owner)?;
                 if let Some(known) = folders.iter().find(|known| known.path == path) {
@@ -473,9 +486,9 @@ impl Approvals {
         let mut new_folders = Vec::new();
         for one in &folders {
             let path = text(one, "path").unwrap_or_default();
-            match self.machine.trustable(Path::new(path)) {
-                Ok(at) => new_folders.push(Folder {
-                    path: at.to_string_lossy().into_owned(),
+            match self.folder(Path::new(path)) {
+                Ok(path) => new_folders.push(Folder {
+                    path,
                     on: one["on"] == true,
                     made_at: made_at(one).unwrap_or_else(now),
                 }),
@@ -526,9 +539,17 @@ impl Approvals {
     /// Make `rules` all that `owner` has from the Labby this one follows; none
     /// when it follows none any more. Each is checked as one made here is, and
     /// one this Labby knows nothing of is left out.
-    pub async fn follow(&self, owner: &OwnerId, rules: Vec<Rule>) -> Result<()> {
+    ///
+    /// `held` is let go once it is done, also when nobody waits for it any more.
+    pub async fn follow(
+        &self,
+        owner: &OwnerId,
+        rules: Vec<Rule>,
+        held: impl Send + 'static,
+    ) -> Result<()> {
         let owner = owner.clone();
         self.run(move |this| {
+            let _held = held;
             let mut ids = HashSet::new();
             let good = rules.into_iter().take(MAX_RULES).filter_map(|rule| {
                 let checked = checked(NewRule {
@@ -538,14 +559,16 @@ impl Approvals {
                     made_in: rule.made_in.clone(),
                 });
                 let new = is_name(&rule.id) && ids.insert(rule.id.clone());
-                (new && checked.is_ok()).then_some(rule)
-            });
-            let good: Vec<Rule> = good
-                .map(|rule| Rule {
+                // Nothing of it is kept that was not checked.
+                checked.ok().filter(|_| new).map(|checked| Rule {
+                    id: rule.id,
+                    on: rule.on,
+                    made_at: rule.made_at,
                     followed: true,
-                    ..rule
+                    ..checked
                 })
-                .collect();
+            });
+            let good: Vec<Rule> = good.collect();
             let (now, _) = this.store.read(&owner)?;
             let mut now: Vec<Rule> = now.into_iter().filter(|rule| rule.followed).collect();
             let mut next = good.clone();
@@ -582,6 +605,8 @@ impl Approvals {
 
     /// The answer to `question` that `owner` gave for good. Reads the disk.
     pub(crate) fn answer(&self, owner: &OwnerId, question: &Question<'_>) -> Option<Answer> {
+        #[cfg(test)]
+        std::thread::sleep(self.hangs);
         let option = question.once()?.to_owned();
         let subject = question.subject(&self.machine)?;
         let (rules, folders) = match self.store.read(owner) {

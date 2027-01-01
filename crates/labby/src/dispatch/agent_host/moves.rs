@@ -1017,7 +1017,9 @@ async fn other(context: &AgentHostDispatchContext, name: &str) -> Result<Ends, T
                 existing_id: name.to_owned(),
             });
         }
-        let device = devices.open_socket(&context.owner, name).await?;
+        let device = devices
+            .open_socket(&context.owner, name, labby_agent_host::host::Rights::Once)
+            .await?;
         let (gone, ssh) = (device.gone, device.ssh);
         return Ok(over(device.socket, async move {
             gone.cancelled().await;

@@ -1585,7 +1585,9 @@ has one list, under Settings › Approvals or through the
 - **A rule** allows a command, or one tool of an MCP server. For a few commands
   that read, build or test, such as `git status` and `cargo test`, it also covers
   their usual options, as long as everything they name is in the chat's folder.
-  For any other it covers that very command, word for word.
+  For any other it covers that very command, word for word. Names are read from
+  the chat's folder, where each of Claude's commands starts: a `cd` does not last
+  to the next one.
 - **A trusted folder** lets Claude read and change the files in it. Folders are
   this machine's own.
 
@@ -1611,10 +1613,14 @@ What no rule answers goes to the person, as before:
   others (`sudo`, `env`, `xargs`, `bash -c`) or runs one later, one with an option
   that makes it do so, and one that deletes or throws work away (`rm`,
   `git push --force`);
-- a command that names settings or keys, or a folder that holds them;
-- an MCP tool whose name says that it runs something or changes files, such as
-  Labby's own `codemode`, and a tool of a server that comes from a repository or
-  a plugin;
+- a command that names settings or keys, or a folder that holds them, and one of a
+  program that shows them, such as `printenv`;
+- `git` in a folder that is a repository itself and has no `.git`, whose files can
+  name a program to run, and `git checkout` of a file or folder that is there;
+- an MCP tool whose name says that it runs something or changes files or settings,
+  such as Labby's own `codemode` and `gateway`, and a tool of a server that comes
+  from a repository or a plugin. A name is all Labby has to go by: a tool that
+  does more than it is called can still get a rule from the person;
 - files outside the trusted folders. The home folder, the root folder, Labby's
   own folder and what holds them can't be trusted. In a trusted folder, Claude
   still asks about `.git`, `.claude`, `.codex`, `.vscode`, `.env` and other files
@@ -1629,7 +1635,10 @@ call is confirmed as `setting`, with the rule or folder under
 
 Only a person who signed in, or Labby's own token on the machine, changes the
 list, or has this Labby take another one's settings, since its rules come along.
-An access credential, an agent session's own token and Code Mode can't. This
+An access credential, an agent session's own token and Code Mode can't, and a
+client that signed in over OAuth counts as its person. In a chat of another
+machine, opened through the main Labby, "Always allow" is refused with the reason:
+open that machine's own Labby for it. This
 is no wall against an agent that runs as Labby's OS user: it can write Labby's
 files, as it can every file of that user (see [Contract](#contract)).
 
@@ -1637,8 +1646,8 @@ A machine that [takes its settings](#share-accounts-with-your-other-machines) fr
 the main Labby also takes the rules that are on there. They are shown apart and
 are changed on the main Labby, but one that is turned off on the machine stays
 off there. A change reaches the machine with the next sync;
-while the main Labby is away, the machine goes on with those it has. Ending it
-drops them, and the machine's own stay.
+while the main Labby is away, or is too old to send any, the machine goes on with
+those it has. Ending it drops them, and the machine's own stay.
 
 ### Old turns in pages
 
