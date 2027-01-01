@@ -1,16 +1,16 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import type { SettingsFieldSpec, SettingsState, SettingsUpdateEntry } from '@/lib/api/setup-client'
+import type { SettingsFieldSpec, SettingsSchemaResponse, SettingsState, SettingsUpdateEntry } from '@/lib/api/setup-client'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setupApi, SetupApiError } from '@/lib/api/setup-client'
 import { readKeptDraft, updateKeptDraft, useKeptDraft } from '@/lib/hooks/use-kept-draft'
-import { buildDirtyEntriesByBackend, collectFieldInputErrors, valueAsInputString } from '@/lib/settings/schema'
+import { buildDirtyEntriesByBackend, collectFieldInputErrors, groupFields, relatedSetting, valueAsInputString } from '@/lib/settings/schema'
 import { collectUnsavedEdits, restoreUnsavedEdits, withoutSavedEdits, type UnsavedEdits } from '@/lib/settings/unsaved-edits'
-import { SettingsCard, SettingsRowStrip } from './SettingsChrome'
+import { SettingsCard, SettingsGroupHead, SettingsRowStrip } from './SettingsChrome'
 import { SettingsScalarField } from './SettingsScalarField'
 
 /** The text a control shows for a value; a switch that was never set shows as off. */
@@ -25,6 +25,7 @@ export function SettingsScalarSection({
   section,
   state,
   fields,
+  schema,
   onSaved,
 }: {
   title: string
@@ -32,6 +33,8 @@ export function SettingsScalarSection({
   section: string
   state: SettingsState
   fields: SettingsFieldSpec[]
+  /** Names the groups and the settings that `fields` point to. */
+  schema?: SettingsSchemaResponse
   onSaved: (state: SettingsState) => void
 }): React.ReactElement {
   const fieldKeys = fields.map((field) => field.key).join('\u0000')
@@ -71,6 +74,12 @@ export function SettingsScalarSection({
     setConfirmed(false)
     setErrors({})
   }, [initialValues, state.sources])
+
+  // The rows come after the page does, so the browser cannot follow a link to one by itself.
+  useEffect(() => {
+    const row = window.location.hash.slice(1)
+    if (row.startsWith('settings-')) document.getElementById(row)?.scrollIntoView({ block: 'center' })
+  }, [])
 
   async function save(): Promise<void> {
     if (savingRef.current) return
@@ -128,20 +137,26 @@ export function SettingsScalarSection({
       description={description}
       action={<span aria-live="polite" className="text-[11px] text-aurora-text-muted">{changedKeys.size > 0 ? 'Unsaved changes' : null}</span>}
     >
-      {fields.map((field) => (
-        <SettingsScalarField
-          key={field.key}
-          field={field}
-          value={values[field.key]}
-          state={state}
-          error={errors[field.key]}
-          onChange={(key, value) => {
-            if (savingRef.current) editedWhileSavingRef.current.add(key)
-            setValues((prev) => ({ ...prev, [key]: value }))
-            setChangedKeys((prev) => new Set(prev).add(key))
-            setConfirmed(false)
-          }}
-        />
+      {groupFields(fields, schema?.groups).map((group) => (
+        <Fragment key={group.name ?? ''}>
+          {group.name ? <SettingsGroupHead name={group.name} description={group.description} /> : null}
+          {group.fields.map((field) => (
+            <SettingsScalarField
+              key={field.key}
+              field={field}
+              value={values[field.key]}
+              state={state}
+              error={errors[field.key]}
+              related={relatedSetting(field, schema?.fields, section)}
+              onChange={(key, value) => {
+                if (savingRef.current) editedWhileSavingRef.current.add(key)
+                setValues((prev) => ({ ...prev, [key]: value }))
+                setChangedKeys((prev) => new Set(prev).add(key))
+                setConfirmed(false)
+              }}
+            />
+          ))}
+        </Fragment>
       ))}
       <SettingsRowStrip style={{ flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10 }}>
         {errors._form ? (
