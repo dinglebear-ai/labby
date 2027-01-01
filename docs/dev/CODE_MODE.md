@@ -821,6 +821,41 @@ from `codemode` instead of a `CallToolResult`:
   the run is cancelled.
 - Set `code_mode.task_promotion = false` to keep every run inline.
 
+## Progress during a run
+
+A run reports what it is doing: the current `codemode.step`, the tool call most
+recently heard from, and that server's own progress, for example
+`Fetch PRs · github::list_prs 3/10 (page 3) · 1 more running · 4 calls done`.
+Steps that are open together are all named (`Fetch PRs + Fetch issues`, at most
+three), since a call is not tied to one of them. Only names, counts and the server's own message appear, never call arguments
+or results. The server's message is redacted, cut to one line and shown after
+the tool it belongs to, since it is that server's claim.
+
+- **While the call is open**, a caller that sent a `progressToken` gets
+  `notifications/progress`, over stdio and over HTTP, on every protocol
+  version. The first comes after one second, changes come at most twice a
+  second, and a run with no news repeats its last line every 10 seconds.
+  `progress` is the seconds since the call began; there is no `total`, because
+  a script's amount of work is unknown.
+- **Over HTTP the first notification turns the answer into an event stream.**
+  A run that ends within a second, or a caller without a token, still gets
+  plain JSON.
+- **Once the run is a Task** its call is answered and its stream is closed. The
+  same line is then the task's `statusMessage`, refreshed twice a second for
+  the client's next `tasks/get`, and ends as `Finished`, `Failed` or
+  `Cancelled`.
+- **After an inline `input_required`** the answering retry reports the run if
+  the retry sent a token of its own.
+- A joined identical read-only run reports the run it joined.
+- Progress never extends `code_mode.timeout_ms` or an upstream's request
+  timeout.
+
+What the script can do for it is name its work with `codemode.step(name, fn)`.
+Labby's own services (`labby::*`) show as a running call without inner
+progress. Snippets run with `codemode.run` are part of the same run, so their
+steps show. A linked Labby reports the run inside it as that call's progress.
+The HTTP API and the CLI do not report progress.
+
 ## Upstream input requests
 
 An upstream tool called from a Code Mode script may answer with an MRTR

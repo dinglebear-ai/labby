@@ -19,7 +19,9 @@ use std::pin::Pin;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use labby_codemode::{CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses};
+use labby_codemode::{
+    CodeModeInputError, CodeModeInputRequests, CodeModeInputResponses, RunProgress,
+};
 use rmcp::ErrorData;
 use rmcp::model::{CallToolResponse, CallToolResult, InputRequiredResult};
 use tokio::sync::mpsc;
@@ -53,6 +55,7 @@ struct ParkedRun {
     events: mpsc::Receiver<InlineEvent>,
     answers: mpsc::Sender<CodeModeInputResponses>,
     cancel: CancellationToken,
+    progress: RunProgress,
 }
 
 fn parked() -> &'static Mutex<HashMap<String, ParkedRun>> {
@@ -313,6 +316,8 @@ pub(crate) struct InlineInput {
     pub(crate) owner: String,
     pub(crate) binding: String,
     pub(crate) wait: Duration,
+    /// What the run is doing, for the request that resumes it.
+    pub(crate) progress: RunProgress,
 }
 
 /// Poll `run` inline; if it asks for input, park it and return
@@ -331,6 +336,7 @@ pub(crate) async fn run_with_inline_input(
         owner,
         binding,
         wait,
+        progress,
     } = input;
     let first = match first {
         Some(first) => first,
@@ -366,18 +372,21 @@ pub(crate) async fn run_with_inline_input(
         events,
         answers,
         cancel,
+        progress,
     };
     next_response(parked, request_cancel).await
 }
 
 /// Consume `state` and deliver `answers` to the parked run, then return its
-/// next prompt or final result.
+/// next prompt or final result. `progress` is the retry's own, and reports the
+/// parked run from here on.
 pub(crate) async fn resume(
     request_cancel: &CancellationToken,
     state: &str,
     answers: CodeModeInputResponses,
     owner: &str,
     binding: &str,
+    progress: &RunProgress,
 ) -> Result<CallToolResponse, ErrorData> {
     let entry = parked()
         .lock()
@@ -395,6 +404,7 @@ pub(crate) async fn resume(
     // The run may have finished while parked (for example its own timeout
     // fired); its final result is still waiting on the event channel, so
     // deliver it rather than an expiry error.
+    progress.follow(&run.progress);
     drop(run.answers.send(answers).await);
     next_response(run, request_cancel).await
 }

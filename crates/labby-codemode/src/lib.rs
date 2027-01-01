@@ -46,6 +46,7 @@ mod namespace_alias;
 mod normalize;
 mod pool;
 mod preamble;
+mod progress;
 mod protocol;
 mod runner;
 mod runner_backend;
@@ -118,7 +119,7 @@ pub use host::{
 };
 pub use input::{
     ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,
-    CodeModeInputResponses, RunClock, RunInput,
+    CodeModeInputResponses, LABBY_INPUT_KEY_PREFIX, RunClock, RunInput,
 };
 /// Re-export so hosts can name the config type from one crate path.
 pub use labby_runtime::CodeModeConfig;
@@ -132,6 +133,7 @@ pub use pool::{
     RunnerPool, RunnerSpawn, client_goes_first, goes_first, going_first, holding_runner,
     in_code_mode_run, kept_for_first,
 };
+pub use progress::{CallProgress, RunProgress};
 /// Synchronous runner-subprocess entrypoint. Re-exported unchanged: the
 /// consuming binary wires this into its hidden `internal code-mode-runner`
 /// subcommand.

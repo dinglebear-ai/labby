@@ -658,6 +658,7 @@ impl CodeModeHost for GatewayManager {
                 ctx.trace_context.as_deref(),
                 correlation.as_ref(),
                 input_handle,
+                ctx.progress.as_ref(),
                 files.as_ref(),
                 LinkCall::of(scope),
             )
@@ -1801,6 +1802,7 @@ impl GatewayManager {
             None,
             None,
             None,
+            None,
             LinkCall::default(),
         )
         .await
@@ -1849,6 +1851,7 @@ impl GatewayManager {
                 ctx.input
                     .as_ref()
                     .map(|input| (input, input_prefix.as_str())),
+                ctx.progress.as_ref(),
                 None,
                 LinkCall {
                     runs_code: true,
@@ -1878,6 +1881,7 @@ impl GatewayManager {
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
         link: LinkCall,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
@@ -1896,6 +1900,7 @@ impl GatewayManager {
             trace_context,
             correlation,
             input,
+            progress,
             files,
             link,
         )
@@ -1919,6 +1924,7 @@ impl GatewayManager {
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
         link: LinkCall,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
@@ -2120,6 +2126,7 @@ impl GatewayManager {
             input,
             files,
             linked,
+            progress,
         );
         let checked =
             instrument_outbound_future(checked_call, outbound_trace.as_ref(), correlation)
@@ -3557,6 +3564,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            progress: None,
         };
         mgr.record_step(ctx, "fetch", &serde_json::json!({"id": 7}))
             .await
@@ -3597,6 +3605,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            progress: None,
         };
         mgr.record_step(ctx, "x", &serde_json::json!(1))
             .await
@@ -3615,6 +3624,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            progress: None,
         };
         mgr.record_step(
             ctx,
@@ -3658,6 +3668,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            progress: None,
         };
         mgr.record_step(ctx, &huge, &serde_json::json!(1))
             .await
@@ -3689,6 +3700,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            progress: None,
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3709,6 +3721,7 @@ mod tests {
             step_ordinal: Some(0),
             input: None,
             artifacts: None,
+            progress: None,
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3730,6 +3743,7 @@ mod tests {
                 step_ordinal: Some(0),
                 input: None,
                 artifacts: None,
+                progress: None,
             },
             "first",
             &serde_json::json!({"value": 1}),

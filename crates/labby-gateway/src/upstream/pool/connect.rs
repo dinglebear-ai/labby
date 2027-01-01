@@ -267,7 +267,8 @@ pub(super) async fn connect_upstream_with_client(
     shared_client: Option<&reqwest::Client>,
     budgets: HttpTransportBudgets,
 ) -> anyhow::Result<(UpstreamConnection, Vec<rmcp::model::Tool>)> {
-    connect_upstream_with_handler(
+    let progress = super::pooled_progress::PooledProgress::default();
+    let (mut connection, tools) = connect_upstream_with_handler_and_notifications(
         config,
         subject,
         oauth_client_cache,
@@ -275,9 +276,12 @@ pub(super) async fn connect_upstream_with_client(
         runtime_owner,
         shared_client,
         (),
+        Some(progress.interceptor()),
         budgets,
     )
-    .await
+    .await?;
+    connection.progress = progress;
+    Ok((connection, tools))
 }
 
 /// Connect to an upstream MCP server, serving the client side with `handler`.

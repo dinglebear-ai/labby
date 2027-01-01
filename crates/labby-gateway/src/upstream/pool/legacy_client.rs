@@ -12,8 +12,9 @@
 //! stream produces, once the connection is installed as the upstream's shared
 //! connection. A pooled connection belongs to no downstream session, so it
 //! refuses server-to-client requests with `method_not_found` and does not
-//! advertise elicitation, sampling or roots at `initialize`; progress and log
-//! messages it receives have no owner and are dropped.
+//! advertise elicitation, sampling or roots at `initialize`. Progress goes to the
+//! Code Mode call it names (see `pooled_progress.rs`) before it gets here; log
+//! messages have no owner and are dropped.
 
 use std::any::TypeId;
 use std::future::Future;

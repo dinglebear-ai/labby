@@ -94,6 +94,7 @@ mod notifications_tests;
 mod oauth_invalidation;
 #[cfg(test)]
 mod pooled_cancellation_tests;
+mod pooled_progress;
 mod probe;
 mod rate_limit;
 pub(crate) use rate_limit::connect_failure_kind;
@@ -721,6 +722,8 @@ where
     pub(crate) runtime: UpstreamRuntimeMetadata,
     header_refresh: Arc<Mutex<Option<Instant>>>,
     incarnation: Option<incarnation::ConnectionIncarnation>,
+    /// Who hears the progress this server reports on a shared connection.
+    pub(super) progress: pooled_progress::PooledProgress,
 }
 
 impl UpstreamConnection<()> {
@@ -783,6 +786,7 @@ where
             runtime,
             header_refresh: Default::default(),
             incarnation: None,
+            progress: Default::default(),
         }
     }
 }

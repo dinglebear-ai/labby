@@ -26,6 +26,7 @@ use super::capability_call::{CapabilityCallError, timed_capability_call};
 pub(crate) use super::code_mode_files::FilesCall;
 use super::helpers::estimate_call_tool_response_size;
 use super::logging::UpstreamRequestLog;
+use super::pooled_progress::ProgressRoute;
 use super::tool_call_cancel::call_tool_once_with_options_cancel_aware;
 use super::tools_call::{
     is_tool_header_mismatch, record_header_mismatch, record_header_retry, refresh_tool_header_cache,
@@ -194,6 +195,7 @@ fn call_once_with_header_recovery<'a>(
     upstream_name: &'a str,
     params: CallToolRequestParams,
     meta: Option<RequestMetaObject>,
+    progress: Option<&'a ProgressRoute>,
 ) -> impl Future<Output = Result<CallToolResponse, ServiceError>> + Send + 'a {
     // Boxed like the other header-recovery paths to keep nested RPC state off
     // the caller's polling stack.
@@ -204,6 +206,7 @@ fn call_once_with_header_recovery<'a>(
             upstream_name,
             params.clone(),
             request_options(meta.as_ref()),
+            progress,
         )
         .await
         {
@@ -215,6 +218,7 @@ fn call_once_with_header_recovery<'a>(
                     upstream_name,
                     params,
                     request_options(meta.as_ref()),
+                    progress,
                 )
                 .await;
                 record_header_retry(pool, upstream_name, &result);
@@ -245,6 +249,7 @@ pub(super) async fn call_tool_with_input(
     event: UpstreamRequestLog<'_>,
     input: Option<(&RunInput, &str)>,
     files: Option<&FilesCall<'_>>,
+    progress: Option<&ProgressRoute>,
 ) -> Result<CallToolResult, InputCallError> {
     let meta = with_files_declaration(
         input.and_then(|(input, _)| request_meta(input)),
@@ -261,7 +266,14 @@ pub(super) async fn call_tool_with_input(
             UpstreamCapability::Tools,
             event,
             Instant::now(),
-            call_once_with_header_recovery(pool, peer, upstream_name, params.clone(), meta.clone()),
+            call_once_with_header_recovery(
+                pool,
+                peer,
+                upstream_name,
+                params.clone(),
+                meta.clone(),
+                progress,
+            ),
             estimate_call_tool_response_size,
             subject,
             |error| format!("upstream call failed: {error}"),
@@ -652,6 +664,7 @@ mod tests {
             UpstreamRequestLog::tool("files-upstream", "upload.tool", false),
             Some((&input, "cm1")),
             files_call.as_ref(),
+            None,
         )
         .await;
         drop(client);

@@ -1458,12 +1458,17 @@ impl LabMcpServer {
                     );
                     return Ok(error_result_from_envelope(envelope).into());
                 }
-                return Box::pin(self.call_tool_codemode_routed(
-                    service,
-                    args,
+                return Box::pin(crate::mcp::codemode_progress::reporting(
                     context,
-                    upstream_request.request_state.clone(),
-                    upstream_request.input_responses.clone(),
+                    |context| {
+                        self.call_tool_codemode_routed(
+                            service,
+                            args,
+                            context,
+                            upstream_request.request_state.clone(),
+                            upstream_request.input_responses.clone(),
+                        )
+                    },
                 ))
                 .await;
             }

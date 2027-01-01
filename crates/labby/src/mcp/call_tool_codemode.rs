@@ -16,7 +16,7 @@ use std::time::Instant;
 use labby_codemode::error::ToolError as CodeModeToolError;
 use labby_codemode::{
     CodeModeExecutedCall, CodeModeExecutionError, CodeModeExecutionResponse, MAX_SOURCE_BYTES,
-    SERVICE as CODE_MODE_SERVICE,
+    RunProgress, SERVICE as CODE_MODE_SERVICE,
 };
 use labby_runtime::catalog_notify::SOURCE_MCP_CALL_CODEMODE;
 use rmcp::ErrorData;
@@ -58,6 +58,8 @@ enum InflightCodeModeOutcome {
 
 struct InflightCodeModeExecution {
     leader_execution_id: String,
+    /// What the leading run is doing, for its followers to report.
+    progress: RunProgress,
     outcome: Mutex<Option<InflightCodeModeOutcome>>,
     notify: Notify,
 }
@@ -97,9 +99,10 @@ fn code_mode_execution_role(
     scope: &ToolScope,
     key: String,
     execution_id: &str,
+    progress: &RunProgress,
 ) -> InflightCodeModeRole {
     if scope.is_read_only() {
-        begin_code_mode_execution(key, execution_id.to_string())
+        begin_code_mode_execution(key, execution_id.to_string(), progress.clone())
     } else {
         InflightCodeModeRole::Solo
     }
@@ -144,7 +147,11 @@ fn code_mode_dedup_key(
     ]))
 }
 
-fn begin_code_mode_execution(key: String, execution_id: String) -> InflightCodeModeRole {
+fn begin_code_mode_execution(
+    key: String,
+    execution_id: String,
+    progress: RunProgress,
+) -> InflightCodeModeRole {
     let mut inflight = code_mode_inflight()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -153,6 +160,7 @@ fn begin_code_mode_execution(key: String, execution_id: String) -> InflightCodeM
     }
     let entry = Arc::new(InflightCodeModeExecution {
         leader_execution_id: execution_id,
+        progress,
         outcome: Mutex::new(None),
         notify: Notify::new(),
     });
@@ -839,7 +847,9 @@ impl LabMcpServer {
             .extensions
             .get::<crate::mcp::codemode_input::CodeModeInputHandle>()
             .cloned();
-        let mut broker = CodeModeBroker::new(Some(manager.as_ref()));
+        let progress = crate::mcp::codemode_progress::of(context);
+        let mut broker =
+            CodeModeBroker::new(Some(manager.as_ref())).with_progress(progress.clone());
         if let Some(handle) = &input_handle {
             let input: Arc<dyn labby_codemode::CodeModeInputBroker> = handle.0.clone();
             broker = broker.with_input_broker(input);
@@ -885,6 +895,7 @@ impl LabMcpServer {
                 &capability_filter,
                 dedup_key.clone(),
                 &execution_id,
+                &progress,
             ) {
                 InflightCodeModeRole::Solo => break CodeModeTurn::Execute(None),
                 InflightCodeModeRole::Leader(leader) => break CodeModeTurn::Execute(Some(leader)),
@@ -903,6 +914,7 @@ impl LabMcpServer {
                 leader_execution_id = %entry.leader_execution_id,
                 "joining identical in-flight read-only Code Mode execution"
             );
+            progress.follow(&entry.progress);
             let outcome = tokio::select! {
                 biased;
                 () = context.ct.cancelled() => {
@@ -913,6 +925,7 @@ impl LabMcpServer {
             if let InflightCodeModeOutcome::Finished(result) = outcome {
                 break CodeModeTurn::Joined(entry.leader_execution_id.clone(), result);
             }
+            progress.unfollow();
         };
         // A joined run is persisted by the leader that executed it.
         let executes = matches!(&turn, CodeModeTurn::Execute(_));

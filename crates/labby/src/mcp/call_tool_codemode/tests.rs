@@ -9,6 +9,7 @@ use super::{
     code_mode_tool_description, route_scoped_capability_filter, string_array_arg,
 };
 use crate::config::CodeModeResultShapePolicy;
+use labby_codemode::RunProgress;
 use labby_codemode::{
     CodeModeExecutedCall, CodeModeExecutionResponse, CodeModeResultShapeMetadata, MAX_SOURCE_BYTES,
     UiLink,
@@ -797,11 +798,19 @@ fn execute_trace_preserves_explicit_null_result() {
 #[tokio::test]
 async fn identical_inflight_code_mode_runs_share_one_leader_result() {
     let key = format!("dedup-test-{}", ulid::Ulid::new());
-    let leader = match begin_code_mode_execution(key.clone(), "exec_leader".to_string()) {
+    let leader = match begin_code_mode_execution(
+        key.clone(),
+        "exec_leader".to_string(),
+        RunProgress::default(),
+    ) {
         InflightCodeModeRole::Leader(leader) => leader,
         _ => panic!("first caller must lead"),
     };
-    let follower = match begin_code_mode_execution(key.clone(), "exec_follower".to_string()) {
+    let follower = match begin_code_mode_execution(
+        key.clone(),
+        "exec_follower".to_string(),
+        RunProgress::default(),
+    ) {
         InflightCodeModeRole::Follower(entry) => entry,
         _ => panic!("identical concurrent caller must join"),
     };
@@ -823,7 +832,7 @@ async fn identical_inflight_code_mode_runs_share_one_leader_result() {
         InflightCodeModeOutcome::Finished(result) => assert_eq!(result.unwrap(), response),
         InflightCodeModeOutcome::Abandoned => panic!("a completed run must reach its followers"),
     }
-    match begin_code_mode_execution(key, "exec_next".to_string()) {
+    match begin_code_mode_execution(key, "exec_next".to_string(), RunProgress::default()) {
         InflightCodeModeRole::Leader(_) => {}
         _ => panic!("completed entry must be removed"),
     }
@@ -835,17 +844,22 @@ fn only_runs_confined_to_read_only_tools_may_share_an_execution() {
     let full = labby_codemode::ToolScope::default();
     let key = format!("role-test-{}", ulid::Ulid::new());
 
-    let _leader = match code_mode_execution_role(&read, key.clone(), "exec_leader") {
+    let _leader = match code_mode_execution_role(
+        &read,
+        key.clone(),
+        "exec_leader",
+        &RunProgress::default(),
+    ) {
         InflightCodeModeRole::Leader(leader) => leader,
         _ => panic!("the first read-only run must lead"),
     };
     assert!(matches!(
-        code_mode_execution_role(&read, key.clone(), "exec_second"),
+        code_mode_execution_role(&read, key.clone(), "exec_second", &RunProgress::default()),
         InflightCodeModeRole::Follower(entry) if entry.leader_execution_id == "exec_leader"
     ));
     assert!(
         matches!(
-            code_mode_execution_role(&full, key, "exec_write"),
+            code_mode_execution_role(&full, key, "exec_write", &RunProgress::default()),
             InflightCodeModeRole::Solo
         ),
         "a run that may write must execute even while an entry with its key is in flight"
@@ -855,11 +869,19 @@ fn only_runs_confined_to_read_only_tools_may_share_an_execution() {
 #[tokio::test]
 async fn an_abandoned_code_mode_run_passes_its_turn_to_a_follower() {
     let key = format!("dedup-cancel-test-{}", ulid::Ulid::new());
-    let leader = match begin_code_mode_execution(key.clone(), "exec_leader".to_string()) {
+    let leader = match begin_code_mode_execution(
+        key.clone(),
+        "exec_leader".to_string(),
+        RunProgress::default(),
+    ) {
         InflightCodeModeRole::Leader(leader) => leader,
         _ => panic!("first caller must lead"),
     };
-    let follower = match begin_code_mode_execution(key.clone(), "exec_follower".to_string()) {
+    let follower = match begin_code_mode_execution(
+        key.clone(),
+        "exec_follower".to_string(),
+        RunProgress::default(),
+    ) {
         InflightCodeModeRole::Follower(entry) => entry,
         _ => panic!("identical concurrent caller must join"),
     };
@@ -871,7 +893,7 @@ async fn an_abandoned_code_mode_run_passes_its_turn_to_a_follower() {
     ));
     assert!(
         matches!(
-            begin_code_mode_execution(key, "exec_follower".to_string()),
+            begin_code_mode_execution(key, "exec_follower".to_string(), RunProgress::default()),
             InflightCodeModeRole::Leader(_)
         ),
         "the follower must find the turn free"

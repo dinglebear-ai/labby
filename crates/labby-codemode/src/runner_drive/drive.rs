@@ -223,7 +223,10 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                     // An idle frame only reports that the runner is blocked for a
                     // reply. It is not protocol activity: it must not end the
                     // settlement watch or the pre-activity window.
-                    if let CodeModeRunnerOutput::Idle { replies } = msg {
+                    if let CodeModeRunnerOutput::Idle { replies, failed_steps } = msg {
+                        for seq in failed_steps {
+                            self.progress.step_ended(seq);
+                        }
                         stdin.runner_idle(replies);
                         continue;
                     }
