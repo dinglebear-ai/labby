@@ -4,8 +4,6 @@ import assert from 'node:assert/strict'
 import { mockGateways } from './mock-data.ts'
 import {
   buildGatewayEndpointPreview,
-  filterGatewayTools,
-  summarizeGatewayTools,
 } from './gateway-mobile.ts'
 
 test('buildGatewayEndpointPreview returns http url for http gateways', () => {
@@ -23,26 +21,4 @@ test('buildGatewayEndpointPreview joins stdio command and args for stdio gateway
     buildGatewayEndpointPreview(gateway),
     [gateway.config.command, ...(gateway.config.args ?? [])].join(' '),
   )
-})
-
-test('filterGatewayTools matches name and description case-insensitively', () => {
-  const tools = mockGateways[1]?.discovery.tools ?? []
-
-  assert.deepEqual(
-    filterGatewayTools(tools, 'pull'),
-    tools.filter((tool) => tool.name.includes('pull')),
-  )
-  assert.deepEqual(
-    filterGatewayTools(tools, 'Natural Language'),
-    tools.filter((tool) => tool.description?.includes('natural language')),
-  )
-})
-
-test('summarizeGatewayTools reports exposed and filtered totals', () => {
-  const tools = mockGateways[2]?.discovery.tools ?? []
-
-  assert.deepEqual(summarizeGatewayTools(tools), {
-    exposedCount: 5,
-    filteredCount: 10,
-  })
 })

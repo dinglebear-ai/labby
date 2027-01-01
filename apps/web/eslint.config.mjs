@@ -54,7 +54,6 @@ export default tseslint.config(
       '.next/**',
       'node_modules/**',
       'out/**',
-      '.gw_verify.mjs',
       'tsconfig.tsbuildinfo',
     ],
   },

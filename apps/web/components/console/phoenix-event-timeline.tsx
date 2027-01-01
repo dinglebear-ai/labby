@@ -53,11 +53,6 @@ export function phoenixEventTime(event: PhoenixEvent): number | undefined {
   return typeof event.received_at_ms === 'number' ? event.received_at_ms : undefined
 }
 
-export function phoenixEventTurnId(event: PhoenixEvent): string | undefined {
-  const params = record(event.params)
-  return firstText(params, ['turnId', 'turn_id']) ?? firstText(record(params.turn), ['id'])
-}
-
 export function isPhoenixAgentDelta(event: PhoenixEvent): boolean {
   return event.method === 'item/agentMessage/delta'
 }

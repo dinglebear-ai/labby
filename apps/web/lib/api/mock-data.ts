@@ -1,7 +1,5 @@
 import type {
   Gateway,
-  ExposurePolicy,
-  ExposurePolicyPreview,
   ReloadGatewayResult,
   SupportedService,
   TestGatewayResult,
@@ -222,23 +220,6 @@ export const mockGateways: Gateway[] = [
     updated_at: '2024-01-21T15:00:00Z',
   },
 ]
-
-export const mockExposurePolicy: ExposurePolicy = {
-  mode: 'allowlist',
-  patterns: ['read_file', 'write_file', 'list_directory'],
-}
-
-export const mockExposurePolicyPreview: ExposurePolicyPreview = {
-  matched_tools: [
-    { name: 'read_file', matched_by: 'read_file' },
-    { name: 'write_file', matched_by: 'write_file' },
-    { name: 'list_directory', matched_by: 'list_directory' },
-  ],
-  unmatched_patterns: [],
-  filtered_tools: ['create_directory', 'delete_file', 'move_file', 'copy_file', 'get_file_info'],
-  exposed_count: 3,
-  filtered_count: 5,
-}
 
 export const mockTestResult: TestGatewayResult = {
   success: true,
