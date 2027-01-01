@@ -867,7 +867,9 @@ impl FileStashStore {
                 // Somebody can have shared the file or kept it meanwhile.
                 let (free_name, free_key) = places::unasked_name(&tx, &owner, &key, &name)?;
                 if free_key != key {
-                    (name, key, replaces) = (free_name, free_key, None);
+                    // That name can be an automatic copy's, which then gets this.
+                    replaces = versions::replaceable_file(&tx, &owner, &free_key, Reader::Agent)?;
+                    (name, key) = (free_name, free_key);
                 }
             }
             if let Some(file_id) = replaces {

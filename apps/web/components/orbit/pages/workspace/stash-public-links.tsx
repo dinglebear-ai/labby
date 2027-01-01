@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Copy, Globe, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -30,6 +30,8 @@ export function StashPublicLinksDialog({ file, onClose }: { file: StashFile; onC
   const [readError, setReadError] = useState<unknown>()
   const [actionError, setActionError] = useState<unknown>()
   const [read, setRead] = useState(0)
+  /** Turned off here. A list that was on its way then can still have them. */
+  const off = useRef(new Set<string>())
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState('')
   const [ends, setEnds] = useState<string>(String(7 * DAY))
@@ -41,7 +43,8 @@ export function StashPublicLinksDialog({ file, onClose }: { file: StashFile; onC
     api.listPublicLinks(id, controller.signal)
       .then(found => { if (controller.signal.aborted) return
         // One made while this list was on its way may not be in it.
-        setLinks(made => [...(made ?? []).filter(link => !found.some(item => item.link_id === link.link_id)), ...found])
+        const on = found.filter(link => !off.current.has(link.link_id))
+        setLinks(made => [...(made ?? []).filter(link => !on.some(item => item.link_id === link.link_id)), ...on])
       })
       .catch(error => { if (!controller.signal.aborted) setReadError(error) })
     return () => controller.abort()
@@ -71,6 +74,7 @@ export function StashPublicLinksDialog({ file, onClose }: { file: StashFile; onC
   }
   const revoke = (link: StashPublicLink) => void run(async () => {
     await api.revokePublicLink(id, link.link_id)
+    off.current.add(link.link_id)
     setLinks(current => current?.filter(item => item.link_id !== link.link_id))
     return 'Link turned off.'
   })
