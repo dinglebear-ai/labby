@@ -379,9 +379,7 @@ fn array_type(schema: &Value, root: &Value, depth: usize, budget: &mut TypeRende
 }
 
 fn resolve_ref<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
-    reference
-        .strip_prefix('#')
-        .and_then(|pointer| root.pointer(pointer))
+    crate::schema::resolve_local_ref(root, reference)
 }
 
 fn union(types: impl Iterator<Item = String>) -> String {

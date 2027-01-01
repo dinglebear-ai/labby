@@ -136,6 +136,9 @@ impl Clone for UpstreamRuntimeMetadata {
 pub enum ToolExposurePolicy {
     All,
     AllowList(Vec<ToolPattern>),
+    /// The capability is switched off (`proxy_prompts = false`): nothing is
+    /// exposed and the upstream is not asked for it.
+    Off,
 }
 
 /// Runtime exposure policy applied to one upstream's validated Agent Skills.
@@ -192,6 +195,7 @@ impl ToolExposurePolicy {
                     .matches(tool_name)
                     .then(|| pattern.as_str().to_string())
             }),
+            Self::Off => None,
         }
     }
 }

@@ -18,6 +18,16 @@ use serde_json::{Map, Value};
 /// # Errors
 /// Returns an error if any item does not contain `=`.
 pub fn parse_kv_params(params: Vec<String>) -> Result<Value> {
+    parse_kv_params_as(params, &Value::Null)
+}
+
+/// [`parse_kv_params`] for a snippet whose declared `inputs` are known, as
+/// `{ "<name>": { "ty": "<type>" } }`. Text stays as it was typed, and any
+/// other type may be written as JSON, such as `hosts=["nas"]`.
+///
+/// # Errors
+/// Returns an error if any item does not contain `=`.
+pub fn parse_kv_params_as(params: Vec<String>, inputs: &Value) -> Result<Value> {
     let mut map = Map::new();
     for item in params {
         let Some((key, raw)) = item.split_once('=') else {
@@ -26,7 +36,12 @@ pub fn parse_kv_params(params: Vec<String>) -> Result<Value> {
         if map.contains_key(key) {
             anyhow::bail!("duplicate param key: `{key}`");
         }
-        map.insert(key.to_string(), coerce_value(raw));
+        let value = match inputs[key]["ty"].as_str() {
+            None => coerce_value(raw),
+            Some("string") => Value::String(raw.to_string()),
+            Some(_) => serde_json::from_str(raw).unwrap_or_else(|_| coerce_value(raw)),
+        };
+        map.insert(key.to_string(), value);
     }
     Ok(Value::Object(map))
 }

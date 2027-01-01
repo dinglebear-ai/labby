@@ -219,8 +219,10 @@ A file-save reload first validates the whole file exactly as startup does. If
 any section is invalid, nothing is applied, the running configuration stays in
 force, and the warning names the key and line without its value. A valid file
 then reconciles the gateway, reconnecting only the upstreams whose settings or
-resolved credentials changed. Without a `config.toml`, a saved `.env` still
-reloads. Deleting the file while Labby runs applies nothing, so its servers stay.
+resolved credentials changed. Every reload, `SIGUSR1` and `gateway.reload`
+included, also refuses a `.env` that does not parse, so that one missing quote
+cannot drop the servers whose credentials follow it. Without a `config.toml`, a
+saved `.env` still reloads. Deleting the file while Labby runs applies nothing, so its servers stay.
 
 | Applies on reload | Needs a restart |
 | --- | --- |
@@ -231,9 +233,15 @@ reloads. Deleting the file while Labby runs applies nothing, so its servers stay
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | `[services].built_in_upstream_apis_enabled` | Credentials overridden by the external process environment |
+| Upstream credentials in `.env` | `.env`: `LABBY_MCP_HTTP_*` (with `LABBY_MCP_HTTP_TOKEN`), `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL`, `LABBY_MCP_TRANSPORT`, `LABBY_MCP_UNIX_*`, `LABBY_MCP_ALLOWED_HOSTS`, `LABBY_CORS_ORIGINS`, `LABBY_HOST_VALIDATION_DISABLED`, `LABBY_WEB_*`, `LABBY_MCP_NO_BUNDLED_SKILLS` |
+| | `.env`: `LABBY_AUTH_*`, `LABBY_AUTHELIA_*`, `LABBY_GOOGLE_*`, `LABBY_OIDC_*`, `LABBY_MCP_TEAM_*`, `LABBY_LINEAR_CLIENT_ID`, `LABBY_LINEAR_WORKSPACE_ID`, `LABBY_LINEAR_MCP_UPSTREAM`, `LABBY_LINEAR_MCP_URL`, `LABBY_TOKEN_ENCRYPTION_KEY`, `LABBY_OAUTH_ENCRYPTION_KEY`, `LABBY_ADMIN_ENABLED` |
+| | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` |
 
 When a save changes a section that needs a restart, the daemon logs one warning
-naming those sections, and repeats it only when that set changes. Stdio
+naming those sections, and repeats it only when that set changes. It does the
+same for the `.env` settings above, by name and without their values: until the
+restart the earlier value stays in force, so a replaced `LABBY_MCP_HTTP_TOKEN`
+is still accepted and the new one is not. Stdio
 upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
 Bearer, header and stdio `secret_env` credentials saved in `.env` reconnect
 the upstreams that use them; a stdio child restarts with the new value. That includes the host service, whose unit also loads `.env` through
@@ -257,6 +265,7 @@ environment is an external override and stays authoritative until restart.
   child-environment inheritance, and shutdown preference.
 - `[api]`: CORS preferences and the explicit trusted-forwarded-authority opt-in.
   **Settings → Surfaces → CORS origins** edits `cors_origins` the same way.
+  List each origin; `*` is ignored with a warning.
 - `[web]`: exported asset location and development-only auth bypass.
 - `[gateway]`: upstream recovery, stdio spawn guard, and extra allowed commands.
 - `[code_mode]`: sandbox execution and result-envelope limits, plus
@@ -371,7 +380,9 @@ submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves its skills with
 the same loader, limits, and publication as `$LABBY_HOME/skills`. With a `path`,
 those are the directories directly under it that hold a `SKILL.md`. Without one,
 Labby checks [every known place](../services/SKILL_SOURCES.md#where-skills-are-found)
-and serves each skill it finds once. A new commit is published without a
+and serves each skill it finds once. When a commit does not have the
+configured `root` or `path`, the sync fails with that reason and the source stays
+on its previous commit. A new commit is published without a
 restart and reaches clients as `notifications/resources/list_changed`; skills
 removed upstream disappear. Skills from git sources share the `skill://labby/`
 namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then

@@ -24,6 +24,8 @@
 //! directory name does not match its frontmatter `name`. A rejected skill is
 //! skipped with a logged reason; it never degrades the rest of the tree.
 //!
+//! `.git`, `__pycache__`, and desktop files are not read at all.
+//!
 //! The shared limits are spent in root order. A git skill source that breaks
 //! one is refused whole and gives its room back, so a source never costs the
 //! operator directory, or a source listed before it, anything. The extra
@@ -203,7 +205,15 @@ pub(crate) struct LocalLoadLimit {
     pub(crate) counters: LocalLoadCounters,
 }
 
-/// Collect every readable file under `dir`, relative to it.
+/// Whether tools leave entries of this name behind: caches, version control,
+/// and desktop files. They are no part of a skill.
+fn is_leftover(name: &std::ffi::OsStr) -> bool {
+    [".git", "__pycache__", ".DS_Store", "Thumbs.db"]
+        .iter()
+        .any(|leftover| name == *leftover)
+}
+
+/// Collect every readable file under `dir`, relative to it, without leftovers.
 ///
 /// Refuses symlinks at any depth rather than resolving them: a link inside an
 /// operator's skill directory could point anywhere on the host, and the content
@@ -217,6 +227,9 @@ fn collect_files(
     let entries = std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
+        if is_leftover(&entry.file_name()) {
+            continue;
+        }
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;

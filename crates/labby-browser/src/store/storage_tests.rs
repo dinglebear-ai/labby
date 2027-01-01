@@ -53,6 +53,36 @@ async fn offline_guard_excludes_live_store_without_creating_sqlite() {
     );
 }
 
+/// Unraid keeps `/mnt/user/appdata` writable by everybody. Labby itself runs
+/// below it, so its offline backup and restore have to work there too.
+#[cfg(unix)]
+#[tokio::test]
+async fn offline_guard_works_below_a_folder_that_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = directory();
+    let shared = root.path().join("appdata");
+    let private = shared.join("browser");
+    let path = private.join("browser.db");
+    std::fs::create_dir_all(&private).unwrap();
+    for (folder, mode) in [(&shared, 0o777), (&private, 0o700)] {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let missing = shared.join("missing/browser.db");
+    assert!(
+        BrowserStorageLock::acquire_existing(&missing)
+            .unwrap()
+            .is_none()
+    );
+    let guard = BrowserStorageLock::acquire_existing(&path)
+        .unwrap()
+        .unwrap();
+    assert!(BrowserStorageLock::acquire_existing(&path).is_err());
+    drop(guard);
+    // The folder with the databases still has to be private.
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(BrowserStorageLock::acquire_existing(&path).is_err());
+}
+
 #[tokio::test]
 async fn failed_sqlite_open_releases_owner_without_replacing_data() {
     let root = directory();

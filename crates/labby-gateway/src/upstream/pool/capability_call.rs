@@ -186,6 +186,12 @@ impl CapabilityCallError {
             | rmcp::ServiceError::TransportClosed
             | rmcp::ServiceError::SubscriptionLagged { .. } => Self::Transport { message },
             rmcp::ServiceError::UnexpectedResponse => Self::Protocol { message },
+            // The SDK's own text is advice for whoever builds this program.
+            rmcp::ServiceError::ResponseTooLarge { max_line_length } => Self::ResponseTooLarge {
+                message: format!(
+                    "upstream response too large (above the {max_line_length} bytes that Labby reads at once); it was dropped. Ask for less, or raise `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` and restart."
+                ),
+            },
             rmcp::ServiceError::Cancelled { .. } => Self::Cancelled { message },
             rmcp::ServiceError::InputRequiredRoundsExceeded { .. } => {
                 Self::InputRequiredRoundsExceeded { message }
@@ -473,8 +479,14 @@ pub(super) fn classify_timeout_result<R>(
 /// Evicting or quarantining on it made the next caller open a new session (one
 /// more request against the same limit) and dropped the upstream's catalog,
 /// so every Code Mode run then failed at catalog refresh.
+///
+/// Nor does an answer above the transport's limit: it was dropped, and the
+/// connection goes on with everybody else's requests.
 pub(super) fn service_error_affects_connection_health(error: &rmcp::ServiceError) -> bool {
-    !matches!(error, rmcp::ServiceError::McpError(_)) && !service_error_is_rate_limit(error)
+    !matches!(
+        error,
+        rmcp::ServiceError::McpError(_) | rmcp::ServiceError::ResponseTooLarge { .. }
+    ) && !service_error_is_rate_limit(error)
 }
 
 /// Whether a transport-level failure is the upstream's HTTP 429. Only the
@@ -519,6 +531,7 @@ pub(super) async fn timed_capability_call<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -557,6 +570,7 @@ pub(super) async fn timed_capability_call_with_timeout<R, Fut, SizeFn>(
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -601,6 +615,7 @@ pub(super) async fn timed_task_call<R, Fut, SizeFn>(
     dispatched: &std::sync::atomic::AtomicBool,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -641,6 +656,7 @@ pub(super) async fn timed_capability_call_with_response_limit<R, Fut, SizeFn>(
     response_limit: usize,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -683,6 +699,7 @@ async fn timed_capability_call_with_timeout_and_limit<R, Fut, SizeFn>(
     dispatched: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<R, CapabilityCallError>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -864,7 +881,7 @@ where
                 pool,
                 event,
                 subject,
-                "ok",
+                super::usage_record::answered_outcome(&result),
                 start.elapsed().as_millis(),
                 Some(response_size),
             );
@@ -994,6 +1011,7 @@ pub(super) async fn timed_capability_call_str<R, Fut, SizeFn>(
     timeout_message: String,
 ) -> Result<R, String>
 where
+    R: 'static,
     Fut: Future<Output = Result<R, rmcp::ServiceError>>,
     SizeFn: Fn(&R) -> usize,
 {
@@ -1013,6 +1031,8 @@ where
     .map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
+mod response_limit_tests;
 #[cfg(test)]
 // `panic!` is how tests assert; `panic = "warn"` targets production paths.
 #[allow(clippy::panic)]

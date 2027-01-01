@@ -87,12 +87,7 @@ fn names_from(value: &Value, resource: &str) -> Result<Vec<String>, ToolError> {
     }
     let mut names = BTreeSet::new();
     for row in rows {
-        let name = if resource == "server" {
-            row["config"]["name"].as_str()
-        } else {
-            row["name"].as_str()
-        }
-        .ok_or_else(|| ToolError::Sdk {
+        let name = row["name"].as_str().ok_or_else(|| ToolError::Sdk {
             sdk_kind: "decode_error".into(),
             message: format!("The {resource} catalog contains an entry without a name."),
         })?;

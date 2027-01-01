@@ -204,7 +204,7 @@ with `SIGKILL` cannot do this.
 | `secret_env` | table | no | Stdio only. Child environment variable names mapped to the credential-file variable that holds each value. Values are write-only; see [secret stdio environment values](#secret-stdio-environment-values). |
 | `bearer_token_env` | string | no | Required credential reference when configured: bearer auth for HTTP/WebSocket/Unix socket, or injection into a stdio child. Not the token itself. |
 | `proxy_resources` | bool | no | Whether to proxy resources from this upstream. Default: `true`. Also gates direct `lab://upstream/<name>/...` reads; a tools-only upstream's resources read as unknown. |
-| `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. |
+| `proxy_prompts` | bool | no | Whether to proxy prompts from this upstream. Default: `true`. When `false`, its prompts are neither listed nor readable, on the root endpoint and on protected routes. |
 | `proxy_skills` | bool | no | Whether to aggregate this upstream's Agent Skills (SEP-2640). Default: **`false`**, unlike the other `proxy_*` flags — see below. |
 | `proxy_apps` | bool | no | Whether to pass this upstream's MCP App widgets (`ui://` resources) through to hosts. Newly added upstreams default to **`false`**; an entry saved before this flag existed (key absent) keeps its widgets (`true`). Labby always writes the key. Requires `proxy_resources`. See [MCP App trust](../surfaces/MCP.md#upstream-mcp-app-trust). |
 | `share_with_members` | bool | no | Whether people who are not administrators may use an upstream that runs with the installation's own access. Default: `false`. Refused on an upstream where each person signs in on their own. See [Who may use an upstream](#who-may-use-an-upstream). |
@@ -347,6 +347,12 @@ installation's `.env`. An explicitly empty or non-Unicode environment value
 does not fall back to an older file value. Errors contain the reference name,
 not credential bytes or file paths. Restore the credential and reload the
 upstream rather than removing the reference to bypass the failure.
+
+A token saved through the gateway (`bearer_token_value`) goes into a variable
+that no other upstream uses. When the requested or generated name is taken, the
+upstream gets a numbered one, such as `ACME_TOKEN_2`, and `bearer_token_env`
+shows it. An upstream that already has a variable keeps it,
+unless an older Labby generated the same one for another upstream too.
 
 Saving a changed bearer token in `.env` reconnects the upstreams that reference it, through the config watcher. This includes the host service: a key that systemd's `EnvironmentFile=` pre-loaded with the same value as the file counts as file-managed. A token set to a different value in the external process environment does not hot-apply; restart Labby. `gateway.reload` still re-reads every `bearer_token_env` on demand.
 
@@ -624,6 +630,14 @@ code mode, exact tool execution, or Code Mode upstream call connects only the
 needed upstream. Background search-index refreshes use the same bounded
 discovery concurrency as bulk discovery paths.
 
+With Code Mode off (`[code_mode] enabled = false`) upstream tools are listed by
+name, so `labby serve` starts to connect every enabled non-OAuth upstream in the
+background as soon as it is up. A call to a tool of an upstream that is still
+loading waits for it as long as a listing would, then fails with the retryable
+`upstream_connect_error`, not `unknown_tool`. Each `tools/list` also asks the
+connected upstreams for their current tools: it uses an answer that comes within
+250 ms, and a later change is announced with `tools/list_changed`.
+
 Live discovery uses the larger of the configured request timeout and the transport floor (15 seconds for network upstreams, 60 seconds for stdio). With the default 30-second request timeout, the effective limits are 30 and 60 seconds respectively. They bound every pooled
 connect, including heartbeat recovery, `gateway.mcp.restart`, and OAuth subject
 connections. A connect still in progress when a configuration change replaces,
@@ -721,12 +735,34 @@ annotations declare `readOnlyHint: true` without `destructiveHint: true`), and
 Code Mode's `destructive_permitted` check still treat a tool without
 annotations as destructive.
 
+### Servers that keep state
+
+With Code Mode off, Labby gives a client's calls a relay connection of their own,
+so that progress, cancellation, and the questions a server asks reach that
+client. Over HTTP, and over stdio when a `labby serve` already runs, that
+connection lasts for one request: each call starts a new process of a stdio
+upstream, or a new session of an HTTP one. A server that keeps state between
+calls, such as an open browser or a selected project, starts empty every time.
+
+Set `MCP_UPSTREAM_RELAY_MODE` to `pooled` in the upstream's `env` to keep one
+connection for all calls:
+
+```toml
+[[upstream]]
+name = "browser"
+command = "browser-mcp"
+env = { MCP_UPSTREAM_RELAY_MODE = "pooled" }
+```
+
+All callers then share that connection and its state, and the server cannot use
+elicitation, sampling, or roots.
+
 ## Tool Collision Handling
 
 When upstream tools are merged into the lab tool catalog:
 
 1. Built-in and reserved tool names take precedence. An upstream tool with a conflicting name is skipped.
-2. Upstream MCP tools keep their bare names. When several eligible upstreams advertise the same name, the first upstream in alphabetical order wins. Code Mode uses qualified IDs.
+2. Upstream MCP tools keep their bare names. When several eligible upstreams advertise the same name, the first upstream in alphabetical order wins, and a call by that name runs on the same upstream. Call `<upstream>::<tool>` to choose another one. Code Mode uses qualified IDs.
 
 Upstream tools appear alongside built-in tools in `list_tools()`. Callers do not need to know whether a tool is built-in or proxied.
 
@@ -789,6 +825,10 @@ catalog path, the OAuth subject-scoped path, and the MRTR relay path:
 2. direct access (`tools/call`, `resources/read`, `prompts/get`) and
    `completion/complete`, so a filtered item cannot be reached by name or URI
    even by a caller that already knows it
+
+With an `expose_resources` allowlist set, a resource URI that has a `.` or `..`
+path segment, plain or percent-encoded, matches no entry: it is neither listed
+nor read.
 
 Filtering only the listing would be a bypass rather than a restriction, so the
 direct-access gate is the load-bearing half.
@@ -882,6 +922,8 @@ Upstream responses are subject to a size cap to prevent oversized payloads from 
 HTTP bodies, WebSocket messages, and stdio JSON lines are capped before MCP
 deserialization. The capability-specific semantic check still runs after parsing;
 in-process transports rely on that semantic guard.
+A stdio answer above the cap is dropped and only its own caller gets an error;
+the server and its other requests go on.
 Because one transport connection multiplexes ordinary and Skills calls,
 its transport ceiling uses the larger 24 MiB default allowance, even without
 Skills support compiled; ordinary capabilities are still rejected at 10 MiB after parsing.
@@ -1304,15 +1346,19 @@ printf '%s\n%s\n' "$KEY_A" "$KEY_B" | labby server set figma --env FIGMA_API_KEY
   `UPSTREAM_STATE_DIR` and `UPSTREAM_READ_ONLY_PATHS`, loader and interpreter
   injection names (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `PYTHONPATH`, and similar),
   `LABBY_*`, and the upstream's own `bearer_token_env`. A `secret_env`
-  credential name must be `LABBY_GW_<UPSTREAM>_ENV_<NAME>`, so a configuration
+  credential name must be `LABBY_GW_<UPSTREAM>_ENV_<NAME>` (or the numbered form
+  below), so a configuration
   cannot hand a child an unrelated installation secret. A value must be
   non-empty and at most 16384 bytes; an upstream holds at most 32. Standard
   input is capped at the sum of those limits. Invalid input fails before any
   write, and errors name the variable, never the value.
 - **Storage.** The gateway writes each value to its credential file
   (`$LABBY_HOME/.env`) through the same backed-up, transactional path as
-  `bearer_token_value`, under `LABBY_GW_<UPSTREAM>_ENV_<NAME>`. A later `set`
-  rotates the same key, also after a rename. `set` adds or replaces only the
+  `bearer_token_value`, under `LABBY_GW_<UPSTREAM>_ENV_<NAME>`. If another
+  upstream already uses that variable, as `git-hub` and `git_hub` would, the new
+  one gets a number: `LABBY_GW_<UPSTREAM>_2_ENV_<NAME>`. A later `set`
+  rotates the same key, also after a rename, unless an older Labby gave it to
+  two upstreams: then this one gets a number. `set` adds or replaces only the
   named values and keeps every other `env` and `secret_env` entry; a plain
   `env` entry with the same name becomes secret. A failed reconcile restores the
   previous values. `server remove` leaves the credential-file entries in place,

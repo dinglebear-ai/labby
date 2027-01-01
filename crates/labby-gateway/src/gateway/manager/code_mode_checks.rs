@@ -48,6 +48,17 @@ struct CheckKey {
     subject: Option<String>,
 }
 
+impl CheckKey {
+    fn new(pool: &Arc<UpstreamPool>, upstream: &UpstreamConfig, subject: Option<String>) -> Self {
+        Self {
+            pool_identity: Arc::as_ptr(pool) as usize,
+            upstream: upstream.name.clone(),
+            fingerprint: crate::gateway::code_mode::catalog_cache::fingerprint(upstream),
+            subject,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct UpstreamChecks {
     in_flight: Mutex<HashMap<CheckKey, UpstreamCheck>>,
@@ -72,6 +83,17 @@ impl UpstreamChecks {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The check of the shared connection of UPSTREAM that is in progress.
+    pub(super) fn in_progress(
+        &self,
+        pool: &Arc<UpstreamPool>,
+        upstream: &UpstreamConfig,
+    ) -> Option<UpstreamCheck> {
+        self.lock()
+            .get(&CheckKey::new(pool, upstream, None))
+            .cloned()
+    }
+
     /// Start a check of UPSTREAM unless one is in progress, and return it with
     /// whether this call started it. SUBJECT matters only to an OAuth upstream.
     /// CONNECTS limits how many checks of one run connect at the same time;
@@ -85,12 +107,7 @@ impl UpstreamChecks {
         connects: Option<Arc<Semaphore>>,
     ) -> (UpstreamCheck, bool) {
         let subject = upstream.oauth.as_ref().and(subject).map(ToOwned::to_owned);
-        let key = CheckKey {
-            pool_identity: Arc::as_ptr(pool) as usize,
-            upstream: upstream.name.clone(),
-            fingerprint: crate::gateway::code_mode::catalog_cache::fingerprint(upstream),
-            subject: subject.clone(),
-        };
+        let key = CheckKey::new(pool, upstream, subject.clone());
         let mut in_flight = self.lock();
         if let Some(check) = in_flight.get(&key) {
             return (check.clone(), false);

@@ -18,7 +18,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResponse, ErrorData};
 use super::capability_call::bound_upstream_service_error;
 use super::helpers::{estimate_call_tool_response_size, max_response_bytes};
 use super::logging::UpstreamRequestLog;
-use super::usage_record::{record_usage_call, record_usage_call_with_response};
+use super::usage_record::{answered_outcome, record_usage_call, record_usage_call_with_response};
 use super::{ToolCatalogGeneration, UpstreamPool};
 use crate::upstream::types::UpstreamCapability;
 
@@ -2066,7 +2066,7 @@ impl UpstreamPool {
                                 if too_large {
                                     "response_too_large"
                                 } else {
-                                    "ok"
+                                    answered_outcome(&response)
                                 },
                                 elapsed_ms,
                                 Some(response_bytes),
