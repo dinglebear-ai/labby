@@ -35,6 +35,7 @@ pub mod envelope;
 pub mod error;
 #[cfg(feature = "gateway")]
 pub(crate) mod extension_proxy;
+pub(crate) mod extensions;
 pub(crate) mod file_stash;
 #[cfg(feature = "gateway")]
 pub(crate) mod files_extension;
@@ -95,6 +96,8 @@ pub(crate) mod trace_context;
 pub mod upstream;
 #[cfg(all(test, feature = "gateway"))]
 mod upstream_error_passthrough_tests;
+#[cfg(all(test, feature = "gateway"))]
+mod upstream_resource_links_tests;
 
 #[allow(unused_imports)]
 pub use envelope::{ToolEnvelope, ToolError};

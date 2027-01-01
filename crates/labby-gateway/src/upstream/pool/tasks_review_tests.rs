@@ -9,6 +9,21 @@ use rmcp::model::{
 use super::super::{TaskRouteAuthorization, TaskRouteStore};
 use super::tests::{create_task_response, task_pool};
 
+#[test]
+fn an_empty_result_with_meta_acknowledges_a_task_request() {
+    let decode = |value| serde_json::from_value::<rmcp::model::ServerResult>(value).unwrap();
+    for acknowledged in [
+        serde_json::json!({}),
+        serde_json::json!({"_meta": {}}),
+        serde_json::json!({"resultType": "complete"}),
+    ] {
+        assert!(super::is_task_acknowledgement(&decode(acknowledged)));
+    }
+    assert!(!super::is_task_acknowledgement(&decode(
+        serde_json::json!({"_meta": {}, "other": 1})
+    )));
+}
+
 #[tokio::test]
 async fn unusable_authorization_snapshot_is_not_acknowledged() {
     let (pool, _server, _downstream, key) = task_pool().await;

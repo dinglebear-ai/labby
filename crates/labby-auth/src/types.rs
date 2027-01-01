@@ -571,6 +571,10 @@ pub struct UpstreamOauthStateRow {
     pub expected_issuer: Option<String>,
     pub require_issuer: bool,
     pub requested_scopes: Vec<String>,
+    /// Token endpoint the sign-in started with; rmcp finishes it only there.
+    pub token_endpoint: Option<String>,
+    /// Redirect URI bound to this sign-in, when it is not the client's default.
+    pub redirect_uri: Option<String>,
     pub created_at: i64,
     pub expires_at: i64,
 }
@@ -642,6 +646,8 @@ impl std::fmt::Debug for UpstreamOauthStateRow {
             .field("expected_issuer", &self.expected_issuer)
             .field("require_issuer", &self.require_issuer)
             .field("requested_scopes", &self.requested_scopes)
+            .field("has_token_endpoint", &self.token_endpoint.is_some())
+            .field("has_redirect_uri", &self.redirect_uri.is_some())
             .field("created_at", &self.created_at)
             .field("expires_at", &self.expires_at)
             .finish()

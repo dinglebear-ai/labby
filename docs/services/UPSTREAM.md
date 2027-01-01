@@ -718,7 +718,8 @@ downstream session that made the call:
   the upstream is never told the capability exists. Labby advertises to a
   legacy upstream only the elicitation, sampling and roots capabilities the
   downstream session can serve, and answers an undeclared request with
-  `method_not_found`. `roots/list` is never answered with a made-up empty
+  `method_not_found` (sampling with tools with `-32602`, see
+  [RMCP.md](../surfaces/RMCP.md#fork-compatibility)). `roots/list` is never answered with a made-up empty
   list.
 
 Labby keeps one relayed request per relay connection able to receive these
@@ -975,6 +976,28 @@ For example, if upstream `remote-lab` exposes a resource `lab://gateway/actions`
 ```text
 lab://upstream/remote-lab/lab://gateway/actions
 ```
+
+An upstream also names resources in its answers: in `resource_link` and embedded
+`resource` blocks of tool results, prompt messages and completed tasks. Labby
+gives those URIs the same prefix, so `resources/read` and
+`codemode.readResource` accept them as received. A URI stays as the upstream
+sent it when:
+
+- No caller could read it back, because `proxy_resources` is off,
+  `expose_resources` hides the URI, or the upstream declares no resources.
+- The client opens it without Labby: `ui://`, `https://`, `http://` and `data:`.
+
+The prefix grants nothing: each read still checks the caller's route, loadout
+and grants, so a route without resources refuses these URIs too.
+
+Labby never looks for URIs in text, `structuredContent` or `_meta`.
+
+A link from one of an upstream's tools also works as input for another. When a
+tool or prompt argument, at any depth, is exactly a URI that Labby gave one of
+that upstream's resources, the upstream receives its own URI. Labby leaves
+another upstream's URI, and one inside a longer text, as they are. Code Mode
+checks arguments against the tool's schema before this, so a schema that accepts
+only the upstream's own form (a `pattern` such as `^demo://`) refuses the link.
 
 ### Operations
 

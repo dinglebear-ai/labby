@@ -292,7 +292,8 @@ unreachable or timed out, OAuth needs reauth, queue/size/cancellation limits.
 A completed MCP result with `isError: true` proves the upstream protocol
 connection worked. Such results come back with `content`, `structuredContent`
 and `_meta` unchanged; Labby only adds its contract under
-`_meta["ai.dinglebear.labby/error"]` (`tool_execution` origin). They **never** count toward the upstream circuit
+`_meta["ai.dinglebear.labby/error"]` (`tool_execution` origin) and the
+[URI prefix](../services/UPSTREAM.md#uri-namespacing) on resource blocks. They **never** count toward the upstream circuit
 breaker or health state. The same holds for a valid JSON-RPC/MCP `ErrorData`
 rejection (`CapabilityCallError::Mcp`): a well-formed protocol error proves the
 peer is reachable, so the pool records a breaker **success** for it. Only a
