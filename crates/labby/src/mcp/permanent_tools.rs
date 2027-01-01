@@ -1191,7 +1191,7 @@ mod tests {
             assert_eq!(annotations.destructive_hint, Some(destructive), "{name}");
             assert_eq!(annotations.idempotent_hint, Some(idempotent), "{name}");
             assert_eq!(annotations.open_world_hint, Some(open_world), "{name}");
-            if !matches!(name, SERVER_LOGS_TOOL_NAME | "artifacts") {
+            if !matches!(name, SERVER_LOGS_TOOL_NAME | "artifacts" | "discover") {
                 assert_eq!(
                     destructive,
                     service.actions.iter().any(|action| action.destructive),

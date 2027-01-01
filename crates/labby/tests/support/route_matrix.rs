@@ -154,7 +154,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // GET /s/{slug}/sign-in and GET /s/{slug}/signed-in.
 pub(crate) const PINNED_ROUTE_COUNT: usize = 135;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "7157691f0f1991ff22ccc7a13dcec74adc0e4de0ec334298ffdbccd1a72a4e1e";
+    "f0edb5f6505044b378fe490a4da89aa71880860e712be490f5fc5eb7af405b25";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 
