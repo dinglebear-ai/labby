@@ -300,6 +300,8 @@ export interface SettingsSchemaResponse {
 export interface SettingsValueSource {
   source: SettingsSourceKind
   overridden_by_env: string | null
+  /** Only the operator may change it; a person's sign-in from another app is refused. */
+  operator_only?: boolean
 }
 
 export interface SettingsState {

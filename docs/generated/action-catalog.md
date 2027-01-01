@@ -190,6 +190,9 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `settings.config.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsMutationOutcome` | mcp, api, web |
 | `setup` | `settings.env.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `entries*: SettingsUpdateEntry[]` | `SettingsState` | mcp, api, web |
 | `setup` | `settings.env_schema` | false | false | false |  | `transport` | `-` | `-` |  | `EnvSettingSpec[]` | mcp, api, web |
+| `setup` | `settings.restart` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `now: boolean` | `SettingsRestartState` | mcp, api |
+| `setup` | `settings.restart.confirm` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `id*: string` | `SettingsRestartState` | mcp, api |
+| `setup` | `settings.restart.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SettingsRestartState` | mcp, api |
 | `setup` | `settings.schema` | false | false | false |  | `transport` | `-` | `-` |  | `SettingsSchema` | mcp, api, web |
 | `setup` | `settings.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `section: string` | `SettingsState` | mcp, api, web |
 | `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api, web |

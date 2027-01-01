@@ -87,7 +87,8 @@ own rights. Read what it runs before you turn it on. `target` begins with the va
 its maker set, which are also in `env`; the headers an address gets are in
 `headers`. Labby refuses a server whose maker set a variable that can have another
 program run, such as `NODE_OPTIONS` or `NPM_CONFIG_REGISTRY`, and one that wants a
-key in its command or address, where it could be read.
+key in its command or address, where it could be read. It can sign in with a key
+behind `Bearer`, so a server that needs another kind, such as `Basic`, is left out.
 
 ## What is left out
 

@@ -70,4 +70,7 @@ it is ignored and grants no read-only authority.
 Use setup actions and the typed gateway commands instead of direct `.env`
 edits when possible. For upstream MCP servers, use `labby server add`, `labby server set`,
 `labby server discover`, `labby server import`, and `labby gateway reload`.
+Settings that need a restart wait for `settings.restart`; then call
+`settings.restart.confirm` with the `id` from `settings.restart.state` within 3
+minutes, or Labby puts the old values back.
 For operational gateway examples, read `gateway-operations.md`.

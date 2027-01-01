@@ -204,12 +204,12 @@ thread_local! {
 }
 
 /// Whether `name` is controlled by the process environment rather than by
-/// `.env`; see [`crate::config::env_key_set_outside_dotenv`]. A thread-local
+/// `.env`; see [`crate::config::env_key_overrides_dotenv`]. A thread-local
 /// override lets tests model a service-manager-set variable.
 pub fn env_set_outside_dotenv(name: &str) -> bool {
     ENV_KEYS_OUTSIDE_DOTENV_OVERRIDE
         .with(|slot| slot.borrow().as_ref().map(|keys| keys.contains(name)))
-        .unwrap_or_else(|| crate::config::env_key_set_outside_dotenv(name))
+        .unwrap_or_else(|| crate::config::env_key_overrides_dotenv(name))
 }
 
 pub fn with_env_keys_set_outside_dotenv<T>(

@@ -467,6 +467,49 @@ pub const ACTIONS: &[ActionSpec] = &[
         }],
     },
     ActionSpec {
+        name: "settings.restart.state",
+        description: "Return which saved settings wait for a restart, and how a restart for them goes",
+        destructive: false,
+        requires_admin: true,
+        returns: "SettingsRestartState",
+        output_schema: Some(
+            labby_primitives::action::schema_for::<super::settings_restart::SettingsRestartState>,
+        ),
+        params: &[],
+    },
+    ActionSpec {
+        name: "settings.restart",
+        description: "Restart Labby for changed settings once nothing runs; unless settings.restart.confirm follows in time, the old values return",
+        destructive: true,
+        requires_admin: true,
+        returns: "SettingsRestartState",
+        output_schema: Some(
+            labby_primitives::action::schema_for::<super::settings_restart::SettingsRestartState>,
+        ),
+        params: &[ParamSpec {
+            name: "now",
+            ty: "boolean",
+            required: false,
+            description: "Do not wait for what runs; it is cut off (default false)",
+        }],
+    },
+    ActionSpec {
+        name: "settings.restart.confirm",
+        description: "Keep the changed settings after a restart, or dismiss that they were put back",
+        destructive: false,
+        requires_admin: true,
+        returns: "SettingsRestartState",
+        output_schema: Some(
+            labby_primitives::action::schema_for::<super::settings_restart::SettingsRestartState>,
+        ),
+        params: &[ParamSpec {
+            name: "id",
+            ty: "string",
+            required: true,
+            description: "The id from settings.restart.state",
+        }],
+    },
+    ActionSpec {
         name: "check",
         description: "Check local Lab setup prerequisites without mutating the filesystem",
         destructive: false,

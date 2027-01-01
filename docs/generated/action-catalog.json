@@ -6590,6 +6590,95 @@
   },
   {
     "service": "setup",
+    "action": "settings.restart",
+    "description": "Restart Labby for changed settings once nothing runs; unless settings.restart.confirm follows in time, the old values return",
+    "destructive": true,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "now",
+        "ty": "boolean",
+        "required": false,
+        "description": "Do not wait for what runs; it is cut off (default false)"
+      }
+    ],
+    "returns": "SettingsRestartState",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "settings.restart.confirm",
+    "description": "Keep the changed settings after a restart, or dismiss that they were put back",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "id",
+        "ty": "string",
+        "required": true,
+        "description": "The id from settings.restart.state"
+      }
+    ],
+    "returns": "SettingsRestartState",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
+    "action": "settings.restart.state",
+    "description": "Return which saved settings wait for a restart, and how a restart for them goes",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "SettingsRestartState",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "setup",
     "action": "settings.schema",
     "description": "Return the safe settings schema with risk and write-policy metadata",
     "destructive": false,
