@@ -109,7 +109,8 @@ async fn stops(pid: i32) {
 
 /// Start a job that ignores a hangup, and return the shell and the job.
 async fn stubborn_job(client: &mut Client, uri: &str, seq: i64) -> (i32, i32) {
-    let start = "(trap '' HUP TERM; exec sleep 300) & echo \"job=$!.\" \"shell=$$.\"\r";
+    // The space after `$!` keeps a shell from looking up its history.
+    let start = "(trap '' HUP TERM; exec sleep 300) & job=$! ; echo \"job=$job.\" \"shell=$$.\"\r";
     client.dispatch(uri, seq, input(start)).await;
     let job = number(client, uri, "job").await;
     let shell = number(client, uri, "shell").await;

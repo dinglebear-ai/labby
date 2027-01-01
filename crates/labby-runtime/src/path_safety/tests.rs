@@ -279,6 +279,10 @@ fn store_root_refuses_system_and_shared_directories() {
         "/var/lib/../../etc/labby",
         "/labby-missing/../etc/labby",
     ] {
+        // macOS keeps homes in `/Users`.
+        if cfg!(target_os = "macos") && root == "/home/artifacts" {
+            continue;
+        }
         let error = resolve_store_root(Path::new(root)).unwrap_err();
         assert_eq!(error.kind(), "path_traversal", "{root}");
         assert!(error.to_string().contains(root), "{root}: {error}");
