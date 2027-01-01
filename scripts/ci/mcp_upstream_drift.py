@@ -205,7 +205,9 @@ def inspect_core(spec: dict[str, Any], token: str | None) -> Item:
         version = SPEC_RELEASE.fullmatch(release["tag_name"])
         if version and not release["draft"] and version[1] > spec["protocol_version"]:
             candidate = version[2].lower().startswith("-rc")
-            later.append((version[1], not candidate, version[2], release["tag_name"]))
+            # By number, so that RC.10 comes after RC.9.
+            number = [int(part) for part in re.findall(r"\d+", version[2])]
+            later.append((version[1], not candidate, number, release["tag_name"]))
     if later:
         _, final, _, tag = max(later)
         item.changes.insert(0, f"new {'release' if final else 'release candidate'} `{tag}`")

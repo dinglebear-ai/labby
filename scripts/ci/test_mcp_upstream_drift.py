@@ -166,6 +166,7 @@ class ReleaseTest(unittest.TestCase):
         for tags, expected in [
             (("2027-03-01", "2027-03-01-RC"), "new release `2027-03-01`"),
             (("2027-03-01-RC.2", "2027-03-01-RC.1"), "new release candidate `2027-03-01-RC.2`"),
+            (("2027-03-01-RC.9", "2027-03-01-RC.10"), "new release candidate `2027-03-01-RC.10`"),
             (("2027-03-01-rc1",), "new release candidate `2027-03-01-rc1`"),
             (("2027-03-01-final", "2027-03-01-RC"), "new release `2027-03-01-final`"),
         ]:
