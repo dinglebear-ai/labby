@@ -376,6 +376,7 @@ impl BuiltinMcpRunner {
         let mut builder = LiveLabbyBuilder::new()
             .env("LABBY_MCP_HTTP_TOKEN", TEST_TOKEN)
             .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+            .env("LABBY_DISCOVER_OFFLINE", "1")
             // The host's optional Claude installation must not change the
             // action-matrix result. Exercise the declared unavailable-inventory
             // contract deterministically on every CI runner.

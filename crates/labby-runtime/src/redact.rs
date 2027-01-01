@@ -230,6 +230,8 @@ pub fn is_sensitive_key(key: &str) -> bool {
             // Write-only gateway credential params (`gateway.add`/`update`).
             | "bearer_token_value"
             | "secret_env_values"
+            | "secret_header_values"
+            | "secret_values"
     ) || normalized.ends_with("_token")
         || normalized.ends_with("_secret")
         || normalized.ends_with("_password")
@@ -688,6 +690,8 @@ mod tests {
             "browser_session_cookie",
             "bearer_token_value",
             "secret_env_values",
+            "secret_header_values",
+            "secret_values",
         ] {
             assert!(is_sensitive_key(key), "expected `{key}` to be sensitive");
         }

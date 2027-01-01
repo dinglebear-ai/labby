@@ -527,6 +527,10 @@ fn build_v1_router(
                 );
             }
         }
+        #[cfg(feature = "gateway")]
+        if state.enabled_services.contains("discover") {
+            v1 = v1.nest("/discover", services::discover::routes(state.clone()));
+        }
     } else {
         #[cfg(feature = "skills")]
         tracing::warn!(
@@ -1589,8 +1593,8 @@ mod tests {
         }
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
-            name @ ("access" | "artifacts" | "browser" | "doctor" | "gateway" | "oauth_relay"
-            | "server_logs" | "setup" | "skill_sources" | "snippets") => {
+            name @ ("access" | "artifacts" | "browser" | "discover" | "doctor" | "gateway"
+            | "oauth_relay" | "server_logs" | "setup" | "skill_sources" | "snippets") => {
                 service_dispatch_path(name)
             }
             unknown => panic!(

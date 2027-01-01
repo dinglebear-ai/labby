@@ -185,6 +185,7 @@ pub(crate) fn fixtures() -> BTreeMap<String, ServiceFixture> {
         include_str!("../fixtures/e2e_actions/stash.json"),
         include_str!("../fixtures/e2e_actions/artifacts.json"),
         include_str!("../fixtures/e2e_actions/skill_sources.json"),
+        include_str!("../fixtures/e2e_actions/discover.json"),
         include_str!("../fixtures/e2e_actions/oauth_relay.json"),
     ];
     let compiled_services = crate::action_matrix::compiled_intents()
@@ -646,6 +647,9 @@ fn dedicated_contract(key: &str) -> Option<(&'static str, &'static str)> {
         "setup:settings.config.update" | "setup:settings.env.update" => {
             Some(("typed_compare_and_swap_contract_probed", "invalid_param"))
         }
+        // The fixture's Labby is no systemd service, and has changed nothing.
+        "setup:settings.restart" => Some(("requires_systemd_service", "conflict")),
+        "setup:settings.restart.confirm" => Some(("requires_settings_change_on_trial", "conflict")),
         "skills:skills.get" | "skills:skills.read" => {
             Some(("requires_indexed_packaged_skill", "not_found"))
         }

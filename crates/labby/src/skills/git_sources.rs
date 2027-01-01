@@ -151,6 +151,12 @@ fn checkout_folders(
     let mut roots = skill_folders(&checkout, &source.name, source.path.as_deref())?;
     for root in &mut roots {
         root.off = source.disabled_skills.clone();
+        if let Some(wanted) = &source.only_skills {
+            root.only = Some(match &root.only {
+                Some(offered) => offered.intersection(wanted).cloned().collect(),
+                None => wanted.clone(),
+            });
+        }
     }
     Some(roots)
 }
@@ -271,7 +277,7 @@ enum SyncOutcome {
 }
 
 /// Strip `user:password@` from anything URL-shaped before it is logged.
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(index) = rest.find("://") {
@@ -292,6 +298,47 @@ fn redact(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Where a fetch may go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Wherever git is sent: a person named the repository.
+    Any,
+    /// Only a host at the addresses it was checked at, written as curl takes it.
+    Only(String),
+}
+
+impl Reach {
+    /// Only what `url` was found at, when a stranger named it.
+    pub(crate) fn only(url: &str, found: &[std::net::SocketAddr]) -> Self {
+        let url = url::Url::parse(url).ok();
+        let host = url.as_ref().and_then(url::Url::host_str);
+        let port = found.first().map_or(443, std::net::SocketAddr::port);
+        let ips = found.iter().map(|at| match at.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        });
+        let ips = ips.collect::<Vec<_>>().join(",");
+        Self::Only(format!("{}:{port}:{ips}", host.unwrap_or_default()))
+    }
+
+    /// The git options that hold a fetch to it: no other protocol, no
+    /// redirection, and no second look at the name.
+    fn limits(&self) -> Vec<String> {
+        let Self::Only(at) = self else {
+            return Vec::new();
+        };
+        [
+            "protocol.allow=never".to_string(),
+            "protocol.https.allow=always".to_string(),
+            "http.followRedirects=false".to_string(),
+            format!("http.curloptResolve={at}"),
+        ]
+        .into_iter()
+        .flat_map(|option| ["-c".to_string(), option])
+        .collect()
+    }
 }
 
 /// Run git with prompts, hooks, and the `ext` helper disabled.
@@ -356,7 +403,11 @@ fn os(value: &impl AsRef<std::ffi::OsStr>) -> &std::ffi::OsStr {
 
 /// Fetch one source's newest commit into a checkout. The caller publishes it
 /// and then records it as `current`.
-async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<SyncOutcome, String> {
+async fn fetch_source(
+    home: &Path,
+    source: &GitSkillSourceConfig,
+    reach: &Reach,
+) -> Result<SyncOutcome, String> {
     let layout = Layout::new(home, &source.name);
     let repo = layout.repo();
     tokio::fs::create_dir_all(layout.checkouts())
@@ -381,8 +432,10 @@ async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<Sync
     };
     let url = source.url.trim();
     let wanted = source.git_ref.as_deref().unwrap_or("HEAD");
-    git(&[
-        &git_dir,
+    let limits = reach.limits();
+    let mut fetch: Vec<&std::ffi::OsStr> = limits.iter().map(os).collect();
+    fetch.extend([
+        &*git_dir,
         os(&"fetch"),
         os(&"--quiet"),
         os(&"--no-tags"),
@@ -392,8 +445,8 @@ async fn fetch_source(home: &Path, source: &GitSkillSourceConfig) -> Result<Sync
         os(&"--"),
         os(&url),
         os(&wanted),
-    ])
-    .await?;
+    ]);
+    git(&fetch).await?;
     // `^{commit}` is git revision syntax, not a format argument.
     let peel = concat!("FETCH_HEAD^", "{commit}");
     let commit = git(&[
@@ -630,6 +683,9 @@ pub(crate) struct SourceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expose_skills: Option<Vec<String>>,
     pub(crate) expose_agents: Vec<String>,
+    /// The only skills used, when the source is not used whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) only_skills: Option<BTreeSet<String>>,
     /// Plugins that its marketplace lists from other repositories. Each can be
     /// added as a source of its own.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -666,9 +722,20 @@ pub(crate) struct ListedPlugin {
 }
 
 /// Two spellings of one repository are the same here.
-fn repository(url: &str) -> String {
+pub(crate) fn repository(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');
-    url.strip_suffix(".git").unwrap_or(url).to_ascii_lowercase()
+    let url = url.strip_suffix(".git").unwrap_or(url).to_ascii_lowercase();
+    // The ways of git over ssh, as the address of its page.
+    if let Some(rest) = url.strip_prefix("ssh://git@") {
+        return format!("https://{rest}");
+    }
+    match url
+        .strip_prefix("git@")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        Some((host, path)) => format!("https://{host}/{path}"),
+        None => url,
+    }
 }
 
 /// The plugins that the marketplace in `checkout` lists from other repositories.
@@ -759,11 +826,11 @@ pub(crate) struct SourceSkill {
 const MAX_SKILL_MD_BYTES: u64 = labby_runtime::skills::limits::MAX_SKILL_RESOURCE_BYTES as u64;
 
 /// The `SKILL.md` of one skill folder.
-fn read_skill_md(dir: &Path) -> Option<String> {
+pub(crate) fn read_skill_md(dir: &Path) -> Option<String> {
     read_capped(&dir.join(SKILL_MD_FILE), MAX_SKILL_MD_BYTES)
 }
 
-fn description_of(skill_md: &str) -> Option<String> {
+pub(crate) fn description_of(skill_md: &str) -> Option<String> {
     labby_runtime::skills::parse_skill_md_frontmatter(skill_md)
         .ok()?
         .get("description")?
@@ -1017,7 +1084,7 @@ pub(crate) struct SkillReadout {
 }
 
 /// Files under `dir`, relative and sorted, skipping symlinks.
-fn skill_files(dir: &Path) -> Vec<String> {
+pub(crate) fn skill_files(dir: &Path) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -1152,6 +1219,7 @@ impl Runtime {
             agents: chat_library::current().agents_of(&source.name),
             expose_skills: source.expose_skills.clone(),
             expose_agents: source.expose_agents.clone().unwrap_or_default(),
+            only_skills: source.only_skills.clone(),
             remote_plugins: checkout.as_deref().map_or_else(Vec::new, |checkout| {
                 listed_plugins(checkout, &self.prefs().sources)
             }),
@@ -1351,7 +1419,7 @@ impl Runtime {
             state.syncing = true;
             state.last_attempt_at = Some(now());
         });
-        let mut result = fetch_source(&self.home, &source).await;
+        let mut result = fetch_source(&self.home, &source, &Reach::Any).await;
         if !matches!(result, Ok(SyncOutcome::Updated(_))) && self.held_back(name) {
             // Room can appear without a file event, such as when an Artifact is
             // deactivated. The commit in use needs no git host, so a failed
@@ -1500,6 +1568,64 @@ impl Runtime {
         }
         true
     }
+}
+
+/// Every configured source, in order. None while sync is not running.
+pub(crate) fn configured() -> Vec<GitSkillSourceConfig> {
+    RUNTIME
+        .get()
+        .map(|runtime| runtime.prefs().sources)
+        .unwrap_or_default()
+}
+
+/// What `source` has now: its live checkout, from its `root` down.
+pub(crate) fn live_files(source: &GitSkillSourceConfig) -> Option<PathBuf> {
+    live_checkout(&RUNTIME.get()?.home, source)
+}
+
+/// Fetch `source` into a cache of its own under `home`, which no sync loop and
+/// no skill scan knows, and give its checkout from its `root` down. One fetch of
+/// a name at a time.
+pub(crate) async fn fetch_apart(
+    home: &Path,
+    source: &GitSkillSourceConfig,
+    reach: &Reach,
+) -> Result<PathBuf, String> {
+    if let SyncOutcome::Updated(record) = fetch_source(home, source, reach).await? {
+        write_current(&Layout::new(home, &source.name), &record).await?;
+    }
+    fetched_apart(home, source).ok_or_else(|| "the repository has no such folder".to_string())
+}
+
+/// What [`fetch_apart`] fetched last.
+pub(crate) fn fetched_apart(home: &Path, source: &GitSkillSourceConfig) -> Option<PathBuf> {
+    live_checkout(home, source)
+}
+
+/// Where [`fetch_apart`] keeps `name` under `home`.
+pub(crate) fn apart_dir(home: &Path, name: &str) -> PathBuf {
+    Layout::new(home, name).dir
+}
+
+/// One skill folder of a checkout, used or not.
+pub(crate) struct CheckoutSkill {
+    pub(crate) name: String,
+    /// The folder it is in; `.` is the top level.
+    pub(crate) folder: String,
+    pub(crate) dir: PathBuf,
+}
+
+/// Every skill folder in a checkout, in the order of preference.
+pub(crate) fn skills_in(checkout: &Path, path: Option<&str>) -> Vec<CheckoutSkill> {
+    let roots = skill_folders(checkout, "", path).unwrap_or_default();
+    let skills = roots.iter().flat_map(|root| {
+        offered_skills(root).into_iter().map(|name| CheckoutSkill {
+            dir: root.path.join(&name),
+            folder: root.folder.clone(),
+            name,
+        })
+    });
+    skills.collect()
 }
 
 /// Give chats the subagents that the live checkouts hold and `prefs` exposes.

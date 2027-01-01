@@ -1621,6 +1621,7 @@ async fn read_only_non_admin_discovers_mixed_service_but_cannot_execute_admin_ac
 async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipts() {
     let guard = live_labby::LiveLabbyBuilder::new()
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .env("LABBY_DISCOVER_OFFLINE", "1")
         .start()
         .await
         .expect("disposable snippet daemon");
@@ -1719,6 +1720,7 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
 async fn selected_daemon_snippet_failure_keeps_receipt_identity() {
     let guard = live_labby::LiveLabbyBuilder::new()
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
+        .env("LABBY_DISCOVER_OFFLINE", "1")
         .start()
         .await
         .unwrap();

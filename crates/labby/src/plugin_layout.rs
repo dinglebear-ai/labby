@@ -41,8 +41,41 @@ pub(crate) struct LocalPlugin {
     /// the default `<dir>/skills`. Each is one skill or a folder of skills,
     /// relative to the repository, and need not exist.
     pub(crate) skills: Vec<String>,
+    /// What its manifests say of it.
+    pub(crate) about: About,
     /// The `mcpServers` of its marketplace entry; see [`servers`].
     listed_servers: Option<Value>,
+}
+
+/// What the manifests of a plugin say of it, for whoever looks through them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct About {
+    pub(crate) description: Option<String>,
+    /// Who made it.
+    pub(crate) by: Option<String>,
+    pub(crate) homepage: Option<String>,
+}
+
+impl About {
+    /// From a marketplace entry and the plugin's own manifest, the entry first.
+    fn of(entry: Option<&Value>, own: Option<&Value>) -> Self {
+        let find = |key: &str, text: fn(&Value) -> Option<&str>| {
+            let found = entry.iter().chain(&own).find_map(|manifest| {
+                let text = text(manifest.get(key)?)?.trim();
+                (!text.is_empty()).then(|| text.to_string())
+            });
+            found
+        };
+        Self {
+            description: find("description", Value::as_str),
+            by: find("author", |author| {
+                let named = author.as_str().or_else(|| author.get("name")?.as_str());
+                // `Name <mail@example.com>` is a name too.
+                named.map(|name| name.split('<').next().unwrap_or(name))
+            }),
+            homepage: find("homepage", Value::as_str).or_else(|| find("repository", Value::as_str)),
+        }
+    }
 }
 
 /// Where a plugin's manifests say its agents are.
@@ -141,6 +174,7 @@ pub(crate) struct RemotePlugin {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) category: Option<String>,
+    pub(crate) about: About,
     /// Its repository: `https://` or SSH, with no login in it.
     pub(crate) url: String,
     /// The branch, tag or commit the marketplace names.
@@ -185,6 +219,7 @@ fn remote_plugin(entry: &Value) -> Option<RemotePlugin> {
     Some(RemotePlugin {
         name: text(entry, "name")?,
         description: text(entry, "description"),
+        about: About::of(Some(entry), None),
         category: text(entry, "category")
             .or_else(|| interface.and_then(|interface| text(interface, "category"))),
         url: remote_url(&url)?,
@@ -269,6 +304,7 @@ fn plugin(checkout: &Path, dir: String, entry: Option<&Value>) -> LocalPlugin {
     LocalPlugin {
         name: name(own.as_ref()).or_else(|| name(entry)),
         agents: AgentPaths { only, files },
+        about: About::of(entry, own.as_ref()),
         listed_servers: entry.and_then(|entry| entry.get("mcpServers")).cloned(),
         dir,
         skills,

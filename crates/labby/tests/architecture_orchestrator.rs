@@ -86,6 +86,8 @@ const KNOWN_SERVICES: &[&str] = &[
     // Agent host account actions; its `mcp_tokens` submodule mints agent tokens.
     "agent_host",
     "browser",
+    // Finds servers, skills and plugins in public lists and Stash repositories.
+    "discover",
     "doctor",
     // Caller-bound `stash` actions are owned by the File Stash dispatcher.
     "file_stash",
@@ -112,6 +114,12 @@ const KNOWN_SERVICES: &[&str] = &[
 /// DEFERRED), so a `snippets → gateway::code_mode` import is encoded here as
 /// the edge `snippets → gateway`.
 const ALLOWED_EDGES: &[(&str, &str)] = &[
+    // discover → gateway: a found server is added through `gateway.add`, so its
+    //   validation, credential storage and spawn allowlist apply unchanged.
+    ("discover", "gateway"),
+    // discover → skill_sources: a found skill or plugin becomes part of a
+    //   `[[skills.sources]]` entry, whose edits that service owns.
+    ("discover", "skill_sources"),
     // gateway → upstream: gateway owns the upstream connection pool, circuit
     //   breaker, and stdio spawn — upstream IS gateway's runtime substrate.
     ("gateway", "upstream"),

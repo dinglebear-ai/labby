@@ -237,6 +237,9 @@ saved `.env` still reloads. Deleting the file while Labby runs applies nothing, 
 | | `.env`: `LABBY_AUTH_*`, `LABBY_AUTHELIA_*`, `LABBY_GOOGLE_*`, `LABBY_OIDC_*`, `LABBY_MCP_TEAM_*`, `LABBY_LINEAR_CLIENT_ID`, `LABBY_LINEAR_WORKSPACE_ID`, `LABBY_LINEAR_MCP_UPSTREAM`, `LABBY_LINEAR_MCP_URL`, `LABBY_TOKEN_ENCRYPTION_KEY`, `LABBY_OAUTH_ENCRYPTION_KEY`, `LABBY_ADMIN_ENABLED` |
 | | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` |
 
+Labby can do that restart itself and takes the old values back if nobody gets in
+with the new ones: see [Restart for changed settings](../design/SETTINGS_RESTART.md).
+
 When a save changes a section that needs a restart, the daemon logs one warning
 naming those sections, and repeats it only when that set changes. It does the
 same for the `.env` settings above, by name and without their values: until the
@@ -246,7 +249,7 @@ upstreams pick up a new `upstream_stderr_level` when the reload restarts them.
 Bearer, header and stdio `secret_env` credentials saved in `.env` reconnect
 the upstreams that use them; a stdio child restarts with the new value. That includes the host service, whose unit also loads `.env` through
 `EnvironmentFile=`: a key whose inherited value matches the file at startup
-counts as file-managed. A key set to a different value in the process
+counts as file-managed, for credentials and for Settings alike. A key set to a different value in the process
 environment is an external override and stays authoritative until restart.
 
 ## Supported Sections
@@ -363,6 +366,7 @@ interval_secs = 300   # optional; default 300, minimum 30
 expose_skills = ["review-*"]       # optional; default: every skill
 expose_agents = ["review-kit:*"]   # optional; default: no subagent
 disabled_skills = ["old-notes"]    # optional; skill folders that are turned off
+only_skills = ["review-pr"]        # optional; use these and nothing else; default: every skill
 ```
 
 `root` is for one plugin of a repository that holds many. Everything is looked
@@ -934,6 +938,8 @@ Current Labby does not accept MCP Registry browser settings, ACP providers or
 sessions, Marketplace sources, Fleet/node roles, Deploy-product policies, or
 the retired Agent Artifact Manager's Stash workspace configuration. The newly
 approved File Stash contract has distinct configuration and does not revive that
-schema. Historical schemas are preserved under
+schema. The [Discover service](../services/DISCOVER.md) reads the public MCP
+Registry and plugin marketplaces without any setting, and does not bring the old
+ones back. Historical schemas are preserved under
 [../archive/retired-labby](../archive/retired-labby/) and must not be
 reintroduced as compatibility aliases.

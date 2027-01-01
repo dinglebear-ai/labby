@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use super::{CODEX_HOME_ENV, codex, login};
 use crate::{AccountId, AgentHostError, OwnerId, ProviderKind, Result, SecretValue};
 
-pub(super) const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
+pub(crate) const CLAUDE_CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// What picks another login, or another folder to look for one in. An agent on
 /// the machine's login gets none of these from the adapter's configured
@@ -121,10 +121,7 @@ impl Machine {
                 .codex_home
                 .clone()
                 .ok_or_else(|| AgentHostError::InvalidRequest(NO_HOME.into()))?,
-            _ => {
-                let usual = self.claude_home()?.join(".claude");
-                self.claude_config.clone().unwrap_or(usual)
-            }
+            _ => self.claude_folder()?,
         };
         // No part but the last can hold a NUL.
         let named = format!("{}\0{owner}\0{}", provider.as_str(), folder.display());
@@ -158,7 +155,7 @@ impl Machine {
         let (name, folder) = match provider {
             ProviderKind::Codex => (CODEX_HOME_ENV, Some(self.codex_home()?)),
             _ => {
-                self.claude_home()?;
+                self.home()?;
                 (CLAUDE_CONFIG_ENV, self.claude_config.as_ref())
             }
         };
@@ -177,7 +174,13 @@ impl Machine {
             .ok_or_else(|| AgentHostError::InvalidRequest(NO_CODEX_HOME.into()))
     }
 
-    fn claude_home(&self) -> Result<&PathBuf> {
+    /// Where Claude Code keeps what it has for the user Labby runs as.
+    pub(super) fn claude_folder(&self) -> Result<PathBuf> {
+        let usual = self.home()?.join(".claude");
+        Ok(self.claude_config.clone().unwrap_or(usual))
+    }
+
+    pub(super) fn home(&self) -> Result<&PathBuf> {
         self.home
             .as_ref()
             .ok_or_else(|| AgentHostError::InvalidRequest(NO_HOME.into()))
@@ -195,7 +198,7 @@ impl Machine {
         self.expect(owner, provider, account)?;
         let (folder, args) = match provider {
             ProviderKind::Codex => (self.codex_home()?, ["login", "status"]),
-            _ => (self.claude_home()?, ["auth", "status"]),
+            _ => (self.home()?, ["auth", "status"]),
         };
         let sign_in = login::on_the_machine(provider);
         let mut command = codex::program(program, folder);

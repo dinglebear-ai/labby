@@ -441,7 +441,7 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
             "artifacts" | "skill_sources" | "skills" => {
                 assert!(intent.applicable_features.contains("skills"));
             }
-            "browser" | "gateway" | "snippets" => {
+            "browser" | "discover" | "gateway" | "snippets" => {
                 assert!(intent.applicable_features.contains("gateway-host"));
             }
             _ => assert!(intent.applicable_features.contains("base")),
@@ -463,6 +463,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         "artifacts",
         "access",
         "browser",
+        "discover",
         "doctor",
         "gateway",
         "oauth_relay",
@@ -508,6 +509,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
             BTreeSet::from([
                 "browser",
                 "access",
+                "discover",
                 "doctor",
                 "gateway",
                 "lab_admin",

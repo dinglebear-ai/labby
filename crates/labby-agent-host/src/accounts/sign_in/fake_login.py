@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Stands in for `claude setup-token` and `codex login --device-auth` in tests.
+"""Stands in for `claude setup-token`, `claude auth` and `codex login
+--device-auth` in tests.
 
 Claude's half needs a terminal, draws with cursor moves the way the real one
 does, and asks again for a code without a "#"; "bad#state" fails the login and
@@ -53,6 +54,23 @@ def claude():
             return
 
 
+def claude_code():
+    """Takes codes as above, on plain lines; keeps the login in its folder."""
+    home = os.environ["CLAUDE_CONFIG_DIR"]
+    print("Opening browser to sign in…\nIf the browser didn't open, visit:\n" + LINK, flush=True)
+    while True:
+        code = input("Paste code here if prompted > ")
+        if "#" not in code:
+            print("That doesn't look like the full code. Copy all of it, including the # in the middle.")
+            continue
+        if code.startswith("bad"):
+            sys.exit("Couldn't log in: That code wasn't accepted. Sign in again to get a new code.")
+        with open(os.path.join(home, ".credentials.json"), "w", encoding="utf-8") as file:
+            file.write(code)
+        print("Login successful.")
+        return
+
+
 def codex():
     home = os.environ["CODEX_HOME"]
     if os.path.exists(os.path.join(home, "..", "..", "refuse")):
@@ -71,6 +89,10 @@ def codex():
 
 if sys.argv[1:] == ["setup-token"]:
     claude()
+elif sys.argv[1:] == ["auth", "login", "--claudeai"]:
+    claude_code()
+elif sys.argv[1:] == ["auth", "status"]:
+    sys.exit(not os.path.exists(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".credentials.json")))
 elif sys.argv[1:] == ["login", "--device-auth"]:
     codex()
 else:
