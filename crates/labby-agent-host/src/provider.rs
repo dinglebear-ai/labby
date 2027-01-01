@@ -87,6 +87,7 @@ pub use process::{
 };
 
 pub(crate) use client_tools::MESSAGE_METHOD;
+pub(crate) use redact::redact_text;
 pub(crate) use rpc::error_object as rpc_error_object;
 pub(crate) use v2::{AGENT_STATE_METHOD, MARK};
 
