@@ -278,6 +278,15 @@ fn apply_loadout_patch(
     if let Some(services) = patch.services {
         loadout.services = services;
     }
+    if let Some(skills) = patch.skills {
+        loadout.skills = skills;
+    }
+    if let Some(snippets) = patch.snippets {
+        loadout.snippets = snippets;
+    }
+    if let Some(files) = patch.files {
+        loadout.files = files;
+    }
     if let Some(value) = patch.expose_code_mode {
         loadout.expose_code_mode = value;
     }
@@ -381,6 +390,9 @@ fn log_loadout_mutation(
         loadout = %loadout.name,
         upstreams = loadout.upstreams.len(),
         services = loadout.services.len(),
+        skills = loadout.skills.as_ref().map(Vec::len),
+        snippets = loadout.snippets.as_ref().map(Vec::len),
+        files = loadout.files.as_ref().map(Vec::len),
         expose_tools = loadout.expose_tools,
         expose_resources = loadout.expose_resources,
         expose_prompts = loadout.expose_prompts,

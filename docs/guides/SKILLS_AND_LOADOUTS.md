@@ -1,7 +1,7 @@
 ---
 title: "Agent Skills and Loadouts"
 created: "2026-08-18"
-updated: "2026-12-25"
+updated: "2026-12-31"
 ---
 
 # Agent Skills and Loadouts
@@ -137,6 +137,7 @@ Each Loadout contains:
 - expose_prompts
 - expose_skills
 - expose_code_mode
+- optional lists of single items: `skills`, `snippets`, `files` (see below)
 
 Agent Skills require Resources because Skill files are retrieved through MCP resources. A Loadout with Skills enabled and Resources disabled is rejected before persistence/mounting.
 
@@ -148,6 +149,58 @@ An advertised compatibility field is not evidence that a non-empty selection
 can be persisted. This does not itself determine which in-process actions are
 admitted through the runtime execution catalog.
 
+## Loadouts of single items
+
+A Loadout can hold single things as well as whole servers. Three optional lists
+name them:
+
+| Field | Names items by | Without the list |
+| --- | --- | --- |
+| `skills` | the skill's `skill://…/SKILL.md` URI, as `skills/list` shows it | every skill the selected servers and Labby expose |
+| `snippets` | snippet name | no saved snippets in Code Mode |
+| `files` | File Stash file ID (26 characters) | no Stash files, unless `services` selects `stash` |
+
+A list means exactly those items; `[]` holds none. Leaving a field out, or
+setting it to `null` in a patch, means there is no list. A list only narrows: an
+item that is turned off for agents, or that the caller may not see, stays out of
+reach. Each list takes at most 1024 items.
+
+- **Skills.** A listed skill of an MCP server does not need that server in
+  `upstreams`. The server is then in reach for its listed skills alone; its
+  tools, resources and prompts are not. The server must still be trusted as a
+  skill source. On a Team Loadout the Team credential check covers such a server
+  as well.
+- **Snippets.** Agents find and run the listed snippets through Code Mode, so
+  `expose_code_mode` must be on. A listed snippet cannot call one that is not
+  listed, and its own calls stay within the Loadout's servers. Where the
+  `snippets` service is selected too, agents there cannot create or promote
+  snippets or run inline source.
+- **Files.** Listing a file is enough to reach it, as a resource and through the
+  `stash` tool; needs Resources or Tools. Agents on the route can read, rename,
+  move, share or delete a listed file as their own permissions allow. They
+  cannot save, upload or watch, because a new file is on no list. That also
+  rules out saving a new version of a listed file.
+
+Items that do not exist are accepted, because they may come back later. Only
+their shape is checked. Listing items that the Loadout's switches make
+unreachable is an error, for example skills with `expose_skills = false`.
+
+~~~toml
+[[loadouts]]
+name = "standup"
+upstreams = []
+expose_code_mode = true
+skills = ["skill://labby/using-labby/SKILL.md"]
+snippets = ["daily-summary"]
+files = ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]
+~~~
+
+**Do not run an older Labby on such a config.** Versions without these lists
+ignore the fields, so the Loadout then exposes every skill again. Remove the
+Loadout or its routes before you go back to one. For the same reason
+`gateway.loadout.update` must send the lists it wants to keep: it replaces the
+whole Loadout, and a missing list means no list.
+
 ## Loadouts CLI
 
 ~~~bash
@@ -156,12 +209,18 @@ labby loadout get operations
 labby loadout add operations --upstream github --code-mode
 labby loadout set operations --expose-tools false --expose-skills true
 labby loadout set operations --clear-upstreams
+# Single items; repeat a flag or separate values with commas:
+labby loadout add standup --code-mode --snippet daily-summary --skill skill://labby/using-labby/SKILL.md
+labby loadout set standup --file 01ARZ3NDEKTSV4RRFFQ69G5FAV
+labby loadout set standup --clear-skill-list
 # Mounted Loadouts are staged instead of hot-swapped:
 labby loadout set operations --expose-tools false --stage-for-restart
 labby loadout remove operations --stage-for-restart
 ~~~
 
 Loadout add defaults Tools, Resources, Prompts, and Skills to enabled while Code Mode remains disabled. Initial narrowing flags are --no-tools, --no-resources, --no-prompts, and --no-skills.
+
+`--skill`, `--snippet` and `--file` replace the whole list of that kind. `--clear-skill-list`, `--clear-snippet-list` and `--clear-file-list` remove the list.
 
 Loadout update uses patch semantics. Unspecified fields remain unchanged. Explicit empty upstream/service selections clear those selections. A cleared description becomes null. If an enabled protected route is currently mounted with the Loadout, direct update/remove stays fail-closed with restart_required; use --stage-for-restart to persist the desired Loadout change without claiming the running route projection changed.
 
@@ -251,6 +310,7 @@ Loadout validation fails closed with actionable errors:
 - unknown Labby services tell the caller to inspect gateway.supported_services
 - zero enabled capability categories are rejected
 - Skills without Resources are rejected with the corrective choice
+- listed skills, snippets or files that the Loadout's own switches make unreachable are rejected with the switch to turn on
 - protected routes naming a missing Loadout tell the caller to create the Loadout or update the route
 - removing a referenced Loadout identifies the route names that must be updated first
 
@@ -270,7 +330,7 @@ List operations degrade to empty catalogs where that is the least surprising MCP
 
 Gateway Admin exposes Loadouts as a first-class Control Plane route at /loadouts. The page uses the same Aurora page shell, ConsoleHero, DashboardPanel, Dialog, Switch, Checkbox, Badge, Button, and confirmation patterns used elsewhere in the console.
 
-The Loadout form provides upstream/service selection and category gates. It blocks invalid Skills-without-Resources combinations before submit while backend validation remains authoritative.
+The Loadout form provides upstream/service selection and category gates. It has no controls for single items yet, and keeps their lists when it saves. It blocks invalid Skills-without-Resources combinations before submit while backend validation remains authoritative.
 
 Settings → Surfaces mounts the Protected MCP Routes editor. It can select a named Loadout; when selected, direct upstream/backend inputs are disabled and the route payload uses the gateway_subset Loadout target. Gateway-subset route changes are staged automatically and display Restart · add/update/remove until the process restarts. Removing a route here, on the Protected routes page, or on a server's own page asks for confirmation first; the dialog names the route and its public address and says whether its clients lose access immediately or after the next restart, and a refused removal shows its error there. The Loadouts page similarly stages edits to mounted Loadouts and shows a restart banner/badge instead of presenting desired config as live.
 

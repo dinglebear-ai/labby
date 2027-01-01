@@ -68,7 +68,7 @@ impl FileStashService {
             .versions(
                 principal.as_str().to_owned(),
                 file_id.to_owned(),
-                self.reader,
+                self.reader.clone(),
             )
             .await
             .map_err(map_error)?;

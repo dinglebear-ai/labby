@@ -118,7 +118,9 @@ pub(super) async fn handle_snippet_resolve_event<H: CodeModeHost>(
 }
 
 fn snippet_resolution_scope_allowed(caller: &CodeModeCaller, scope: &ToolScope) -> bool {
-    !scope.is_scoped() || matches!(caller, CodeModeCaller::TrustedLocal)
+    !scope.is_scoped()
+        || matches!(caller, CodeModeCaller::TrustedLocal)
+        || (scope.lists_snippets() && !scope.is_read_only())
 }
 
 async fn resolve_snippet_for_runner<H: CodeModeHost>(
@@ -138,6 +140,15 @@ async fn resolve_snippet_for_runner<H: CodeModeHost>(
         return Err(ToolError::Forbidden {
             message: "codemode.run is not available on route-scoped Code Mode surfaces".to_string(),
             required_scopes: vec!["lab:admin".to_string()],
+        });
+    }
+    if !cfg.capability_filter.allows_snippet(name) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: format!(
+                "snippet `{}` is not one this connection holds",
+                crate::display_name(name)
+            ),
         });
     }
     let Some(host) = broker.host else {

@@ -200,6 +200,7 @@ impl LabMcpServer {
                     .await
                     .map_err(crate::dispatch::file_stash::map_principal_resolution)?;
                 let service = self.file_stash_service();
+                service.check_loadout(action)?;
                 // A watch tells the caller's own inbox, which only the
                 // authenticated connection can name.
                 #[cfg(feature = "gateway")]
@@ -260,6 +261,10 @@ impl LabMcpServer {
         )
         // Whoever calls Labby over MCP is an agent.
         .for_agents();
+        let service = match self.route_scope.only_files() {
+            Some(files) => service.holding_only(files),
+            None => service,
+        };
         #[cfg(feature = "gateway")]
         let service = service.with_notices(&self.route_runtime.code_mode_notifications);
         service

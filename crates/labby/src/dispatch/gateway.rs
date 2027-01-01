@@ -25,6 +25,14 @@ pub(crate) fn team_scoped_gateway_action(action: &str) -> bool {
         && !crate::access::gateway_transport_requires_admin(action)
 }
 
+/// The MCP server that a skill URI belongs to; `None` for Labby's own skills.
+pub(crate) fn server_of_skill(uri: &str) -> Option<String> {
+    labby_runtime::skills::parse_skill_uri(uri.trim())
+        .ok()
+        .map(|uri| uri.origin().to_owned())
+        .filter(|origin| origin != labby_runtime::skills::FIRST_PARTY_ORIGIN)
+}
+
 /// Upstream names a team-scoped Loadout or protected-route mutation would
 /// reference, read from the same request shapes the runtime dispatcher
 /// deserializes (`loadout`, `patch`, and `route` payloads). The legacy
@@ -45,6 +53,14 @@ fn referenced_upstreams(action: &str, params: &serde_json::Value) -> Vec<String>
     if action.starts_with("gateway.loadout.") {
         names.extend(strings(params.pointer("/loadout/upstreams")));
         names.extend(strings(params.pointer("/patch/upstreams")));
+        // A listed skill of an MCP server reaches that server too.
+        for pointer in ["/loadout/skills", "/patch/skills"] {
+            names.extend(
+                strings(params.pointer(pointer))
+                    .iter()
+                    .filter_map(|uri| server_of_skill(uri)),
+            );
+        }
     } else if action.starts_with("gateway.protected_route.")
         && let Some(route) = params.get("route")
     {
