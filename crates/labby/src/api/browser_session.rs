@@ -707,10 +707,39 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
             return false;
         }
     }
+    let team_id = match state
+        .config
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.mcp_team_onboarding.as_ref())
+    {
+        Some(onboarding) => {
+            if onboarding.validate().is_err()
+                || auth_state.inbound_provider.kind()
+                    != labby_auth::config::InboundProviderKind::McpTeam
+            {
+                return false;
+            }
+            // Bind the policy to this browser's exact verified current issuer
+            // and resource namespace, not merely the active provider name.
+            let Ok(expected) =
+                labby_auth::verified_browser_session_identity(issuer, subject, config)
+            else {
+                return false;
+            };
+            if expected.principal_link() != caller.identity.principal_link()
+                || caller.identity.authenticator() != labby_auth::Authenticator::BrowserSession
+            {
+                return false;
+            }
+            Some(onboarding.team_id.clone())
+        }
+        None => None,
+    };
     match state
         .access_runtime
-        .provision_allowlisted(caller.identity.clone(), email.clone(), || {
-            allowlist_admission(auth_state, config, &email)
+        .provision_allowlisted_for_team(caller.identity.clone(), email.clone(), team_id, || {
+            revalidate_allowlist_admission(auth_state, config, issuer, subject, &email)
         })
         .await
     {
@@ -720,7 +749,7 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
                 surface = "api",
                 service = "auth",
                 action = "session.get",
-                "allowlist entry was withdrawn before provisioning; session stays unprovisioned"
+                "allowlist or verified identity changed before provisioning; session stays unprovisioned"
             );
             false
         }
@@ -749,6 +778,41 @@ async fn admit_allowlisted_identity(state: &AppState, caller: &SessionCaller) ->
                 "allowlist admission failed; session stays unprovisioned"
             );
             false
+        }
+    }
+}
+
+/// Re-check the admission and the same issuer/subject's current-generation
+/// verified email under the Access writer. A changed or missing identity must
+/// not inherit permission from the earlier mailbox. Keep the evidence read
+/// after the allowlist lookup, immediately before the durable grant.
+async fn revalidate_allowlist_admission(
+    auth_state: &labby_auth::state::AuthState,
+    config: &labby_auth::config::AuthConfig,
+    issuer: &str,
+    subject: &str,
+    email: &str,
+) -> Option<(
+    crate::access::AllowedUserRole,
+    crate::access::AllowlistAdmission,
+)> {
+    let admission = allowlist_admission(auth_state, config, email).await?;
+    match auth_state
+        .store
+        .current_verified_inbound_email(issuer, subject)
+        .await
+    {
+        Ok(Some(current)) if current == email => Some(admission),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(
+                surface = "api",
+                service = "auth",
+                action = "session.get",
+                error = %error,
+                "verified identity revalidation failed; session stays unprovisioned"
+            );
+            None
         }
     }
 }
@@ -2345,15 +2409,15 @@ mod tests {
     /// OAuth-mode fixture: a Ready access store owned by a static-bearer
     /// operator, `eli@example.com` allowlisted as `admin` with a verified
     /// identity, and a verified stranger who is not allowlisted.
-    struct AllowlistFixture {
+    pub(super) struct AllowlistFixture {
         _directory: tempfile::TempDir,
-        state: AppState,
-        auth_state: labby_auth::state::AuthState,
-        auth_config: labby_auth::config::AuthConfig,
+        pub(super) state: AppState,
+        pub(super) auth_state: labby_auth::state::AuthState,
+        pub(super) auth_config: labby_auth::config::AuthConfig,
     }
 
     impl AllowlistFixture {
-        async fn new() -> Self {
+        pub(super) async fn new() -> Self {
             let directory = tempfile::Builder::new()
                 .prefix("labby-allowlist-admission-")
                 .tempdir_in(std::env::current_dir().unwrap())
@@ -2430,7 +2494,7 @@ mod tests {
             }
         }
 
-        fn identity(subject: &str) -> labby_auth::VerifiedIdentity {
+        pub(super) fn identity(subject: &str) -> labby_auth::VerifiedIdentity {
             labby_auth::VerifiedIdentity::external(
                 labby_auth::Authenticator::BrowserSession,
                 "https://accounts.google.com",
@@ -2464,7 +2528,7 @@ mod tests {
             }
         }
 
-        async fn session(&self, subject: &str, email: &str) -> serde_json::Value {
+        pub(super) async fn session(&self, subject: &str, email: &str) -> serde_json::Value {
             project_session(
                 &self.state,
                 Self::caller(subject, email),
@@ -2474,7 +2538,7 @@ mod tests {
             .unwrap()
         }
 
-        fn provision_audit_rows(&self) -> i64 {
+        pub(super) fn provision_audit_rows(&self) -> i64 {
             let connection = rusqlite::Connection::open_with_flags(
                 self._directory.path().join("access.db"),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -2794,3 +2858,7 @@ mod tests {
 #[cfg(test)]
 #[path = "browser_session_login_tests.rs"]
 mod login_tests;
+
+#[cfg(test)]
+#[path = "browser_session_allowlist_revalidation_tests.rs"]
+mod allowlist_identity_revalidation_tests;
