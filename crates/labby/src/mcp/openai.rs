@@ -34,7 +34,7 @@ use serde_json::{Map, Value, json};
 
 use crate::dispatch::error::ToolError;
 use crate::mcp::context::{
-    auth_context_from_extensions, code_mode_read_scope_allowed, upstream_tool_allowed_for_scope,
+    auth_context_from_extensions, code_mode_read_scope_allowed, upstream_tool_is_read_only,
 };
 use crate::mcp::handlers_resources::{
     admin_app_resources_visible, is_lab_owned_ui_resource_uri, openai_app_html,
@@ -711,7 +711,6 @@ impl LabMcpServer {
         let Some(pool) = self.current_upstream_pool().await else {
             return Vec::new();
         };
-        let auth = auth_context_from_extensions(&context.extensions);
         let searches = pool.upstream_mention_sources().await.into_iter().map(
             |MentionSource {
                  upstream,
@@ -725,20 +724,20 @@ impl LabMcpServer {
                     {
                         return Vec::new();
                     }
-                    // The same limits as a direct call of that tool.
                     let Some(tool) = pool
                         .healthy_tool_for_upstream(&upstream, &search_tool)
                         .await
                     else {
                         return Vec::new();
                     };
-                    if !upstream_tool_allowed_for_scope(auth, &tool.tool) {
+                    // `labby_mentions` promises to change nothing, whoever asks.
+                    if !upstream_tool_is_read_only(&tool.tool) {
                         return Vec::new();
                     }
                     let call = CallToolRequestParams::new(search_tool)
                         .with_arguments(Map::from_iter([("query".to_owned(), json!(query))]));
                     let Some(result) = pool
-                        .search_mentions(&upstream, call, UPSTREAM_MENTION_TIMEOUT)
+                        .search_mentions(&upstream, call, UPSTREAM_MENTION_TIMEOUT, &context.ct)
                         .await
                     else {
                         return Vec::new();
@@ -755,17 +754,28 @@ impl LabMcpServer {
                 }
             },
         );
-        let answers = futures::stream::iter(searches)
-            .buffered(MENTION_SEARCHES)
-            .collect::<Vec<_>>();
-        // Servers whose turn never came are left out, like slow ones.
-        tokio::time::timeout(UPSTREAM_MENTION_TIMEOUT * 2, answers)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .flatten()
-            .collect()
+        answers_within(UPSTREAM_MENTION_TIMEOUT * 2, searches).await
     }
+}
+
+/// What `searches` found within `limit`, in their order. Those that are not
+/// done by then, or whose turn never came, are left out.
+async fn answers_within<T>(
+    limit: Duration,
+    searches: impl Iterator<Item = impl Future<Output = Vec<T>>>,
+) -> Vec<T> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let searches = searches
+        .enumerate()
+        .map(|(turn, search)| async move { (turn, search.await) });
+    let mut running =
+        std::pin::pin!(futures::stream::iter(searches).buffer_unordered(MENTION_SEARCHES));
+    let mut answers = Vec::new();
+    while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, running.next()).await {
+        answers.push(answer);
+    }
+    answers.sort_by_key(|(turn, _)| *turn);
+    answers.into_iter().flat_map(|(_, found)| found).collect()
 }
 
 /// The links in a connected server's mention answer.

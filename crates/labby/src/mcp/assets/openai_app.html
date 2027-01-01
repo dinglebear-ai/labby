@@ -357,12 +357,12 @@ function parseTable(text,separator){
   return rows;
 }
 function grid(rows){
-  return table(rows.map(row=>row.map(cell=>[document.createTextNode(cell)])));
+  return table(rows,cell=>[document.createTextNode(cell)]);
 }
-function table(rows){
+function table(rows,show=cell=>cell){
   const wide=rows.some(row=>row.length>MAX_TABLE_COLUMNS),long=rows.length>MAX_TABLE_ROWS;
   if(long)rows=rows.slice(0,MAX_TABLE_ROWS);
-  if(wide)rows=rows.map(row=>row.slice(0,MAX_TABLE_COLUMNS));
+  rows=rows.map(row=>row.slice(0,MAX_TABLE_COLUMNS).map(show));
   if(long||wide)say($("viewer-status"),"Showing the first "+[long?MAX_TABLE_ROWS+" rows":null,wide?MAX_TABLE_COLUMNS+" columns":null].filter(Boolean).join(" and ")+".");
   const head=rows[0]||[],rest=rows.slice(1);
   return el("div",{class:"scroll",tabIndex:0},el("table",null,

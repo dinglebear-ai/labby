@@ -7,8 +7,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 use super::UpstreamPool;
 
@@ -48,31 +49,34 @@ impl MentionLimits {
 
 impl UpstreamPool {
     /// Ask `upstream` to search for @-mentions within `limit`. `None` when it
-    /// failed, was too slow, or was too slow a moment ago.
+    /// failed, was too slow, or was too slow a moment ago, and when `cancel`
+    /// says that the person typed on: that is no fault of the server.
     pub async fn search_mentions(
         &self,
         upstream: &str,
         search: CallToolRequestParams,
         limit: Duration,
+        cancel: &CancellationToken,
     ) -> Option<CallToolResult> {
         if self.mention_limits.rests(upstream) {
             return None;
         }
         let deadline = tokio::time::Instant::now() + limit;
         let searches = self.mention_limits.searches(upstream);
-        let _turn = tokio::time::timeout_at(deadline, searches.acquire())
-            .await
-            .ok()?
-            .ok()?;
+        let turn = tokio::time::timeout_at(deadline, searches.acquire());
+        let _turn = cancel.run_until_cancelled(turn).await?.ok()?.ok()?;
         // A hung server could have been found out while this one waited.
-        if self.mention_limits.rests(upstream) {
+        if cancel.is_cancelled() || self.mention_limits.rests(upstream) {
             return None;
         }
         let started = tokio::time::Instant::now();
-        if let Ok(answer) =
-            tokio::time::timeout_at(deadline, self.call_tool(upstream, search)).await
-        {
-            return answer?.ok();
+        let call = self.call_tool_once_classified(upstream, search, Some(cancel));
+        if let Ok(answer) = tokio::time::timeout_at(deadline, call).await {
+            return match answer?.ok()? {
+                CallToolResponse::Complete(result) => Some(result),
+                // A search has nobody to ask.
+                _ => None,
+            };
         }
         // One that had most of the time is slow; one that waited for its turn
         // may only be busy.

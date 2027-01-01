@@ -3,6 +3,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::super::UpstreamCapability;
 use super::*;
 
 /// A server whose search never answers.
@@ -25,11 +26,13 @@ async fn a_hung_server_is_asked_by_few_searches_and_then_left_out() {
     let pool = UpstreamPool::new();
     pool.install_tool_server_for_tests("hung", Hung(Arc::clone(&asked)))
         .await;
+    let going_on = CancellationToken::new();
     let search = || {
         pool.search_mentions(
             "hung",
             CallToolRequestParams::new("search"),
             Duration::from_millis(200),
+            &going_on,
         )
     };
     let typed = futures::future::join_all((0..6).map(|_| search())).await;
@@ -40,6 +43,42 @@ async fn a_hung_server_is_asked_by_few_searches_and_then_left_out() {
     assert!(search().await.is_none());
     assert!(started.elapsed() < Duration::from_millis(100));
     assert_eq!(asked.load(Ordering::SeqCst), SEARCHES_PER_SERVER);
+}
+
+#[tokio::test]
+async fn a_search_that_was_typed_over_stops_and_is_not_held_against_the_server() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let pool = UpstreamPool::new();
+    pool.install_tool_server_for_tests("hung", Hung(Arc::clone(&asked)))
+        .await;
+    let limit = Duration::from_secs(20);
+    let typed_over = CancellationToken::new();
+    let searches = futures::future::join_all((0..4).map(|_| {
+        pool.search_mentions(
+            "hung",
+            CallToolRequestParams::new("search"),
+            limit,
+            &typed_over,
+        )
+    }));
+    let typing_on = async {
+        while asked.load(Ordering::SeqCst) < SEARCHES_PER_SERVER {
+            tokio::task::yield_now().await;
+        }
+        typed_over.cancel();
+    };
+    let started = Instant::now();
+    let (answers, ()) = tokio::join!(searches, typing_on);
+    assert!(answers.iter().all(Option::is_none));
+    assert!(started.elapsed() < limit / 2);
+    // Those that waited for their turn never reached the server.
+    assert_eq!(asked.load(Ordering::SeqCst), SEARCHES_PER_SERVER);
+    assert!(!pool.mention_limits.rests("hung"));
+    assert!(
+        pool.acquire_peer("hung", UpstreamCapability::Tools, "test")
+            .await
+            .is_some()
+    );
 }
 
 #[test]

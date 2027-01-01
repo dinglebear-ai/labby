@@ -418,21 +418,26 @@ async fn mentions_contact_a_server_labby_has_not_reached_yet() {
 }
 
 #[tokio::test]
-async fn a_reader_never_reaches_a_search_tool_that_may_write() {
+async fn a_search_tool_that_may_write_is_never_asked() {
     let running = server(true, search_tool(false), McpRouteScope::Root).await;
     let query = json!({ "query": "bolt" });
-    let reader = call(
-        &running,
-        &caller(&running, &["lab:read"]),
-        MENTIONS_TOOL,
-        query.clone(),
-    )
-    .await;
-    assert_eq!(reader["structuredContent"]["items"], json!([]));
-    let user = call(&running, &caller(&running, &["lab"]), MENTIONS_TOOL, query).await;
+    for scope in ["lab:read", "lab", "lab:admin"] {
+        let caller = caller(&running, &[scope]);
+        let answer = call(&running, &caller, MENTIONS_TOOL, query.clone()).await;
+        assert_eq!(answer["structuredContent"]["items"], json!([]), "{scope}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn answers_that_came_in_time_stay_when_others_are_late() {
+    let waits = [0, 9, 2, 1];
+    let searches = waits.into_iter().map(|wait| async move {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        vec![wait]
+    });
     assert_eq!(
-        user["structuredContent"]["items"].as_array().unwrap().len(),
-        1
+        answers_within(Duration::from_secs(4), searches).await,
+        [0, 2, 1]
     );
 }
 
