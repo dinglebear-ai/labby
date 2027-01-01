@@ -139,8 +139,9 @@ def main() -> int:
         else:
             attempt = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
             branch = f"{PREFIX}{date.today().isoformat()}-{attempt}"
+        # Start from main's values, so that nothing stays moved that upstream took back.
         moved, missing = move_pins(
-            {name: pins[name] for name in gone if name in pins} | {name: updates[name] for name in fresh}
+            {name: pins.get(name, {}) | updates.get(name, {}) for name in [*gone, *fresh]}
         )
         if moved:
             run("git", "commit", "-m", TITLE, "--", BASELINE, drift.REGISTRY)

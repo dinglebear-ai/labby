@@ -191,6 +191,12 @@ class PullRequestTest(unittest.TestCase):
         self.assertEqual(self.pins()["mcp_spec"]["commit"], "main-core")
         self.assertEqual(self.comment, "No longer changed: `core`.")
 
+    def test_part_of_a_change_that_was_taken_back_is_taken_off_the_branch(self):
+        self.run_script(core=change("1", commit="new", reviewed_release="2027-03-01"))
+        self.assertEqual(self.run_script(core=change("2", reviewed_release="2027-03-01")), self.ADDED)
+        pin = self.pins()["mcp_spec"]
+        self.assertEqual((pin["commit"], pin["reviewed_release"]), ("main-core", "2027-03-01"))
+
     def test_a_pull_request_with_other_work_stays_open(self):
         self.run_script(core=change("1", commit="new"))
         self.authors.append("Jacob")
