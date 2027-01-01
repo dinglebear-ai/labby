@@ -28,6 +28,7 @@ mod client_tools;
 mod error;
 mod remembered;
 mod side_chat;
+mod summary;
 #[cfg(test)]
 mod test_log;
 mod types;

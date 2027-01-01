@@ -42,6 +42,7 @@ mod turns;
 
 pub(crate) use cursors::CURSORS_KEY;
 pub use own_names::OwnNames;
+pub(crate) use turns::notice_part;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -1812,6 +1813,10 @@ impl AcpMapper {
             set_meta(dispatcher, session, CONTEXT_KEY, context);
         }
         let shown = without_mark(params);
+        // A history that is read out again tells of nothing new.
+        let past = self.with(session, |live| {
+            live.lane(child).is_some_and(|lane| lane.history.is_some())
+        });
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
         let extended = unmapped
@@ -1823,18 +1828,39 @@ impl AcpMapper {
                 self.publish_in(dispatcher, session, child, actions);
                 self.watch_quiet(session, child, self.quiet_after);
                 if extended {
-                    pass_through(
+                    // Only what has no typed home is not in the chat.
+                    let pass = if unmapped && !past {
+                        pass_through
+                    } else {
+                        pass_quietly
+                    };
+                    pass(
                         dispatcher,
                         session,
                         json!({"method": "session/update", "params": shown}),
                     );
                 }
             }
-            None => pass_through(
+            None if past => pass_quietly(
                 dispatcher,
                 session,
                 json!({"method": "session/update", "params": shown}),
             ),
+            None => {
+                // The session's own shows as a turn. A subagent's chat with no
+                // turn open has no place for one.
+                if child.is_some()
+                    && text(update, "sessionUpdate") == Some("notice")
+                    && let Some(notice) = crate::summary::notices::titled(update)
+                {
+                    dispatcher.notify(&dispatcher.session_uri(session), &notice);
+                }
+                pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": "session/update", "params": shown}),
+                );
+            }
         }
     }
 
@@ -1845,7 +1871,7 @@ impl AcpMapper {
         let quiet = self.with(session, |live| {
             live.root.history.is_none() && live.mapper().active_turn_id().is_none()
         });
-        let Some(part) = turns::notice_part(update).filter(|_| quiet) else {
+        let Some(part) = notice_part(update).filter(|_| quiet) else {
             return;
         };
         let Some(chat) = self.chat_of(dispatcher, session) else {
@@ -2741,8 +2767,9 @@ impl AcpMapper {
         });
         if hold {
             if child.is_none() {
-                // The agent may load no further without its answer.
-                pass_through(
+                // The agent may load no further without its answer. Its form
+                // comes once the history is in.
+                pass_quietly(
                     dispatcher,
                     session,
                     json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
@@ -3756,10 +3783,23 @@ fn without_mark(params: &Value) -> Value {
 /// Send an adapter message to clients verbatim, as the session's
 /// `_meta.acp`.
 pub(crate) fn pass_through(dispatcher: &Dispatcher, session: &SessionId, acp: Value) {
-    let changed = dispatcher.update_meta(&dispatcher.session_uri(session), |meta| {
+    let passed = dispatcher.pass_through(&dispatcher.session_uri(session), acp);
+    if let Err(error) = passed {
+        tracing::debug!(
+            surface = "agent_host",
+            error,
+            "passthrough dispatch skipped"
+        );
+    }
+}
+
+/// [`pass_through`] of what the chat shows too, or of what happened long ago,
+/// so that it is no notice.
+fn pass_quietly(dispatcher: &Dispatcher, session: &SessionId, acp: Value) {
+    let passed = dispatcher.update_meta(&dispatcher.session_uri(session), |meta| {
         meta.insert("acp".to_owned(), acp);
     });
-    if let Err(error) = changed {
+    if let Err(error) = passed {
         tracing::debug!(
             surface = "agent_host",
             error,
@@ -3777,8 +3817,8 @@ pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions:
 /// The session `_meta` keys that hold what the agent said of its login and its
 /// quota (ACP `auth/status` and `quota/status`), and which of `fork`, `delete`
 /// and `title` it offers.
-const AUTH_KEY: &str = "acpAuth";
-const QUOTA_KEY: &str = "acpQuota";
+pub(crate) const AUTH_KEY: &str = "acpAuth";
+pub(crate) const QUOTA_KEY: &str = "acpQuota";
 const OFFERS_KEY: &str = "acpOffers";
 
 /// The session `_meta` key for the context window the agent reported with no

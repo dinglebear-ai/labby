@@ -2024,7 +2024,7 @@ pub(super) fn notification_part(content: &str, acp: &Value) -> Value {
 
 /// An ACP notice as a system notification, with its severity under
 /// `_meta.acp`.
-pub(super) fn notice_part(update: &Value) -> Option<Value> {
+pub(crate) fn notice_part(update: &Value) -> Option<Value> {
     let title = text(update, "title")?;
     let content = match text(update, "description") {
         Some(description) if !description.is_empty() => format!("{title}\n\n{description}"),

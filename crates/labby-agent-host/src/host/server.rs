@@ -40,6 +40,7 @@ use super::{
 };
 use crate::library::{Library, LibraryOffer, LibraryUser};
 use crate::mcp_token::McpTokens;
+use crate::summary::notices;
 use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -457,6 +458,16 @@ impl Dispatcher {
         change: impl FnOnce(&mut serde_json::Map<String, Value>),
     ) -> Result<u64, String> {
         self.lock().update_meta(uri, change)
+    }
+
+    /// Send clients an adapter message as it came, and the notice in it.
+    pub(crate) fn pass_through(&self, uri: &str, acp: Value) -> Result<u64, String> {
+        self.lock().pass_through(uri, acp)
+    }
+
+    /// Show a notice that no chat has a place for.
+    pub(crate) fn notify(&self, uri: &str, notice: &notices::Notice) {
+        self.lock().notify(uri, notice);
     }
 
     /// Apply `actions` to a chat if no turn runs in it; says whether it did.
@@ -2964,10 +2975,17 @@ async fn read_history<S, P, A, M>(
         entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
         let read = (entry.record.clone(), entry.extras.unopened);
         // Why the last read failed says nothing of this one.
-        let acp = entry.state.meta.as_ref().and_then(|meta| meta.get("acp"));
-        if acp.is_some_and(|acp| acp["method"] == "session/load") {
+        let failed = |meta: &serde_json::Map<String, Value>| {
+            meta.get("acp")
+                .is_some_and(|acp| acp["method"] == "session/load")
+        };
+        let meta = entry.state.meta.as_ref();
+        if meta.is_some_and(|meta| failed(meta) || notices::unread(meta)) {
             drop(core.update_meta(uri, |meta| {
-                meta.remove("acp");
+                if failed(meta) {
+                    meta.remove("acp");
+                }
+                notices::reading(meta);
             }));
         }
         read
@@ -4811,13 +4829,9 @@ where
     }
     if !started.takes_client_tools && core.has_client_tools(uri) {
         tracing::info!(surface = "agent_host", session = %record.id, "the session's agent cannot call the tools its clients lend");
-        drop(core.update_meta(uri, |meta| {
-            let error = dispatchable::NO_CLIENT_TOOLS;
-            meta.insert(
-                "acp".to_owned(),
-                json!({"method": "session/activeClientSet", "error": error}),
-            );
-        }));
+        let error = dispatchable::NO_CLIENT_TOOLS;
+        let acp = json!({"method": "session/activeClientSet", "error": error});
+        drop(core.pass_through(uri, acp));
     }
     core.opened(uri);
     if record.provider == ProviderKind::Claude

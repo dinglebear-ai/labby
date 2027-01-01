@@ -12,6 +12,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
 - **file stash:** the metadata database moves to schema v7 at the first start.
   Older binaries cannot open it, so back up the whole Stash root first. See
   [Upgrading existing Stash state](docs/services/STASH.md#upgrading-existing-stash-state).
+- **sign-in:** the auth database moves to schema v23 at the first start. Older
+  binaries refuse to open it, so back it up first. A sign-in to a connected
+  server that is open during the upgrade has to be started again; servers that
+  are already signed in stay signed in.
 
 ### Skills
 
@@ -26,6 +30,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   skills it uses with `only_skills`; an older Labby refuses a config file with that key.
 - **gateway:** `secret_header_values` keeps the value of any request header, such as
   `X-API-Key`, outside the config file, like bearer tokens and environment values.
+- **stash:** apps hear when a file or an artifact changes. MCP's
+  `subscriptions/listen` takes `stash://me/files/<id>` addresses and tells when the
+  list of files changes. `GET /v1/stash/changes` tells a signed-in app the same,
+  also for artifacts that are off for agents. See
+  [Hearing about changes](docs/services/STASH.md#hearing-about-changes).
 - **stash:** public links. `stash.public_links.create` makes an address,
   `/s/<slug>`, that opens one file for whoever has it. The owner can choose the
   slug and set an end, a password, email domains a visitor must sign in with, and

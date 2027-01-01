@@ -538,16 +538,8 @@ async fn assert_mcp_transition_readback(
                 mutation["previous"]["services"]["built_in_upstream_apis_enabled"],
                 true
             );
-            let (ok, text) = read(
-                "setup",
-                "settings.state",
-                serde_json::json!({"section":"features"}),
-            )
-            .await;
-            assert!(ok, "{key} readback: {text}");
-            let settings = mcp_action_data(&text, "setup", "settings.state");
             assert_eq!(
-                settings["values"]["services.built_in_upstream_apis_enabled"], false,
+                mutation["services"]["built_in_upstream_apis_enabled"], false,
                 "persisted settings must match the requested disabled policy"
             );
             true
@@ -934,25 +926,6 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
             serde_json::json!([{"key":"LABBY_LOG", "value":expected_log}]),
             "{} must start with the exact owned staged entry",
             intent.key()
-        );
-    }
-    if intent.key() == "setup:settings.update" {
-        let before = runner
-            .call(
-                "setup",
-                "settings.state",
-                serde_json::json!({"section":"features"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-            .await
-            .expect("settings baseline readback");
-        assert_ne!(before.is_error, Some(true));
-        let before = mcp_action_data(&result_text(&before), "setup", "settings.state");
-        assert_eq!(
-            before["values"]["services.built_in_upstream_apis_enabled"], true,
-            "settings policy must begin enabled"
         );
     }
     let baseline = match intent.key().as_str() {

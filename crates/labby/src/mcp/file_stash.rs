@@ -17,6 +17,9 @@ use crate::mcp::context::{
 };
 use crate::mcp::server::LabMcpServer;
 
+mod changes;
+pub(crate) use changes::tell_stash_changes;
+
 pub(crate) const TEMPLATE_URI: &str = "stash://me/files/{file_id}";
 /// Request-scoped Stash owner selection. This value chooses a scope; it grants
 /// no authority and is always re-evaluated against the verified caller.
@@ -842,6 +845,8 @@ fn forbidden() -> ToolError {
 
 #[cfg(all(test, target_os = "linux", feature = "gateway"))]
 mod agent_tests;
+#[cfg(all(test, target_os = "linux", feature = "gateway"))]
+mod changes_tests;
 
 #[cfg(test)]
 mod tests {

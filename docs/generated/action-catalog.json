@@ -7070,7 +7070,7 @@
   {
     "service": "setup",
     "action": "settings.update",
-    "description": "Update non-secret operator settings with validation",
+    "description": "Kept for older clients: saves a retired switch that no longer changes anything. Use settings.config.update for settings",
     "destructive": true,
     "requires_admin": true,
     "required_scopes": [
@@ -7084,7 +7084,7 @@
         "name": "services.built_in_upstream_apis_enabled",
         "ty": "boolean",
         "required": true,
-        "description": "Enable built-in upstream API service integrations"
+        "description": "Retired switch; no built-in service reads it"
       }
     ],
     "returns": "SettingsState",
@@ -7092,7 +7092,7 @@
       "cli": false,
       "mcp": true,
       "api": true,
-      "web_ui": true
+      "web_ui": false
     },
     "requires_http_subject": false,
     "auth_posture": "requires lab:admin in addition to the selected transport authentication",

@@ -412,6 +412,61 @@ async fn token_exchange_carries_canonical_resource_indicator() {
     );
 }
 
+/// A server whose sign-in page is on another origin than its issuer and sends
+/// no `iss` works only while the administrator lists that origin.
+#[tokio::test]
+async fn a_listed_sign_in_origin_may_answer_without_iss() {
+    let h = Harness::new().await;
+    h.mount_no_resource_metadata().await;
+    h.mount_metadata(
+        Some(&h.selected_issuer()),
+        Some(&["S256"]),
+        Some((
+            "https://login.example/authorize",
+            &format!("{}/token", h.as_url()),
+        )),
+    )
+    .await;
+    h.mount_token_endpoint().await;
+
+    let mut cfg = h.upstream_cfg(preregistered());
+    let unlisted = h.manager(cfg.clone());
+    assert!(matches!(
+        unlisted.begin_authorization("alice").await,
+        Err(OauthError::IssuerMismatch(_))
+    ));
+
+    cfg.oauth.as_mut().unwrap().additional_endpoint_origins = vec!["https://login.example".into()];
+    let begin = h
+        .manager(cfg.clone())
+        .begin_authorization("alice")
+        .await
+        .expect("begin");
+    let state = Url::parse(&begin.authorization_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .expect("state");
+    // A second manager, as after a restart.
+    let resumed = h.manager(cfg);
+    assert!(matches!(
+        resumed
+            .complete_authorization_callback_with_issuer(
+                "alice",
+                "fake-code",
+                &state,
+                Some("https://other.example"),
+            )
+            .await,
+        Err(OauthError::IssuerMismatch(_))
+    ));
+    resumed
+        .complete_authorization_callback("alice", "fake-code", &state)
+        .await
+        .expect("exchange");
+}
+
 #[tokio::test]
 async fn issuer_missing_returns_issuer_mismatch() {
     let h = Harness::new().await;
@@ -546,6 +601,48 @@ async fn dynamic_begin_authorization_reregisters_when_pending_client_is_stale() 
         .filter(|request| request.method.as_str() == "POST" && request.url.path() == "/register")
         .count();
     assert_eq!(register_count, 1);
+}
+
+/// A sign-in saved by a Labby that did not keep the token endpoint cannot be
+/// finished, and says what to do instead of failing with an internal error.
+#[tokio::test]
+async fn a_sign_in_from_before_the_update_asks_to_start_again() {
+    let h = Harness::new().await;
+    h.mount_no_resource_metadata().await;
+    h.mount_metadata(Some(&h.selected_issuer()), Some(&["S256"]), None)
+        .await;
+    h.mount_token_endpoint().await;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    let cfg = h.upstream_cfg(preregistered());
+    h.sqlite
+        .save_upstream_oauth_state(labby_auth::types::UpstreamOauthStateRow {
+            upstream_name: cfg.name.clone(),
+            subject: "alice".into(),
+            csrf_token: "old-state".into(),
+            pkce_verifier: "verifier".into(),
+            expected_issuer: Some(h.selected_issuer()),
+            require_issuer: false,
+            requested_scopes: Vec::new(),
+            token_endpoint: None,
+            redirect_uri: None,
+            created_at: now,
+            expires_at: now + 300,
+        })
+        .await
+        .unwrap();
+    let error = h
+        .manager(cfg)
+        .complete_authorization_callback("alice", "fake-code", "old-state")
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), "oauth_state_invalid");
+    assert!(error.to_string().contains("start it again"), "{error}");
 }
 
 #[tokio::test]
