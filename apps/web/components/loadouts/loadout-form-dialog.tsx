@@ -71,6 +71,11 @@ function SelectionGroup({ title, description, options, selected, onChange }: {
   </div>
 }
 
+/** Lists of single items have no control here, but a save must not drop them: without a list the loadout holds everything. */
+function heldItems({ skills, snippets, files }: GatewayLoadout): Pick<GatewayLoadoutInput, 'skills' | 'snippets' | 'files'> {
+  return { ...(skills ? { skills } : {}), ...(snippets ? { snippets } : {}), ...(files ? { files } : {}) }
+}
+
 export function LoadoutFormDialog({ open, loadout, gatewayOptions, gatewayOptionsLoading = false, gatewayOptionsError = null, serviceOptions, onOpenChange, onSave }: {
   open: boolean; loadout: GatewayLoadout | null; gatewayOptions: LoadoutOption[]; gatewayOptionsLoading?: boolean; gatewayOptionsError?: string | null; serviceOptions: LoadoutOption[];
   onOpenChange: (v: boolean) => void; onSave: (original: string | null, draft: GatewayLoadoutInput) => Promise<void>
@@ -105,7 +110,7 @@ export function LoadoutFormDialog({ open, loadout, gatewayOptions, gatewayOption
         {enabledCount === 0 && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">Enable at least one capability category.</div>}
         {error && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">{error}</div>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={!canSave} onClick={async () => { setSaving(true); setError(null); try { await onSave(loadout?.name ?? null, { name: draft.name.trim(), description: draft.description?.trim() || null, upstreams: uniq(draft.upstreams), services: uniq(draft.services), expose_tools: draft.expose_tools, expose_resources: draft.expose_resources, expose_prompts: draft.expose_prompts, expose_skills: draft.expose_skills, expose_code_mode: draft.expose_code_mode }); onOpenChange(false) } catch (e) { setError(getErrorMessage(e, 'Failed to save Loadout')) } finally { setSaving(false) } }}>{saving && <Loader2 className="size-4 animate-spin" />}{loadout ? 'Save changes' : 'Create Loadout'}</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={!canSave} onClick={async () => { setSaving(true); setError(null); try { await onSave(loadout?.name ?? null, { name: draft.name.trim(), description: draft.description?.trim() || null, upstreams: uniq(draft.upstreams), services: uniq(draft.services), expose_tools: draft.expose_tools, expose_resources: draft.expose_resources, expose_prompts: draft.expose_prompts, expose_skills: draft.expose_skills, expose_code_mode: draft.expose_code_mode, ...heldItems(draft) }); onOpenChange(false) } catch (e) { setError(getErrorMessage(e, 'Failed to save Loadout')) } finally { setSaving(false) } }}>{saving && <Loader2 className="size-4 animate-spin" />}{loadout ? 'Save changes' : 'Create Loadout'}</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 }

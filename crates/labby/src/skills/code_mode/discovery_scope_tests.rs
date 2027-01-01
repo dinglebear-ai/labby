@@ -130,7 +130,12 @@ async fn discovery_scope_does_not_contact_an_excluded_skill_upstream() {
 
 #[test]
 fn an_invalid_uri_is_reported_in_one_readable_sentence() {
-    let error = uri_allowed("nope", &ToolScope::default()).unwrap_err();
+    let error = uri_allowed(
+        "nope",
+        &ToolScope::default(),
+        &SkillRegistryContext::first_party_only(),
+    )
+    .unwrap_err();
     assert_eq!(error.kind(), "invalid_param");
     assert_eq!(
         error.user_message(),

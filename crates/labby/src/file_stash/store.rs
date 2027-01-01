@@ -51,18 +51,39 @@ pub(crate) enum FileStashStoreError {
 }
 
 /// Who reads or changes the Stash for its owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Reader {
     /// The person, in Labby's own pages and apps.
     Person,
     /// An agent, for which a file that is off does not exist.
     Agent,
+    /// An agent whose loadout lists its files, as a JSON array of file IDs. No
+    /// other file exists for it.
+    Loadout(Arc<str>),
 }
 
 impl Reader {
-    const fn is_agent(self) -> bool {
-        matches!(self, Self::Agent)
+    /// An agent that holds only these files.
+    pub(crate) fn loadout(file_ids: &std::collections::BTreeSet<String>) -> Self {
+        Self::Loadout(serde_json::json!(file_ids).to_string().into())
     }
+
+    /// The value for the parameter of [`visible_to`].
+    pub(super) fn filter(&self) -> Option<&str> {
+        match self {
+            Self::Person => None,
+            Self::Agent => Some("*"),
+            Self::Loadout(file_ids) => Some(file_ids),
+        }
+    }
+}
+
+/// SQL that keeps the rows of `files`, under `alias` such as `f.`, that a
+/// [`Reader`] sees. `param` is the one that holds [`Reader::filter`].
+pub(super) fn visible_to(alias: &str, param: u8) -> String {
+    format!(
+        "(?{param} IS NULL OR ({alias}agent_access=1 AND (?{param}='*' OR {alias}file_id IN (SELECT value FROM json_each(?{param})))))"
+    )
 }
 
 /// Which files a listing has.
@@ -654,7 +675,7 @@ impl FileStashStore {
             let declared = i64::try_from(declared_bytes).map_err(|_| FileStashStoreError::QuotaExceeded)?;
             let replaces = match &kind {
                 UploadKind::Replace(reader) => {
-                    versions::replaceable_file(&tx, &owner, &collision_key, *reader)?
+                    versions::replaceable_file(&tx, &owner, &collision_key, reader.clone())?
                 }
                 UploadKind::New | UploadKind::Artifact(_) => None,
             };
@@ -896,12 +917,12 @@ impl FileStashStore {
                  AND (f.created_at<?2 OR (f.created_at=?2 AND (?3='' OR f.file_id<?3))) \
                  AND (?5 IS NULL OR f.folder=?5) \
                  AND (?6 IS NULL OR instr(CASE WHEN f.folder='' THEN f.collision_key ELSE substr(f.collision_key,length(f.folder)+2) END,?6)>0) \
-                 AND (?7=0 OR f.agent_access=1) \
+                 AND {visible_f} \
                  AND (?8 IS NULL OR (a.artifact_id=?8 AND a.owner_principal_id=?1)) \
-                 ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4"
+                 ORDER BY f.created_at DESC,f.file_id DESC LIMIT ?4",visible_f=visible_to("f.",7)
             )).map_err(FileStashStoreError::sqlite)?;
             let rows = statement.query_map(
-                params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),filter.folder,filter.search,filter.reader.is_agent(),filter.artifact_id],
+                params![principal, after_created, after_id, i64::try_from(limit).unwrap_or(i64::MAX),filter.folder,filter.search,filter.reader.filter(),filter.artifact_id],
                 |row| owner_refs.file(&principal, row),
             ).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>, _>>().map_err(FileStashStoreError::sqlite)
@@ -926,8 +947,8 @@ impl FileStashStore {
         let owner_refs = self.owner_refs.clone();
         self.with_read_connection(move |connection| {
             connection.query_row(
-                &format!("SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.file_id=?2 AND {LIVE} AND (?3=0 OR f.agent_access=1) AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))"),
-                params![principal,file_id,reader.is_agent()],
+                &format!("SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.file_id=?2 AND {LIVE} AND {visible_f} AND (f.owner_principal_id=?1 OR EXISTS(SELECT 1 FROM grants g WHERE g.file_id=f.file_id AND g.grantee_principal_id=?1 AND g.state='active'))",visible_f=visible_to("f.",3)),
+                params![principal,file_id,reader.filter()],
                 |row| owner_refs.file(&principal, row),
             ).optional().map_err(FileStashStoreError::sqlite)?.ok_or(FileStashStoreError::NotFound)
         }).await
@@ -948,11 +969,14 @@ impl FileStashStore {
         let owner_refs = self.owner_refs.clone();
         self.stage_checked(
             move |tx| {
-                if reader.is_agent() {
+                if reader.filter().is_some() {
                     let off = tx
                         .query_row(
-                            "SELECT agent_access=0 FROM files WHERE file_id=?1",
-                            [&file_id],
+                            &format!(
+                                "SELECT NOT {} FROM files WHERE file_id=?1",
+                                visible_to("", 2)
+                            ),
+                            params![file_id, reader.filter()],
                             |row| row.get(0),
                         )
                         .optional()
@@ -1072,8 +1096,8 @@ impl FileStashStore {
         self.with_read_connection(move |connection| {
             // Enumerate owned and granted rows through their existing indexes.
             // UNION retains one row per file even if visibility sources overlap.
-            let mut statement = connection.prepare(&format!("SELECT folder,COUNT(*) FROM (SELECT file_id,folder FROM files WHERE {LIVE} AND owner_principal_id=?1 AND (?4=0 OR agent_access=1) UNION SELECT f.file_id,f.folder FROM grants g JOIN files f ON f.file_id=g.file_id WHERE g.grantee_principal_id=?1 AND g.state='active' AND {LIVE} AND (?4=0 OR f.agent_access=1)) WHERE (?2 IS NULL OR folder>?2) GROUP BY folder ORDER BY folder LIMIT ?3")).map_err(FileStashStoreError::sqlite)?;
-            let rows = statement.query_map(params![principal,after,limit as i64,reader.is_agent()], |row| Ok((row.get(0)?,row.get::<_,i64>(1)? as u64))).map_err(FileStashStoreError::sqlite)?;
+            let mut statement = connection.prepare(&format!("SELECT folder,COUNT(*) FROM (SELECT file_id,folder FROM files WHERE {LIVE} AND owner_principal_id=?1 AND {visible} UNION SELECT f.file_id,f.folder FROM grants g JOIN files f ON f.file_id=g.file_id WHERE g.grantee_principal_id=?1 AND g.state='active' AND {LIVE} AND {visible_f}) WHERE (?2 IS NULL OR folder>?2) GROUP BY folder ORDER BY folder LIMIT ?3",visible=visible_to("",4),visible_f=visible_to("f.",4))).map_err(FileStashStoreError::sqlite)?;
+            let rows = statement.query_map(params![principal,after,limit as i64,reader.filter()], |row| Ok((row.get(0)?,row.get::<_,i64>(1)? as u64))).map_err(FileStashStoreError::sqlite)?;
             rows.collect::<std::result::Result<Vec<_>,_>>().map_err(FileStashStoreError::sqlite)
         }).await
     }
@@ -1101,14 +1125,14 @@ impl FileStashStore {
         self.with_read_connection(move |connection| {
             let mut statement = connection
                 .prepare(&format!(
-                    "SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1)"
+                    "SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND {visible_f}",visible_f=visible_to("f.",3)
                 ))
                 .map_err(FileStashStoreError::sqlite)?;
             file_ids
                 .iter()
                 .map(|file_id| {
                     statement
-                        .query_row(params![owner, file_id, reader.is_agent()], |row| {
+                        .query_row(params![owner, file_id, reader.filter()], |row| {
                             owner_refs.file(&owner, row)
                         })
                         .optional()
@@ -1130,11 +1154,11 @@ impl FileStashStore {
         self.with_read_connection(move |connection| {
             let mut statement = connection
                 .prepare(&format!(
-                    "SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.owner_principal_id=?1 AND f.folder=?2 AND {LIVE} AND (?3=0 OR f.agent_access=1) ORDER BY f.created_at,f.file_id"
+                    "SELECT {FILE_COLUMNS} FROM {FILE_ROWS} WHERE f.owner_principal_id=?1 AND f.folder=?2 AND {LIVE} AND {visible_f} ORDER BY f.created_at,f.file_id",visible_f=visible_to("f.",3)
                 ))
                 .map_err(FileStashStoreError::sqlite)?;
             let rows = statement
-                .query_map(params![owner, folder, reader.is_agent()], |row| {
+                .query_map(params![owner, folder, reader.filter()], |row| {
                     owner_refs.file(&owner, row)
                 })
                 .map_err(FileStashStoreError::sqlite)?;
@@ -1506,7 +1530,7 @@ fn stage_deletes(
 ) -> Result<Vec<String>> {
     let mut statement = c
         .prepare(&format!(
-            "DELETE FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE} AND (?3=0 OR agent_access=1) RETURNING blob_key"
+            "DELETE FROM files WHERE file_id=?2 AND owner_principal_id=?1 AND {LIVE} AND {visible} RETURNING blob_key",visible=visible_to("",3)
         ))
         .map_err(FileStashStoreError::sqlite)?;
     let mut blob_keys = Vec::with_capacity(file_ids.len());
@@ -1514,7 +1538,7 @@ fn stage_deletes(
         // They go with the file's row.
         blob_keys.extend(artifacts::version_blobs(c, file_id)?);
         let key = statement
-            .query_row(params![owner, file_id, reader.is_agent()], |row| row.get(0))
+            .query_row(params![owner, file_id, reader.filter()], |row| row.get(0))
             .optional()
             .map_err(FileStashStoreError::sqlite)?
             .ok_or(FileStashStoreError::NotFound)?;

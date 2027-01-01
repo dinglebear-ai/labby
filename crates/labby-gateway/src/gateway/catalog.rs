@@ -835,7 +835,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "gateway.loadout.add",
-        description: "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode",
+        description: "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode, or holds single skills, snippets, and files",
         destructive: false,
         requires_admin: false,
         returns: "GatewayLoadoutConfig",
@@ -889,7 +889,7 @@ pub const ACTIONS: &[ActionSpec] = &[
                 name: "patch",
                 ty: "json",
                 required: true,
-                description: "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections",
+                description: "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections. skills (skill:// SKILL.md URIs), snippets (names) and files (File Stash IDs) each hold exactly the listed items; [] holds none, null goes back to no list",
             },
         ],
     },

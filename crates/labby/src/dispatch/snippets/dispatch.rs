@@ -230,6 +230,7 @@ async fn dispatch_inner_owned(
         .as_ref()
         .map(|context| context.execution_scope.clone())
         .unwrap_or_default();
+    within_loadout(action, &params, &execution_scope)?;
     let execution_caller = dispatch_context
         .as_ref()
         .map(|context| context.execution_caller.clone())
@@ -255,6 +256,10 @@ async fn dispatch_inner_owned(
             if agent {
                 list.retain_for_agents();
             }
+            list.snippets
+                .retain(|item| execution_scope.allows_snippet(&item.name));
+            list.diagnostics
+                .retain(|skipped| execution_scope.allows_snippet(&skipped.name));
             if dispatch_context
                 .as_ref()
                 .is_some_and(|ctx| !ctx.is_admin || !ctx.execution_caller.is_admin())
@@ -452,6 +457,37 @@ async fn dispatch_inner_owned(
             hint: None,
         }),
     }
+}
+
+/// A connection whose loadout lists its snippets has those and no others: it
+/// cannot name another one, save one, or bring its own source to run.
+fn within_loadout(action: &str, params: &Value, scope: &ToolScope) -> Result<(), ToolError> {
+    if !scope.lists_snippets() || matches!(action, "help" | "schema") {
+        return Ok(());
+    }
+    if matches!(action, "snippets.create" | "snippets.promote")
+        || (action == "snippets.exec" && params.get("body").is_some_and(|body| !body.is_null()))
+    {
+        return Err(ToolError::Forbidden {
+            message: "this connection holds only the snippets its loadout lists".into(),
+            required_scopes: Vec::new(),
+        });
+    }
+    match params.get("name").and_then(Value::as_str) {
+        Some(name) => require_listed(scope, name),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a snippet that the connection's loadout does not list.
+pub(super) fn require_listed(scope: &ToolScope, name: &str) -> Result<(), ToolError> {
+    if scope.allows_snippet(name) {
+        return Ok(());
+    }
+    Err(ToolError::Sdk {
+        sdk_kind: "not_found".into(),
+        message: format!("snippet `{name}` not found"),
+    })
 }
 
 /// Resolve a saved snippet for this kind of caller.
