@@ -819,18 +819,21 @@ impl AcpProviderRuntime {
             ))
         })?;
         let mut spec = spec.clone();
-        if key
+        let on_the_machine = key
             .account
             .as_ref()
-            .is_some_and(crate::accounts::is_machine_login)
-        {
+            .is_some_and(crate::accounts::is_machine_login);
+        // A Claude account with a process of its own has its login in a folder.
+        if on_the_machine || (key.provider == ProviderKind::Claude && key.account.is_some()) {
             let other = crate::accounts::OTHER_LOGIN_ENV;
             spec.env.retain(|name, _| !other.contains(&name.as_str()));
         }
         let grace = self.config.shutdown_grace;
         let events = self.events.clone();
         let home = match (&self.accounts, &key.account) {
-            (Some(accounts), Some(account)) if key.provider == ProviderKind::Codex => {
+            (Some(accounts), Some(account))
+                if key.provider == ProviderKind::Codex || !on_the_machine =>
+            {
                 Some(accounts.use_home(account))
             }
             _ => None,
@@ -2146,8 +2149,9 @@ fn split_account(
             env.push((name.clone(), value.expose().to_owned()));
         }
     }
-    let own_process =
-        provider == ProviderKind::Codex || crate::accounts::is_machine_login(&account.account_id);
+    let own_process = provider == ProviderKind::Codex
+        || crate::accounts::is_machine_login(&account.account_id)
+        || (session_env.is_empty() && account.env.contains_key(crate::accounts::CLAUDE_CONFIG_ENV));
     let account = own_process.then(|| account.account_id.clone());
     (
         ProcessKey {

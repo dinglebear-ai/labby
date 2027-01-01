@@ -7,6 +7,8 @@
 //! - **Claude**: the login yields a long-lived token; one from
 //!   `claude setup-token` run elsewhere can be pasted instead. It is sealed by the product's [`SecretSealer`] before it is written, and
 //!   reaches the adapter only as `CLAUDE_CODE_OAUTH_TOKEN`.
+//!   One made with Claude Code's own login (`claude`) has a folder where
+//!   Claude Code keeps it, and Labby holds nothing of it.
 //! - **Codex**: each account gets its own `CODEX_HOME`, where the login writes
 //!   `auth.json`. Codex refreshes it itself, so Labby holds no Codex token.
 //!   One made with "Continue with ChatGPT" is held and renewed by Labby
@@ -22,6 +24,7 @@
 
 mod borrowed;
 pub(crate) mod chatgpt;
+mod claude;
 pub(crate) mod codex;
 mod homes;
 mod lending;
@@ -58,8 +61,8 @@ pub use lending::{
     NextAccount, Renewed, SharedAccount, SharedPool, is_relay_key,
 };
 pub(crate) use login::login_refused;
-pub(crate) use machine::OTHER_LOGIN_ENV;
 pub use machine::is as is_machine_login;
+pub(crate) use machine::{CLAUDE_CONFIG_ENV, OTHER_LOGIN_ENV};
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
 pub(crate) use usage::refused_at_limit;
@@ -151,6 +154,10 @@ pub struct Account {
     /// it renews and lends, so that no other machine signs in to it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chatgpt: bool,
+    /// Whether it is a Claude account whose login Claude Code keeps itself, in a
+    /// folder of the account's own on this machine.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub claude_code: bool,
     /// When it was added.
     pub created_at: jiff::Timestamp,
     /// Where it is from, when another of the owner's Labbys holds it.
@@ -188,6 +195,9 @@ pub struct Accounts {
     codex_root: PathBuf,
     codex_program: PathBuf,
     claude_program: PathBuf,
+    /// Claude Code's folder under the accounts with a stored token, where the
+    /// adapter's configuration sets one.
+    claude_folder: Option<PathBuf>,
     sealer: Arc<dyn SecretSealer>,
     sign_ins: sign_in::SignIns,
     claude_reports: usage::ClaudeReports,
@@ -210,8 +220,8 @@ impl std::fmt::Debug for Accounts {
 }
 
 impl Accounts {
-    /// Open or create the account file at `database` and keep Codex homes
-    /// under `codex_root`.
+    /// Open or create the account file at `database`, keep Codex homes under
+    /// `codex_root` and those of Claude Code in `claude-logins` beside it.
     pub fn open(
         database: &Path,
         codex_root: PathBuf,
@@ -238,6 +248,7 @@ impl Accounts {
             codex_root,
             codex_program: PathBuf::from("codex"),
             claude_program: PathBuf::from("claude"),
+            claude_folder: None,
             sealer,
             sign_ins: sign_in::SignIns::default(),
             claude_reports: usage::ClaudeReports::default(),
@@ -261,6 +272,20 @@ impl Accounts {
     #[must_use]
     pub fn with_claude_program(mut self, program: impl Into<PathBuf>) -> Self {
         self.claude_program = program.into();
+        self
+    }
+
+    /// Follow the environment that is configured for Claude's adapter, which
+    /// decides where the accounts with a stored token have their chats.
+    #[must_use]
+    pub fn with_claude_env(mut self, env: &BTreeMap<String, String>) -> Self {
+        let set = |name| {
+            env.get(name)
+                .filter(|value| !value.is_empty())
+                .and_then(|value| std::path::absolute(value).ok())
+        };
+        self.claude_folder =
+            set(CLAUDE_CONFIG_ENV).or_else(|| set("HOME").map(|home| home.join(".claude")));
         self
     }
 
@@ -393,10 +418,23 @@ impl Accounts {
         // Before its login is deleted.
         borrowed::can_be_removed(&record.account)?;
         self.cancel_sign_in_to(owner, account);
-        let has_home =
-            record.account.provider == ProviderKind::Codex && !record.account.machine_login;
-        if has_home {
-            let home = codex::home(&self.codex_root, account)?;
+        // A sign-in that is just being stored cannot be stopped, and can turn a
+        // Claude account with a token into one with a folder. Held until the
+        // account is gone, so that none starts either.
+        let _turn = self
+            .turn_of(account, || self.cancel_sign_in_to(owner, account))
+            .await;
+        let home = match record.account.provider {
+            _ if record.account.machine_login => None,
+            ProviderKind::Codex => Some(codex::home(&self.codex_root, account)?),
+            // An id that names no folder has none.
+            _ => claude::home(&self.codex_root, account).ok(),
+        };
+        let has_home = home.is_some();
+        if let Some(home) = home {
+            if record.account.provider == ProviderKind::Claude {
+                self.claude_code_sign_out(account, &home).await;
+            }
             crate::remove_tree(&home).await?;
         }
         let (owner, id) = (owner.clone(), account.clone());
@@ -457,6 +495,9 @@ impl Accounts {
                     Err(AgentHostError::InvalidRequest(why)) => (false, why),
                     Err(error) => return Err(error),
                 }
+            }
+            ProviderKind::Claude if record.account.claude_code => {
+                self.claude_code_status(&record).await?
             }
             ProviderKind::Claude => match self.claude_token(&record) {
                 Ok(_) => (
@@ -666,6 +707,8 @@ impl Accounts {
             let home = codex::home(&self.codex_root, &account.id).ok()?;
             let written = std::fs::metadata(home.join(LOGIN_FILE)).ok()?.modified();
             format!("{:?}", written.ok()?)
+        } else if account.claude_code {
+            claude::which(&claude::home(&self.codex_root, &account.id).ok()?)?
         } else if let Some(mirrored) = &record.mirrored {
             let lender = self.lender.get();
             reachable = lender.is_some_and(|lender| lender.answers(owner));
@@ -829,7 +872,8 @@ impl AccountResolver for Accounts {
         to: &AccountId,
         session: &str,
     ) -> Result<()> {
-        if from.env.contains_key(machine::CLAUDE_CONFIG_ENV) {
+        // The others that Claude Code signs in share theirs by links.
+        if machine::is(&from.account_id) && from.env.contains_key(CLAUDE_CONFIG_ENV) {
             return Err(AgentHostError::InvalidRequest(
                 "this machine's own Claude login keeps its chats in a folder of its own, so this chat cannot go on under another account".into(),
             ));
@@ -1044,6 +1088,9 @@ impl Accounts {
                 account_id: record.account.id,
                 env: self.machine.env(provider)?,
             });
+        }
+        if record.account.claude_code {
+            return self.claude_code_launch(&record).await;
         }
         if provider == ProviderKind::Claude {
             let token = self.claude_token(&record)?;

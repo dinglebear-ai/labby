@@ -416,7 +416,7 @@ pub(super) async fn signed_in(
     }
 }
 
-fn private_dir(path: &Path, may_exist: bool) -> Result<()> {
+pub(super) fn private_dir(path: &Path, may_exist: bool) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(may_exist);
     #[cfg(unix)]
