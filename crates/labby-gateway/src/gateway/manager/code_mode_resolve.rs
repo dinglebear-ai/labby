@@ -137,6 +137,11 @@ impl GatewayManager {
                     routed_tool_for_upstream(&pool, upstream, oauth_subject, tool).await
                 {
                     matches.push((upstream.name.clone(), candidate));
+                } else {
+                    matches.extend(
+                        self.linked_callback_candidates(upstream, oauth_subject, tool, lookup)
+                            .await,
+                    );
                 }
                 continue;
             }
@@ -157,6 +162,10 @@ impl GatewayManager {
                 .iter()
                 .find(|candidate| candidate.tool.name.as_ref() == tool)
             else {
+                matches.extend(
+                    self.linked_callback_candidates(upstream, oauth_subject, tool, lookup)
+                        .await,
+                );
                 continue;
             };
 
@@ -175,6 +184,33 @@ impl GatewayManager {
         }
         matches.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(matches)
+    }
+
+    /// The same for what is behind UPSTREAM when it is a linked Labby. A widget
+    /// it passed on calls TOOL by the name its own server knows. The rules
+    /// apply to the whole server behind the link, as they would to one
+    /// configured here.
+    async fn linked_callback_candidates(
+        &self,
+        upstream: &UpstreamConfig,
+        oauth_subject: Option<&str>,
+        tool: &str,
+        lookup: CallbackToolLookup,
+    ) -> Vec<(String, UpstreamTool)> {
+        self.linked_callback_tools(upstream, oauth_subject, tool)
+            .await
+            .into_iter()
+            .filter(|(candidate, siblings)| match lookup {
+                CallbackToolLookup::LegacyAnyExposed => true,
+                CallbackToolLookup::DirectMcpApp => {
+                    tool_is_mcp_app_host_visible_for_config(candidate, siblings, upstream)
+                }
+                CallbackToolLookup::SiblingOfMcpApp => {
+                    upstream_has_mcp_app_ui_owner_for_config(siblings, upstream)
+                }
+            })
+            .map(|(candidate, _)| (upstream.name.clone(), candidate))
+            .collect()
     }
 
     /// Every upstream tool named `tool` (bare or `<upstream>::<tool>`) that this
@@ -420,6 +456,28 @@ impl GatewayManager {
                 })
             }
         }
+    }
+
+    /// The configured upstreams that a run under SCOPE can call, for guidance.
+    pub(super) async fn canonical_code_mode_names(
+        &self,
+        scope: &labby_codemode::ToolScope,
+    ) -> BTreeSet<String> {
+        let allowed = self.scope_upstreams(scope).await;
+        self.config
+            .read()
+            .await
+            .upstream
+            .iter()
+            .filter(|upstream| {
+                upstream.enabled
+                    && is_routable(upstream.priority)
+                    && allowed
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(&upstream.name))
+            })
+            .map(|upstream| upstream.name.clone())
+            .collect()
     }
 
     /// The configured upstream names in two sets, from one configuration:

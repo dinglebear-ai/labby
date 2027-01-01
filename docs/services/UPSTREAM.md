@@ -1,7 +1,7 @@
 ---
 title: "Upstream MCP Proxy"
 created: "2026-07-30"
-updated: "2026-12-27"
+updated: "2026-12-29"
 ---
 
 # Upstream MCP Proxy
@@ -766,6 +766,37 @@ When upstream tools are merged into the lab tool catalog:
 
 Upstream tools appear alongside built-in tools in `list_tools()`. Callers do not need to know whether a tool is built-in or proxied.
 
+## Linked Labbys
+
+An upstream can be another Labby. With Code Mode on, Code Mode here also finds
+and calls the tools behind it by their own names: `tracker::find`, not only
+`main::codemode`. Saved snippets are found and run the same way, and so are the
+prompts and resources that the link passes on. Nothing has to be configured, but both Labbys need a version that
+supports it.
+
+```toml
+[[upstream]]
+name = "main"
+url = "https://labby.example.com/mcp"
+```
+
+- **Names:** a name that is already used here keeps its meaning here. The one
+  behind the link is then `main.tracker`, which always works. A link keeps its
+  names while it is down.
+- **Permissions:** the linked Labby shows and runs only what it would for the
+  same caller in its own Code Mode. In a read-only run here it runs only tools
+  that are read-only there.
+- **Exposure:** `expose_tools` on the link matches these tools as
+  `tracker::find`. `["codemode*", "tracker::*"]` passes on one server, and
+  `["codemode*"]` none.
+- **When it is down:** its tools leave the search results, and a call to one says
+  that the link could not be reached.
+- **Size:** a link that lists more than 5,000 entries, or more bytes than one
+  response may have, is left out. Narrow what it exposes.
+
+MCP `tools/list` does not change. See the
+[contract](../contracts/linked-labby.md) for loops, chains and the wire format.
+
 ## Exposure Filtering
 
 Each upstream may optionally restrict which discovered primitives become visible
@@ -782,7 +813,7 @@ What each allowlist matches:
 
 | Field | Matched against |
 |-------|-----------------|
-| `expose_tools` | the tool name the upstream advertises |
+| `expose_tools` | the tool name the upstream advertises; `<namespace>::<tool>` for what is behind a [linked Labby](#linked-labbys) |
 | `expose_resources` | the bare, upstream-native resource URI — the form reported by `gateway.discovered_resources`, **not** the `lab://upstream/{name}/…` rewrite |
 | `expose_prompts` | the bare prompt name the upstream advertises, or the `{upstream}/{name}` namespaced form reported by `gateway.discovered_prompts` — either spelling works |
 

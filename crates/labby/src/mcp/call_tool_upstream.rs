@@ -31,6 +31,7 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
 use labby_gateway::trace_context::inject_outbound_tool_trace;
+use labby_gateway::upstream::pool::linked_wire::{clear_mark, mark, marked_hops, marked_read_only};
 use labby_gateway::upstream::pool::{CapabilityCallError, TaskRouteAuthorization, UpstreamPool};
 use labby_gateway::upstream::tool_error::{mcp_error_data_kind, safety_hints_from_annotations};
 use labby_runtime::agent_error::sanitize_error_text;
@@ -45,12 +46,13 @@ use tracing::Instrument as _;
 use crate::dispatch::error::ToolError as DispatchToolError;
 use crate::mcp::context::{
     auth_context_from_extensions, oauth_upstream_subject_for_request, redacted_oauth_subject_label,
-    tool_execute_scope_allowed, upstream_tool_allowed_for_scope,
+    tool_execute_scope_allowed, upstream_tool_allowed_for_scope, upstream_tool_is_read_only,
 };
 use crate::mcp::envelope::{build_error, build_error_extra};
 use crate::mcp::error::canonical_kind;
 use crate::mcp::files_extension;
 use crate::mcp::handlers_tools::strip_resource_backed_ui_meta;
+use crate::mcp::linked_labby::LINKED_ROUTE;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::result_format::{
     error_result_from_envelope, estimate_tokens, estimate_tokens_args, format_dispatch_result,
@@ -667,6 +669,34 @@ impl LabMcpServer {
         } else {
             None
         };
+        // A tool behind a further Labby is called there by the name it was
+        // listed under; the marker tells that Labby so, and counts the hops. No
+        // other server gets to see it.
+        let linked = raw_resolved
+            .as_ref()
+            .and_then(|resolved| resolved.as_ref().ok())
+            .is_some_and(|(_, tool, _)| {
+                labby_gateway::upstream::pool::linked_wire::is_linked_tool(&tool.tool)
+            });
+        let mut upstream_request = upstream_request;
+        // The credential of the link can do more than the run behind the call.
+        let read_only_run = matches!(&raw_resolved, Some(Ok((_, _, route))) if *route == LINKED_ROUTE)
+            && (marked_read_only(upstream_request.meta.as_ref())
+                || !tool_execute_scope_allowed(auth_context_from_extensions(&context.extensions)));
+        if linked {
+            let hops = marked_hops(upstream_request.meta.as_ref()).unwrap_or(0);
+            mark(
+                &mut upstream_request.meta,
+                hops.saturating_add(1),
+                read_only_run,
+            );
+        } else {
+            clear_mark(&mut upstream_request.meta);
+        }
+        let pre_resolved_name = raw_resolved
+            .as_ref()
+            .and_then(|resolved| resolved.as_ref().ok())
+            .map(|(_, tool, _)| tool.tool.name.to_string());
         // Proxied upstream tools are never confirmed by Labby: the upstream
         // asks for its own confirmation through MRTR `input_required` /
         // elicitation, which the relay passes through untouched, and the
@@ -726,6 +756,8 @@ impl LabMcpServer {
                 .ensure_upstream_call_ready(upstream_name, Some(&raw_runtime_owner), None)
                 .await
             {
+                // Its link's own catalog does not hold a linked tool.
+                Ok(()) if linked => Ok(resolved_tool.clone()),
                 Ok(()) => match self.current_upstream_pool().await {
                     Some(pool) => pool
                         .healthy_tool_for_upstream(upstream_name, tool_name)
@@ -744,7 +776,8 @@ impl LabMcpServer {
                 Err(err) => Err(err),
             };
             if let Ok(current) = &current
-                && !upstream_tool_allowed_for_scope(caller_auth, &current.tool)
+                && (read_only_run && !upstream_tool_is_read_only(&current.tool)
+                    || !upstream_tool_allowed_for_scope(caller_auth, &current.tool))
                 && !(widget_resolved
                     && current.tool.annotations == resolved_tool.tool.annotations
                     && current.tool.meta == resolved_tool.tool.meta)
@@ -1106,6 +1139,7 @@ impl LabMcpServer {
             }
             if let Some(config) = owner_config {
                 let upstream_name = config.name.clone();
+                let upstream_tool = pre_resolved_name.unwrap_or_else(|| service.to_owned());
                 files_trace.upstream = Some(upstream_name.clone());
                 files_trace.oauth_subject = Some(oauth_subject.to_string());
                 tracing::debug!(
@@ -1123,7 +1157,7 @@ impl LabMcpServer {
                     .as_ref()
                     .map_or(0, estimate_tokens_args);
                 let mut upstream_params =
-                    prepare_upstream_tool_request(upstream_request.clone(), service);
+                    prepare_upstream_tool_request(upstream_request.clone(), &upstream_tool);
                 let outbound_trace =
                     inject_outbound_tool_trace(&mut upstream_params, request_trace.as_ref(), None)
                         .map_err(|error| {

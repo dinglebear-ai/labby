@@ -741,6 +741,10 @@ pub(crate) fn cached_upstream_tool(
     // chokepoint. Keyword-scoped: schema-semantic values (enum/const/default/
     // examples, pattern, $ref, property names) relay byte-identically.
     crate::gateway::projection::sanitize_upstream_tool_metadata(&mut tool);
+    // Only Labby itself says that a tool is behind a linked Labby.
+    if let Some(meta) = tool.meta.as_mut() {
+        meta.0.remove(super::linked_wire::LINKED_EXTENSION_KEY);
+    }
     let name = tool.name.to_string();
     // Fail closed for gateway-side safety gates: an upstream must explicitly
     // mark a tool read-only or non-destructive before widget callbacks may

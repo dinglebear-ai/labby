@@ -630,6 +630,87 @@ fn cli_action_cases() -> std::collections::BTreeSet<CliActionCase> {
             ],
         ),
         (
+            "oauth_relay:oauth_relay.add",
+            &[
+                "auth",
+                "relay",
+                "registry",
+                "register",
+                "--machine",
+                MISSING,
+                "--target-url",
+                "http://100.64.0.1:38935/callback/matrix-missing",
+                "--json",
+            ],
+        ),
+        (
+            "oauth_relay:oauth_relay.check",
+            &[
+                "auth",
+                "relay",
+                "registry",
+                "check",
+                "--machine",
+                MISSING,
+                "--json",
+            ],
+        ),
+        (
+            "oauth_relay:oauth_relay.disable",
+            &[
+                "auth",
+                "relay",
+                "registry",
+                "disable",
+                "--machine",
+                MISSING,
+                "--json",
+            ],
+        ),
+        (
+            "oauth_relay:oauth_relay.enable",
+            &[
+                "auth",
+                "relay",
+                "registry",
+                "enable",
+                "--machine",
+                MISSING,
+                "--json",
+            ],
+        ),
+        (
+            "oauth_relay:oauth_relay.list",
+            &["auth", "relay", "registry", "list", "--json"],
+        ),
+        (
+            "oauth_relay:oauth_relay.remove",
+            &[
+                "auth",
+                "relay",
+                "registry",
+                "remove",
+                "--machine",
+                MISSING,
+                "--yes",
+                "--json",
+            ],
+        ),
+        (
+            "oauth_relay:oauth_relay.update",
+            &[
+                "auth",
+                "relay",
+                "registry",
+                "register",
+                "--machine",
+                MISSING,
+                "--target-url",
+                "http://100.64.0.2:38935/callback/matrix-missing",
+                "--json",
+            ],
+        ),
+        (
             "server_logs:server_logs.query",
             &["logs", "--query", MISSING, "--json"],
         ),
@@ -811,7 +892,7 @@ fn mutation_capable_cli_services_are_explicit_and_disposable() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         mutable,
-        std::collections::BTreeSet::from(["gateway", "setup", "snippets"])
+        std::collections::BTreeSet::from(["gateway", "oauth_relay", "setup", "snippets"])
     );
     let known = action_matrix::intents()
         .iter()
@@ -897,6 +978,37 @@ async fn stateful_cli_workflows_observe_mutations_and_always_roll_them_back() {
         action_scenarios::assert_sanitized(&absent.stdout, "snippets.absent");
         action_scenarios::assert_sanitized(&absent.stderr, "snippets.absent");
         record_observed_transition("snippets:snippets.remove");
+
+        // OAuth relays: register -> read -> turn off and on -> remove -> prove
+        // absence, all in the registry file of the owned home.
+        let relay = async |command: &[&str]| {
+            let args = [&["auth", "relay", "registry"], command, &["--json"]].concat();
+            let output = action_scenarios::run_cli(home, &args).await.unwrap();
+            action_scenarios::assert_success_json(&output, "oauth_relay workflow");
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        };
+        relay(&[
+            "register",
+            "--machine",
+            "matrix-relay",
+            "--target-url",
+            "http://100.64.0.1:38935/callback/matrix-relay",
+        ])
+        .await;
+        let listed = relay(&["list"]).await;
+        assert_eq!(listed["machines"][0]["machine_id"], "matrix-relay");
+        assert_eq!(listed["machines"][0]["disabled"], false);
+        record_observed_transition("oauth_relay:oauth_relay.add");
+        record_observed_success("oauth_relay:oauth_relay.list");
+        for (command, disabled) in [("disable", true), ("enable", false)] {
+            relay(&[command, "--machine", "matrix-relay"]).await;
+            let listed = relay(&["list"]).await;
+            assert_eq!(listed["machines"][0]["disabled"], disabled);
+            record_observed_transition(&format!("oauth_relay:oauth_relay.{command}"));
+        }
+        relay(&["remove", "--machine", "matrix-relay", "--yes"]).await;
+        assert_eq!(relay(&["list"]).await["machines"], serde_json::json!([]));
+        record_observed_transition("oauth_relay:oauth_relay.remove");
 
         // Setup: discard is destructive, but only the harness-owned draft may
         // be touched. Both dry-run interruption and authorized cleanup are

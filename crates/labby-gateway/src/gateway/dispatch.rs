@@ -113,18 +113,7 @@ pub async fn dispatch_with_manager_scoped(
     // Own only the selected async family on the heap. This keeps both the
     // caller future and the shared routing poll frame small on serving stacks.
     match action {
-        "gateway.ssh_hosts.list" => {
-            let home = super::discovery::home_dir().ok_or_else(|| ToolError::Sdk {
-                message: "gateway account home directory is unavailable".into(),
-                sdk_kind: "ssh_config_unavailable".into(),
-            })?;
-            let contents = read_ssh_config(&home).map_err(|_| ToolError::Sdk {
-                message: "gateway account SSH config could not be read within the listing limit"
-                    .into(),
-                sdk_kind: "ssh_config_unavailable".into(),
-            })?;
-            to_json(ssh_host_aliases(&contents))
-        }
+        "gateway.ssh_hosts.list" => to_json(ssh_hosts()?),
         "gateway.host.metrics" => to_json(
             own_dispatch_future(|| {
                 super::host_metrics::sample(
@@ -277,6 +266,23 @@ pub async fn dispatch_with_manager_scoped(
         }
         unknown => unknown_action(unknown),
     }
+}
+
+/// The hosts in the SSH configuration of the gateway's own account.
+///
+/// # Errors
+///
+/// `ssh_config_unavailable` when it cannot be read.
+pub fn ssh_hosts() -> Result<Vec<String>, ToolError> {
+    let home = super::discovery::home_dir().ok_or_else(|| ToolError::Sdk {
+        message: "gateway account home directory is unavailable".into(),
+        sdk_kind: "ssh_config_unavailable".into(),
+    })?;
+    let contents = read_ssh_config(&home).map_err(|_| ToolError::Sdk {
+        message: "gateway account SSH config could not be read within the listing limit".into(),
+        sdk_kind: "ssh_config_unavailable".into(),
+    })?;
+    Ok(ssh_host_aliases(&contents))
 }
 
 fn ssh_host_aliases(contents: &str) -> Vec<String> {

@@ -172,10 +172,9 @@ operator-visible.
 ## Storage And Recovery
 
 Managed Skill Artifacts live beneath `$LABBY_HOME/artifacts`; operator-provided
-directory Skills remain a separate input under `$LABBY_HOME/skills`. Files of a
-directory or git source Skill are served as UTF-8 text: any other file, such as a
-picture, is left out with a logged warning and the rest of the Skill is served.
-`.git`, `__pycache__`, `.DS_Store`, and `Thumbs.db` are never part of a Skill.
+directory Skills remain a separate input under `$LABBY_HOME/skills`.
+`.git`, `__pycache__`, `.DS_Store`, and `Thumbs.db` are never part of a directory
+or git source Skill.
 The Artifact store uses immutable revisions plus a durable, checksummed library
 authority. Publication commits durable authority before installing the exact
 candidate generation. On startup, Labby reconstructs the committed active

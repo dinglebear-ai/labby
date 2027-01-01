@@ -13,11 +13,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
-import { addSkillSource, listSkillSources, readSourceSkill, removeSkillSource, syncSkillSources, type SkillReadout, type SkillSource, type SourceSkill } from '@/lib/api/skill-sources-client'
+import { addSkillSource, listSkillSources, readSourceSkill, removeSkillSource, syncSkillSources, type SkillCopy, type SkillReadout, type SkillSource, type SourceSkill } from '@/lib/api/skill-sources-client'
 import { getErrorMessage } from '@/lib/utils'
 
 type SourceChip = 'all' | 'failing'
-type SkillChip = 'all' | 'served' | 'off' | 'shadowed' | 'invalid'
+type SkillChip = 'all' | 'served' | 'unlisted' | 'off' | 'shadowed' | 'invalid'
 type View = 'repos' | 'skills'
 
 /** One row of the All skills view. */
@@ -25,6 +25,7 @@ export type SkillRow = { source: SkillSource; skill: SourceSkill }
 
 const SKILL_STATUS: Record<SourceSkill['status'], { label: string; tone: OrbitTone }> = {
   served: { label: 'Served', tone: 'success' },
+  unlisted: { label: 'Code Mode only', tone: 'neutral' },
   off: { label: 'Off', tone: 'neutral' },
   shadowed: { label: 'Shadowed', tone: 'neutral' },
   invalid: { label: 'Invalid', tone: 'error' },
@@ -51,6 +52,18 @@ export function skillSourceStatus(source: SkillSource): { label: string; tone: O
 export function suggestSourceName(url: string): string {
   const last = url.trim().replace(/\/+$/, '').split(/[/:]/).pop() ?? ''
   return last.replace(/\.git$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64)
+}
+
+/** A folder path as people read it: the server reports the top level as `.`. */
+export function folderLabel(folder: string): string {
+  return folder === '.' ? 'repository root' : folder
+}
+
+/** What sets a skipped copy apart from the one in use. */
+export function copyNote(copy: SkillCopy): string {
+  if (copy.reason) return copy.reason
+  if (copy.same_skill_md) return 'same SKILL.md'
+  return copy.description ? `different SKILL.md: ${copy.description}` : 'different SKILL.md'
 }
 
 const EMPTY_FORM = { name: '', url: '', ref: '', path: '', interval: '' }
@@ -207,7 +220,7 @@ export function SkillSourcesPage() {
   const skillColumns: OrbitColumn<SkillRow>[] = [
     { id: 'skill', label: 'Skill', width: '1.1fr', render: ({ skill }) => <OrbitCellName icon={<Brain />} tone="pink" mono>{skill.name}</OrbitCellName> },
     { id: 'description', label: 'Description', width: '2.2fr', render: ({ skill }) => <span className="orbit-muted" title={skill.description}>{skill.description ?? '—'}</span> },
-    { id: 'source', label: 'Repository', width: '.9fr', render: ({ source }) => <span className="orbit-mono orbit-muted" title={source.url}>{source.name}</span> },
+    { id: 'source', label: 'Repository', width: '.9fr', render: ({ source, skill }) => <span className="orbit-mono orbit-muted" title={skill.folder ? `${source.url} · ${folderLabel(skill.folder)}` : source.url}>{source.name}</span> },
     { id: 'status', label: 'Status', width: '.8fr', render: ({ skill }) => { const status = SKILL_STATUS[skill.status]; return <span title={skill.reason}><OrbitBadge tone={status.tone}>{status.label}</OrbitBadge></span> } },
   ]
 
@@ -236,7 +249,7 @@ export function SkillSourcesPage() {
           placeholder={view === 'repos' ? 'Filter repositories and skills' : 'Filter skills by name, description or repository'}
           chips={view === 'repos'
             ? [{ id: 'all', label: 'All', count: sources.length }, { id: 'failing', label: 'Failing', count: failingCount }]
-            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'off', label: 'Off', count: skillChipCount('off') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Invalid', count: skillChipCount('invalid') }]}
+            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'unlisted', label: 'Code Mode only', count: skillChipCount('unlisted') }, { id: 'off', label: 'Off', count: skillChipCount('off') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Invalid', count: skillChipCount('invalid') }]}
           active={view === 'repos' ? chip : skillChip}
           onChip={(id) => (view === 'repos' ? setChip(id as SourceChip) : setSkillChip(id as SkillChip))}>
           <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
@@ -286,6 +299,12 @@ export function SkillSourcesPage() {
                 <span className="font-mono text-aurora-text-muted">{reading.skill.uri}</span>
               </div>
               {reading.skill.reason ? <p className="text-xs text-aurora-text-muted">{reading.skill.reason}</p> : null}
+              {reading.skill.folder ? <p className="text-xs text-aurora-text-muted">Found in <span className="font-mono">{folderLabel(reading.skill.folder)}</span></p> : null}
+              {reading.skill.copies?.length ? <section className="grid gap-1.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-aurora-text-muted">Skipped copies ({reading.skill.copies.length})</h3>
+                <p className="text-xs text-aurora-text-muted">Each skill is served once. To use another copy, add the repository with that folder as its path.</p>
+                <ul className="grid gap-1 text-xs">{reading.skill.copies.map((copy) => <li key={copy.folder} className="line-clamp-2 break-words" title={copyNote(copy)}><span className="font-mono">{folderLabel(copy.folder)}</span><span className="text-aurora-text-muted"> · {copyNote(copy)}</span></li>)}</ul>
+              </section> : null}
               {readError ? <OrbitBanner title="The skill could not be read.">{readError}</OrbitBanner> : null}
               {!readout && !readError ? <p className="text-sm text-aurora-text-muted"><Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden="true" />Reading SKILL.md…</p> : null}
               {readout ? <>
@@ -310,14 +329,15 @@ export function SkillSourcesPage() {
             <div role="region" aria-label="Repository details" tabIndex={0} className="aurora-scrollbar flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain pr-1 focus-visible:outline-2 focus-visible:outline-aurora-accent-primary [&>*]:shrink-0">
             <dl className="grid grid-cols-[140px_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
               <dt className="text-aurora-text-muted">Ref</dt><dd className="font-mono text-xs">{detail.ref ?? 'default branch'}</dd>
-              <dt className="text-aurora-text-muted">Path</dt><dd className="font-mono text-xs">{detail.path ?? 'skills/ or repository root'}</dd>
+              <dt className="text-aurora-text-muted">Path</dt><dd className="font-mono text-xs">{detail.path === undefined ? 'found automatically' : detail.path || 'repository root'}</dd>
+              {detail.folders?.length ? <><dt className="text-aurora-text-muted">Found in</dt><dd><ul className="grid gap-1 text-xs">{detail.folders.map((folder) => <li key={folder.path} className="break-words"><span className="font-mono">{folderLabel(folder.path)}</span><span className="text-aurora-text-muted"> · {folder.skills} {folder.skills === 1 ? 'skill' : 'skills'}</span>{folder.reason ? <span className="text-aurora-error"> · {folder.reason}</span> : null}</li>)}</ul></dd></> : null}
               <dt className="text-aurora-text-muted">Commit</dt><dd className="break-all font-mono text-xs">{detail.commit ?? 'Not fetched yet'}</dd>
               <dt className="text-aurora-text-muted">Cadence</dt><dd>{formatCadence(detail.interval_secs)}</dd>
               <dt className="text-aurora-text-muted">Last check</dt><dd>{detail.last_attempt_at ? new Date(detail.last_attempt_at).toLocaleString() : 'Never'}</dd>
               <dt className="text-aurora-text-muted">Last success</dt><dd>{detail.last_success_at ? new Date(detail.last_success_at).toLocaleString() : 'Never'}</dd>
               {detail.last_error ? <><dt className="text-aurora-text-muted">Last error</dt><dd className="break-words text-aurora-error">{detail.last_error}</dd></> : null}
               <dt className="text-aurora-text-muted">Skills</dt>
-              <dd>{detail.skills.length ? <ul className="grid gap-1">{detail.skills.map((skill) => <li key={skill.name}><button type="button" className="flex items-center gap-1.5 font-mono text-xs hover:underline" onClick={() => { setDetail(null); setReading({ source: detail, skill }) }}><Brain className="size-3.5 text-aurora-text-muted" aria-hidden="true" />{skill.name}{skill.status !== 'served' ? <span className="text-aurora-text-muted"> · {SKILL_STATUS[skill.status].label.toLowerCase()}</span> : null}</button></li>)}</ul> : <span className="text-aurora-text-muted">None found</span>}</dd>
+              <dd>{detail.skills.length ? <ul className="grid gap-1">{detail.skills.map((skill) => <li key={skill.name}><button type="button" className="flex items-center gap-1.5 font-mono text-xs hover:underline" onClick={() => { setDetail(null); setReading({ source: detail, skill }) }}><Brain className="size-3.5 text-aurora-text-muted" aria-hidden="true" />{skill.name}{skill.status !== 'served' ? <span className="text-aurora-text-muted"> · {SKILL_STATUS[skill.status].label.toLowerCase()}</span> : null}{skill.copies?.length ? <span className="text-aurora-text-muted"> · {skill.copies.length} {skill.copies.length === 1 ? 'copy' : 'copies'} skipped</span> : null}</button></li>)}</ul> : <span className="text-aurora-text-muted">None found</span>}</dd>
             </dl>
             <p className="text-xs text-aurora-text-muted">A skill in <span className="font-mono">$LABBY_HOME/skills</span> with the same name wins over a repository skill.</p>
             </div>
@@ -327,13 +347,13 @@ export function SkillSourcesPage() {
 
       <Dialog open={adding} onOpenChange={(open) => { setAdding(open); if (!open) { setForm(EMPTY_FORM); setNameEdited(false) } }}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>Add skills repository</DialogTitle><DialogDescription>Labby fetches the repository with this host&apos;s git and serves every folder with a SKILL.md. Private repositories use the host&apos;s git credentials or SSH agent; never put a token in the URL.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Add skills repository</DialogTitle><DialogDescription>Labby fetches the repository with this host&apos;s git and finds its skills wherever they are kept: skills/, plugins, .agents, .claude and other tool folders. A skill found twice is served once. Private repositories use the host&apos;s git credentials or SSH agent; never put a token in the URL.</DialogDescription></DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-1.5"><Label htmlFor="skill-source-url">Repository URL</Label><Input id="skill-source-url" value={form.url} placeholder="https://github.com/org/agent-skills.git" onChange={(event) => { const url = event.target.value; setForm({ ...form, url, name: nameEdited ? form.name : suggestSourceName(url) }) }} /></div>
             <div className="grid gap-1.5"><Label htmlFor="skill-source-name">Name</Label><Input id="skill-source-name" value={form.name} placeholder="agent-skills" onChange={(event) => { setNameEdited(true); setForm({ ...form, name: event.target.value }) }} /></div>
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="grid gap-1.5"><Label htmlFor="skill-source-ref">Ref</Label><Input id="skill-source-ref" value={form.ref} placeholder="default branch" onChange={(event) => setForm({ ...form, ref: event.target.value })} /></div>
-              <div className="grid gap-1.5"><Label htmlFor="skill-source-path">Path</Label><Input id="skill-source-path" value={form.path} placeholder="skills" onChange={(event) => setForm({ ...form, path: event.target.value })} /></div>
+              <div className="grid gap-1.5"><Label htmlFor="skill-source-path">Path</Label><Input id="skill-source-path" value={form.path} placeholder="found for you" onChange={(event) => setForm({ ...form, path: event.target.value })} /></div>
               <div className="grid gap-1.5"><Label htmlFor="skill-source-interval">Check every (s)</Label><Input id="skill-source-interval" type="number" min={MIN_INTERVAL_SECS} step={1} value={form.interval} placeholder="300" onChange={(event) => setForm({ ...form, interval: event.target.value })} /></div>
             </div>
             {form.url || form.name ? <p className="text-xs text-aurora-text-muted" role="status">{formError ?? 'Ready to add.'}</p> : null}

@@ -312,6 +312,11 @@ environment is an external override and stays authoritative until restart.
   draft ACP v2, and go on with version 1 for those that do not speak it (see
   [ACP v2](../services/AGENT_HOST.md#acp-v2)). Read at the same time. AHP clients
   can change it while Labby runs, which writes it here.
+- `[agent_host]` `claude_skills` and `codex_skills` (`"search"` by default): how
+  the chats that Labby starts [find its skills](../services/AGENT_HOST.md#how-chats-find-skills).
+  `"search"` lists none and tells the agent to search them through Code Mode
+  first, `"list"` has the agent list each one itself, and `"off"` does neither.
+  Read at start.
 - `[agent_host.<name>.sign_in]`: what clients sign in to for an added agent (see
   [Sign-in through a client](../services/AGENT_HOST.md#sign-in-through-a-client)).
   `resource` is the resource a token is for, and `env` the environment variable
@@ -352,26 +357,43 @@ Labby can serve skills straight from git repositories and keep them current:
 name = "team"                                   # lowercase letters, digits, '-'
 url = "https://github.com/acme/agent-skills.git"
 ref = "main"          # optional; default: the remote's default branch
-path = "skills"       # optional; default: skills/ when present, else the repo root
+root = "plugins/kit"  # optional; use only this folder of the repository
+path = "skills"       # optional; default: every folder that commonly holds skills
 interval_secs = 300   # optional; default 300, minimum 30
-disabled_skills = ["old-notes"]   # optional; skill folders that are turned off
+expose_skills = ["review-*"]       # optional; default: every skill
+expose_agents = ["review-kit:*"]   # optional; default: no subagent
+disabled_skills = ["old-notes"]    # optional; skill folders that are turned off
 ```
 
+`root` is for one plugin of a repository that holds many. Everything is looked
+for inside it, and `path` starts there. Labby keeps up to 128 sources.
+
+`expose_skills` picks the skills that clients list, and `expose_agents` the
+[subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby
+get. An entry is a name, or `plugin:name`, in which `*` stands for any text. An
+empty list picks nothing. Skills that are not picked are
+[found through Code Mode](../services/SKILL_SOURCES.md#listed-or-found) and take
+no name or room from one that is.
+
 The daemon fetches each source with the host's `git` (shallow, no tags, no
-submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves every
-directory under `path` that holds a `SKILL.md`, with the same loader, limits,
-and publication as `$LABBY_HOME/skills`. When a commit does not have the
-configured `path`, the sync fails with that reason and the source stays on its
-previous commit. A new commit is published without a
+submodules) into `$LABBY_HOME/skill-sources/<name>/` and serves its skills with
+the same loader, limits, and publication as `$LABBY_HOME/skills`. With a `path`,
+those are the directories directly under it that hold a `SKILL.md`. Without one,
+Labby checks [every known place](../services/SKILL_SOURCES.md#where-skills-are-found)
+and serves each skill it finds once. When a commit does not have the
+configured `root` or `path`, the sync fails with that reason and the source stays
+on its previous commit. A new commit is published without a
 restart and reaches clients as `notifications/resources/list_changed`; skills
 removed upstream disappear. Skills from git sources share the `skill://labby/`
 namespace: a skill in `$LABBY_HOME/skills` wins a name collision, then
-sources in the order they are listed.
+sources in the order they are listed. Folders found besides a repository's
+`skills/` come after the main folders of every source.
 
 The limits are shared and spent in the same order, so list the sources that
 matter most first. A source that breaks a limit is refused whole, with the
 reason in its status; it takes nothing from `$LABBY_HOME/skills`, active
-Artifact Skills, or the sources listed before it. See
+Artifact Skills, or the sources listed before it. A folder found besides
+`skills/` that breaks one is left out by itself. See
 [Limits](../services/SKILL_SOURCES.md#limits).
 
 Credentials come from the host's git setup, such as a credential helper or SSH
@@ -385,7 +407,8 @@ removed ones stop being served and lose their cache.
 Admins can also manage sources through the `skill_sources` service (MCP tool,
 `POST /v1/skill_sources`): `skill_sources.list` reports each source's commit,
 skills, and last sync result; `skill_sources.sync` fetches now;
-`skill_sources.add` and `skill_sources.remove` edit `config.toml` in place.
+`skill_sources.add`, `skill_sources.expose` and `skill_sources.remove` edit
+`config.toml` in place.
 
 ## Phoenix Assistant
 

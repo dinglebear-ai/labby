@@ -812,6 +812,18 @@ impl CatalogState {
         }
     }
 
+    /// Every prompt UPSTREAM listed on its current connection.
+    pub(super) fn cached_prompts(&self, upstream: &str) -> Option<Vec<Prompt>> {
+        match self.prompt_sources.get(upstream)? {
+            PromptSourceState::Ready(source)
+                if self.incarnation(upstream) == Some(source.incarnation) =>
+            {
+                Some(source.prompts.to_vec())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn set_prompt_source(
         &mut self,
         upstream: &str,

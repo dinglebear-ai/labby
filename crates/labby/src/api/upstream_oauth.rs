@@ -17,6 +17,8 @@ use crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::dispatch::redact::redact_url;
 use labby_auth::VerifiedIdentity;
 
+mod browser;
+
 pub fn gateway_routes(_state: AppState) -> crate::api::route_registry::RouteGroup {
     use crate::api::route_registry::RouteGroup;
     let mut descriptors = gateway_descriptors().into_iter();
@@ -183,6 +185,8 @@ struct CallbackQuery {
     iss: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
+    /// Set by Labby itself while it moves a browser to its own session.
+    labby_step: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -722,11 +726,7 @@ async fn callback(
                 action = "callback",
                 "upstream oauth callback: state token not found or expired"
             );
-            return ApiError::new(ToolError::Sdk {
-                sdk_kind: "auth_failed".to_string(),
-                message: "OAuth state token not found or expired".to_string(),
-            })
-            .into_response();
+            return browser::expired();
         }
         Err(e) => {
             return ApiError::new(ToolError::internal_message(format!(
@@ -743,13 +743,7 @@ async fn callback(
             Some(filed) => {
                 let link = manager.upstream_config(&upstream).await;
                 if link.and_then(|config| config.url) != filed.url {
-                    return ApiError::new(ToolError::Sdk {
-                        sdk_kind: "auth_failed".into(),
-                        message:
-                            "The link's address changed after this sign-in started. Start it again"
-                                .into(),
-                    })
-                    .into_response();
+                    return browser::address_changed(&upstream);
                 }
                 callback_identity(&state, &headers).await == Some((filed.issuer, filed.subject))
             }
@@ -759,10 +753,14 @@ async fn callback(
             ),
         };
         if !same_person {
-            return ApiError::new(ToolError::Sdk {
-                sdk_kind: "auth_failed".into(),
-                message: "Sign into the same Labby account that initiated personal OAuth authorization, then retry the callback".into(),
-            }).into_response();
+            return browser::redirect_or_explain(
+                &state,
+                &query,
+                &headers,
+                &upstream,
+                &state_subject,
+            )
+            .await;
         }
     }
 
@@ -939,6 +937,9 @@ async fn result_page(Query(query): Query<ResultQuery>) -> axum::response::Respon
     };
     labby_auth::pages::response(StatusCode::OK, page, title, &message)
 }
+
+#[cfg(test)]
+mod browser_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1650,6 +1651,13 @@ mod tests {
     }
 
     async fn test_auth_state() -> (tempfile::TempDir, AuthState) {
+        test_auth_state_at(None).await
+    }
+
+    /// `login_callback` is where the identity provider sends browsers back to.
+    pub(super) async fn test_auth_state_at(
+        login_callback: Option<&str>,
+    ) -> (tempfile::TempDir, AuthState) {
         let dir = tempfile::tempdir().unwrap();
         let config = AuthConfig {
             mode: AuthMode::OAuth,
@@ -1660,7 +1668,7 @@ mod tests {
             google: GoogleConfig {
                 client_id: "client-id".to_string(),
                 client_secret: "client-secret".to_string(),
-                callback_url: None,
+                callback_url: login_callback.map(|url| url::Url::parse(url).unwrap()),
                 callback_path: "/auth/google/callback".to_string(),
                 scopes: vec![
                     "openid".to_string(),
@@ -1680,15 +1688,15 @@ mod tests {
         (dir, state)
     }
 
-    fn now_seconds() -> i64 {
+    pub(super) fn now_seconds() -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64
     }
 
-    async fn callback_test_state() -> (tempfile::TempDir, labby_auth::sqlite::SqliteStore, AppState)
-    {
+    pub(super) async fn callback_test_state()
+    -> (tempfile::TempDir, labby_auth::sqlite::SqliteStore, AppState) {
         let dir = tempfile::tempdir().unwrap();
         let store = labby_auth::sqlite::SqliteStore::open(dir.path().join("auth.db"))
             .await

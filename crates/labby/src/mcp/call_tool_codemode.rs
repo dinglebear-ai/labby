@@ -705,6 +705,13 @@ impl LabMcpServer {
             );
             return Ok(error_result_from_envelope(envelope));
         }
+        let link_hops =
+            labby_gateway::upstream::pool::linked_wire::marked_hops(Some(&context.meta))
+                .unwrap_or(0);
+        if let Err(err) = crate::mcp::linked_labby::check_hops(service, link_hops) {
+            let env = tool_error_envelope(service, "call_tool", &err);
+            return Ok(error_result_from_envelope(env));
+        }
         let config = manager.code_mode_config().await;
         // A programmatic client may request a larger envelope through request
         // `_meta` (never tool arguments); agents keep the configured budget.
@@ -741,12 +748,21 @@ impl LabMcpServer {
         };
         let mut available_upstreams = manager.upstream_names().await;
         available_upstreams.retain(|name| self.route_scope.allows_upstream(name));
+        // A filter may name what is behind a linked Labby this route allows.
+        let protected = self.route_scope.protected_upstreams();
+        let linked = if args.contains_key("upstreams") || args.contains_key("tools") {
+            self.linked_filter_names(context).await
+        } else {
+            BTreeSet::new()
+        };
+        let route_allowed = protected.map(|allowed| allowed.union(&linked).cloned().collect());
+        available_upstreams.extend(linked);
         let capability_filter = match route_scoped_capability_filter(
             args,
-            self.route_scope.protected_upstreams(),
+            route_allowed.as_ref(),
             &available_upstreams,
         ) {
-            Ok(filter) => filter,
+            Ok(filter) => filter.with_link_namespaces(protected.cloned()),
             Err(err) => {
                 let env = tool_error_envelope(service, "call_tool", &err);
                 return Ok(error_result_from_envelope(env));
@@ -761,6 +777,9 @@ impl LabMcpServer {
         } else {
             capability_filter
         };
+        let mut capability_filter =
+            Box::pin(self.bind_linked_scope(capability_filter, context)).await;
+        capability_filter.set_link_hops(link_hops);
         let code_hash = hash_arguments(&Value::String(code.to_string()));
         // V4: random component so a crashing/restarting host can never mint a
         // colliding id (mirror runtime.ts:360 `exec_<ts>_<uuid>`).
@@ -845,6 +864,8 @@ impl LabMcpServer {
             // A run that can ask the caller for input must not be shared
             // with a caller that cannot answer, or the other way around.
             + if input_handle.is_some() { "|input" } else { "" }
+            // Nor with one that has more links left to go through.
+            + &if link_hops > 0 { format!("|{link_hops} hops") } else { String::new() }
             // Nor with another session, whose chat shows what the run saves.
             + &hosted.map_or_else(String::new, |(session, _)| format!("|{session}"));
         let cancellation_error = || {

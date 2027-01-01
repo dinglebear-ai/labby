@@ -5,10 +5,15 @@
 //! `/v1/agent-host/peers/{name}` does, and goes through the steps of `labby_agent_host`'s `host::moving`. That module says
 //! why two agents can never both go on with the session. Only the Labby that
 //! has the link can do this, in either direction.
+//!
+//! The session goes on under the account it has, by its id, which machines that
+//! share an account agree on. Where the other end does not have that one, the
+//! move is refused before anything stops, with the accounts to pick from.
 
 use futures::{SinkExt as _, StreamExt as _};
-use labby_agent_host::OwnerId;
+use labby_agent_host::accounts::is_machine_login;
 use labby_agent_host::host::{Connection, MOVE_PART_BYTES};
+use labby_agent_host::{AccountId, OwnerId};
 use labby_gateway::upstream::agent_host_peer::open_peer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +37,8 @@ const ANSWER: Duration = Duration::from_secs(300);
 const METHOD_NOT_FOUND: i64 = -32601;
 /// The kind of error of a session that is on neither Labby.
 const UNFINISHED: &str = "agent_host_move_unfinished";
+/// The kind of error of a session whose account the other Labby does not have.
+const ACCOUNT_AWAY: &str = "agent_host_move_account";
 /// AHP's code for a refusal, after which nothing has changed.
 const CONFLICT: i64 = -32011;
 
@@ -303,10 +310,13 @@ impl Progress {
             }
             about.state = state;
             bytes = about.copied_bytes;
-            about.error = outcome
-                .as_ref()
-                .err()
-                .map(|error| json!({"kind": error.kind(), "message": error.user_message()}));
+            about.error = outcome.as_ref().err().map(|error| {
+                // With the accounts to pick from, should the answer get lost.
+                let mut shown = error.extra_fields();
+                shown["kind"] = json!(error.kind());
+                shown["message"] = json!(error.user_message());
+                shown
+            });
         });
         let (session, elapsed_ms) = (&self.key.1, self.began.elapsed().as_millis());
         match outcome {
@@ -381,16 +391,25 @@ pub(super) async fn move_session(
             });
         }
     };
-    let mut wanted = json!({});
+    let mut wanted = Wanted {
+        account: optional_str(params, "account_id")?.map(str::to_owned),
+        accounts: match params.get("accounts").filter(|given| !given.is_null()) {
+            Some(given) => {
+                HashMap::deserialize(given).map_err(|_| ToolError::InvalidParam {
+                    message: "accounts must be an object of agents and account ids, such as {\"codex\": \"…\"}".into(),
+                    param: "accounts".into(),
+                })?
+            }
+            None => HashMap::new(),
+        },
+        ..Wanted::default()
+    };
     if let Some(folder) = optional_str(params, "working_directory")? {
         let folder = url::Url::from_file_path(folder).map_err(|()| ToolError::InvalidParam {
             message: "working_directory must be an absolute path".into(),
             param: "working_directory".into(),
         })?;
-        wanted["workingDirectories"] = json!([folder.as_str()]);
-    }
-    if let Some(account) = optional_str(params, "account_id")? {
-        wanted["account"] = json!(account);
+        wanted.folder = Some(folder.into());
     }
     let host = context
         .host
@@ -432,14 +451,194 @@ pub(super) async fn move_session(
     })?
 }
 
+/// What the caller asks for beside the move itself.
+#[derive(Debug, Clone, Default)]
+struct Wanted {
+    /// A `file:` URI.
+    folder: Option<String>,
+    /// The account there for the chats of the session's own agent.
+    account: Option<String>,
+    /// By agent, the account there for its chats that cannot keep their own.
+    accounts: HashMap<String, String>,
+}
+
+/// One chat of a session that moves: its agent, and the account it runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Runs {
+    provider: String,
+    account: Option<String>,
+}
+
+/// An account that a host offers.
+#[derive(Debug, Clone, Serialize)]
+struct Choice {
+    id: String,
+    label: String,
+    /// Such as that it is at its limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
+}
+
+/// The account on TO for each of CHATS, the session's own first: the one it
+/// runs on now where TO has that, else the one the caller picked for its agent.
+/// Never another one unasked. WANTED can also name one for all chats of the
+/// session's own agent.
+async fn accounts_there(
+    chats: &[Runs],
+    wanted: &Wanted,
+    from: &mut Side,
+    to: &mut Side,
+) -> Result<Vec<String>, ToolError> {
+    let own = chats.first().map(|chat| chat.provider.clone());
+    let mut offered: HashMap<&str, Vec<Choice>> = HashMap::new();
+    let mut accounts = Vec::with_capacity(chats.len());
+    for chat in chats {
+        let Runs { provider, account } = chat;
+        if let Some(named) = &wanted.account
+            && own.as_ref() == Some(provider)
+        {
+            accounts.push(named.clone());
+            continue;
+        }
+        if !offered.contains_key(provider.as_str()) {
+            offered.insert(provider, to.accounts(provider).await?);
+        }
+        let choices = &offered[provider.as_str()];
+        let has = |id: &&String| choices.iter().any(|choice| choice.id == **id);
+        // Of this machine's own login the id says where it is, not whose.
+        let same = |id: &&String| !is_machine_login(&AccountId::new(id.as_str()));
+        let kept = account.as_ref().filter(same).filter(has);
+        match kept.or(wanted.accounts.get(provider)) {
+            Some(account) => accounts.push(account.clone()),
+            None => {
+                let choices = choices.clone();
+                return Err(account_away(chat, None, from, to, choices).await);
+            }
+        }
+    }
+    Ok(accounts)
+}
+
+/// The refusal of a move for an account that TO does not have. Nothing has
+/// moved. With REFUSED it has that account, but cannot use it for that reason.
+async fn account_away(
+    chat: &Runs,
+    refused: Option<(&str, &str)>,
+    from: &mut Side,
+    to: &Side,
+    choices: Vec<Choice>,
+) -> ToolError {
+    let account = &chat.account;
+    let (agent, label) = (agent_name(&chat.provider), label_of(chat, from).await);
+    let known = label.as_ref().map(|label| format!("`{label}`"));
+    let known = known.as_deref().or(account.as_deref());
+    let (left, name) = (&from.name, &to.name);
+    let mut why = match (refused, known) {
+        (Some((asked, why)), _) if Some(asked) != account.as_deref() => {
+            format!("{name} cannot use the {agent} account {asked} now ({why})")
+        }
+        (Some((_, why)), Some(known)) => format!(
+            "the session runs on the {agent} account {known}, which {name} cannot use now ({why})"
+        ),
+        (_, Some(known)) => {
+            format!("the session runs on the {agent} account {known}, which {name} does not have")
+        }
+        (_, None) => format!("{left} does not say which {agent} account the session runs on"),
+    };
+    // Two of one name can be one login that was added twice, or two people's.
+    if let Some(label) = &label
+        && refused.is_none()
+        && choices.iter().any(|choice| choice.label == *label)
+    {
+        why.push_str(&format!(
+            "; the `{label}` there was added on its own and can be another login"
+        ));
+    }
+    let message = format!("nothing moved: {why}");
+    to_pick(ACCOUNT_AWAY, &message, chat, label, &choices)
+}
+
+/// An error of KIND that has the account of CHAT, named LABEL, and the CHOICES
+/// to pick another from.
+fn to_pick(
+    kind: &str,
+    message: &str,
+    chat: &Runs,
+    label: Option<String>,
+    choices: &[Choice],
+) -> ToolError {
+    let name_of = |one: &Choice| match &one.about {
+        Some(about) => format!("`{}` ({about})", one.label),
+        None => format!("`{}`", one.label),
+    };
+    let names: Vec<_> = choices.iter().map(name_of).collect();
+    let pick = if names.is_empty() {
+        format!("Add a {} account there first", agent_name(&chat.provider))
+    } else {
+        format!(
+            "Choose the account it goes on with there: {}",
+            names.join(", ")
+        )
+    };
+    let mut more = serde_json::Map::new();
+    more.insert("provider".into(), json!(chat.provider));
+    more.insert(
+        "account".into(),
+        json!({"id": chat.account, "label": label}),
+    );
+    more.insert("choices".into(), json!(choices));
+    ToolError::contract(kind, format!("{message}. {pick}"), more, None, None, None)
+}
+
+fn agent_name(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        other => other,
+    }
+}
+
+/// What the account of CHAT is called on SIDE, if that has it.
+async fn label_of(chat: &Runs, side: &mut Side) -> Option<String> {
+    let known = side.accounts(&chat.provider).await.unwrap_or_default();
+    let mut known = known.into_iter();
+    let own = known.find(|one| Some(&one.id) == chat.account.as_ref());
+    own.map(|one| one.label)
+}
+
+/// The chats of an OFFER with the accounts they run on. A Labby from before it
+/// said so has only told of the session's OWN, and one name went for all chats
+/// of its agent then.
+fn chats_of(offer: &Value, own: Option<&Runs>) -> Vec<Runs> {
+    let chats = offer["manifest"]["chats"].as_array();
+    let chats = chats.into_iter().flatten().enumerate();
+    chats
+        .map(|(at, chat)| {
+            let provider = chat["provider"].as_str().unwrap_or_default().to_owned();
+            let account = match offer["accounts"].as_array() {
+                Some(accounts) => accounts.get(at).and_then(Value::as_str).map(str::to_owned),
+                None => own
+                    .filter(|own| own.provider == provider)
+                    .and_then(|own| own.account.clone()),
+            };
+            Runs { provider, account }
+        })
+        .collect()
+}
+
 /// Take session URI from FROM to TO.
 async fn carry(
     uri: &str,
-    wanted: Value,
+    wanted: Wanted,
     from: &mut Side,
     to: &mut Side,
     progress: &Progress,
 ) -> Result<Value, ToolError> {
+    // Before its agent is stopped for nothing.
+    let own = from.runs(uri).await;
+    if let Some(own) = own.as_ref().filter(|own| own.account.is_some()) {
+        accounts_there(std::slice::from_ref(own), &wanted, from, to).await?;
+    }
     let offer = from.ask(uri, "offer", json!({})).await?;
     if let Some(id) = offer["committed"].as_str() {
         // An earlier move gave the session up and got no further.
@@ -448,21 +647,36 @@ async fn carry(
             let place = (about.to.clone(), about.from.clone());
             about.given_up.get_or_insert(place);
         });
-        let mut finish = json!({"move": id, "agentSession": offer["agentSession"]});
-        if let Some(account) = wanted.get("account") {
-            finish["account"] = account.clone();
+        // The copy there keeps the accounts it came for, where they still work.
+        // One that does not know `accounts` only takes `account`.
+        let mut last =
+            json!({"move": id, "agentSession": offer["agentSession"], "accounts": wanted.accounts});
+        if let Some(account) = &wanted.account {
+            last["account"] = json!(account);
         }
-        to.ask(uri, "finish", finish)
-            .await
-            .map_err(|error| unfinished(&error))?;
+        finish(uri, last, from, to).await?;
         return Ok(json!({"session": uri, "resumed_move": true}));
     }
     // The session is there after all, whatever became of an earlier try.
     progress.tell(|about| about.given_up = None);
     let id = offer["manifest"]["move"].clone();
-    let copied = copy(uri, &offer, wanted, from, to, progress).await;
-    let accepted = match copied {
-        Ok(accepted) => accepted,
+    let copied = async {
+        let chats = chats_of(&offer, own.as_ref());
+        let mut accounts = accounts_there(&chats, &wanted, from, to).await?;
+        copy(
+            uri,
+            &offer,
+            (&wanted, &chats, &mut accounts),
+            from,
+            to,
+            progress,
+        )
+        .await
+        .map(|accepted| (accepted, accounts))
+    };
+    let copied = copied.await;
+    let (accepted, accounts) = match copied {
+        Ok(copied) => copied,
         Err(error) => {
             // Nothing was given up yet. Should either not hear this, a closed
             // connection or a while of silence does the same.
@@ -492,16 +706,35 @@ async fn carry(
         }
         return Err(unfinished(&error));
     }
-    let finish = json!({"move": id, "agentSession": offer["manifest"]["chats"][0]["agentSession"]});
-    to.ask(uri, "finish", finish)
-        .await
-        .map_err(|error| unfinished(&error))?;
+    let last = json!({"move": id, "agentSession": offer["manifest"]["chats"][0]["agentSession"]});
+    finish(uri, last, from, to).await?;
     Ok(json!({
         "session": uri,
+        // A pool that was picked stands for one of its accounts.
+        "account": accepted["accounts"][0].as_str().or(accounts.first().map(String::as_str)),
         "working_directories": accepted["workingDirectories"],
         "skipped_files": offer["skipped"],
         "dropped_comments": accepted["droppedComments"],
     }))
+}
+
+/// Have TO put the session in place that FROM gave up. Where a chat's account
+/// is the reason that it cannot, the error has the ones to pick from.
+async fn finish(uri: &str, params: Value, from: &mut Side, to: &mut Side) -> Result<(), ToolError> {
+    let Err(error) = to.ask(uri, "finish", params).await else {
+        return Ok(());
+    };
+    let error = unfinished(&error);
+    let Some(provider) = to.refusal["provider"].as_str().map(str::to_owned) else {
+        return Err(error);
+    };
+    let account = to.refusal["account"].as_str().map(str::to_owned);
+    let mut choices = to.accounts(&provider).await.unwrap_or_default();
+    choices.retain(|choice| Some(&choice.id) != account.as_ref());
+    let chat = Runs { provider, account };
+    let label = label_of(&chat, from).await;
+    let message = error.user_message();
+    Err(to_pick(UNFINISHED, message, &chat, label, &choices))
 }
 
 fn unfinished(error: &ToolError) -> ToolError {
@@ -515,11 +748,12 @@ fn unfinished(error: &ToolError) -> ToolError {
 }
 
 /// Copy everything to TO and have it checked there. Returns what `receive`
-/// answered.
+/// answered. A chat whose account TO has but cannot use gets the one the caller
+/// picked for its agent.
 async fn copy(
     uri: &str,
     offer: &Value,
-    mut wanted: Value,
+    (wanted, chats, accounts): (&Wanted, &[Runs], &mut [String]),
     from: &mut Side,
     to: &mut Side,
     progress: &Progress,
@@ -533,9 +767,50 @@ async fn copy(
         about.total_bytes = files().map(size_of).fold(0, u64::saturating_add);
     });
     let id = &manifest["move"];
-    wanted["manifest"] = manifest.clone();
-    wanted["extras"] = offer["extras"].clone();
-    let accepted = to.ask(uri, "receive", wanted).await?;
+    let mut receive = json!({"manifest": manifest, "extras": offer["extras"]});
+    if let Some(folder) = &wanted.folder {
+        receive["workingDirectories"] = json!([folder]);
+    }
+    let accepted = loop {
+        receive["accounts"] = json!(accounts);
+        // For a Labby that does not know `accounts`.
+        receive["account"] = json!(accounts.first());
+        let error = match to.ask(uri, "receive", receive.clone()).await {
+            Ok(accepted) => break accepted,
+            Err(error) => error,
+        };
+        // It has the account, but cannot use it, as when it is signed out.
+        let at = to.refusal["accountOfChat"]
+            .as_u64()
+            .and_then(|at| usize::try_from(at).ok());
+        let Some((chat, account)) = at.and_then(|at| chats.get(at).zip(accounts.get_mut(at)))
+        else {
+            return Err(error);
+        };
+        // The pick is for it too, once: after that it is not its own any more.
+        let is_own = chat.account.as_ref() == Some(account);
+        match wanted.accounts.get(&chat.provider) {
+            Some(picked) if is_own && picked != account => account.clone_from(picked),
+            _ => {
+                let mut choices = to.accounts(&chat.provider).await.unwrap_or_default();
+                choices.retain(|choice| choice.id != *account);
+                let why = error.user_message();
+                let why = why.strip_prefix(&format!("{}: ", to.name)).unwrap_or(why);
+                return Err(account_away(chat, Some((account, why)), from, to, choices).await);
+            }
+        }
+    };
+    // One that does not know them gives the first to all chats of its agent,
+    // and its default to the others.
+    let alike = |(chat, account): (&Runs, &String)| {
+        chat.provider == chats[0].provider && *account == accounts[0]
+    };
+    if !accepted["accounts"].is_array() && !chats.iter().zip(accounts.iter()).all(alike) {
+        return Err(too_old(&format!(
+            "{} is too old to keep the accounts of all chats of this session",
+            to.name
+        )));
+    }
     for (file, entry) in files().enumerate() {
         let size = size_of(entry);
         let mut offset = 0;
@@ -564,6 +839,13 @@ async fn copy(
     }
     to.ask(uri, "check", json!({"move": id})).await?;
     Ok(accepted)
+}
+
+fn too_old(what: &str) -> ToolError {
+    ToolError::Sdk {
+        sdk_kind: "agent_host_peer_refused".into(),
+        message: format!("{what}; update it first"),
+    }
 }
 
 /// The two ends of a connection to a host.
@@ -597,6 +879,8 @@ struct Side {
     asked: u64,
     /// Whether the last question was refused, and so changed nothing.
     refused: bool,
+    /// What the last error said beside its message.
+    refusal: Value,
 }
 
 impl Side {
@@ -606,6 +890,7 @@ impl Side {
             connection,
             asked: 0,
             refused: false,
+            refusal: Value::Null,
         };
         side.call(
             "initialize",
@@ -619,6 +904,41 @@ impl Side {
         Ok(side)
     }
 
+    /// The agent of session URI and the account it runs on, if this host lists
+    /// the session.
+    async fn runs(&mut self, uri: &str) -> Option<Runs> {
+        let channel = json!({"channel": uri});
+        let known = self.call("subscribe", channel.clone()).await.ok()?;
+        // Its news would only fill the connection.
+        let done = json!({"jsonrpc": "2.0", "method": "unsubscribe", "params": channel});
+        drop(self.connection.inbound.send(done.to_string()).await);
+        let state = &known["snapshot"]["state"];
+        Some(Runs {
+            provider: state["provider"].as_str()?.to_owned(),
+            account: state["_meta"]["account"].as_str().map(str::to_owned),
+        })
+    }
+
+    /// The accounts of the caller that a session of PROVIDER can run on here.
+    async fn accounts(&mut self, provider: &str) -> Result<Vec<Choice>, ToolError> {
+        let asked = json!({"channel": "ahp-root://", "provider": provider});
+        let answer = self.call("resolveSessionConfig", asked).await?;
+        let account = &answer["schema"]["properties"]["account"];
+        let text = |key: &str, at: usize| {
+            let text = account[key][at].as_str().filter(|text| !text.is_empty());
+            text.map(str::to_owned)
+        };
+        let ids = account["enum"].as_array().into_iter().flatten().enumerate();
+        Ok(ids
+            .filter_map(|(at, id)| {
+                let id = id.as_str()?.to_owned();
+                let label = text("enumLabels", at).unwrap_or_else(|| id.clone());
+                let about = text("enumDescriptions", at);
+                Some(Choice { id, label, about })
+            })
+            .collect())
+    }
+
     /// One step of the move of session URI.
     async fn ask(&mut self, uri: &str, step: &str, mut params: Value) -> Result<Value, ToolError> {
         params["channel"] = json!(uri);
@@ -627,6 +947,7 @@ impl Side {
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value, ToolError> {
         self.refused = false;
+        self.refusal = Value::Null;
         self.asked += 1;
         let id = self.asked;
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -664,12 +985,10 @@ impl Side {
             return Ok(answer["result"].take());
         };
         self.refused = error["code"] == CONFLICT;
+        self.refusal = error["data"].clone();
         let why = error["message"].as_str().unwrap_or("no reason given");
         Err(if error["code"] == METHOD_NOT_FOUND {
-            ToolError::Sdk {
-                sdk_kind: "agent_host_peer_refused".into(),
-                message: format!("{} is too old to move sessions; update it first", self.name),
-            }
+            too_old(&format!("{} is too old to move sessions", self.name))
         } else {
             ToolError::Conflict {
                 message: format!("{}: {why}", self.name),
@@ -680,7 +999,8 @@ impl Side {
 }
 
 /// The agent host of the caller's device NAME, or else of the Labby linked by
-/// that name.
+/// that name, or else of the machine that joined this Labby under it. A name
+/// that two of them have is refused.
 async fn other(context: &AgentHostDispatchContext, name: &str) -> Result<Ends, ToolError> {
     // Linked Labbys do not depend on the devices.
     if let Ok(devices) = &context.devices
@@ -702,6 +1022,17 @@ async fn other(context: &AgentHostDispatchContext, name: &str) -> Result<Ends, T
             gone.cancelled().await;
             drop(ssh);
         }));
+    }
+    let linked = match &context.links {
+        Ok(links) => links.has(name).await,
+        Err(_) => false,
+    };
+    if let Some(relay) = &context.relay {
+        if linked {
+            relay.refuse_twice(&context.owner, name).await?;
+        } else if let Some(connection) = relay.open(&context.owner, name).await? {
+            return Ok(connection.into());
+        }
     }
     let (request, link) = context.links.clone()?.request(name).await?;
     let peer = open_peer(name, request).await?;

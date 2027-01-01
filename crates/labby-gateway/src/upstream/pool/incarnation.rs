@@ -142,6 +142,17 @@ impl UpstreamPool {
             }
         })
     }
+
+    /// Whether the prompts of UPSTREAM are for anyone: nothing asks for them
+    /// otherwise. A changed setting may reach either of the two first.
+    pub(super) fn proxies_prompts(&self, upstream: &str, entry: &UpstreamEntry) -> bool {
+        entry.prompt_exposure_policy != ToolExposurePolicy::Off
+            && self
+                .configured_upstreams
+                .get(upstream)
+                .is_none_or(|config| config.proxy_prompts)
+    }
+
     pub(super) async fn observe_routable_prompt_connections(
         &self,
         allowed: Option<&BTreeSet<String>>,
@@ -153,8 +164,10 @@ impl UpstreamPool {
             .iter()
             .filter(|(name, entry)| {
                 allowed.is_none_or(|allowed| allowed.contains(*name))
-                    && entry.prompt_exposure_policy != ToolExposurePolicy::Off
-                    && entry.prompt_health.is_routable()
+                    && self.proxies_prompts(name, entry)
+                    && entry
+                        .health_for(super::super::types::UpstreamCapability::Prompts)
+                        .is_routable()
             })
             .filter_map(|(upstream, _)| {
                 let connection = connections.get(upstream)?;

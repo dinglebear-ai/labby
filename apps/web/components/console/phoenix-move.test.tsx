@@ -75,6 +75,7 @@ async function openPanel({ threads = [CHAT], machines = ['tootie'], moves = [] a
 }
 
 const MOVE = 'Move chat to another machine'
+const spare = { provider: 'claude', account: { id: 'w', label: 'work' }, choices: [{ id: 's', label: 'spare' }] }
 
 test('a chat moves to the machine that is picked, with its progress shown', async () => {
   const panel = await openPanel({ machines: ['tootie', 'steamy'] })
@@ -112,6 +113,71 @@ test('a refused move says why, and can be tried again', async () => {
     assert.match(panel.alert() ?? '', /folder \/home\/me\/x does not exist/)
     assert.match(panel.panel(), /hello there/)
     assert.equal(panel.submit()!.disabled, false)
+  } finally { await panel.close() }
+})
+
+test('a chat whose account is not there waits until one is picked', async () => {
+  const panel = await openPanel({ machines: ['tootie', 'steamy'] })
+  try {
+    await panel.openChat()
+    await panel.click(MOVE)
+    await panel.click('tootie')
+    const body = {
+      kind: 'agent_host_move_account', message: 'nothing moved: the session runs on the Claude account `work`, which the Labby `tootie` does not have. Choose the account it goes on with there: `home`, `spare`',
+      provider: 'claude', account: { id: 'w', label: 'work' }, choices: [{ id: 'h', label: 'home', about: 'At its limit until Dec 30, 14:00 UTC' }, { id: 's', label: 'spare' }],
+    }
+    panel.server.answer = () => new Response(JSON.stringify(body), { status: 409 })
+    await panel.click('Move to tootie')
+    assert.match(panel.alert() ?? '', /nothing moved.*`work`/)
+    assert.match(panel.menu(), /home \(At its limit until Dec 30, 14:00 UTC\)/)
+    assert.equal(panel.submit()!.disabled, true, 'nobody picks for the person')
+    await panel.click('spare')
+    assert.equal(panel.submit()!.disabled, false)
+    // The accounts of one machine say nothing of another.
+    await panel.click('steamy')
+    assert.doesNotMatch(panel.menu(), /spare/)
+    await panel.click('tootie')
+    await panel.click('spare')
+    await panel.click('Move to tootie')
+    assert.deepEqual(panel.server.asked, [{ session: CHAT, to: 'tootie' }, { session: CHAT, to: 'tootie', accounts: { claude: 's' } }])
+  } finally { await panel.close() }
+})
+
+test('the accounts to pick from are still there when the menu is opened again', async () => {
+  const panel = await openPanel({ machines: ['tootie', 'steamy'] })
+  try {
+    await panel.openChat()
+    await panel.click(MOVE)
+    await panel.click('tootie')
+    panel.server.answer = () => new Response(JSON.stringify({ kind: 'agent_host_move_account', message: 'nothing moved: no such account', ...spare }), { status: 409 })
+    await panel.click('Move to tootie')
+    assert.match(panel.menu(), /spare/)
+    await panel.click(MOVE)
+    await panel.click(MOVE)
+    assert.match(panel.alert() ?? '', /nothing moved/, 'no machine is picked yet')
+    await panel.click('steamy')
+    assert.equal(panel.alert(), undefined)
+    await panel.click('tootie')
+    await panel.click('spare')
+    await panel.click('Move to tootie')
+    assert.deepEqual(panel.server.asked.at(-1), { session: CHAT, to: 'tootie', accounts: { claude: 's' } })
+  } finally { await panel.close() }
+})
+
+test('a move whose account went before its end is finished with the one that is picked', async () => {
+  const error = { kind: 'agent_host_move_unfinished', message: 'its account is gone', ...spare }
+  const panel = await openPanel({ threads: [], moves: [moving({ state: 'unfinished', step: 'finishing', error })] })
+  try {
+    await panel.click('Move chat, a move is not finished')
+    panel.server.answer = () => new Response(JSON.stringify(error), { status: 502 })
+    // The account can be back.
+    await panel.click('Finish the move')
+    assert.match(panel.alert() ?? '', /its account is gone/)
+    await panel.click('spare')
+    panel.server.answer = () => { panel.server.moves = []; return Response.json({ session: CHAT }) }
+    await panel.click('Finish the move')
+    assert.deepEqual(panel.server.asked, [{ session: CHAT, to: 'tootie' }, { session: CHAT, to: 'tootie', accounts: { claude: 's' } }])
+    assert.match(panel.panel(), /now runs on tootie/)
   } finally { await panel.close() }
 })
 
@@ -214,6 +280,20 @@ test('an unfinished move can be taken off the list', async () => {
     assert.equal(panel.menu(), '')
     assert.deepEqual(panel.server.asked, [])
   } finally { await panel.close() }
+})
+
+test('a chat can go to a machine that joined and is there, unless it only borrows accounts', async () => {
+  const { listMoveMachines } = await import('../../lib/api/agent-moves-client.ts')
+  const realFetch = globalThis.fetch
+  const joined = [{ name: 'den', connected: true, accounts_only: false }, { name: 'away', connected: false, accounts_only: false }, { name: 'borrower', connected: true, accounts_only: true }]
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+    const { action } = JSON.parse(String(init.body))
+    if (action === 'agent_host.relay.status') return Response.json({ name: 'main', machines: joined, joined: null })
+    return Response.json(action === 'agent_host.devices.list' ? { devices: [] } : [])
+  }) as typeof fetch
+  try {
+    assert.deepEqual(await listMoveMachines(), ['den'])
+  } finally { globalThis.fetch = realFetch }
 })
 
 test('a machine list that could not be read is not an empty one', async () => {

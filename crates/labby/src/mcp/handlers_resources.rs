@@ -35,6 +35,8 @@ use crate::mcp::resource_errors::{
     render as resource_render_error, route_scope as route_scope_resource_error,
     unknown as unknown_resource_error,
 };
+#[cfg(feature = "gateway")]
+use labby_gateway::upstream::pool::linked_wire::{marked_via, pass_on};
 
 #[cfg(feature = "gateway")]
 pub(crate) use crate::app_assets::{
@@ -1115,7 +1117,9 @@ impl LabMcpServer {
         if !resources.finished()
             && let Some(pool) = self.current_upstream_pool().await
         {
-            self.ensure_resource_upstreams_ready(&pool).await;
+            // The Labbys that wait for this answer.
+            let via = marked_via(Some(&context.meta));
+            self.ensure_resource_upstreams_ready_for(&pool, &via).await;
             for resource in pool
                 .gateway_synthetic_resources_allowed(self.route_scope.allowed_upstreams())
                 .await
@@ -1126,13 +1130,15 @@ impl LabMcpServer {
                 }
             }
             if !resources.finished() {
-                for listed in pool
+                for mut listed in pool
                     .cached_upstream_resources_with_provenance_allowed(
                         self.route_scope.allowed_upstreams(),
                     )
                     .await
                 {
-                    if is_lab_owned_ui_resource_uri(&listed.native_uri) {
+                    if is_lab_owned_ui_resource_uri(&listed.native_uri)
+                        || !pass_on(&mut listed.resource.meta, &via)
+                    {
                         continue;
                     }
                     if !is_ui_resource_uri(&listed.native_uri) {
@@ -1154,10 +1160,11 @@ impl LabMcpServer {
             {
                 let configs = self.route_scoped_oauth_upstream_configs().await;
                 let mut scoped_resources = pool
-                    .subject_scoped_resources(&configs, oauth_subject.as_ref())
+                    .subject_scoped_resources_for(&configs, oauth_subject.as_ref(), &via)
                     .await;
-                scoped_resources.retain(|resource| {
+                scoped_resources.retain_mut(|resource| {
                     !is_lab_owned_ui_resource_uri(&resource.uri)
+                        && pass_on(&mut resource.meta, &via)
                         && resource
                             .uri
                             .strip_prefix("lab://upstream/")
@@ -1452,14 +1459,18 @@ impl LabMcpServer {
         let mut regular_template_provenance = Vec::new();
         #[cfg(feature = "gateway")]
         if let Some(pool) = self.current_upstream_pool().await {
-            self.ensure_resource_upstreams_ready(&pool).await;
-            for listed in pool
+            let via = marked_via(Some(&context.meta));
+            self.ensure_resource_upstreams_ready_for(&pool, &via).await;
+            for mut listed in pool
                 .list_upstream_resource_templates_with_provenance_allowed(
                     self.route_scope.allowed_upstreams(),
+                    &via,
                 )
                 .await
             {
-                if is_lab_owned_ui_resource_uri(&listed.native_uri_template) {
+                if is_lab_owned_ui_resource_uri(&listed.native_uri_template)
+                    || !pass_on(&mut listed.template.meta, &via)
+                {
                     continue;
                 }
                 regular_template_provenance.push(ResourceTemplateProvenance {

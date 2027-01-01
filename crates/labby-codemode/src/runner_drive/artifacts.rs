@@ -165,7 +165,15 @@ async fn resolve_snippet_for_runner<H: CodeModeHost>(
     }
     state.snippet_resolves = state.snippet_resolves.saturating_add(1);
     let started = std::time::Instant::now();
-    let resolved = host.resolve_snippet(name, input).await;
+    let resolved = host
+        .resolve_snippet_for(
+            name,
+            input,
+            &cfg.caller,
+            cfg.surface,
+            &cfg.capability_filter,
+        )
+        .await;
     // Count the call once its outcome is final, budget refusal included, and
     // name it only when it resolved: the requested name is caller input.
     let resolved_name = resolved.as_ref().ok().map(|resolved| resolved.name.clone());

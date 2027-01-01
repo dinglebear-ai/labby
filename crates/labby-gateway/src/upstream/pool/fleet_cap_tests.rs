@@ -122,7 +122,7 @@ async fn a_full_server_leaves_the_templates_of_others_listed() {
     let pool = big_and_small(MAX_UPSTREAM_RESOURCES).await;
 
     let listed = pool
-        .list_upstream_resource_templates_with_provenance_allowed(None)
+        .list_upstream_resource_templates_with_provenance_allowed(None, &[])
         .await;
     let owners = || listed.iter().map(|listed| listed.upstream_name.clone());
     assert_eq!(count_of(owners(), "big"), MAX_UPSTREAM_RESOURCES);
