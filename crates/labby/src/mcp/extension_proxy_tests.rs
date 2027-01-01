@@ -219,6 +219,7 @@ impl Fixture {
             transport_label: "test",
             route_scope,
             relay_session_id,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }

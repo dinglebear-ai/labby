@@ -92,6 +92,7 @@ pub(crate) fn build_peer_server(service: &RegisteredService) -> LabMcpServer {
             /* expose_code_mode */ false,
         ),
         relay_session_id: crate::mcp::server::next_relay_session_id(),
+        noted_caller: Default::default(),
         #[cfg(test)]
         code_mode_widget_callbacks_enabled_for_test: false,
     }

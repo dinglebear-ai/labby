@@ -102,6 +102,7 @@ async fn server(
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
     let server = LabMcpServer {
+        noted_caller: Default::default(),
         installation_id: None,
         registry: Arc::new(ToolRegistry::new()),
         access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),

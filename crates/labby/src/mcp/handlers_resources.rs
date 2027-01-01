@@ -696,6 +696,16 @@ impl LabMcpServer {
         );
     }
 
+    /// What a route shows can change with its settings, which carry no date.
+    fn without_date_on_narrowed_route(&self, mut resource: Resource) -> Resource {
+        if !self.route_scope.is_root()
+            && let Some(hints) = resource.annotations.as_mut()
+        {
+            hints.last_modified = None;
+        }
+        resource
+    }
+
     pub(crate) async fn list_resources_impl(
         &self,
         request: Option<PaginatedRequestParams>,
@@ -932,14 +942,14 @@ impl LabMcpServer {
             && self.route_scope.is_root()
             && admin_app_resources_visible(auth)
         {
-            for (uri, name) in [
-                ("lab://gateway/status", "Gateway status"),
-                ("lab://gateway/limits", "Code Mode limits"),
-                ("lab://capabilities", "Capability overview"),
+            use labby_gateway::gateway::operator_resources as documents;
+            for uri in [
+                documents::STATUS_URI,
+                documents::LIMITS_URI,
+                documents::CAPABILITIES_URI,
             ] {
-                resources.accept(
-                    native_resource(Resource::new(uri, name)).with_mime_type("application/json"),
-                );
+                let changed = self.own_document_changed(uri, &context).await;
+                resources.accept(native_resource(documents::listed(uri, changed)));
                 if resources.finished() {
                     break;
                 }
@@ -959,9 +969,11 @@ impl LabMcpServer {
 
         if !resources.finished() {
             resources.accept(
-                native_resource(Resource::new("lab://catalog", "catalog"))
-                    .with_description("Full discovery document for all services")
-                    .with_mime_type("application/json"),
+                self.without_date_on_narrowed_route(
+                    native_resource(Resource::new("lab://catalog", "catalog"))
+                        .with_description("Full discovery document for all services")
+                        .with_mime_type("application/json"),
+                ),
             );
         }
 
@@ -1151,6 +1163,7 @@ impl LabMcpServer {
                 .gateway_synthetic_resources_allowed(self.route_scope.allowed_upstreams())
                 .await
             {
+                let resource = self.with_own_document_date(resource, &context).await;
                 resources.accept(resource);
                 if resources.finished() {
                     break;
@@ -4219,6 +4232,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             transport_label: "test",
             route_scope,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -4347,6 +4361,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }
@@ -4422,6 +4437,7 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
             transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: 0,
+            noted_caller: Default::default(),
             code_mode_widget_callbacks_enabled_for_test: false,
         }
     }

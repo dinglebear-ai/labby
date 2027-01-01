@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::manager::linked::resource_prefix;
+use crate::gateway::operator_resources::{
+    CAPABILITIES_URI, LIMITS_URI, Observed, SERVERS_URI, STATUS_URI, is_live_document, listed,
+};
 use crate::upstream::pool::linked_wire::pass_on;
 
 use super::code_mode_host::{oauth_subject, runtime_owner};
@@ -24,6 +27,17 @@ impl GatewayManager {
     ) -> Result<Value, ToolError> {
         validate_read_uri(uri)?;
         read_local_resource(self, uri, caller, scope).await
+    }
+
+    /// What a live document says to this caller now, and since when.
+    pub async fn observe_code_mode_operator_resource(
+        &self,
+        uri: &str,
+        caller: &CodeModeCaller,
+        scope: &ToolScope,
+    ) -> Result<Observed, ToolError> {
+        let document = local_document(self, uri, caller, scope).await?;
+        Ok(self.observe_operator_document(uri, &operator_enrichment(caller), &document))
     }
 }
 
@@ -95,7 +109,24 @@ pub(super) async fn read_stash_resource(
     })
 }
 
+fn operator_enrichment(caller: &CodeModeCaller) -> crate::gateway::GatewayEnrichmentScope {
+    crate::gateway::GatewayEnrichmentScope {
+        route_visible_upstreams: None,
+        oauth_subject: caller.subject().map(str::to_owned),
+    }
+}
+
 pub(super) async fn read_local_resource(
+    manager: &GatewayManager,
+    uri: &str,
+    caller: &CodeModeCaller,
+    scope: &ToolScope,
+) -> Result<Value, ToolError> {
+    let data = local_document(manager, uri, caller, scope).await?;
+    Ok(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":data.to_string()}]}))
+}
+
+async fn local_document(
     manager: &GatewayManager,
     uri: &str,
     caller: &CodeModeCaller,
@@ -114,10 +145,7 @@ pub(super) async fn read_local_resource(
             required_scopes: vec!["lab:admin".into()],
         });
     }
-    let enrichment = crate::gateway::GatewayEnrichmentScope {
-        route_visible_upstreams: None,
-        oauth_subject: caller.subject().map(str::to_owned),
-    };
+    let enrichment = operator_enrichment(caller);
     let data = match uri {
         "lab://gateway/limits" => {
             let config = manager.code_mode_config().await;
@@ -155,7 +183,10 @@ pub(super) async fn read_local_resource(
                 .await?
         }
     };
-    Ok(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":data.to_string()}]}))
+    if is_live_document(uri) {
+        manager.observe_operator_document(uri, &enrichment, &data);
+    }
+    Ok(data)
 }
 
 pub(super) async fn list_resources(
@@ -176,12 +207,17 @@ pub(super) async fn list_resources(
                 required_scopes: vec!["lab:admin".into()],
             });
         }
-        return Ok(json!({"resources":[
-            {"uri":"lab://gateway/servers","name":"Gateway servers","mimeType":"application/json"},
-            {"uri":"lab://gateway/status","name":"Gateway status","mimeType":"application/json"},
-            {"uri":"lab://gateway/limits","name":"Code Mode limits","mimeType":"application/json"},
-            {"uri":"lab://capabilities","name":"Capability overview","mimeType":"application/json"}
-        ]}));
+        let mut resources = Vec::new();
+        for uri in [SERVERS_URI, STATUS_URI, LIMITS_URI, CAPABILITIES_URI] {
+            // A document that cannot be read now is listed without a date.
+            let changed = manager
+                .observe_code_mode_operator_resource(uri, caller, scope)
+                .await
+                .ok()
+                .map(|observed| observed.since);
+            resources.push(listed(uri, changed));
+        }
+        return Ok(json!({ "resources": resources }));
     }
     // A linked Labby lists the resources behind it with their own Labby URIs.
     let linked = match manager.upstream_config(upstream).await {

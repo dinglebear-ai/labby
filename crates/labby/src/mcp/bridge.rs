@@ -582,6 +582,21 @@ fn bridge_session_is_persistent(extensions: &rmcp::model::Extensions) -> bool {
     extensions.get::<axum::http::request::Parts>().is_none()
 }
 
+/// What of a subscription goes on to the daemon. That decides what it takes on
+/// only after the bridge has acknowledged, so what no Labby follows is left out
+/// here. Where nothing else was asked, the daemon refuses it with its reasons.
+fn passed_on(requested: &SubscriptionFilter) -> SubscriptionFilter {
+    let mut left = requested.clone();
+    left.resource_subscriptions = left.resource_subscriptions.take().and_then(|mut uris| {
+        uris.retain(|uri| !super::own_resources::is_never_followed(uri));
+        (!uris.is_empty()).then_some(uris)
+    });
+    if left == SubscriptionFilter::default() {
+        return requested.clone();
+    }
+    left
+}
+
 impl ServerHandler for BridgeServerHandler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         if self.stdio_channel.is_some() {
@@ -636,10 +651,7 @@ impl ServerHandler for BridgeServerHandler {
         &self,
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
-        // The daemon validates the final filter when its subscription is
-        // established; preserving the requested subset keeps the bridge
-        // transparent while still letting the downstream sink enforce it.
-        Some(requested.clone())
+        Some(passed_on(requested))
     }
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
@@ -648,6 +660,20 @@ impl ServerHandler for BridgeServerHandler {
             .listen(context.accepted().clone())
             .await
             .map_err(|error| bridge_error("subscriptions.listen", error))?;
+        let uris = |filter: &SubscriptionFilter| {
+            let uris = filter.resource_subscriptions.as_ref();
+            uris.map_or(0, Vec::len)
+        };
+        if uris(upstream.acknowledged()) < uris(context.accepted()) {
+            tracing::warn!(
+                surface = "mcp",
+                service = "bridge",
+                action = "subscriptions.relay",
+                requested_resource_count = uris(context.accepted()),
+                accepted_resource_count = uris(upstream.acknowledged()),
+                "Labby does not follow some of the requested resources"
+            );
+        }
         let sink = context.sink().clone();
 
         loop {
@@ -1694,6 +1720,23 @@ mod tests {
         })
         .await
         .expect("subscription and list complete across both hops");
+    }
+
+    #[test]
+    fn bridge_does_not_acknowledge_what_no_labby_follows() {
+        let status = "lab://gateway/status";
+        let asked = |uris: &[&str]| {
+            SubscriptionFilter::builder()
+                .resource_subscriptions(uris.iter().copied())
+                .build()
+        };
+        assert_eq!(
+            passed_on(&asked(&["lab://catalog", status])),
+            asked(&[status])
+        );
+        // The daemon gives the reasons where nothing is left.
+        let nothing = asked(&["lab://catalog"]);
+        assert_eq!(passed_on(&nothing), nothing);
     }
 
     #[tokio::test]

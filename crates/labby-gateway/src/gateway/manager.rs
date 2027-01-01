@@ -176,6 +176,8 @@ pub struct GatewayManager {
     /// live config publication, including rollback and ABA.
     pub(super) runtime_config_generation: Arc<AtomicU64>,
     pub(super) config_mutation: Arc<Mutex<()>>,
+    /// Since when Labby's live documents say what they say.
+    pub(super) operator_documents: Arc<super::operator_resources::DocumentHistory>,
     /// Upstreams with a `gateway.mcp.restart` in flight. A second request for
     /// the same upstream is reported, not queued. `std::sync` so the in-flight
     /// slot can be released from `Drop` when the restart task ends any way.

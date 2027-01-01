@@ -80,6 +80,8 @@ fn next_registration_id() -> u64 {
 pub(crate) struct LegacyPeerTarget {
     peer: Peer<RoleServer>,
     resource_subscriptions: Arc<std::sync::RwLock<BTreeSet<String>>>,
+    /// Whether something already looks after Labby's own resources for it.
+    follows_own: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LegacyPeerTarget {
@@ -87,7 +89,23 @@ impl LegacyPeerTarget {
         Self {
             peer,
             resource_subscriptions: Arc::default(),
+            follows_own: Arc::default(),
         }
+    }
+
+    /// True for the first caller only, who then looks after Labby's own
+    /// resources for this session until it closes.
+    pub(crate) fn start_following_own(&self) -> bool {
+        !self.follows_own.swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn subscribed_resources(&self) -> Vec<String> {
+        self.resource_subscriptions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn subscribe_resource(&self, uri: &str) {

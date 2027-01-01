@@ -489,6 +489,9 @@ Team's Stash is chosen in the request's `_meta` or by the route.
 - **How many.** One sign-in has at most 32 HTTP streams open, and everyone
   together 512; one more gets `rate_limited`. One MCP subscription listens for
   at most 256 files, and its acknowledgment leaves out the others.
+- **Together with Labby's own documents.** A subscription that also follows, for
+  example, `lab://gateway/status` ends when the right to read that does. See
+  [Labby's own resources](../surfaces/MCP.md#labbys-own-resources).
 - **What is not told.** A new public or one-time link, and a folder watch. An
   expired file can be read no more at once, but is told when it is removed, with
   the next cleaning round. Sharing a file tells the person it is shared with,

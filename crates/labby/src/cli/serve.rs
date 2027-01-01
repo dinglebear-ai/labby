@@ -2862,6 +2862,10 @@ pub(crate) fn build_http_router(
         // Build the MCP streamable HTTP service in the serve path (not in the
         // router module) to avoid an api->mcp dependency.
         let mcp_service = build_mcp_service(&state, mcp_config, notifier.clone())?;
+        #[cfg(feature = "gateway")]
+        let members = state.gateway_manager.clone();
+        #[cfg(not(feature = "gateway"))]
+        let members = ();
         Some(
             with_files_relay_route(
                 axum::Router::new(),
@@ -2871,6 +2875,10 @@ pub(crate) fn build_http_router(
                 crate::mcp::route_scope::McpRouteScope::Root,
             )
             .nest_service("/mcp", mcp_service)
+            .layer(axum::middleware::from_fn_with_state(
+                members,
+                crate::mcp::own_resources::note_caller,
+            ))
             .layer(axum::middleware::from_fn(
                 crate::mcp::origin_guard::reject_ambiguous_origin,
             ))
@@ -3592,6 +3600,7 @@ fn run_stdio(
             transport_label: "stdio",
             route_scope: crate::mcp::route_scope::McpRouteScope::Root,
             relay_session_id: crate::mcp::server::next_relay_session_id(),
+            noted_caller: Default::default(),
             #[cfg(test)]
             code_mode_widget_callbacks_enabled_for_test: false,
         };
@@ -3863,6 +3872,7 @@ fn build_mcp_service_with_scope(
                 transport_label: "http",
                 route_scope,
                 relay_session_id: crate::mcp::server::next_relay_session_id(),
+                noted_caller: crate::mcp::own_resources::NotedCaller::of_this_request(),
                 #[cfg(test)]
                 code_mode_widget_callbacks_enabled_for_test: false,
             })
@@ -3908,6 +3918,10 @@ fn build_protected_mcp_routers(
         )?;
         let router = with_files_relay_route(axum::Router::new(), &route.public_path, state, scope)
             .nest_service(&route.public_path, service)
+            .layer(axum::middleware::from_fn_with_state(
+                None,
+                crate::mcp::own_resources::note_caller,
+            ))
             .layer(axum::middleware::from_fn(
                 crate::mcp::origin_guard::reject_ambiguous_origin,
             ));

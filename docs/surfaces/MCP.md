@@ -531,7 +531,59 @@ visible tool contract moved), and the same route isolation (an upstream-scoped
 resource or prompt change reaches only sessions whose route exposes that
 upstream). `resources/subscribe` accepts only a URI an upstream subscription
 covers; `notifications/resources/updated` is sent only for URIs the session
-subscribed to and only while subscribed.
+subscribed to and only while subscribed. Labby's own live documents, below, are
+accepted as well.
+
+### Labby's own resources
+
+An app can follow four documents of Labby's, with `subscriptions/listen` or, in
+a legacy session that is offered it, `resources/subscribe`:
+
+| Address | Who may follow it |
+|---|---|
+| `lab://gateway/servers` | whoever may read it, for the servers that their route shows |
+| `lab://gateway/status`, `lab://gateway/limits`, `lab://capabilities` | administrators, at Labby's main address |
+
+- **How often.** Labby compares a followed document every 5 seconds with what it
+  said before, and sends `notifications/resources/updated` when it says something
+  else. Two changes of one document are told at least 30 seconds apart. One in
+  between is told when the 30 seconds are over, also if it was undone by then.
+  The `header_recovery` counters in the status, and counts that only turn from
+  `known` to `stale` with time, are no reason for a notice.
+- **What Labby has noticed.** A server over HTTP that goes down changes the
+  documents when something next uses it, or when the gateway's own checks are on
+  (`gateway.auto_reconnect`). Until then they say that it is connected.
+- **At the start** each followed document is told once, because it may have
+  changed between the app's last read and its subscription.
+- **When access ends, the subscription does.** A document that an app may not
+  read is left out of the acknowledgment. When its rights change later, the
+  stream ends with a `forbidden` error that names the document. The sign-in
+  behind a stream is checked every 30 seconds, and with it whether the person
+  may still hold its rights, such as an administrator's. A kind of sign-in that
+  cannot be checked again, such as an agent's own token, is followed for 15
+  minutes; the stream then ends normally and the app opens another.
+- **What cannot be followed.** The acknowledgment of `subscriptions/listen`
+  leaves out every address that Labby will not tell about, as MCP asks. If
+  nothing is left of a subscription, it ends with an `invalid_param` error, or
+  `forbidden` where the app may not read one, that gives the reason for each
+  address. `resources/subscribe` answers with that reason too. Tool schemas,
+  `lab://catalog`, `lab://<service>/actions`, the contracts and the `ui://lab/`
+  pages are not followed. Skills are covered by `resourcesListChanged`.
+- **Through another Labby** the documents work as `lab://upstream/<name>/<address>`,
+  as far as the sign-in of the link may read them.
+- **Code Mode** scripts cannot follow anything, since a run ends. Its
+  `codemode.listResources("labby")` gives the dates below, so that a script can
+  tell whether to read again.
+
+`resources/list` describes each of Labby's own resources, File Stash files
+included, with MCP's annotations: `audience`, `priority` and `lastModified`. A
+file carries the time it was last changed. For a live document it is the time at
+which Labby first saw it say what it says now, by the same rule as for notices.
+What is part of the program carries the time this Labby started. Skills, tool
+schemas, and the catalog on a route of its own carry no date, because Labby does
+not know one. In `_meta`, `ai.dinglebear.labby/subscribable` says whether this
+caller can follow the resource. Resources of connected servers pass through as
+they are.
 
 Over HTTP, `subscriptions/listen` also accepts `stash://me/files/<id>` addresses
 of File Stash, and `resourcesListChanged` covers its files. See
@@ -545,8 +597,14 @@ being promised. Delivering it would require serving the 2025-06-18 transport
 era's session management, which is a transport decision, not a subscription
 one.
 
+The stdio bridge (`labby mcp` beside a running Labby) acknowledges a
+subscription before it can ask that Labby. It leaves out what no Labby follows,
+such as `lab://catalog`. What only the running Labby can turn down, such as an
+address that this sign-in may not read, is acknowledged and then only logged as
+a warning, unless nothing else was asked: then the reasons come back.
+
 The stdio bridge withholds `resources.subscribe` because it has no legacy
-subscribe relay. Its list-change relay stops if the daemon's listen stream
+subscribe relay, although listings there can say that a resource can be followed. Its list-change relay stops if the daemon's listen stream
 ends; the session then hears nothing further until it reconnects.
 
 ## Legacy Sessions And Client Input

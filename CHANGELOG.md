@@ -59,6 +59,11 @@ identifiers were removed. Commit links remain the authoritative historical recor
   Code Mode now keep the `approval_url` of a Stash question, too. Turn it on
   and add your own labels under `[mcp.extensions.labels]`. See
   [Tool and data labels](docs/surfaces/MCP.md#tool-and-data-labels-experimental).
+- **mcp:** apps can follow Labby's gateway status, server list, Code Mode limits and
+  capability overview, and hear of a change at most every 30 seconds. A subscription
+  that Labby cannot honor at all now ends with the reason instead of staying silent.
+  Labby's own resources and Stash files carry a date, an audience and a priority. See
+  [Labby's own resources](docs/surfaces/MCP.md#labbys-own-resources).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

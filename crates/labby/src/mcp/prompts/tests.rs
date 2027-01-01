@@ -108,6 +108,7 @@ impl Fixture {
             .seed_config_unchecked_for_tests(config.to_gateway_config())
             .await;
         let server = LabMcpServer {
+            noted_caller: Default::default(),
             installation_id: None,
             registry: Arc::new(crate::registry::build_default_registry()),
             access_runtime: access,

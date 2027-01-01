@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use rmcp::model::{Resource, ResourceTemplate};
+use rmcp::model::{Annotations, Resource, ResourceTemplate, Role};
 use serde_json::Value;
 
 use labby_runtime::error::ToolError;
@@ -372,11 +372,10 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<Resource> {
-        let mut out = vec![
-            Resource::new("lab://gateway/servers", "gateway/servers")
-                .with_description("Index of upstream MCP servers registered with the gateway")
-                .with_mime_type("application/json"),
-        ];
+        use crate::gateway::operator_resources::{SERVERS_URI, listed, mark_subscribable};
+        let mut servers = listed(SERVERS_URI, None);
+        servers.name = "gateway/servers".to_owned();
+        let mut out = vec![servers];
         let catalog = self.catalog.read().await;
         let mut names: Vec<&String> = catalog.keys().collect();
         if let Some(allowed) = allowed {
@@ -384,14 +383,19 @@ impl UpstreamPool {
         }
         names.sort();
         for name in names {
-            out.push(
-                Resource::new(
-                    format!("lab://gateway/{name}/schema"),
-                    format!("gateway/{name}/schema"),
-                )
-                .with_description(format!("Tool schemas for upstream `{name}`"))
-                .with_mime_type("application/json"),
+            let mut schema = Resource::new(
+                format!("lab://gateway/{name}/schema"),
+                format!("gateway/{name}/schema"),
+            )
+            .with_description(format!("Tool schemas for upstream `{name}`"))
+            .with_mime_type("application/json")
+            .with_annotations(
+                Annotations::default()
+                    .with_audience(vec![Role::Assistant])
+                    .with_priority(0.4),
             );
+            mark_subscribable(&mut schema, false);
+            out.push(schema);
         }
         out
     }

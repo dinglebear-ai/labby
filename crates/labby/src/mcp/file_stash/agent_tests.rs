@@ -97,6 +97,7 @@ async fn build_fixture(
         transport_label: "http",
         route_scope: crate::mcp::route_scope::McpRouteScope::Root,
         relay_session_id: 0,
+        noted_caller: Default::default(),
         code_mode_widget_callbacks_enabled_for_test: false,
     };
     let (transport, _client) = tokio::io::duplex(64);
