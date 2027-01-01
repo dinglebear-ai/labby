@@ -1,5 +1,9 @@
 //! Where the pieces of a script end.
 
+/// What ends a line in JavaScript. A `//` comment or a regular expression
+/// ends there, and a statement may.
+pub(super) const LINE_ENDS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
 /// Skip whitespace and comments from `at`: where the next token starts, and
 /// whether it starts on a later line.
 pub(in crate::normalize) fn skip_blank(code: &str, mut at: usize) -> (usize, bool) {
@@ -7,7 +11,7 @@ pub(in crate::normalize) fn skip_blank(code: &str, mut at: usize) -> (usize, boo
     loop {
         let rest = &code[at..];
         let blank = if rest.starts_with("//") {
-            rest.find('\n').unwrap_or(rest.len())
+            rest.find(LINE_ENDS).unwrap_or(rest.len())
         } else if let Some(comment) = rest.strip_prefix("/*") {
             // The `*` that opens it cannot close it too, as in `/*/`.
             comment.find("*/").map_or(rest.len(), |end| end + 4)
@@ -18,7 +22,7 @@ pub(in crate::normalize) fn skip_blank(code: &str, mut at: usize) -> (usize, boo
         if blank == 0 {
             return (at, newline);
         }
-        newline |= rest[..blank].contains('\n');
+        newline |= rest[..blank].contains(LINE_ENDS);
         at += blank;
     }
 }
@@ -45,7 +49,8 @@ pub(super) fn string_len(rest: &str, quote: char) -> usize {
                     chars.next();
                 }
             }
-            '\n' => return index,
+            // The other two line ends may stand in a string.
+            '\n' | '\r' => return index,
             _ if ch == quote => return index + 1,
             _ => {}
         }
@@ -61,9 +66,9 @@ pub(super) fn regex_len(rest: &str) -> Option<usize> {
     while let Some((index, ch)) = chars.next() {
         match ch {
             '\\' => {
-                chars.next().filter(|(_, ch)| *ch != '\n')?;
+                chars.next().filter(|(_, ch)| !LINE_ENDS.contains(ch))?;
             }
-            '\n' => return None,
+            _ if LINE_ENDS.contains(&ch) => return None,
             '[' => in_class = true,
             ']' => in_class = false,
             '/' if !in_class => {

@@ -281,3 +281,13 @@ fn a_string_that_goes_on_after_a_windows_line_end_is_one_string() {
         json!("done"),
     );
 }
+
+#[test]
+fn a_comment_ends_at_every_line_end_of_the_language() {
+    for end in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+        assert_runs(
+            &format!("const text = 'done'; // why{end}await write('ran');{end}text"),
+            json!("done"),
+        );
+    }
+}

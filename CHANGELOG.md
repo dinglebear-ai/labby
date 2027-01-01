@@ -45,6 +45,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
   things. One that loses data asks the person each time through MCP elicitation, and is
   refused where the client can't show the question. `docker`, `zfs`, `zpool` and
   `systemctl` are limited to a fixed set of subcommands.
+- **agent host:** sign in to a Claude account with Claude Code's own login
+  (`method` `claude_code`), from any device. Claude Code keeps the login on the Labby
+  machine, so the account cannot be shared with other machines. Accounts with a
+  stored token stay as they are.
 - **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
   the owner's File Stash by itself, also with no client connected. A new version
   stays under the same item, which keeps its last 10 (`stash.versions`, download

@@ -2,7 +2,7 @@
 //! its account is removed, and Codex can write its login in the account's home
 //! again until then. So a removed account's home is deleted once more when the
 //! last agent on it has stopped, and when Labby starts, in case it was stopped
-//! before that.
+//! before that. Claude accounts that Claude Code signs in have such a home too.
 //!
 //! The store remembers which accounts were removed, and only their homes go. A
 //! store that cannot be read, or that lost its accounts, is no reason to delete
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
-use super::{Accounts, codex, store};
+use super::{Accounts, claude, codex, store};
 use crate::{AccountId, Result};
 
 /// The agents that run in each account's Codex home.
@@ -104,7 +104,7 @@ impl Accounts {
 /// can have lost the account whose chats those are.
 pub(super) fn clear_at_start(connection: &Connection, root: &Path) {
     // Before the accounts, so that a folder is not younger than what is known.
-    let homes = homes_in(root);
+    let homes = all_homes(root);
     let (kept, removed) = match store::known(connection) {
         Ok(known) => known,
         Err(error) => {
@@ -125,19 +125,21 @@ pub(super) fn clear_at_start(connection: &Connection, root: &Path) {
         if kept.contains(&id) {
             continue;
         }
-        match std::fs::remove_file(home.join(codex::LOGIN_FILE)) {
-            Ok(()) => tracing::info!(
-                surface = "agent_host",
-                account = %id,
-                "deleted the Codex login in a folder of no agent account; the rest of the folder stays"
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(
-                surface = "agent_host",
-                account = %id,
-                %error,
-                "could not delete the Codex login in a folder of no agent account"
-            ),
+        for login in [codex::LOGIN_FILE, claude::LOGIN_FILE] {
+            match std::fs::remove_file(home.join(login)) {
+                Ok(()) => tracing::info!(
+                    surface = "agent_host",
+                    account = %id,
+                    "deleted the login in a folder of no agent account; the rest of the folder stays"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => tracing::warn!(
+                    surface = "agent_host",
+                    account = %id,
+                    %error,
+                    "could not delete the login in a folder of no agent account"
+                ),
+            }
         }
     }
 }
@@ -145,7 +147,7 @@ pub(super) fn clear_at_start(connection: &Connection, root: &Path) {
 /// The homes that a new store finds in `root`. It is new because the one that
 /// had their accounts was lost, perhaps until its owner puts it back.
 pub(super) fn found(root: &Path) -> Vec<AccountId> {
-    let homes = homes_in(root);
+    let homes = all_homes(root);
     if !homes.is_empty() {
         tracing::warn!(
             surface = "agent_host",
@@ -155,6 +157,13 @@ pub(super) fn found(root: &Path) -> Vec<AccountId> {
     }
     let ids = homes.into_iter().map(|(id, _)| id.to_string());
     ids.map(AccountId::new).collect()
+}
+
+/// The homes under `root` and those of Claude Code beside it.
+fn all_homes(root: &Path) -> Vec<(uuid::Uuid, PathBuf)> {
+    let mut homes = homes_in(root);
+    homes.extend(homes_in(&claude::root(root)));
+    homes
 }
 
 /// The folders in `root` that are named like homes of accounts.
@@ -167,12 +176,14 @@ fn homes_in(root: &Path) -> Vec<(uuid::Uuid, PathBuf)> {
         .collect()
 }
 
-/// Delete the home of `account`. `false` when there was none.
+/// Delete the home of `account`, of whichever agent. `false` when there was none.
 fn clear(root: &Path, account: &AccountId) -> Result<bool> {
-    let home = codex::home(root, account)?;
-    let left = is_there(&home);
-    if left {
-        crate::remove_tree_now(&home)?;
+    let mut left = false;
+    for home in [codex::home(root, account)?, claude::home(root, account)?] {
+        if is_there(&home) {
+            crate::remove_tree_now(&home)?;
+            left = true;
+        }
     }
     Ok(left)
 }

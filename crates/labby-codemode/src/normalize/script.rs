@@ -7,7 +7,7 @@
 mod lex;
 
 pub(super) use lex::skip_blank;
-use lex::{is_word, regex_len, string_len};
+use lex::{LINE_ENDS, is_word, regex_len, string_len};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -242,7 +242,7 @@ impl Reader<'_> {
                     Some(len) => (Kind::Text, start + len),
                     None => {
                         // A syntax error. Do not scan this line again for it.
-                        self.no_regex_before = start + rest.find('\n').unwrap_or(rest.len());
+                        self.no_regex_before = start + rest.find(LINE_ENDS).unwrap_or(rest.len());
                         punct(1)
                     }
                 }
