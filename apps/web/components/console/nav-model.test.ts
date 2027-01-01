@@ -112,7 +112,7 @@ test('every shipped app/(admin) route resolves to a capability instead of lockin
 test('workspace routes stay reachable for a plain member and admin routes do not', () => {
   const member = ['scope.read', 'scope.operate']
   const reachable = shippedAdminRoutes().filter((route) => { const required = capabilityForPath(route); return required !== null && required !== undefined && member.includes(required) })
-  for (const route of ['/', '/stash', '/library', '/agents', '/agent-usage']) assert.ok(reachable.includes(route), `${route} must be reachable for a member`)
+  for (const route of ['/', '/approve', '/stash', '/library', '/agents', '/agent-usage']) assert.ok(reachable.includes(route), `${route} must be reachable for a member`)
   for (const route of ['/settings', '/logs', '/browsers']) assert.ok(!reachable.includes(route), `${route} must not be reachable for a member`)
 })
 
