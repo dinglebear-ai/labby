@@ -3013,7 +3013,7 @@ impl UpstreamPool {
         )
         .with_input_timeout(self.relay_timeout);
         let notification_interceptor = handler.notification_interceptor();
-        let (conn, _tools) = match connect_upstream_with_handler_and_notifications(
+        let (conn, _tools) = match Box::pin(connect_upstream_with_handler_and_notifications(
             config,
             subject,
             self.oauth_client_cache.as_ref(),
@@ -3026,7 +3026,7 @@ impl UpstreamPool {
                 concurrency: self.call_concurrency,
                 request_timeout: self.request_timeout,
             },
-        )
+        ))
         .await
         {
             Ok(pair) => pair,
