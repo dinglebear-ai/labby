@@ -1789,7 +1789,10 @@ mod tests {
         std::fs::File::create(&path).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let store = FileStashStore::open(path, ulid::Ulid::new().to_string())
+        // A slow disk may not turn a write these tests expect into Busy.
+        let deadline = Duration::from_secs(5);
+        let marker = ulid::Ulid::new().to_string();
+        let store = FileStashStore::open_with_limits(path, marker, true, 64, deadline)
             .await
             .unwrap();
         (temp, store)
