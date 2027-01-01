@@ -30,7 +30,9 @@ identifiers were removed. Commit links remain the authoritative historical recor
   `/s/<slug>`, that opens one file for whoever has it. The owner can choose the
   slug and set an end, a password, email domains a visitor must sign in with, and
   a number of uses. `stash.public_links.list` and `stash.public_links.revoke` show
-  and turn off links. See [Public links](docs/services/STASH.md#public-links).
+  and turn off links. An agent makes one without a question from Labby, in any app,
+  and it ends after 7 days unless the agent says otherwise. See
+  [Public links](docs/services/STASH.md#public-links).
 - **host service:** `labby host service restart` and `install` wait until Labby
   has nothing to do before they restart it (`--wait <MINUTES>`, 30 by default;
   `--now` restarts at once). With `--install-self`, the new version first copies

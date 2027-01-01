@@ -108,10 +108,9 @@ impl LabMcpServer {
         params: &serde_json::Value,
         context: &RequestContext<RoleServer>,
     ) -> Result<Option<Question>, ToolError> {
-        if !matches!(
-            action,
-            "stash.delete" | "stash.grants.create" | "stash.public_links.create"
-        ) {
+        // A public link runs on the caller's own authority: its owner can list it
+        // and turn it off, and a file that is off for agents cannot get one.
+        if !matches!(action, "stash.delete" | "stash.grants.create") {
             return Ok(None);
         }
         let identity = verified_identity_from_extensions(&context.extensions)
@@ -134,12 +133,6 @@ impl LabMcpServer {
         if action == "stash.delete" {
             return service
                 .delete_question(&owner, params.clone())
-                .await
-                .map(Some);
-        }
-        if action == "stash.public_links.create" {
-            return service
-                .public_link_question(&owner, params.clone())
                 .await
                 .map(Some);
         }
