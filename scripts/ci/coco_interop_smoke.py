@@ -184,11 +184,9 @@ proxy_resources=false
                     # First request, before any discovery or tool call.
                     run(prefix + "-cold-get", command("prompt", ["audit-fixture/greet", "--args", '{"name":"Ada"}']),
                         lambda rc, x, e: rc == 0 and x["messages"][0]["content"]["text"] == "Hello Ada", child_env)
-                    run(prefix + "-missing-service", command("prompt", ["service-discover"]),
+                    run(prefix + "-missing-service", command("prompt", ["run-action"]),
                         lambda rc, x, e: rc == 2 and "-32602" in e and "requires argument `service`" in e, child_env)
-                    run(prefix + "-missing-action", command("prompt", ["run-action", "--args", '{"service":"gateway"}']),
-                        lambda rc, x, e: rc == 2 and "-32602" in e and "requires argument `action`" in e, child_env)
-                    run(prefix + "-valid-builtin", command("prompt", ["service-discover", "--args", '{"service":"gateway"}']),
+                    run(prefix + "-valid-builtin", command("prompt", ["run-action", "--args", '{"service":"gateway"}']),
                         lambda rc, x, e: rc == 0 and bool(x["messages"]), child_env)
                     run(prefix + "-code", command("call", ["codemode", "--args", json.dumps({
                         "code": "async () => { return {answer: 42}; }"})]),

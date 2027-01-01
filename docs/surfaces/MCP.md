@@ -449,13 +449,66 @@ OAuth providers remain on the caller-subject discovery path rather than being
 connected through the global pool. An expired warm-up budget starts no new
 connection attempts.
 
-The built-in prompt definitions are also their required-argument contract:
-`service-discover` requires `service`; `run-action` requires `service` and
-`action`. Missing arguments return JSON-RPC `-32602` with
-`kind = "missing_param"` and the parameter name. Required values that are
-null, non-string, empty, or whitespace-only return `kind = "invalid_param"`.
-They are rejected before string coercion or rendering, not substituted with
-`unknown` or a default action. Optional `params` behavior is unchanged.
+### Labby's own prompts
+
+Some apps show MCP prompts as a menu that a person picks from, so Labby keeps
+its own list short. It offers, in this order and only where the caller can use
+them:
+
+| Prompt | Arguments | What it asks the agent to do |
+|---|---|---|
+| `skill-<name>`, one per pinned skill | `task` | Follow the skill. Its `SKILL.md` is pasted in |
+| `snippet-<name>`, one per pinned snippet | The snippet's own inputs | Run the snippet with those inputs |
+| `use-skill` | `skill`, `task` | Follow any skill, or help choose one |
+| `run-snippet` | `snippet`, `inputs` (JSON object) | Run any snippet, or help choose one |
+| `use-file` | `file`, `task` | Read a Stash file, or help choose one |
+| `run-action` | `service` (required), `action`, `params` (JSON object) | Run an action of Labby itself, or say what the service can do |
+
+The operator chooses the pinned ones with
+[`[gateway].prompt_menu`](../runtime/CONFIG.md#prompt-menu). Everything else is
+reached through the general prompts, whose arguments have suggestions.
+
+- **Who sees what.** Skills follow `skills/list`, snippets follow
+  `snippets.list` and need the execute scope, files follow the caller's Stash,
+  and actions leave out those the caller may not use. A loadout without Skills,
+  the `snippets` or `stash` service, or Prompts hides the matching entries.
+  Skills and files also need Resources, or Code Mode for skills. A pinned item
+  that the caller cannot open is left out without a message.
+- **Which tool the text names.** With Code Mode the text says to call
+  `labby::<service>` inside `codemode`; where the service has its own tool, it
+  names that tool. Getting a prompt runs nothing by itself.
+- **Project connections** list none of these prompts, because a Project
+  publishes only its own assets.
+- **Linked Labbys.** A Labby that asks another for its prompts gets only those
+  of connected servers, because these describe the other Labby's tools.
+- **Code Mode.** `codemode.getPrompt` reaches connected servers' prompts, not
+  these. A script uses the skill, snippet or file itself.
+
+Required arguments that are missing return JSON-RPC `-32602` with
+`kind = "missing_param"` and the parameter name. Blank required values and
+values that do not fit return `kind = "invalid_param"`; for a name that the
+caller does not have, the message names the closest ones. `prompts/list_changed`
+follows a change of the pinned list, not a change inside a skills folder.
+
+### Suggestions
+
+`completion/complete` suggests values for these arguments:
+
+- `use-skill` `skill`: skill names, or the `skill://` address where two skills
+  share a name.
+- `run-snippet` `snippet`: snippet names. `true` and `false` for a pinned
+  snippet's yes-or-no input.
+- `use-file` `file`: file paths such as `reports/january.pdf`, by name. Type
+  `folder/` to look in one folder. A file that is shared with the caller, or
+  that has the same path as another, also shows its ID.
+- `run-action` `service`, and `action` for the service in `context.arguments`.
+  An app that does not send the chosen service gets every action.
+- The `file_id` of `stash://me/files/{file_id}`: type a file's name or the start
+  of its ID to get matching IDs, among the newest 200.
+
+Values that start with the typed text come first, then those that contain it.
+Suggestions for connected servers' prompts and templates come from those
+servers.
 
 ## Resource Subscriptions
 

@@ -646,6 +646,15 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("false"),
         ),
         editable(
+            "features",
+            "gateway.prompt_menu",
+            SettingsBackend::ConfigToml,
+            SettingsControl::StringList,
+            SettingsApplyMode::Immediate,
+            None,
+            Some("skill:making-pages"),
+        ),
+        editable(
             "advanced",
             "setup.install_android_sdk",
             SettingsBackend::ConfigToml,
@@ -1392,8 +1401,20 @@ fn validate_string_list_field(
     field: &SettingsFieldSpec,
     values: &[String],
 ) -> Result<(), ToolError> {
+    if field.key == "gateway.prompt_menu"
+        && values.len() > labby_runtime::gateway_config::MAX_PROMPT_MENU_ITEMS
+    {
+        return Err(invalid_field(field, "takes at most 50 entries"));
+    }
     for value in values {
-        if field.key == "api.cors_origins" {
+        if field.key == "gateway.prompt_menu" {
+            if labby_runtime::gateway_config::PromptMenuItem::parse(value).is_none() {
+                return Err(invalid_field(
+                    field,
+                    "entries must be skill:NAME, snippet:NAME, or the skill:// address of a SKILL.md",
+                ));
+            }
+        } else if field.key == "api.cors_origins" {
             let parsed = url::Url::parse(value)
                 .map_err(|_| invalid_field(field, "entries must be HTTP or HTTPS origins"))?;
             if !matches!(parsed.scheme(), "http" | "https")
@@ -2149,6 +2170,20 @@ mod tests {
         assert_eq!(field.write_policy, SettingsWritePolicy::Editable);
         assert_eq!(field.apply_mode, SettingsApplyMode::Immediate);
         assert_eq!(field.example, Some("false"));
+    }
+
+    #[test]
+    fn the_prompt_menu_takes_only_entries_that_name_something() {
+        let field = settings_fields()
+            .into_iter()
+            .find(|field| field.key == "gateway.prompt_menu")
+            .expect("prompt menu setting");
+        assert_eq!(field.apply_mode, SettingsApplyMode::Immediate);
+        let check = |entries: &[String]| validate_string_list_field(&field, entries);
+        let entry = |text: &str| text.to_owned();
+        assert!(check(&[entry("skill:review-pr"), entry("snippet:weekly")]).is_ok());
+        assert!(check(&[entry("review-pr")]).is_err());
+        assert!(check(&vec![entry("skill:review-pr"); 51]).is_err());
     }
 
     #[test]
