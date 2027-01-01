@@ -696,20 +696,23 @@ impl NoticeStore {
     ) -> Result<Option<T>, NoticeError> {
         let key = recipient.key()?;
         let alternate = alternate.as_ref().map(NoticeRecipient::key).transpose()?;
-        self.run(move |db| {
-            let mut shown = Vec::new();
-            let result = deliver_at(db, &key, alternate.as_deref(), now_ms(), false, |batch| {
-                let accepted = accept(batch)?;
-                shown.extend(batch.notifications.iter().map(|notice| notice.id.clone()));
-                Some(accepted)
-            })?;
-            // The offer stands. At worst an alert is shown again.
-            if let Err(error) = end_alert_offers(db, &shown) {
-                tracing::debug!(kind = error.kind(), "shown alerts could not be settled");
-            }
-            Ok(result)
-        })
-        .await
+        let offer = move |batch: &NoticeBatch| {
+            let accepted = accept(batch)?;
+            let ids = batch.notifications.iter().map(|notice| notice.id.clone());
+            Some((accepted, ids.collect::<Vec<_>>()))
+        };
+        let offered = self
+            .run(move |db| deliver_at(db, &key, alternate.as_deref(), now_ms(), false, offer))
+            .await?;
+        let Some((accepted, shown)) = offered else {
+            return Ok(None);
+        };
+        // A step of its own: an offer that came too late to be used stays due.
+        // If this fails, an alert is shown again at worst.
+        if let Err(error) = self.run(move |db| end_alert_offers(db, &shown)).await {
+            tracing::debug!(kind = error.kind(), "shown alerts could not be settled");
+        }
+        Ok(Some(accepted))
     }
 
     /// The channel sent NOTICE. If it is an alert, do not offer it again.
