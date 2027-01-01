@@ -33,7 +33,7 @@ List visible snippets with `labby snippet list --json` or the `snippets.list` se
 
 For an existing snippet's schema or exact command grammar, use `labby snippet --help` and the `schema` action on the `snippets` service with `action` set to the operation to describe (for example, `snippets.exec`). On MCP/API, any Code Mode caller may run, validate, test, and create new snippets with their own tool authority; reading bodies, replacing, and removing require `lab:admin`. Only administrators see user snippets in `snippets.list`; others see the built-in ones and run a user snippet by its name.
 
-Saving, promoting, and removing a snippet wait for the person's yes over MCP. An app that can't ask them gets `confirmation_required`, and sending the same call again won't help: give the person the source and the `labby snippet add <name> --file <file>` command, or run it yourself where you have a shell with Labby on it and they agree.
+Saving, promoting, and removing a snippet wait for the person's yes over MCP. An app that can't ask them gets `confirmation_required`, and sending the same call again won't help: give the person the source and the `labby snippet add <name> --file <file>` command, or run it yourself if they agree and your shell is on the Labby host or its `labby` points there (`--server`).
 
 ## Author and maintain
 

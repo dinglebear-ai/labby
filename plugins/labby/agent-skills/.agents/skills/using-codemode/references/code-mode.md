@@ -33,7 +33,7 @@ MCP tools with `callTool()` or generated `codemode.<upstream>.<tool>()` helpers:
 
 ```js
 async () => {
-  const issues = await callTool("github::search_issues", { q: "bug" });
+  const issues = await callTool("github::search_issues", { query: "bug" });
   return issues.items?.length ?? 0;
 }
 ```
@@ -109,8 +109,9 @@ Each `codemode.search()` entry contains:
 | `score` | Search relevance score. |
 
 Pass `kinds`, such as `kinds: ["skill", "snippet"]`, to search only those. When
-`codemode_read` hides tools that are not marked read-only, the answer has
-`withheld`, with the number for each upstream: `codemode` reaches them.
+`codemode_read` hides tools that are not marked read-only, the answer may have
+`withheld`, with the number for each upstream, mostly when nothing matched or you
+named the upstream. `codemode` reaches them.
 
 The catalog searched by `codemode.search()` is complete for capabilities that
 were successfully discovered and are visible to the current caller, route, and
@@ -167,7 +168,7 @@ unclear:
 
 ```js
 async () => {
-  return await callTool("github::search_issues", { q: "fix" });
+  return await callTool("github::search_issues", { query: "fix" });
 }
 ```
 
@@ -175,7 +176,7 @@ Use `codemode.<upstream>.<tool>` only after `codemode.search()` confirms the hel
 
 ```js
 async () => {
-  return await codemode.github.search_issues({ q: "fix" });
+  return await codemode.github.search_issues({ query: "fix" });
 }
 ```
 
@@ -269,7 +270,8 @@ persist between executions.
   enclosing run scope; frontmatter tool declarations are not reapplied on this
   nested path. This helper, and finding saved snippets with `codemode.search()`,
   require unscoped `lab:admin` or trusted-local authority, or a route whose
-  Loadout lists the snippet. Other callers run a snippet with
+  Loadout lists the snippet. Other callers run a snippet, from a run without
+  `upstreams` or `tools`, with
   `callTool("labby::snippets", { action: "snippets.exec", params: { name, params } })`.
 - `codemode.getPrompt(id, args)` resolves a discovered Prompt using its exact
   `prompt::<upstream>::<name>` ID.
@@ -278,7 +280,7 @@ persist between executions.
   skill under `skill.resources`, and `codemode.readSkill(uri)` reads one file as
   `text`, or as base64 `blob`.
 - Resource, artifact, prompt, and skill helpers share a limit of 32 calls for one
-  run. More fail with `internal_call_budget_exceeded`: split the work over runs.
+  run with `codemode.search()` and `codemode.describe()`. More fail with `internal_call_budget_exceeded`: split the work over runs.
 - `codemode.step(name, fn)` adds bounded, redacted best-effort journal data.
   It does not provide public resume/replay, and a successful run does not prove
   the detached journal flush completed.

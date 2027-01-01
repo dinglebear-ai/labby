@@ -8,6 +8,7 @@ All `stash.*` actions go through one tool: `callTool("labby::stash", { action, p
 in Code Mode, or the `stash` tool with the same `{ action, params }` where your client
 lists one. `help` lists them by group, and `schema` gives the parameters of one. Without
 either, this connection has no Stash: say so instead of pasting the file.
+Use `codemode` also just to search or read: `codemode_read` cannot reach the Stash.
 
 In a script, what an action returns is under `data`. Only the receipt of
 `writeArtifact` has it directly, under `stash`.
@@ -33,8 +34,8 @@ return [...byName.data.files, ...byText.data.files].map(f => ({ id: f.file_id, n
 
 | To | Use |
 | --- | --- |
-| Read text into your script | `codemode.readResource(uri)`, then `contents[0].text` |
-| Read a long text in pages | `stash.read_text` with `uri`, then again with `next_cursor` as `cursor` |
+| Read Markdown or plain text saved with `writeArtifact` or `stash.save_text` | `codemode.readResource(uri)`, then `contents[0].text`. For a long one, `stash.read_text` with `uri`, then again with `next_cursor` as `cursor` |
+| Read other text: HTML, JSON, CSV, code, and any file that came by `stash.upload_link`, `.md` too | It arrives as base64 in `contents[0].blob`, and a script has no `atob`. With a shell, use `stash.download_link` |
 | Look at a picture, or at two side by side | `stash.view`; `stash.compare` with `other_file_id` for the one from after |
 | Put a file on your disk | `stash.download_link`, then run its `command`. Only for the person's own files |
 | Give it to a tool | `{ stash: file_id }`, without reading it |
@@ -71,23 +72,32 @@ for ten minutes, and prints the `file_id` and `uri` of the saved file. To get th
 for each file, and keep the address to yourself: whoever has it can use it.
 
 A link never replaces a file. When the name is taken in that folder, `curl` fails with
-409: use another name, or give the old file another one with `stash.rename` first.
+409: use another name in a new link, or give the old file another name with
+`stash.rename` and run the same command again while the link lasts.
 
 ### Made in a script
 
 ```js
-const receipt = await writeArtifact("reports/week.html", html, { contentType: "text/html" });
+const receipt = await writeArtifact("acme-week-12.html", html, {
+  contentType: "text/html",
+  stash: { folder: "reports" },
+});
 return receipt.stash; // { file_id, uri, open_url, folder, display_name, expires_at }
 ```
 
-What you write is also kept in the agents' part of the person's Stash, under
-`agents/<your app>/`, for 30 days.
-
-- `{ stash: { folder: "reports" } }` keeps it in a folder of the person's and for
-  good. Add `expires_in_seconds` for a limit. Do this for anything they asked for.
-- `{ stash: false }` keeps no copy. Use it for intermediate data.
+- `stash: { folder }` keeps it in a folder of the person's, for good. Do this for
+  anything they asked for.
+- Without `stash`, the copy goes to the agents' part of their Stash, under
+  `agents/<your app>/`, and is deleted after 30 days.
+- `stash: { folder, expires_in_seconds }` sets a limit. It applies to the whole file
+  with all its versions, so never set it when you save over a file that is there to stay.
+- `stash: false` keeps no copy. Use it for intermediate data.
 - `receipt.stash.error` says why no copy was kept. The artifact itself is still there.
-- One run can write each path once. Writing it again in a later run makes a new version.
+- One run can write each path once.
+- **The name decides which file you write.** Any later run, also from another chat in
+  the same app, that uses the same name in the same place replaces that file. With
+  `folder`, only the last part of the path counts: `a/summary.md` and `b/summary.md`
+  become one file. Use a specific name such as `acme-week-12.html`, never `report.html`.
 
 A picture, PDF or other binary comes from a tool, not from your script: a tool that
 returns a file gives `{ files: [{ artifactId, stash }] }`, already saved.
@@ -96,9 +106,13 @@ returns a file gives `{ files: [{ artifactId, stash }] }`, already saved.
 
 Save under the same name and folder with `writeArtifact`, `stash.save_text` or
 `stash.save_file`. It becomes the next version with the same ID, address and sharing,
-so do not add "v2" or a date to the name. The last 10 versions are kept: `stash.versions`
+so do not add "v2" to the name. The last 10 versions are kept: `stash.versions`
 lists them and `stash.restore_version` brings one back. Pass `replace: false` to
 `stash.save_text` or `stash.save_file` when an existing file must stay as it is.
+
+Everyone it is shared with, or who has a public link to it, sees the new content at
+once. Before you save over a file that you did not just make, check
+`stash.public_links.list` and `stash.grants.list` with its `file_id`, or use another name.
 
 ### Keep it tidy
 
@@ -119,20 +133,23 @@ link, not an ID or a `stash://` address. They must be signed in to Labby to open
 ```js
 const link = await callTool("labby::stash", {
   action: "stash.public_links.create",
-  params: { file_id, expires_in_seconds: 86400, password },
+  params: { file_id, expires_in_seconds: 86400 }, // and password, for something private
 });
-return { url: link.data.url, ends: new Date(link.data.expires_at * 1000).toISOString() };
+return { url: link.data.url, link_id: link.data.link_id, has_password: link.data.has_password, ends: new Date(link.data.expires_at * 1000).toISOString() };
 ```
 
 Anyone who has the link can open the file without an account, and always sees its newest
 version. Labby does not ask the person first, so make one only when they want the file
 seen outside. Say what it opens and when it ends: after 7 days unless you set
-`expires_in_seconds`.
+`expires_in_seconds`, or when the file itself ends, if that is sooner. The link's
+`expires_at` does not show that, so first `stash.move` a file out of `agents/`.
 
-- For something private add a `password`, `email_domains`, or `max_uses`, and leave out
-  `slug`, since a chosen address can be guessed. Send the password apart from the link.
+- For something private set a `password` or `email_domains`, and check `has_password` or
+  `email_domains` in the answer before you give the link out. `max_uses` limits how
+  often it opens, not who opens it. Leave out `slug`, since a chosen address can be
+  guessed. Send the password apart from the link.
 - A link cannot be changed. `stash.public_links.list` shows those that still work, and
-  `stash.public_links.revoke` ends one at once.
+  `stash.public_links.revoke` with `file_id` and `link_id` ends one at once.
 
 ### To someone who uses this Labby
 
@@ -146,7 +163,9 @@ Sharing with a person and deleting wait for the person's yes. Labby asks in thei
 Where the app can't show the question, the call changes nothing and fails with
 `confirmation_required` and an `approval_url`. Give them that link. They sign in and
 approve there, and once they say so, make exactly the same call again. Both the question
-and the answer last 15 minutes. Do not look for another way to do it.
+and the answer last 15 minutes. `confirmation_required` without an `approval_url` means
+that they said no or could not be asked: stop, tell them, and do not call again or look
+for another way.
 
 ## Hand it to another agent
 
@@ -155,7 +174,8 @@ works for every agent of the same person; someone else's agent needs the file sh
 with them.
 
 To wait for a file, call `stash.watch` with the `folder` in place of checking over and
-over. It watches for an hour unless you set `valid_for_seconds`, and the notice comes
+over, then list the folder once, since it does not report files that are already there.
+It watches for an hour unless you set `valid_for_seconds`, and the notice comes
 with a later Code Mode result, as [notifications](code-mode.md#response-notification-contract)
 do. It does not wake you: if you hear nothing when you expected to, list the folder once.
 
@@ -167,3 +187,4 @@ do. It does not wake you: if you hear nothing when you expected to, list the fol
 | `conflict` | The name is taken by a file that this call may not replace |
 | `quota_exceeded` | The file is too large, or the Stash or the disk is full. `stash.stats` shows the use. Ask before you delete anything to make room |
 | `service_unavailable` | Links need Labby's public address, or the Stash is not ready |
+| `timeout`, or `service_unavailable` during a change | It may have happened. Look with `stash.search` or `stash.public_links.list` before you call again |

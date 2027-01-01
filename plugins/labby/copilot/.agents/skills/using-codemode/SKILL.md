@@ -36,16 +36,20 @@ The Stash is where the person's files live in Labby: they see it on its own page
 - **A result is too large to return.** Write it to a file and return the link with a summary.
 
 ```js
-// Made in the script
-const receipt = await writeArtifact("reports/week.html", html, { contentType: "text/html" });
-return receipt.stash; // { file_id, uri, open_url, ... }; add { stash: { folder: "reports" } } to keep it for good
+// Save what the script made
+const receipt = await writeArtifact("acme-week-12.html", html, { contentType: "text/html", stash: { folder: "reports" } });
+return receipt.stash; // { file_id, uri, open_url, ... }; without `stash` it goes to agents/ and is deleted after 30 days
+```
 
-// Saved earlier
+```js
+// Find what was saved earlier
 const found = await callTool("labby::stash", { action: "stash.search", params: { query: "roadmap", in: "content" } });
 return found.data.files.map(f => [f.display_name, f.folder, f.open_url]); // what an action returns is under `data`
 ```
 
-For a file on a disk, call `stash.upload_link` with `filename` and `folder`, and run the `data.command` it returns in your shell. Never read a file and paste it as base64. To attach a Stash file to a ticket or message, do not read it: pass `{ stash: file_id }` where the tool takes a file, or `{ stash: file_id, as: "base64" }` (or `as: "text"`) where it takes the contents as a string.
+The name decides which file you write: the same name in the same folder replaces what another chat saved, also behind a public link. Use a specific name, never `report.html`. Use `codemode` for all of this, even to search or read, because `codemode_read` cannot reach the Stash.
+
+For a file on a disk, call `stash.upload_link` with `filename` and `folder`, and run the `data.command` it returns in your shell; `stash.metadata` with the printed `file_id` gives the `open_url`. Never read a file and paste it as base64. To attach a Stash file to a ticket or message, do not read it: pass `{ stash: file_id }` where the tool takes a file, or `{ stash: file_id, as: "base64" }` (or `as: "text"`) where it takes the contents as a string.
 
 Read [references/files.md](references/files.md) before you share a file, make a public link, replace or delete one, or hand one over.
 
@@ -78,7 +82,7 @@ for scope limitations, sending, idempotency, and recovery.
 
 `codemode` executes with the caller's available authority. `codemode_read` admits only tools whose live descriptors are explicitly read only and non-destructive; an absent or contradictory annotation fails closed. The optional `codemode_ui` has the same authority as `codemode`. Narrow a call with the top-level `upstreams` or `tools` allowlist when appropriate.
 
-If `codemode_read` cannot find a tool or refuses one, it may only be hidden there: a search then reports it under `withheld`. Use `codemode` if the task allows changes.
+If `codemode_read` cannot find a tool or refuses one, it may only be hidden there. A search sometimes says so under `withheld`, but not always. Use `codemode` if the task allows changes.
 
 When a call reports `confirmation_required`, follow its structured recovery guidance. Supply a confirmation field only if the live upstream schema declares one and the user has authorized that action. Before retrying a timed-out or failed mutation, inspect whether it took effect.
 

@@ -159,5 +159,6 @@ It uses the colors of the Labby app but is not the app, so small details differ.
 
 Then show the picture with the finding in a sentence. If you can't show a picture
 where you are, or the person wants to keep it, save `page.png` to their Stash with
-`stash.upload_link` and give them its `open_url`; the `using-codemode` skill says how. If you could not draw the
+`stash.upload_link`, under a name that says what it shows, and give them the `open_url`
+from `stash.metadata`; the `using-codemode` skill says how. If you could not draw the
 page, say that you have not seen it.
