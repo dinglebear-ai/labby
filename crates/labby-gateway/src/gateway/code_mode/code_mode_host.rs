@@ -455,6 +455,7 @@ impl GatewayManager {
         scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
         called: &mut Option<String>,
+        again: bool,
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
         let (upstream, tool) =
             labby_codemode::split_namespaced_id(id).ok_or_else(|| ToolError::Sdk {
@@ -617,8 +618,9 @@ impl GatewayManager {
             ),
             _ => None,
         };
-        // Input keys must stay unique for the whole run: the protocol seq is.
-        let input_prefix = format!("cm{}", ctx.seq);
+        // Input keys must stay unique for the whole run: the protocol seq is,
+        // but for a call repeated after a sign-in.
+        let input_prefix = format!("cm{}{}", ctx.seq, if again { ".again" } else { "" });
         let input_handle = ctx
             .input
             .as_ref()
@@ -714,6 +716,7 @@ impl CodeModeHost for GatewayManager {
                 scope,
                 &ctx,
                 &mut upstream,
+                false,
             )
             .await
         {
@@ -746,12 +749,13 @@ impl CodeModeHost for GatewayManager {
             return Err(sign_in::explained(error, &help, &upstream, outcome));
         }
         match self
-            .call_tool_once(id, params, caller, surface, scope, &ctx, &mut None)
+            .call_tool_once(id, params, caller, surface, scope, &ctx, &mut None, true)
             .await
         {
             // Once is enough: a server that refuses a fresh sign-in would
             // send the person round in circles.
             Err(error) if sign_in::wants_sign_in(&error) => {
+                self.sign_in_did_not_help(&upstream, subject, &ctx);
                 let help = self.sign_in_help(&upstream, subject, rights).await;
                 Err(sign_in::explained(
                     error,

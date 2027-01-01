@@ -32,6 +32,7 @@ use super::tools_call::{
 };
 use crate::gateway::code_mode::files::CodeModeFiles;
 use crate::gateway::code_mode::sign_in::INPUT_KEY as SIGN_IN_INPUT_KEY;
+use crate::gateway::sign_in::SIGN_IN_WAIT;
 
 /// Rounds one Code Mode call may drive. Matches rmcp's client default.
 pub(crate) const MAX_CODE_MODE_INPUT_ROUNDS: usize = rmcp::model::DEFAULT_MRTR_MAX_ROUNDS;
@@ -256,10 +257,11 @@ pub(super) async fn call_tool_with_input(
     let mut state_only_rounds = 0_usize;
     // A Labby behind this one answers in state-only rounds while the person
     // signs in there. That is their time, not the run's.
-    let mut signing_in = None;
+    let mut signing_in: Option<(labby_codemode::OutsideWait, Instant)> = None;
     // Set once Labby sent the files: from then on the tool may have run.
     let mut files_sent = false;
     for round in 0..MAX_CODE_MODE_INPUT_ROUNDS {
+        signing_in = signing_in.filter(|(_, since)| since.elapsed() < SIGN_IN_WAIT);
         let response = timed_capability_call(
             pool,
             upstream_name,
@@ -389,10 +391,7 @@ pub(super) async fn call_tool_with_input(
             InputResponses::new()
         } else {
             state_only_rounds = 0;
-            signing_in = requests
-                .keys()
-                .any(|key| key.starts_with(SIGN_IN_INPUT_KEY))
-                .then(|| input.pause());
+            signing_in = None;
             let (forwarded, keys) = namespaced_requests(key_prefix, round, &requests)
                 .map_err(InputCallError::Capability)?;
             tracing::info!(
@@ -408,6 +407,13 @@ pub(super) async fn call_tool_with_input(
                 .request(forwarded)
                 .await
                 .map_err(InputCallError::Input)?;
+            if super::linked::declares_linked(peer)
+                && requests
+                    .keys()
+                    .any(|key| key.starts_with(SIGN_IN_INPUT_KEY))
+            {
+                signing_in = Some((input.outside(), Instant::now()));
+            }
             restore_keys(&keys, answers)
         };
         params.input_responses = (!answers.is_empty()).then_some(answers);

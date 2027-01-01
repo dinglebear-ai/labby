@@ -27,7 +27,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
 use serde_json::{Value, json};
 
-use crate::mcp::call_tool_upstream::{PreResolvedUpstreamTool, request_cancellation_token};
+use crate::mcp::call_tool_upstream::request_cancellation_token;
 use crate::mcp::context::{auth_context_from_extensions, forwardable_client_capabilities};
 use crate::mcp::envelope::build_error_with_context;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
@@ -50,21 +50,19 @@ pub(crate) const WAIT: Duration = Duration::from_secs(25);
 const MAX_WAITS: u8 = 8;
 const MAX_HELD_PER_OWNER: usize = 16;
 const MAX_HELD: usize = 256;
+/// How long a used state is remembered.
+const SPENT_FOR: Duration = Duration::from_mins(15);
+const MAX_SPENT_PER_OWNER: usize = 128;
+const MAX_SPENT: usize = 2048;
+/// A sign-in that ends later than this in a request leaves the call itself to
+/// the client's next one, with that one's whole time.
+const LATE: Duration = Duration::from_secs(5);
 
 /// The server a call could not reach for want of a sign-in, and whose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SignInNeeded {
     pub(crate) upstream: String,
     pub(crate) subject: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Waiting,
-    /// A request waits with this state now.
-    Busy,
-    /// The call went on. A copy of the request must not run it once more.
-    Spent,
 }
 
 /// A call that waits for its sign-in.
@@ -74,20 +72,38 @@ struct Held {
     binding: String,
     link: SignInLink,
     waits: u8,
-    stage: Stage,
+    /// A request waits with this state now.
+    busy: bool,
     /// The call's own place in the upstream's questions, if it had one.
     request_state: Option<String>,
     input_responses: Option<InputResponses>,
 }
 
-fn held() -> MutexGuard<'static, HashMap<String, Held>> {
-    static HELD: OnceLock<Mutex<HashMap<String, Held>>> = OnceLock::new();
-    let mut held = HELD
+/// A state whose call went on or ended. A copy of its request must not run the
+/// call once more.
+struct Spent {
+    owner: String,
+    until: Instant,
+}
+
+#[derive(Default)]
+struct States {
+    held: HashMap<String, Held>,
+    spent: HashMap<String, Spent>,
+}
+
+fn states() -> MutexGuard<'static, States> {
+    static STATES: OnceLock<Mutex<States>> = OnceLock::new();
+    let mut states = STATES
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    held.retain(|_, call| !call.link.expires_in().is_zero());
-    held
+    states
+        .held
+        .retain(|_, call| call.busy || !call.link.expires_in().is_zero());
+    let now = Instant::now();
+    states.spent.retain(|_, spent| spent.until > now);
+    states
 }
 
 /// Keep CALL under a new state. `None` if it cannot wait.
@@ -95,13 +111,25 @@ fn hold(call: Held) -> Option<String> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).ok()?;
     let state = format!("{STATE_PREFIX}{}", hex::encode(bytes));
-    let mut held = held();
-    let open = || held.values().filter(|other| other.stage != Stage::Spent);
-    let own = open().filter(|other| other.owner == call.owner);
-    if open().count() >= MAX_HELD || own.count() >= MAX_HELD_PER_OWNER {
+    let mut states = states();
+    let own = states
+        .held
+        .values()
+        .filter(|held| held.owner == call.owner)
+        .count();
+    let own_spent = states
+        .spent
+        .values()
+        .filter(|spent| spent.owner == call.owner)
+        .count();
+    if states.held.len() >= MAX_HELD
+        || own >= MAX_HELD_PER_OWNER
+        || states.spent.len() >= MAX_SPENT
+        || own_spent >= MAX_SPENT_PER_OWNER
+    {
         return None;
     }
-    held.insert(state.clone(), call);
+    states.held.insert(state.clone(), call);
     Some(state)
 }
 
@@ -109,55 +137,66 @@ fn hold(call: Held) -> Option<String> {
 /// the client hangs up, it waits again.
 struct Taken {
     state: String,
-    held: Held,
+    link: SignInLink,
+    waits: u8,
 }
 
 impl Taken {
-    fn put(&self, stage: Stage, waits: u8) {
-        if let Some(call) = held().get_mut(&self.state) {
-            call.stage = stage;
-            call.waits = waits;
-        }
-    }
-
     fn wait_again(mut self) {
-        self.held.waits += 1;
+        self.waits += 1;
     }
 
-    fn spend(mut self) -> Held {
-        self.held.stage = Stage::Spent;
-        self.held.clone()
+    /// The call goes on or ends here. `None` cannot happen while it is taken.
+    fn spend(self) -> Option<Held> {
+        let mut states = states();
+        let held = states.held.remove(&self.state)?;
+        states.spent.insert(
+            self.state.clone(),
+            Spent {
+                owner: held.owner.clone(),
+                until: Instant::now() + SPENT_FOR,
+            },
+        );
+        drop(states);
+        Some(held)
     }
 }
 
 impl Drop for Taken {
     fn drop(&mut self) {
-        self.put(self.held.stage, self.held.waits);
+        if let Some(call) = states().held.get_mut(&self.state) {
+            call.busy = false;
+            call.waits = self.waits;
+        }
     }
 }
 
 /// The call held under STATE. Somebody else's state, or one for another call,
 /// is no more than unknown.
 fn take(state: &str, owner: &str, binding: Option<&str>) -> Result<Option<Taken>, ErrorData> {
-    let mut held = held();
-    let Some(call) = held
+    let mut states = states();
+    let spent = states
+        .spent
+        .get(state)
+        .is_some_and(|spent| spent.owner == owner);
+    let call = states
+        .held
         .get_mut(state)
-        .filter(|call| call.owner == owner && binding == Some(call.binding.as_str()))
-    else {
-        return Ok(None);
-    };
-    if call.stage != Stage::Waiting {
+        .filter(|call| call.owner == owner && binding == Some(call.binding.as_str()));
+    if spent || call.as_ref().is_some_and(|call| call.busy) {
         return Err(ErrorData::invalid_request(
-            "another request already carries on with this call; this one was not run",
+            "another request already carried on with this call; this copy was not run",
             None,
         ));
     }
-    let taken = Taken {
-        state: state.to_owned(),
-        held: call.clone(),
-    };
-    call.stage = Stage::Busy;
-    Ok(Some(taken))
+    Ok(call.map(|call| {
+        call.busy = true;
+        Taken {
+            state: state.to_owned(),
+            link: call.link.clone(),
+            waits: call.waits,
+        }
+    }))
 }
 
 /// RESPONSE, with the state of another Labby marked as not ours.
@@ -187,19 +226,21 @@ pub(crate) type Attempt<'a> = Pin<
 >;
 
 impl LabMcpServer {
-    /// Run ATTEMPT, and bring the person to sign in if that is what it needs.
+    /// Run ATTEMPT with the request, and with the server it must go to if that
+    /// is settled. Bring the person to sign in if that is what it needs.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn call_with_sign_in<'a>(
         &'a self,
         service: &str,
         action: &str,
         mut request: CallToolRequestParams,
-        resolved: Option<PreResolvedUpstreamTool>,
         start: Instant,
         context: &RequestContext<RoleServer>,
-        attempt: impl Fn(CallToolRequestParams, Option<PreResolvedUpstreamTool>) -> Attempt<'a>,
+        attempt: impl Fn(CallToolRequestParams, Option<String>) -> Attempt<'a>,
     ) -> Result<CallToolResponse, ErrorData> {
         let mut signed_in = false;
+        // Once asked about, the call stays with that server.
+        let mut upstream = None;
         let owner = self.tool_task_owner(context);
         let state = request
             .request_state
@@ -220,6 +261,7 @@ impl LabMcpServer {
             let binding = call_binding(service, request.arguments.as_ref());
             match take(&state, &owner, binding.as_deref())? {
                 Some(call) => {
+                    let since = tokio::time::Instant::now();
                     let outcome = if refused {
                         SignInState::Declined
                     } else {
@@ -232,16 +274,21 @@ impl LabMcpServer {
                                     None,
                                 ));
                             }
-                            outcome = call.held.link.wait(WAIT) => outcome,
+                            outcome = call.link.wait(WAIT) => outcome,
                         }
                     };
+                    let rounds_left = call.waits + 1 < MAX_WAITS;
+                    let late = outcome == SignInState::Done && since.elapsed() > LATE;
                     match outcome {
-                        SignInState::Waiting if call.held.waits + 1 < MAX_WAITS => {
+                        SignInState::Waiting | SignInState::Done
+                            if rounds_left && (late || outcome == SignInState::Waiting) =>
+                        {
                             call.wait_again();
                             return Ok(InputRequiredResult::from_request_state(state).into());
                         }
                         SignInState::Waiting | SignInState::Declined => {
-                            let link = call.spend().link;
+                            let link = call.link.clone();
+                            call.spend();
                             let needed = SignInNeeded {
                                 upstream: link.upstream,
                                 subject: link.subject,
@@ -264,9 +311,11 @@ impl LabMcpServer {
                         SignInState::Done => signed_in = true,
                         SignInState::Ended => {}
                     }
-                    let held = call.spend();
-                    request.request_state = held.request_state;
-                    request.input_responses = held.input_responses;
+                    upstream = Some(call.link.upstream.clone());
+                    if let Some(held) = call.spend() {
+                        request.request_state = held.request_state;
+                        request.input_responses = held.input_responses;
+                    }
                 }
                 // The link is gone, but a no is still a no.
                 None if refused => {
@@ -291,7 +340,7 @@ impl LabMcpServer {
         );
         let again = request.clone();
         let tried = Instant::now();
-        let (response, needed) = attempt(request, resolved).await;
+        let (response, needed) = attempt(request, upstream).await;
         let Some(mut needed) = needed else {
             return response.map(passed_on);
         };
@@ -302,7 +351,7 @@ impl LabMcpServer {
             // Refused with the credential from before a sign-in that has just
             // finished.
             signed_in = true;
-            let (response, still_needed) = attempt(again, None).await;
+            let (response, still_needed) = attempt(again, Some(needed.upstream.clone())).await;
             let Some(still_needed) = still_needed else {
                 return response.map(passed_on);
             };
@@ -325,7 +374,7 @@ impl LabMcpServer {
                 binding,
                 link,
                 waits: 0,
-                stage: Stage::Waiting,
+                busy: false,
                 request_state,
                 input_responses,
             };

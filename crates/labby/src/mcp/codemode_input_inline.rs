@@ -43,8 +43,9 @@ const BATCH_WINDOW: Duration = Duration::from_millis(50);
 /// How often a run lets its client's request go while the person finishes
 /// something outside the app. Clients stop after about ten rounds.
 const MAX_RESTS: u8 = 7;
-/// The client calls again at once after such a round.
-const REST_TTL: Duration = Duration::from_mins(2);
+/// The client calls again at once after such a round. One that does not has
+/// gone, and its run stops.
+const REST_TTL: Duration = Duration::from_mins(5);
 
 pub(crate) type RunFuture =
     Pin<Box<dyn Future<Output = Result<CallToolResult, ErrorData>> + Send + 'static>>;
@@ -242,7 +243,7 @@ async fn drive(
 
 fn expired_error() -> ErrorData {
     ErrorData::invalid_params(
-        "the Code Mode run waiting for this answer has expired or already finished; run the script again",
+        "the Code Mode run waiting for this answer has expired or already finished. Calls it had made may have taken effect, so check before you run the script again",
         None,
     )
 }
@@ -262,14 +263,19 @@ async fn next_response(
             event = run.events.recv() => break event,
             () = tokio::time::sleep(SIGN_IN_ROUND), if run.rests < MAX_RESTS => {
                 if run.outside.load(Ordering::SeqCst) > 0
-                    && has_room(&run.owner)
                     && let Some(state) = mint_state()
                 {
                     run.rests += 1;
                     run.resting = true;
                     run.expires = Instant::now() + REST_TTL;
-                    park(state.clone(), run)?;
-                    return Ok(InputRequiredResult::from_request_state(state).into());
+                    match try_park(state.clone(), run) {
+                        Ok(()) => {
+                            tokio::spawn(stop_if_abandoned(state.clone()));
+                            return Ok(InputRequiredResult::from_request_state(state).into());
+                        }
+                        // No room: hold this request instead.
+                        Err(back) => run = *back,
+                    }
                 }
             }
         }
@@ -310,15 +316,36 @@ async fn next_response(
     }
 }
 
-fn has_room(owner: &str) -> bool {
-    let map = parked().lock().unwrap_or_else(PoisonError::into_inner);
-    let now = Instant::now();
-    let live = || map.values().filter(|entry| entry.expires > now);
-    live().count() < MAX_PARKED
-        && live().filter(|entry| entry.owner == owner).count() < MAX_PARKED_PER_OWNER
+/// Stop the run that rests under STATE if its client does not come back.
+async fn stop_if_abandoned(state: String) {
+    tokio::time::sleep(REST_TTL).await;
+    let run = parked()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&state);
+    if let Some(run) = run {
+        tracing::info!(
+            surface = "mcp",
+            service = "codemode",
+            action = "codemode.input.abandoned",
+            "the client left a Code Mode run during a sign-in; run cancelled"
+        );
+        run.cancel.cancel();
+    }
 }
 
 fn park(state: String, run: ParkedRun) -> Result<(), ErrorData> {
+    try_park(state, run).map_err(|run| {
+        run.cancel.cancel();
+        ErrorData::invalid_request(
+            "too many Code Mode runs are waiting for input; answer or let one expire first",
+            None,
+        )
+    })
+}
+
+/// Keep RUN under STATE, or give it back if its owner has no room.
+fn try_park(state: String, run: ParkedRun) -> Result<(), Box<ParkedRun>> {
     let mut map = parked().lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
     map.retain(|_, entry| {
@@ -333,11 +360,7 @@ fn park(state: String, run: ParkedRun) -> Result<(), ErrorData> {
         .filter(|entry| entry.owner == run.owner)
         .count();
     if map.len() >= MAX_PARKED || owner_count >= MAX_PARKED_PER_OWNER {
-        run.cancel.cancel();
-        return Err(ErrorData::invalid_request(
-            "too many Code Mode runs are waiting for input; answer or let one expire first",
-            None,
-        ));
+        return Err(Box::new(run));
     }
     map.insert(state, run);
     Ok(())

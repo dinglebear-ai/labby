@@ -348,13 +348,16 @@ async fn a_refusal_on_the_servers_page_holds_for_the_run() {
 
 /// A server that refuses even a fresh sign-in is not asked about twice.
 #[tokio::test]
-async fn a_sign_in_that_does_not_help_ends_the_call() {
+async fn a_sign_in_that_does_not_help_is_not_asked_for_again() {
     let fixture = Fixture::new().await;
     fixture.upstream.refuses_all.store(1, Ordering::SeqCst);
     let (app, ctx) = app(&fixture, json!({"url": {}}), "accept");
-    let error = fixture.call(ctx, &ana()).await.unwrap_err();
-    assert_eq!(error.kind(), "oauth_needs_reauth");
-    assert_eq!(app.asked.lock().unwrap().len(), 1);
+    for _ in 0..2 {
+        let error = fixture.call(ctx.clone(), &ana()).await.unwrap_err();
+        assert_eq!(error.kind(), "oauth_needs_reauth");
+        assert!(!error.message.contains("declined"), "{error}");
+    }
+    assert_eq!(app.asked.lock().unwrap().len(), 1, "the run asked again");
 }
 
 #[tokio::test]

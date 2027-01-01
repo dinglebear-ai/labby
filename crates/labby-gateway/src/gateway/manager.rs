@@ -120,7 +120,7 @@ mod views;
 // monolith's public `manager::` paths; they currently have no callers outside
 // the manager tree, so the re-exports are allowed to be unused in non-test
 // builds (the test suite imports them through these paths).
-pub use self::code_mode_resolve::CallbackToolLookup;
+pub use self::code_mode_resolve::{CallbackLookupError, CallbackToolLookup};
 #[allow(unused_imports)]
 pub use self::config_ops::BatchAddOutcome;
 pub use self::config_transaction::with_config_mutation_lease;

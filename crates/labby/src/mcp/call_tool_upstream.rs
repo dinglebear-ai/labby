@@ -76,6 +76,18 @@ pub(crate) struct PreResolvedUpstreamTool {
     pub(crate) route: &'static str,
 }
 
+/// How a call finds its tool.
+#[derive(Debug, Clone)]
+pub(crate) enum UpstreamTarget {
+    /// By its name, as listed to this caller.
+    Named,
+    /// Code Mode hides the tool, so only a widget or a linked Labby may call it.
+    /// Looked up in each attempt: after a sign-in the tool is there again.
+    BehindCodeMode,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Resolved(Box<PreResolvedUpstreamTool>),
+}
+
 fn prepare_upstream_tool_request(
     mut request: CallToolRequestParams,
     upstream_tool_name: &str,
@@ -442,7 +454,7 @@ impl LabMcpServer {
         service: &'a str,
         action: &'a str,
         upstream_request: CallToolRequestParams,
-        resolved_upstream_tool: Option<PreResolvedUpstreamTool>,
+        target: UpstreamTarget,
         start: Instant,
         subject: &'a str,
         actor_key: Option<&'a str>,
@@ -452,12 +464,19 @@ impl LabMcpServer {
             service,
             "call_tool",
             upstream_request,
-            resolved_upstream_tool,
             start,
             context,
-            move |request, resolved| {
+            move |request, settled| {
                 self.boxed_upstream_attempt(
-                    service, action, request, resolved, start, subject, actor_key, context,
+                    service,
+                    action,
+                    request,
+                    target.clone(),
+                    settled,
+                    start,
+                    subject,
+                    actor_key,
+                    context,
                 )
             },
         ))
@@ -469,14 +488,43 @@ impl LabMcpServer {
         service: &'a str,
         action: &'a str,
         upstream_request: CallToolRequestParams,
-        resolved_upstream_tool: Option<PreResolvedUpstreamTool>,
+        target: UpstreamTarget,
+        settled: Option<String>,
         start: Instant,
         subject: &'a str,
         actor_key: Option<&'a str>,
         context: &'a RequestContext<RoleServer>,
     ) -> Attempt<'a> {
         Box::pin(async move {
-            let mut files_trace = files_extension::UpstreamTrace::default();
+            let resolved_upstream_tool = match target {
+                UpstreamTarget::Named => None,
+                UpstreamTarget::Resolved(resolved) => Some(*resolved),
+                UpstreamTarget::BehindCodeMode => {
+                    let gate = self.resolve_behind_code_mode(
+                        service,
+                        action,
+                        upstream_request.meta.as_ref(),
+                        context,
+                    );
+                    match Box::pin(gate).await {
+                        Ok(resolved) => Some(resolved),
+                        Err((response, sign_in)) => return (Ok(response), sign_in),
+                    }
+                }
+            };
+            if let (Some(settled), Some(resolved)) = (&settled, &resolved_upstream_tool)
+                && *settled != resolved.upstream_name
+            {
+                let message = format!(
+                    "tool `{service}` is not on `{settled}` any more, so the call was not run"
+                );
+                let envelope = build_error(service, "call_tool", "not_found", &message);
+                return (Ok(error_result_from_envelope(envelope).into()), None);
+            }
+            let mut files_trace = files_extension::UpstreamTrace {
+                settled,
+                ..Default::default()
+            };
             let response = self
                 .files_upstream_attempt(
                     service,
@@ -733,8 +781,16 @@ impl LabMcpServer {
                     .await
                     .map(|(upstream_name, tool)| (upstream_name, tool, "upstream"))
             };
-            let mut resolved = resolve(service).await;
-            let mut named = service.split_once("::").map(|(name, _)| name.to_owned());
+            let mut resolved = match &files_trace.settled {
+                Some(upstream) if !service.contains("::") => {
+                    resolve(&format!("{upstream}::{service}")).await
+                }
+                _ => resolve(service).await,
+            };
+            let mut named = service
+                .split_once("::")
+                .map(|(name, _)| name.to_owned())
+                .or_else(|| files_trace.settled.clone());
             // A rejected sign-in takes the caller's tools of that server out
             // of the catalog, but the client still has their names.
             if let Err(error) = &resolved
@@ -3026,7 +3082,9 @@ mod tests {
                         TOOL_NAME,
                         "call_tool",
                         request,
-                        Some(resolved),
+                        crate::mcp::call_tool_upstream::UpstreamTarget::Resolved(Box::new(
+                            resolved,
+                        )),
                         Instant::now(),
                         subject,
                         None,

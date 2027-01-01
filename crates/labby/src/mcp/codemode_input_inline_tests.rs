@@ -311,3 +311,43 @@ async fn a_long_sign_in_does_not_hold_one_request() {
     assert_eq!(rounds, [false, true]);
     assert!(text.contains("accept"), "{text}");
 }
+
+/// A client that leaves during a sign-in does not leave its script running.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_does_not_come_back_ends_the_run() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let input = input(asks, "owner-gone", "binding-gone");
+    let outside = Arc::clone(&input.outside);
+    let cancel = CancellationToken::new();
+    let run: RunFuture = Box::pin(async move {
+        ask(&asks_tx, "k1").await.unwrap();
+        outside.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    });
+    let request_cancel = CancellationToken::new();
+    let first = run_with_inline_input(&request_cancel, cancel.clone(), run, input)
+        .await
+        .unwrap();
+    let CallToolResponse::InputRequired(asked) = first else {
+        panic!("expected input_required");
+    };
+    let answers = CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
+    let state = asked.request_state.unwrap();
+    let rest = resume(
+        &request_cancel,
+        &state,
+        answers,
+        "owner-gone",
+        "binding-gone",
+    )
+    .await
+    .unwrap();
+    let CallToolResponse::InputRequired(rest) = rest else {
+        panic!("expected a rest");
+    };
+    assert!(rest.input_requests.is_none());
+    assert!(!cancel.is_cancelled());
+    tokio::time::timeout(REST_TTL * 2, cancel.cancelled())
+        .await
+        .unwrap();
+}

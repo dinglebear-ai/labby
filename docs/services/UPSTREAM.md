@@ -604,10 +604,12 @@ Mode.
   MCP 2026-07-28 that is an `input_required` result, on an older session with a
   channel back to the app (such as stdio) an `elicitation/create` request. The
   retry waits up to 25 seconds per request and a little over 3 minutes in all, then
-  the call goes upstream with the question state it had before. One state lets one
-  request go on; a copy of it is refused. In Code Mode the run asks once per
+  the call goes upstream with the question state it had before. A sign-in that ends
+  late in a request leaves the call to the next one, with that one's whole time.
+  One state lets one request go on; a copy of it is refused. In Code Mode the run asks once per
   server, its budget rests meanwhile for up to 4 minutes after the person accepts,
-  and a refusal holds for the whole run. A client without tasks gets such a wait
+  and a refusal, or a sign-in that did not help, holds for the whole run. A client
+  that leaves during such a wait ends its run after 5 minutes. A client without tasks gets such a wait
   in rounds of 25 seconds too. Code Mode can ask only clients on MCP 2026-07-28.
 - **Other apps** get an `oauth_needs_reauth` error. Its message has the link and
   says what to do, `sign_in_url` and `expires_in_seconds` hold the same as data,
@@ -632,7 +634,9 @@ Where there is no link, the message names the other way:
 | A configured bearer token or client credential | The operator repairs it |
 
 Limits: while a sign-in is gone, a listing leaves that server's tools out. An app
-that still knows a tool's name can call it and gets the link. Resources, prompts
+that still knows a tool's name can call it and gets the link, as does a widget's
+callback, until Labby restarts. In Code Mode a repeated call starts from the
+beginning, so a server that had asked its own question asks it again. Resources, prompts
 and extension methods answer with `oauth_needs_reauth` but give no link
 themselves. A call that needs a sign-in again right after one is not asked about
 twice. A server behind another Labby is signed in to on that Labby, whose question

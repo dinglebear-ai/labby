@@ -123,7 +123,6 @@ impl Fixture {
                 "add_note",
                 "call_tool",
                 request,
-                None,
                 Instant::now(),
                 context,
                 move |request, _| {
@@ -302,7 +301,11 @@ async fn a_state_counts_only_for_its_own_call() {
         .call_as(retry(&first, Some("accept")), &stranger)
         .await;
     assert_eq!(answer(theirs), (false, String::new()));
-    assert!(held().contains_key(first.request_state.as_deref().unwrap()));
+    assert!(
+        states()
+            .held
+            .contains_key(first.request_state.as_deref().unwrap())
+    );
     // But a no never runs anything, known or not.
     let refused = fixture
         .try_call_as(retry(&first, Some("decline")), &stranger)
@@ -360,7 +363,6 @@ async fn a_late_refusal_is_repeated_without_a_question() {
             "add_note",
             "call_tool",
             request(json!({"url": {}})),
-            None,
             Instant::now(),
             &context,
             |request, _| {
@@ -399,7 +401,6 @@ async fn a_labby_behind_this_one_gets_its_own_state_back() {
                 "add_note",
                 "call_tool",
                 request,
-                None,
                 Instant::now(),
                 &front_context,
                 |request, _| {
@@ -414,4 +415,52 @@ async fn a_labby_behind_this_one_gets_its_own_state_back() {
     let (response, ()) = tokio::join!(through(retry(&asked, Some("accept"))), behind.sign_in());
     assert_eq!(answer(response), (false, "upstream-state".into()));
     assert_eq!(behind.tried.load(Ordering::SeqCst), 2);
+}
+
+/// With Code Mode on, a linked Labby or a widget still reaches a hidden tool.
+/// Looking that tool up can already fail for want of a sign-in.
+#[tokio::test]
+async fn a_marked_call_to_a_hidden_tool_asks_too() {
+    let fixture = Fixture::new(0).await;
+    let mut call = request(json!({"url": {}}));
+    call.request_state = None;
+    labby_gateway::upstream::pool::linked_wire::mark(&mut call.meta, 1, false);
+    let (meta, context) = (call.meta.clone(), fixture.context());
+    let attempt = |call: CallToolRequestParams| {
+        fixture.server.boxed_call_tool_upstream_impl(
+            "notes::add_note",
+            "",
+            call,
+            crate::mcp::call_tool_upstream::UpstreamTarget::BehindCodeMode,
+            Instant::now(),
+            "ana",
+            None,
+            &context,
+        )
+    };
+    let first = asked(attempt(call.clone()).await.unwrap());
+    assert!(
+        first
+            .input_requests
+            .as_ref()
+            .unwrap()
+            .contains_key(INPUT_KEY)
+    );
+    let mut no = retry(&first, Some("decline"));
+    no.meta = meta;
+    let (error, text) = answer(attempt(no).await.unwrap());
+    assert!(
+        error && text.contains("declined") && text.contains(PAGE),
+        "{text}"
+    );
+
+    // In words for an app that cannot show links.
+    let mut words = call;
+    words
+        .meta
+        .as_mut()
+        .unwrap()
+        .set_client_capabilities(Default::default());
+    let (error, text) = answer(attempt(words).await.unwrap());
+    assert!(error && text.contains("sign_in_url"), "{text}");
 }

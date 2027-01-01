@@ -39,14 +39,16 @@ pub(crate) struct AskedInRun {
     /// weakly, so that a cancelled run takes its question along.
     asking: WeakShared<BoxFuture<'static, RunSignIn>>,
     outcome: Option<RunSignIn>,
+    /// Holds for whatever link comes next: the person refused, or signed in and
+    /// the server still does not accept it.
+    settled: bool,
 }
 
 impl AskedInRun {
-    /// A refusal is about the server, and holds whatever link comes next.
     fn answers(&self, link: &SignInLink, input: &RunInput) -> bool {
         self.run.is_of(input)
             && (self.link.id == link.id
-                || self.outcome == Some(RunSignIn::Declined)
+                || self.settled
                     && self.link.upstream == link.upstream
                     && self.link.subject == link.subject)
     }
@@ -173,6 +175,7 @@ impl GatewayManager {
                             link: link.clone(),
                             asking,
                             outcome: None,
+                            settled: false,
                         });
                     }
                     answer
@@ -183,9 +186,28 @@ impl GatewayManager {
         for asked in self.sign_in_links.asked_in_runs().iter_mut() {
             if asked.link.id == link.id && asked.run.is_of(input) {
                 asked.outcome = Some(outcome);
+                asked.settled = outcome == RunSignIn::Declined;
             }
         }
         outcome
+    }
+
+    /// The run's person signed in to UPSTREAM as SUBJECT, and it still refuses.
+    /// The run's other calls do not ask them again.
+    pub(crate) fn sign_in_did_not_help(&self, upstream: &str, subject: &str, ctx: &ExecCtx) {
+        let Some(input) = ctx.input.as_ref() else {
+            return;
+        };
+        for asked in self.sign_in_links.asked_in_runs().iter_mut() {
+            if asked.run.is_of(input)
+                && asked.link.upstream == upstream
+                && asked.link.subject == subject
+                && asked.outcome == Some(RunSignIn::Done)
+            {
+                asked.outcome = Some(RunSignIn::Open);
+                asked.settled = true;
+            }
+        }
     }
 }
 
