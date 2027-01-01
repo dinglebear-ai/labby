@@ -1,0 +1,54 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Q3 forecast summary from the finance workspace.",
+      "_meta": {
+        "io.modelcontextprotocol/data-labels": {
+          "schemes": {
+            "label.purview.v1": {
+              "labelId": "11111111-1111-4111-8111-111111111111",
+              "tenantId": "22222222-2222-4222-8222-222222222222"
+            },
+            "ifc.fides.v1": {
+              "integrity": "trusted",
+              "confidentiality": "private"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "text",
+      "text": "Public press release text.",
+      "_meta": {
+        "io.modelcontextprotocol/data-labels": {
+          "schemes": {
+            "label.purview.v1": {
+              "labelId": "33333333-3333-4333-8333-333333333333",
+              "tenantId": "22222222-2222-4222-8222-222222222222"
+            },
+            "ifc.fides.v1": {
+              "integrity": "trusted",
+              "confidentiality": "public"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "text",
+      "text": "Agenda excerpt from an unlabeled file.",
+      "_meta": {
+        "io.modelcontextprotocol/data-labels": {
+          "schemes": {
+            "label.purview.v1": {
+              "labelId": null,
+              "tenantId": "22222222-2222-4222-8222-222222222222"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

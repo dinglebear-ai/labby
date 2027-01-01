@@ -282,6 +282,11 @@ pub(super) async fn execute_prepared_outcome(
             payload
                 .extra
                 .insert("receipt_status".into(), json!(receipt_status));
+            // What it read before it failed can be in the error, too.
+            let labels = labby_gateway::labels::run_meta(&broker.labels());
+            if !labels.is_empty() {
+                payload.extra.insert("_meta".into(), Value::Object(labels));
+            }
         }
         error
     })?;
@@ -289,6 +294,7 @@ pub(super) async fn execute_prepared_outcome(
         raw_response: outcome.raw_response,
         display_response: outcome.display_response,
         receipt_status,
+        labels: labby_gateway::labels::run_meta(&broker.labels()),
     })
 }
 

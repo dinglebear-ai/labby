@@ -182,6 +182,13 @@ pub fn redact_secret_like_segments(input: &str) -> String {
         .into_owned()
 }
 
+/// Redact only what [`SECRET_REGEX`] matches in full, for text that a person has
+/// to judge: a harmless word that merely starts like a token stays readable.
+#[must_use]
+pub fn redact_known_secrets(input: &str) -> String {
+    SECRET_REGEX.replace_all(input, "[REDACTED]").into_owned()
+}
+
 /// Returns `true` only for fields whose values are credentials or directly
 /// secret-bearing authentication material.
 ///

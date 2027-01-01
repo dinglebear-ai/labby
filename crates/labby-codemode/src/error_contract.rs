@@ -110,11 +110,12 @@ impl<'de> Deserialize<'de> for CodeModeCallError {
         }
 
         let mut wire = WireError::deserialize(deserializer)?;
-        wire.diagnostics.retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "required_scopes" | "valid" | "param" | "hint" | "existing_id"
-            )
+        wire.diagnostics.retain(|key, value| match key.as_str() {
+            "required_scopes" | "valid" | "param" | "hint" | "existing_id" => true,
+            // Where the user answers Labby's own question.
+            "approval_url" => value.is_string(),
+            "expires_in_seconds" => value.is_u64(),
+            _ => false,
         });
         let recovery = wire
             .recovery
@@ -329,6 +330,13 @@ Upstream transport error:
     #[must_use]
     pub fn with_recovery(mut self, recovery: CodeModeRecoveryAdvice) -> Self {
         self.recovery = recovery;
+        self
+    }
+
+    /// Add a field for the agent that no other field holds, such as an address.
+    #[must_use]
+    pub fn with_diagnostic(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.diagnostics.insert(key.to_owned(), value.into());
         self
     }
 

@@ -64,7 +64,7 @@ export function ApprovePage({ id }: { id: string }) {
       {approval && !gone
         ? <section className="orbit-card" aria-label="Request">
             <div style={{ padding: 18 }}>
-              <p style={{ margin: '0 0 16px', fontSize: 15, lineHeight: 1.5, overflowWrap: 'anywhere' }}>{approval.question}</p>
+              <p style={{ margin: '0 0 16px', fontSize: 15, lineHeight: 1.5, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{approval.question}</p>
               {answered
                 ? <p role="status" className="orbit-muted" style={{ margin: 0, lineHeight: 1.5 }}>{answered.next}</p>
                 : <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>

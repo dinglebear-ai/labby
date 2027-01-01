@@ -24,7 +24,7 @@ documented in [MCP_CONFORMANCE.md](./MCP_CONFORMANCE.md).
 
 ## Fork compatibility
 
-Labby and `labby-auth` pin the same fork revision: stock rmcp `3.17.1` plus three
+Labby and `labby-auth` pin the same fork revision: stock rmcp `3.17.1` plus four
 patches. The 3.9.0 fork history stays reachable from `main` and on
 `backup/main-rmcp-3.9.0`. Skills use the SDK’s native methods. The dated stock
 conformance fixture has its own pin. See the [conformance matrix](./MCP_CONFORMANCE.md)
@@ -37,9 +37,10 @@ outside the SDK:
 | --- | --- | --- |
 | `SseRetryPolicy::retry_with_server_hint` | `BoundedSseReconnect` declines an excessive server `retry:` hint instead of sleeping past its budget. | Drafted, not yet opened |
 | Extension fields on the `subscriptions/listen` filter | `SubscriptionFilter` carries flattened extension keys, and `SubscriptionSink::send_extension` delivers an extension notification for an accepted key. Labby's SEP-3415 `eventsListChanged` listen filter depends on it. | Not yet proposed |
+| Extra keys on `ToolAnnotations` | Stock rmcp drops annotation keys it does not know, such as `io.modelcontextprotocol/action-metadata`. Labby reads and passes on [tool and data labels](./MCP.md) that servers put there. | Not yet proposed |
 
 The fork also carries a patch for repeated `WWW-Authenticate` fields in rmcp's
-`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once both
+`UnixSocketHttpClient`, which Labby no longer uses. Drop the fork once the
 patches above land upstream.
 
 These used to be fork patches and now live in Labby on stock rmcp:

@@ -67,7 +67,7 @@ sse-stream = { version = "0.2", optional = true }
 package = "rmcp"
 version = "=3.17.1"
 git = "https://github.com/dinglebear-ai/rust-sdk.git"
-rev = "651a333f68c55eb9f6bc00486468eff1cd13d76b"
+rev = "0f8da88f5df36ae3c32d2f8d42f4b45569bae11b"
 default-features = false
 features = ["client", "auth", "auth-client-credentials-jwt", "auth-enterprise-managed", "transport-streamable-http-client-reqwest"]
 optional = true

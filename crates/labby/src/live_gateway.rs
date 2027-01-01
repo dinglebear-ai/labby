@@ -1485,6 +1485,7 @@ impl LiveGateway {
             tracing::warn!(surface="cli", service="snippets", action="snippets.exec", error=%error, "remote snippet MCP shutdown failed");
         }
         let result = result??;
+        let labels = crate::mcp::labels::label_entries(result.meta.as_ref());
         let text = result
             .content
             .iter()
@@ -1505,7 +1506,11 @@ impl LiveGateway {
         if !data.is_object() || data.get("receipt_status").is_none() {
             return Err(ToolError::Sdk { sdk_kind:"decode_error".into(), message:"selected daemon returned no native snippet receipt status; do not retry to recover telemetry".into() });
         }
-        Ok(data.clone())
+        let mut data = data.clone();
+        if !labels.is_empty() {
+            data["_meta"] = Value::Object(labels);
+        }
+        Ok(data)
     }
 
     /// Forward a byte-stream client to this authenticated gateway without
@@ -1784,6 +1789,7 @@ where
 }
 
 fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, ToolError> {
+    let labels = crate::mcp::labels::label_entries(result.meta.as_ref());
     let text = result
         .content
         .iter()
@@ -1831,6 +1837,9 @@ fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, T
         && logs.as_array().is_some_and(|logs| !logs.is_empty())
     {
         trace.entry("logs").or_insert(logs);
+    }
+    if !labels.is_empty() && payload.is_object() {
+        payload["_meta"] = Value::Object(labels);
     }
     Ok(payload)
 }

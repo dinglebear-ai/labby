@@ -34,6 +34,7 @@ mod config_ops;
 mod enrichment;
 mod imports;
 mod inspection;
+mod labels;
 mod lifecycle;
 mod linked;
 mod oauth;

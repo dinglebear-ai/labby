@@ -35,6 +35,8 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     pub(crate) progress: crate::progress::RunProgress,
     /// Told of each artifact that the run saves with `writeArtifact`.
     pub(crate) artifact_saved: Option<ArtifactSaved>,
+    /// Labels this execution touched.
+    pub(crate) labels: crate::labels::RunLabels,
 }
 
 /// Takes the folder of the run, the artifact's path in it, its media type, and
@@ -55,7 +57,15 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             input: None,
             progress: crate::progress::RunProgress::default(),
             artifact_saved: None,
+            labels: crate::labels::RunLabels::default(),
         }
+    }
+
+    /// Labels this execution has touched so far, also after it failed. The
+    /// surface decides whether to show them.
+    #[must_use]
+    pub fn labels(&self) -> crate::labels::RunLabels {
+        self.labels.clone()
     }
 
     /// Call `saved` for each artifact that this execution saves.
@@ -98,6 +108,17 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
         broker: std::sync::Arc<dyn crate::input::CodeModeInputBroker>,
     ) -> Self {
         self.input = Some(broker);
+        self
+    }
+
+    /// Ask the person on `page` before a call that cannot be undone, when their
+    /// app cannot show the question.
+    #[must_use]
+    pub fn with_approval_page(
+        mut self,
+        page: std::sync::Arc<dyn crate::approval::ApprovalPage>,
+    ) -> Self {
+        self.labels = self.labels.with_page(page);
         self
     }
 }

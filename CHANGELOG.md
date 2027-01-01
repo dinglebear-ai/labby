@@ -33,6 +33,14 @@ identifiers were removed. Commit links remain the authoritative historical recor
   named button. On by default; `[mcp.extensions.openai] enabled = false` turns it
   off. Labby's tools now have their own icons. See
   [OpenAI Extensions](docs/surfaces/MCP.md#openai-extensions).
+- **labels (experimental, off by default):** tool and data labels from the draft MCP
+  extensions. Code Mode asks before a call marked as impossible to undo, in the app or by
+  a sign-in link where the app cannot ask, and its final
+  answer's `_meta` lists every label the run touched with who made it. Connected
+  servers' labels pass through, including annotations Labby does not know. Errors in
+  Code Mode now keep the `approval_url` of a Stash question, too. Turn it on
+  and add your own labels under `[mcp.extensions.labels]`. See
+  [Tool and data labels](docs/surfaces/MCP.md#tool-and-data-labels-experimental).
 - **discover:** one service searches the MCP Registry, skills.sh, the public Claude and
   Codex marketplaces and the repositories in Stash, shows the same thing once, and adds
   a server, a skill, a subagent or parts of a plugin. Everything stays off until it is

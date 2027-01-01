@@ -336,6 +336,10 @@ immediately, and an upstream that wants confirmation asks through its own MRTR
 retry (the upstream's `requestState` plus `inputResponses`) is forwarded to the
 upstream unchanged. See
 [Confirmation is the upstream's job](../services/UPSTREAM.md#confirmation-is-the-upstreams-job).
+One narrow exception is off by default: with
+[tool and data labels](#tool-and-data-labels-experimental) on, Code Mode asks
+before a call that is marked as impossible to undo. Being destructive is never
+enough for that question.
 
 When the client supports elicitation, destructive service actions use the shared
 2026-07-28 MRTR confirmation flow: the dispatcher returns `input_required` and
@@ -606,9 +610,12 @@ It has no capability key; it shows in the OAuth metadata.
 and has more settings for it, see [Interceptors](../services/INTERCEPTORS.md). It
 announces nothing and adds no method.
 
-`filesystems` and `labels` are only switches so far: turning one on announces
-nothing and adds no method. Leave them off: an enabled one also hides a connected
-server's own version of the same extension.
+`labels` is implemented: see
+[Tool and data labels](#tool-and-data-labels-experimental).
+
+`filesystems` is only a switch so far: turning it on announces nothing and adds no
+method. Leave it off: while it is on it also hides a connected server's own
+version of the same extension.
 
 Saving `config.toml` applies a switch without a restart. With
 `LABBY_CONFIG_WATCH=0` it needs a restart, because `SIGUSR1` and
@@ -756,6 +763,133 @@ production upstreams, or test browser OAuth, keyrings or desktop UI.
 Coco can return exit zero for a partial snapshot. Inspect `listFailures` in
 addition to the process exit code. A pre-setup Stash error must stay visible;
 this is not a complete resource catalog or evidence of successful onboarding.
+
+## Tool and data labels (experimental)
+
+Labby implements the Tool Annotations Interest Group's
+[draft](https://github.com/modelcontextprotocol/experimental-ext-tool-annotations)
+at the revision pinned in `labby_runtime::mcp_extensions`. It is off by default:
+
+```toml
+[mcp.extensions.labels]
+enabled = true
+# Your own labels on connected servers' tools. `*` stands for anything.
+irreversible = ["mail::send_*"]   # cannot be undone: Code Mode asks first
+reversible = ["tracker::close"]   # can be undone, whatever its server says
+sensitive = ["mail::*"]           # its answers hold sensitive data
+```
+
+A saved file applies at once. Your labels count over the server's own, and
+`irreversible` wins over `reversible`. The lists also cover Labby's own services
+(`labby::stash`) and Code Mode's `unraid`, `state`, `git`, `openapi` and `sandbox`
+providers (`state::writeFile`).
+
+`irreversible` and `sensitive` match a tool behind a linked Labby under the name
+scripts use, `<link>.<server>::<tool>`, and the name it has on the linked Labby,
+however the server part is spelled. `mail::send` can therefore cover both your own
+`mail` and one behind a link. `reversible` takes a question away, so it needs the
+exact name scripts use, or the one with the link in it.
+
+**A label is a claim.** Labby has not checked what a connected server says, so
+every place that shows a label also shows its source: `server` (with its name),
+`labby`, `settings`, or `unknown` for a `ui://` resource, whose address does not
+prove which server sent it. A missing label never means safe, public or undoable.
+
+| Where | What happens while it is on |
+|---|---|
+| Labby as a server | Announces `io.modelcontextprotocol/data-labels` and `io.modelcontextprotocol/primitive-annotations` with the schemes it may write. Its own tools carry `webmcp.tool-annotations.v1` (`effectHint`), set by the furthest-reaching action. Answers of `stash`, `artifacts` and `access` are `basic.v1` `sensitive`, those of `server_logs` and `messages` also `untrusted`, and those of `discover` `untrusted` |
+| Labby as a gateway | Labels of connected servers pass through unchanged, known scheme or not. A listed tool also gets `_meta["ai.dinglebear.labby/labels"]`: whether its calls can be undone and your `sensitive` label, each with its source. A server cannot write that entry on a listed tool or an answer itself; one inside a single content block is not Labby's. A linked Labby passes its entries on, and here they count as that Labby's claims. Labby asks nothing on a direct call: the app sees the labels and decides |
+| Code Mode | Asks before a call marked as impossible to undo, and puts the labels of everything the run touched on the final answer, failed runs included |
+
+**Impossible to undo.** These count: `outcome: "irreversible"` under
+`io.modelcontextprotocol/action-metadata` (in the tool's `annotations`, or in its
+`_meta`), `{"undo": "impossible"}` under Labby's own scheme
+`ai.dinglebear.labby.undo.v1`, either of them passed on by a linked Labby, and
+your `irreversible` list. The draft's
+`undo-cost.v1` can only say how to undo a call, never that it cannot be undone.
+`destructiveHint`, `consequential` and `requiresReview` never raise the question.
+
+**Code on a linked Labby.** A script can also run code over there, with
+`<link>::codemode`, its `snippets` service or one of its saved snippets. This Labby
+does not see which tools that code calls. It asks before the whole run if a tool
+behind that link is marked as impossible to undo, or if it cannot list them, and
+names the tool. Tools that `expose_tools` hides here count too, since that code can
+still call them, and so do this Labby's own when the other one links back to it, or is too
+old to say whether it does.
+Of the `snippets` service only the actions that run a snippet count. To avoid the question, call the tools by their own names, use
+`codemode_read`, or list `<link>::codemode` under `reversible`. A linked Labby that
+is too old to list its tools is not recognized, so nothing is asked for its code.
+
+**The question** is a form (MCP elicitation) that shows the tool, who says it
+cannot be undone, and the arguments. Values that look like secrets are hidden and
+long ones shortened in the middle, each on its own, so that no argument pushes
+another out; lines before the arguments name the ones concerned.
+Invisible and text-reordering characters are written out. Only an accepted
+form with its switch turned on sends the call. A no is `confirmation_required`.
+Each call asks for itself, but a call that the person refused is not asked about
+again in that run, and after three refusals no further one is: they all fail at
+once. Questions already on the screen stay.
+
+An app that cannot show the form, or closes it with `cancel`, gets
+`confirmation_required` with an `approval_url`, as for
+[Stash](../services/STASH.md#operations-and-metadata). Nothing is sent. The person
+signs in there, reads the same question and answers. The run does not wait, so the
+agent then makes the same call again, without the calls of the script that already
+went through. A yes counts once, within 15 minutes, for the same app, caller, tool
+and arguments, and is used up even if the server then cannot be reached. These
+questions and those of Stash share one limit of 8 waiting per person; past it the
+call fails with `rate_limited`. Without `LABBY_PUBLIC_URL`, for a caller that is no person Labby
+knows (such as local stdio), for a run that came over a link (whoever signed the
+link in need not be the person asking), for `labby code run` without a selected daemon, and for a snippet run through
+the `snippets` service there is no address: they get `input_required_unsupported`. If a server or your settings mark the
+tool as impossible to undo only after that check, the call ends with
+`contract_changed`. A change on the far side of a linked Labby is seen at the next
+refresh of its tools.
+
+**The final answer's `_meta`** holds the combined labels in
+`io.modelcontextprotocol/data-labels`. They only ever ask for care: `sensitive`,
+`untrusted`, the data classes `confidential` and `restricted`, and for
+`ifc.fides.v1` always `untrusted` with `private`, once an answer claimed either.
+`data-class.v1` also collects the `regulatory` scopes and other `labels` of all
+answers. A
+claim that data is public, internal or trusted is never made for the whole run.
+Beside it is the full list in `ai.dinglebear.labby/labels`, where such claims do
+appear, each with its source:
+
+```json
+{"labels": [{"about": "tool", "on": "mail::send", "scheme": "io.modelcontextprotocol/action-metadata",
+  "value": {"outcome": "irreversible"}, "source": {"from": "server", "name": "mail"}, "times": 1}]}
+```
+
+`omitted` counts labels and values left out, because the list is long, one server
+sent many, or the answer is near `code_mode.max_response_bytes`. Your own labels and
+those about calls that cannot be undone come first and go last. The combined
+labels, a few KiB at most, always stay.
+CLI and HTTP answers show the same `_meta` as a field.
+
+The draft advises a server to send only the schemes that an app lists, and allows
+others when it cannot know who reads the result later. Labby sends every label,
+because a missing one could pass for harmless. The draft has no test suite that
+runs against a server; `mcp/labels_spec_tests.rs` checks what Labby sends against its
+schemas and examples.
+
+Where it cannot work:
+
+- The draft keeps labels out of text and `structuredContent`, so a person or
+  model sees them only when the app shows `_meta`. Many do not yet.
+- No server labels the local `state`, `git`, `openapi` and `sandbox` providers; only
+  your lists do. Data that one run saves and a later one reads has lost its labels.
+- The `upstream_content` of a Code Mode trace holds a connected server's blocks as
+  they came, with the labels it put on them, and no source beside them.
+- A label on the definition of a resource or prompt is passed on but is not part of
+  a run's list. Labels on what the resource or prompt returns are.
+- Labby never marks its own tools as impossible to undo: one tool has many actions.
+  Its destructive actions keep their own confirmation. Listing such a tool under
+  `irreversible` asks before every action of it, so a destructive one asks twice, or more often by
+  link.
+- A failed `labby code run` reports no labels.
+- A direct call through a linked Labby is asked about here or not at all. Code
+  that runs on a linked Labby also asks there, if that Labby has this on.
 
 ## Files extension (SEP-3635)
 

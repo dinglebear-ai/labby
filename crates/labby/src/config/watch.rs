@@ -386,6 +386,10 @@ mod validation_tests;
 #[path = "watch_env_test.rs"]
 mod env_tests;
 
+#[cfg(test)]
+#[path = "watch_extensions_test.rs"]
+mod extensions_tests;
+
 /// Whether the files can be reloaded. `config.toml` is optional, so one that
 /// never existed counts as empty, as at startup. One that has gone is refused:
 /// reloading it as empty would remove every configured server.

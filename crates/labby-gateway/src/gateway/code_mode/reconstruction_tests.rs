@@ -102,6 +102,7 @@ async fn cold_manager_reconstruction_preserves_only_explicitly_flushed_state() {
                 input: None,
                 artifacts: None,
                 progress: None,
+                labels: labby_codemode::labels::RunLabels::default(),
             },
             &"n".repeat(100_000),
             &serde_json::json!({
@@ -131,6 +132,7 @@ async fn cold_manager_reconstruction_preserves_only_explicitly_flushed_state() {
                 input: None,
                 artifacts: None,
                 progress: None,
+                labels: labby_codemode::labels::RunLabels::default(),
             },
             "not-durable",
             &serde_json::json!(true),

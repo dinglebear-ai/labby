@@ -628,6 +628,8 @@ impl LabMcpServer {
                     elapsed_ms,
                     DispatchLogOutcome::Success,
                 );
+                let mut result = result;
+                super::labels::drop_forged_account(&mut result.meta);
                 Ok(CallToolResponse::Complete(result))
             }
             Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Interceptor(refusal)) => {
@@ -2443,6 +2445,10 @@ impl LabMcpServer {
                 actor_key,
                 input_tokens,
             );
+            #[cfg(feature = "gateway")]
+            if result.is_error != Some(true) {
+                super::labels::label_own_answer(&service, &action, &mut result.meta);
+            }
             for (mime_type, data) in pictures {
                 result.content.push(ContentBlock::image(data, mime_type));
             }
@@ -2487,6 +2493,12 @@ impl LabMcpServer {
                 &context,
             )
             .await
+            .map(|mut response| {
+                if let CallToolResponse::Complete(result) = &mut response {
+                    super::labels::drop_forged_account(&mut result.meta);
+                }
+                response
+            })
         }
         #[cfg(not(feature = "gateway"))]
         {

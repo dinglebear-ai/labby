@@ -88,13 +88,17 @@ impl LabMcpServer {
             execution_surface: crate::dispatch::gateway::code_mode::CodeModeSurface::Mcp,
         };
 
-        let result = crate::dispatch::snippets::dispatch::dispatch_with_manager_and_context(
+        let mut result = crate::dispatch::snippets::dispatch::dispatch_with_manager_and_context(
             manager,
             action,
             params,
             Some(dispatch_context),
         )
         .await;
+        let labels = match &mut result {
+            Ok(response) => crate::dispatch::snippets::take_run_meta(response),
+            Err(error) => crate::dispatch::snippets::take_error_meta(error),
+        };
         let result = result.map_err(anyhow::Error::from);
         let elapsed_ms = start.elapsed().as_millis();
         let input_tokens = estimate_tokens_args(args);
@@ -107,6 +111,11 @@ impl LabMcpServer {
             actor_key,
             input_tokens,
         );
+        let max_bytes = manager
+            .code_mode_config()
+            .await
+            .response_envelope_max_bytes();
+        crate::mcp::labels::label_run(&mut result, labels, max_bytes);
         self.trace_dispatch_outcome(context, service, action, elapsed_ms, outcome);
         // What a snippet looked at comes beside its result, as for `codemode`.
         if let Some(token) = &native_token

@@ -6,6 +6,8 @@ pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;
 #[cfg(feature = "gateway")]
+mod approval_page;
+#[cfg(feature = "gateway")]
 pub(crate) mod bound_access;
 #[cfg(feature = "gateway")]
 pub mod bridge;
@@ -49,6 +51,8 @@ pub mod handlers_tools;
 #[cfg(feature = "gateway")]
 pub mod in_process_peer;
 mod instructions;
+#[cfg(feature = "gateway")]
+pub(crate) mod labels;
 pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;

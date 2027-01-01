@@ -275,6 +275,10 @@ environment is an external override and stays authoritative until restart.
 - `[mcp.extensions.interceptors]` (experimental, off by default): connected
   servers that check, change or record calls. Applies without a restart. See
   [Interceptors](../services/INTERCEPTORS.md).
+- `[mcp.extensions.labels]`: [tool and data labels](../surfaces/MCP.md#tool-and-data-labels-experimental).
+  `enabled` (default `false`), and `irreversible`, `reversible` and `sensitive`,
+  lists of `server::tool` with `*` for anything. An entry that names no server
+  fails validation.
 - `[proxy]`: foreground direct stdio-proxy exposure, auth, endpoint path,
   external port selection, bearer secret key name, OAuth scopes, explicit
   child-environment inheritance, and shutdown preference.
