@@ -145,7 +145,7 @@ Authorization-affecting mutations atomically advance a policy version/epoch. Cac
 
 Status: revised after engineering review.
 
-The target extracted boundary remains `labby-access`, but Milestone 1 begins in a private surface-neutral `crates/labby/src/access/` module. Extraction occurs only after a second concrete consumer or architecture/dependency test demonstrates the need. Contract fixtures must make extraction behavior-preserving.
+The extracted boundary is `labby-access`. Milestone 1 began in a private surface-neutral `crates/labby/src/access/` module, which was extracted to keep the product crate smaller and its tests faster to build.
 
 ### D18: Loadouts migrate gradually toward Artifact-backed composition
 
@@ -195,7 +195,7 @@ The phase tracker below covers the complete roadmap. The authoritative execution
 
 ### Phase 1: labby-access domain
 
-Milestone 1 starts as a private `crates/labby/src/access/` kernel; extraction remains evidence-gated.
+Milestone 1 started as a private `crates/labby/src/access/` kernel, since extracted to `crates/labby-access`.
 
 - [x] Minimal typed Principal/Organization/Project IDs and entities.
 - [x] Direct Organization-qualified Project membership with fixed owner/admin/member/viewer roles.

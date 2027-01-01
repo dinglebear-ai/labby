@@ -39,7 +39,7 @@ The numbered phases below are the complete initiative roadmap, not one release. 
 
 ### Milestone 1: Project-bound MCP isolation
 
-Implement only principals, external identities, Organizations, Projects, direct Principal membership with the code-owned Project roles Owner/Admin/Member/Viewer, and Project-to-existing-named-Loadout selection. Project Owner is Project-scoped and does not imply Organization Owner. Start in a private surface-neutral `crates/labby/src/access/` module; extract `labby-access` only after a second consumer or an architecture/dependency test proves the need.
+Implement only principals, external identities, Organizations, Projects, direct Principal membership with the code-owned Project roles Owner/Admin/Member/Viewer, and Project-to-existing-named-Loadout selection. Project Owner is Project-scoped and does not imply Organization Owner. The code lives in `crates/labby-access`.
 
 Bind each MCP request/session to a server-owned `BoundAccessContext`; intersect discovery with the existing route/Loadout scope; repeat an uncached authorization read at final direct dispatch. Include reconnect, tasks, pagination, Code Mode, MCP Apps, in-process, stdio/Unix, and revoke/check/dispatch race tests. The historical initial delivery gate was shadowed/opt-in; the completed protected-route slices listed in PROGRESS.md are now enforced.
 
@@ -117,7 +117,7 @@ Normative vectors reviewed against SPEC.md, CONTRACT.md, PERMISSIONS.md, and THR
 
 ## Phase 1: Introduce the access domain boundary
 
-Start private and surface-neutral under `crates/labby/src/access/`. Extract to `crates/labby-access` when a second concrete consumer or architecture/dependency test demonstrates the need.
+The access domain lives in `crates/labby-access`, extracted from the private module it started as.
 
 ### Red
 
@@ -149,10 +149,9 @@ Keep public API small. Do not expose raw SQL rows as domain types. Add Rustdoc f
 
 ### Exit
 
-After extraction, the proposed gate is `cargo test -p labby-access` plus Clippy
-with `-D warnings`. That package does not exist in the current workspace;
-current Access tests belong to `labby` (for example,
-`cargo nextest run -p labby --all-features -E 'test(access::)'`).
+The gate is `cargo nextest run -p labby-access` plus Clippy with `-D warnings`.
+Tests of what stays in the product run with
+`cargo nextest run -p labby --all-features -E 'test(access::)'`.
 
 ## Phase 2: AccessStore SQLite persistence and migrations
 

@@ -77,7 +77,7 @@ or a product's authority to mutate an existing object.
 `verify_parent_acl()` support checks before protected creation/read/replacement
 or deletion. Never verify one handle and then delete a path that could resolve
 to another object. The product's
-[`installation/secure_file.rs`](../labby/src/installation/secure_file.rs) shows
+[`secure_file.rs`](../labby-access/src/secure_file.rs) shows
 identity/content checks followed by exact-handle deletion.
 
 SQLite verification deliberately allows concurrent writes. It establishes
