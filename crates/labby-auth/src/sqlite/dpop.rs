@@ -52,6 +52,17 @@ impl SqliteStore {
         .await
     }
 
+    /// Drop the binding of a step that is over.
+    pub async fn forget_dpop_step(&self, step: DpopBoundStep<'_>) -> Result<(), AuthError> {
+        let id = step.id();
+        self.with_conn(move |conn| {
+            conn.execute("DELETE FROM dpop_key_bindings WHERE id = ?1", params![id])
+                .map(|_| ())
+                .map_err(sqlite_error)
+        })
+        .await
+    }
+
     /// The key `step` is tied to.
     pub async fn dpop_step_key(
         &self,

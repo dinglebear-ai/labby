@@ -550,7 +550,8 @@ server says so in the same field of its protected-resource metadata or with a
 `DPoP` challenge.
 Anywhere else, and if the authorization server answers with a bearer token after
 all, the sign-in is a bearer one as before. An existing sign-in keeps its kind
-until the next sign-in. If Labby cannot find out whether the server takes DPoP,
+until the next sign-in; with `client_credentials`, which Labby renews by signing
+in again, until the next renewal. If Labby cannot find out whether the server takes DPoP,
 it logs a warning and the new sign-in keeps the kind of the last one.
 
 - Each upstream and subject has its own key, derived from

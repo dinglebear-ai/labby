@@ -21,6 +21,8 @@ use crate::upstream::store::SqliteCredentialStore;
 /// What the server does, and what it has seen.
 #[derive(Default)]
 struct Seen {
+    /// Another server on this host takes DPoP.
+    neighbor: bool,
     /// Its metadata cannot be had for now.
     broken: AtomicBool,
     base: String,
@@ -213,6 +215,20 @@ async fn fixture(mut seen: Seen) -> Fixture {
             "/.well-known/oauth-authorization-server",
             get(move || async move { Json(server) }),
         )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(|State(seen): State<Arc<Seen>>| async move {
+                if seen.neighbor {
+                    Json(json!({
+                        "resource": format!("{}/other", seen.base),
+                        "dpop_signing_alg_values_supported": ["ES256"],
+                    }))
+                    .into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        )
         .route("/token", post(token))
         // Like many servers, this one takes only POST.
         .route("/mcp", post(mcp))
@@ -396,6 +412,23 @@ async fn a_server_may_say_it_takes_dpop_only_in_its_challenge() {
     let url = fixture.sign_in("alice").await;
     assert!(query(&url, "dpop_jkt").is_some());
     assert_eq!(fixture.proofs(), 1);
+}
+
+#[tokio::test]
+async fn another_server_on_the_host_does_not_speak_for_this_one() {
+    let _switch = Switched::to(true).await;
+    // With its own document silent, and with none at all.
+    for broken in [false, true] {
+        let fixture = fixture(Seen {
+            resource_silent: true,
+            neighbor: true,
+            broken: broken.into(),
+            ..Seen::default()
+        })
+        .await;
+        let begun = fixture.manager.begin_authorization("alice").await.unwrap();
+        assert!(!begun.authorization_url.contains("dpop_jkt"), "{broken}");
+    }
 }
 
 #[tokio::test]

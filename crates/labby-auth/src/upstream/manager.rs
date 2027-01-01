@@ -649,6 +649,15 @@ impl UpstreamOauthManager {
             "upstream oauth: authorization completed, tokens stored"
         );
 
+        // The sign-in is done; a binding left behind would only expire later.
+        if let Err(error) = self
+            .sqlite
+            .forget_dpop_step(DpopBoundStep::Upstream(csrf_token))
+            .await
+        {
+            tracing::debug!(%error, "could not drop the key binding of a finished sign-in");
+        }
+
         // A fresh grant supersedes whatever was failing before -- don't make
         // the caller wait out the circuit-breaker cooldown after fixing it.
         self.refresh_failures.clear(&self.upstream.name, subject);

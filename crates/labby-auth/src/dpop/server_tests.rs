@@ -625,3 +625,90 @@ async fn cleanup_keeps_a_binding_longer_than_its_step() {
     state.store.cleanup_expired().await.unwrap();
     assert!(state.store.dpop_step_key(old).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_client_that_may_also_come_without_a_credential_gets_its_refresh_token_tied() {
+    let _on = Switched::to(true).await;
+    let state = state().await;
+    let (signing_key, jwks) = crate::token::tests::assertion_key();
+    let client_id = "https://client.example/metadata.json";
+    let client = crate::types::RegisteredClient {
+        client_id: client_id.into(),
+        redirect_uris: vec![REDIRECT.into()],
+        created_at: now_unix(),
+        token_endpoint_auth_method: "private_key_jwt".into(),
+        token_endpoint_auth_methods: vec!["none".into(), "private_key_jwt".into()],
+        jwks: Some(jwks),
+        jwks_uri: None,
+        dpop_bound_access_tokens: false,
+    };
+    state.store.register_client(client.clone()).await.unwrap();
+    state
+        .cimd_cache
+        .insert(client_id.into(), (client, now_unix() + 600));
+    seed_code(&state, "code", client_id).await;
+    let assertion = crate::token::tests::sign_assertion(
+        &signing_key,
+        &serde_json::json!({
+            "iss": client_id, "sub": client_id, "aud": TOKEN_URL,
+            "iat": now_unix(), "exp": now_unix() + 300, "jti": "one",
+        }),
+        None,
+    );
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", REDIRECT),
+        ("code_verifier", "verifier"),
+        (
+            "client_assertion_type",
+            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        ),
+        ("client_assertion", &assertion),
+    ];
+    let (status, body) = token_request(&state, &fields, &[token_proof(&key(1))]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // A thief has only the refresh token, and a key of their own.
+    let stolen = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", text(&body, "refresh_token")),
+        ("client_id", client_id),
+    ];
+    for proofs in [vec![], vec![token_proof(&key(2))]] {
+        let (status, _) = token_request(&state, &stolen, &proofs).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = token_request(&state, &stolen, &[token_proof(&key(1))]).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_refresh_that_fails_ties_nothing() {
+    let _on = Switched::to(true).await;
+    // This one's Google credential has to be refreshed, which fails.
+    let state = test_auth_state_with_registered_client().await;
+    state
+        .store
+        .upsert_google_provider_credential("subject", Some("user@example.com"), "provider-refresh")
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_refresh_token(crate::types::RefreshTokenRow {
+            refresh_token: "refresh".into(),
+            client_id: "client".into(),
+            subject: "subject".into(),
+            resource: MCP_URL.into(),
+            scope: "lab".into(),
+            provider_refresh_token: None,
+            created_at: now_unix(),
+            expires_at: now_unix() + 600,
+        })
+        .await
+        .unwrap();
+    let (status, _) = refresh(&state, "refresh", &[token_proof(&key(1))]).await;
+    assert_ne!(status, StatusCode::OK);
+    let tied = state.store.refresh_token_dpop_key("refresh").await.unwrap();
+    assert_eq!(tied, None);
+}

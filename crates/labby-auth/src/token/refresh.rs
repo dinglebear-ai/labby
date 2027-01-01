@@ -730,13 +730,9 @@ async fn complete_claimed_refresh(
     }
 
     // Rotation hands the key on. A client that starts to send proofs gets its
-    // refresh token tied to its key from here on.
-    if let Some(key) = key.as_deref().filter(|_| client.public && bound.is_none()) {
-        state
-            .store
-            .bind_refresh_token_dpop_key(refresh_token, key)
-            .await?;
-    }
+    // refresh token tied to its key from here on, but not by a refresh that the
+    // provider or the policy refused.
+    let newly_bound = key.clone().filter(|_| client.public && bound.is_none());
 
     if state.inbound_provider.kind().keeps_verified_identity() {
         return complete_local_policy_refresh(
@@ -748,6 +744,7 @@ async fn complete_claimed_refresh(
             stored_resource,
             provider_binding,
             key,
+            newly_bound,
         )
         .await;
     }
@@ -818,6 +815,12 @@ async fn complete_claimed_refresh(
     )?;
     let response_ttl = i64::try_from(response.expires_in).unwrap_or(i64::MAX);
     let replay_expires_at = now.saturating_add(REFRESH_REPLAY_GRACE_SECONDS.min(response_ttl));
+    if let Some(key) = &newly_bound {
+        state
+            .store
+            .bind_refresh_token_dpop_key(refresh_token, key)
+            .await?;
+    }
     state
         .store
         .rotate_claimed_refresh_token(
@@ -956,6 +959,7 @@ async fn complete_local_policy_refresh(
     stored_resource: String,
     provider_binding: crate::types::ProviderBinding,
     key: Option<String>,
+    newly_bound: Option<String>,
 ) -> Result<TokenResponse, AuthError> {
     let identity_ttl = state
         .config
@@ -1036,6 +1040,12 @@ async fn complete_local_policy_refresh(
     let replay_expires_at = now.saturating_add(
         REFRESH_REPLAY_GRACE_SECONDS.min(i64::try_from(response.expires_in).unwrap_or(i64::MAX)),
     );
+    if let Some(key) = &newly_bound {
+        state
+            .store
+            .bind_refresh_token_dpop_key(refresh_token, key)
+            .await?;
+    }
     state
         .store
         .rotate_claimed_refresh_token(

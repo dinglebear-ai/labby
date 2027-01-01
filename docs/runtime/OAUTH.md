@@ -1338,16 +1338,17 @@ While it is on:
   and a 401 that carries a `Bearer` challenge has a second `DPoP` one.
 - A client that sends a `DPoP` proof to `/token` gets a token with `cnf.jkt` and
   `token_type: DPoP`. A public client's refresh token needs the same key from
-  then on. A client that authenticates with `private_key_jwt` is tied by that
-  key instead, and gets a bearer token if it refreshes without a proof. `dpop_jkt` on `/authorize` ties the code as well.
+  then on, and so does that of any client that may come without a credential. A
+  client that can only authenticate with `private_key_jwt` is tied by that key
+  instead, and gets a bearer token if it refreshes without a proof. `dpop_jkt` on `/authorize` ties the code as well.
 - A client that sends no proof gets the same bearer tokens as before. Labby never
   sets `dpop_bound_access_tokens_required`. A client registered with
   `dpop_bound_access_tokens: true` gets no bearer tokens.
 
 A bound token is accepted only with `Authorization: DPoP <token>` and one
-`DPoP` header whose proof names the method, the address, and the token, is at
-most five minutes old, and was not used before. As a bearer it gets a 401 with
-`invalid_token`; a bad proof gets a 401 with `invalid_dpop_proof`.
+`DPoP` header whose proof names the method, the address, and the token, is
+within five minutes of now, and was not used before. As a bearer it gets a 401
+with `invalid_token`; a bad proof gets a 401 with `invalid_dpop_proof`.
 
 Turning the setting off stops the advertising and new bindings, except for
 clients registered with `dpop_bound_access_tokens: true`, which never get a

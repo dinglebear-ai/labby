@@ -42,8 +42,12 @@ pub(super) async fn resource_takes_dpop(upstream_url: &str) -> Option<bool> {
     let look = async {
         let mut failure = None;
         for candidate in protected_resource_metadata_candidates(&upstream) {
-            if let Some(answer) = advertises_dpop(&client, candidate, &mut failure).await {
-                return Some(answer);
+            match advertises_dpop(&client, candidate, &upstream, &mut failure).await {
+                Some(Some(answer)) => return Some(answer),
+                // The server's own document does not say. Less specific ones
+                // may belong to another server on this host.
+                Some(None) => break,
+                None => {}
             }
         }
         // Without an answer there, ask for its challenge. That may point to
@@ -78,7 +82,8 @@ pub(super) async fn resource_takes_dpop(upstream_url: &str) -> Option<bool> {
             url::Url::parse(rest.split_once('"')?.0).ok()
         });
         if let Some(named) = named
-            && let Some(answer) = advertises_dpop(&client, named, &mut failure).await
+            && let Some(Some(answer)) =
+                advertises_dpop(&client, named, &upstream, &mut failure).await
         {
             return Some(answer);
         }
@@ -108,23 +113,34 @@ pub(super) fn challenge_takes_labby_proofs(challenge: &str) -> bool {
             })
 }
 
-/// What the metadata document at `address` says; `None` when there is none or
-/// it does not mention DPoP. A failed lookup is left in `failure`.
+/// What the metadata document at `address` says about DPoP, if it has one for
+/// `upstream`: `None` when it has not, `Some(None)` when that does not mention
+/// DPoP. A failed lookup is left in `failure`.
 async fn advertises_dpop(
     client: &TrustedOriginOAuthHttpClient,
     address: url::Url,
+    upstream: &url::Url,
     failure: &mut Option<OauthError>,
-) -> Option<bool> {
+) -> Option<Option<bool>> {
     let found =
         fetch_metadata::<ProtectedResourceMetadata>(client, address, "protected-resource", failure)
             .await
             .unwrap_or_else(|error| {
                 remember_metadata_error(failure, error);
                 None
-            });
-    found?
-        .dpop_signing_alg_values_supported
-        .map(|algorithms| takes_labby_proofs(Some(&algorithms)))
+            })?;
+    if found
+        .resource
+        .as_deref()
+        .is_some_and(|resource| resource != upstream.as_str())
+    {
+        return None;
+    }
+    Some(
+        found
+            .dpop_signing_alg_values_supported
+            .map(|algorithms| takes_labby_proofs(Some(&algorithms))),
+    )
 }
 
 /// Bind the authorization code to the key as well (RFC 9449 section 10).

@@ -110,7 +110,8 @@ struct ProofClaims {
     jti: String,
     htm: String,
     htu: String,
-    iat: i64,
+    /// A NumericDate, which may have a fraction (RFC 7519 section 2).
+    iat: f64,
     #[serde(default)]
     ath: Option<String>,
 }
@@ -170,9 +171,8 @@ fn verify_proof_at(
     {
         return Err(ProofError::Uri);
     }
-    if claims.iat < now.saturating_sub(PROOF_WINDOW_SECS)
-        || claims.iat > now.saturating_add(PROOF_WINDOW_SECS)
-    {
+    let iat = claims.iat.floor() as i64;
+    if iat < now.saturating_sub(PROOF_WINDOW_SECS) || iat > now.saturating_add(PROOF_WINDOW_SECS) {
         return Err(ProofError::Time);
     }
     if let Some(token) = target.access_token {
@@ -190,7 +190,7 @@ fn verify_proof_at(
     Ok(VerifiedProof {
         thumbprint,
         replay_id,
-        expires_at: claims.iat.saturating_add(PROOF_WINDOW_SECS),
+        expires_at: iat.saturating_add(PROOF_WINDOW_SECS),
     })
 }
 

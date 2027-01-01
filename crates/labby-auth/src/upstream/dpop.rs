@@ -87,9 +87,6 @@ pub(crate) fn remember(
     subject: &str,
     response: &OAuthTokenResponse,
 ) {
-    if !response.token_type().as_ref().eq_ignore_ascii_case("dpop") {
-        return;
-    }
     let tokens = [
         Some(token_id(response.access_token().secret())),
         response
@@ -97,6 +94,13 @@ pub(crate) fn remember(
             .map(|token| token_id(token.secret())),
     ];
     let mut bound = BOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    if !response.token_type().as_ref().eq_ignore_ascii_case("dpop") {
+        // A server may give the same token again as a bearer.
+        for token in tokens.into_iter().flatten() {
+            bound.keys.remove(&token);
+        }
+        return;
+    }
     bound.clock += 1;
     let clock = bound.clock;
     let mut key = None;
@@ -245,8 +249,9 @@ pub(crate) fn token_endpoint_asks_for_nonce(status: reqwest::StatusCode, body: &
 /// Send `request` with an OAuth access token: as a bearer, or with a proof when
 /// the server bound the token.
 ///
-/// A bound token is not sent as a bearer while Labby remembers it. Its request is sent again at most
-/// twice, only after a 401: once when the server asks for its nonce, and once
+/// A bound token is not sent as a bearer while Labby remembers it. Its request
+/// is sent again at most twice, only after a 401: once when the server asks for
+/// its nonce, and once
 /// when a redirect led to another address of the same origin, which the first
 /// proof did not name. A body that cannot be replayed is sent once.
 ///

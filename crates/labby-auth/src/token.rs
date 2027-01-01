@@ -596,7 +596,8 @@ async fn authenticate_machine_client(
 
 /// What client authentication says about DPoP.
 struct AuthenticatedClient {
-    /// It has no credential of its own, so its refresh tokens need its key.
+    /// It may ask for tokens without a credential of its own, also if it used
+    /// one this time, so its refresh tokens need its key.
     public: bool,
     /// It registered as a client that always uses DPoP.
     requires_dpop: bool,
@@ -677,7 +678,7 @@ async fn authenticate_oauth_client(
         return Err(invalid_client());
     }
     let authenticated = AuthenticatedClient {
-        public: presented == "none",
+        public: published("none"),
         // A registration says so only if the extension was on, and that holds.
         // A metadata document says so to every server.
         requires_dpop: client.dpop_bound_access_tokens
@@ -1083,6 +1084,12 @@ async fn authorization_code_grant(
             );
             error
         })?;
+    if bound.is_some() {
+        state
+            .store
+            .forget_dpop_step(DpopBoundStep::Code(&code))
+            .await?;
+    }
     let binding = bound_row.binding;
     let row = bound_row.value;
     if matches!(
@@ -1252,7 +1259,7 @@ fn pkce_challenge(code_verifier: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use axum::body::Body;
@@ -2338,7 +2345,7 @@ mod tests {
         assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
     }
 
-    fn assertion_key() -> (EncodingKey, serde_json::Value) {
+    pub(crate) fn assertion_key() -> (EncodingKey, serde_json::Value) {
         let key = SigningKey::from_bytes(&[7_u8; 32]);
         let der = key.to_pkcs8_der().unwrap();
         let encoding = EncodingKey::from_ed_der(der.as_bytes());
@@ -2355,7 +2362,7 @@ mod tests {
         (encoding, jwks)
     }
 
-    fn sign_assertion<T: serde::Serialize>(
+    pub(crate) fn sign_assertion<T: serde::Serialize>(
         key: &EncodingKey,
         claims: &T,
         typ: Option<&str>,

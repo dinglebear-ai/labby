@@ -1046,6 +1046,10 @@ async fn finish_local_authorization(
             .store
             .bind_dpop_step(DpopBoundStep::Code(&auth_code), &jkt, code_expires_at)
             .await?;
+        state
+            .store
+            .forget_dpop_step(DpopBoundStep::Request(&request.state))
+            .await?;
     }
     state
         .store
