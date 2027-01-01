@@ -62,8 +62,8 @@
           "format": "string",
           "isRequired": false,
           "isSecret": false,
-          "default": "labby=info,labby_apis=warn",
-          "placeholder": "labby=info,labby_apis=warn"
+          "default": "labby=info,rmcp=warn",
+          "placeholder": "labby=info,rmcp=warn"
         }
       ],
       "transport": {

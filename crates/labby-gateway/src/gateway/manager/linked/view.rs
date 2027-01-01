@@ -193,6 +193,13 @@ impl LinkedView {
         gaps
     }
 
+    /// Whether the last fetch of some list failed.
+    pub(super) fn failed(&self) -> bool {
+        self.links
+            .values()
+            .any(|(_, state)| state.labby && state.failure.is_some())
+    }
+
     /// Whether some list is missing or was still being built.
     pub(super) fn incomplete(&self) -> bool {
         self.links.values().any(|(_, state)| {

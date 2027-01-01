@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 
 use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::manager::GatewayManager;
-use crate::gateway::manager::linked;
+use crate::gateway::manager::linked::{self, runs_linked_code};
 use crate::gateway::palette::CapabilityContract;
 use crate::labels::{CalledTool, LabelRules, Undo, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
@@ -408,7 +408,8 @@ impl GatewayManager {
     }
 
     /// Put a call that the host serves without an MCP connection before its
-    /// interceptors. Arguments that are no object go on to be refused.
+    /// interceptors. Arguments that are no object go on to be refused. Who makes
+    /// the call tells the recorders, once nothing can stop it any more.
     #[allow(clippy::result_large_err)] // The host contract's own error.
     async fn intercept_host_call(
         &self,
@@ -421,13 +422,10 @@ impl GatewayManager {
             return Ok((params, None));
         };
         let mut request = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
-        let mut call = self
+        let call = self
             .intercept_tool_call(target, &mut request)
             .await
             .map_err(|refusal| interceptor_call_error(&refusal, id))?;
-        if let Some(call) = call.as_mut() {
-            call.commit();
-        }
         Ok((Value::Object(request.arguments.unwrap_or_default()), call))
     }
 
@@ -735,10 +733,17 @@ impl GatewayManager {
         // authority adapter, never generic in-process dispatch.
         if is_in_process_upstream(upstream) && tool == "gateway.gateway.oauth.authorize" {
             let intercept = self.intercept_host_call(InterceptTarget::Labby, id, tool, params);
-            let (params, intercepted) = Box::pin(intercept).await?;
+            let (params, mut intercepted) = Box::pin(intercept).await?;
             let outcome = self
                 .call_personal_oauth_from_code_mode(
-                    id, upstream, tool, params, caller, surface, scope,
+                    id,
+                    upstream,
+                    tool,
+                    params,
+                    caller,
+                    surface,
+                    scope,
+                    intercepted.as_mut(),
                 )
                 .await
                 .map_err(|error| *error)?;
@@ -748,62 +753,71 @@ impl GatewayManager {
         if crate::gateway::code_mode::native::is_native_namespace(upstream)
             && let Some((token, provider)) = self.code_mode_native_token(scope, surface).await
         {
-            return self
-                .call_native_from_code_mode(
-                    token,
-                    provider.as_ref(),
-                    tool,
-                    params,
-                    caller,
-                    surface,
-                    scope,
-                    ctx,
-                )
-                .await
-                .map_err(|error| *error);
+            return Box::pin(self.call_native_from_code_mode(
+                token,
+                provider.as_ref(),
+                tool,
+                params,
+                caller,
+                surface,
+                scope,
+                ctx,
+            ))
+            .await
+            .map_err(|error| *error);
         }
 
         if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
             let intercept =
                 self.intercept_host_call(InterceptTarget::Server(upstream), id, tool, params);
-            let (params, intercepted) = Box::pin(intercept).await?;
-            let outcome = self
-                .call_core_provider(tool, params, caller, surface, scope, ctx.clone())
-                .await
-                .map_err(|error| *error)?;
+            let (params, mut intercepted) = Box::pin(intercept).await?;
+            let outcome = Box::pin(self.call_core_provider(
+                tool,
+                params,
+                caller,
+                surface,
+                scope,
+                ctx.clone(),
+                intercepted.as_mut(),
+            ))
+            .await
+            .map_err(|error| *error)?;
             return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
         }
         if let Some(link) = linked::snippet_call_link(upstream) {
             *called = Some(link.to_owned());
-            return self
-                .call_linked_snippet(link, tool, params, caller, surface, scope, ctx)
-                .await
-                .map_err(Into::into);
+            return Box::pin(
+                self.call_linked_snippet(link, tool, params, caller, surface, scope, ctx, again),
+            )
+            .await
+            .map_err(Into::into);
         }
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
 
         // A name that is no configured upstream's may be one behind a linked
         // Labby. The call then goes to the link, under the name it uses.
-        let (upstream, upstream_tool, linked_id) = match self
-            .canonical_code_mode_upstream(upstream, scope)
-            .await
-        {
-            Ok(upstream) => {
-                *called = Some(upstream.clone());
-                let resolved = self
-                    .resolve_code_mode_upstream_tool(&upstream, tool, Some(&owner), oauth_subject)
+        let (upstream, upstream_tool, linked_id) =
+            match self.canonical_code_mode_upstream(upstream, scope).await {
+                Ok(upstream) => {
+                    *called = Some(upstream.clone());
+                    let resolved = Box::pin(self.resolve_code_mode_upstream_tool(
+                        &upstream,
+                        tool,
+                        Some(&owner),
+                        oauth_subject,
+                    ))
                     .await
                     .map_err(sign_in::readiness_error)?;
-                (upstream, resolved, None)
-            }
-            Err(not_local) => {
-                let target = self
-                    .resolve_linked_call(upstream, tool, caller, scope, not_local)
-                    .await?;
-                (target.link, target.tool, Some(target.id))
-            }
-        };
+                    (upstream, resolved, None)
+                }
+                Err(not_local) => {
+                    let target = self
+                        .resolve_linked_call(upstream, tool, caller, scope, not_local)
+                        .await?;
+                    (target.link, target.tool, Some(target.id))
+                }
+            };
         *called = Some(upstream.clone());
         let upstream = upstream.as_str();
         let tool_name = upstream_tool.tool.name.to_string();
@@ -894,42 +908,41 @@ impl GatewayManager {
         };
         // Input keys must stay unique for the whole run: the protocol seq is,
         // but for a call repeated after a sign-in.
-        let input_prefix = format!("cm{}{}", ctx.seq, if again { ".again" } else { "" });
+        let input_prefix = question_prefix(ctx.seq, again);
         let input_handle = ctx
             .input
             .as_ref()
             .map(|input| (input, input_prefix.as_str()));
-        let mut outcome = self
-            .execute_upstream_tool_checked_traced(
-                upstream,
-                tool,
-                params,
-                &owner,
-                oauth_subject,
-                Some(propagated_caller_auth(caller)),
-                // The scope names what is behind a link, not the link, and has
-                // been applied to that name above.
-                match linked_id {
-                    Some(_) => None,
-                    None => Some(PropagatedCallerUpstreamScope::new(
-                        self.scope_upstreams(scope).await,
-                    )),
-                },
-                Some(upstream_tool),
-                &checked_contract_hash,
-                destructive_permitted(surface, caller),
-                "forbidden",
-                ctx.trace_context.as_deref(),
-                correlation.as_ref(),
-                input_handle,
-                ctx.progress.as_ref(),
-                files.as_ref(),
-                LinkCall::of(scope),
-                Some((&ctx.labels, &shown_id)),
-            )
-            .await
-            .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
-            .outcome;
+        let mut outcome = Box::pin(self.execute_upstream_tool_checked_traced(
+            upstream,
+            tool,
+            params,
+            &owner,
+            oauth_subject,
+            Some(propagated_caller_auth(caller)),
+            // The scope names what is behind a link, not the link, and has
+            // been applied to that name above.
+            match linked_id {
+                Some(_) => None,
+                None => Some(PropagatedCallerUpstreamScope::new(
+                    self.scope_upstreams(scope).await,
+                )),
+            },
+            Some(upstream_tool),
+            &checked_contract_hash,
+            destructive_permitted(surface, caller),
+            "forbidden",
+            ctx.trace_context.as_deref(),
+            correlation.as_ref(),
+            input_handle,
+            ctx.progress.as_ref(),
+            files.as_ref(),
+            LinkCall::of(scope),
+            Some((&ctx.labels, &shown_id)),
+        ))
+        .await
+        .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
+        .outcome;
         if outcome.ui.is_none()
             && let Some(ui) = tool_ui
         {
@@ -987,18 +1000,17 @@ impl CodeModeHost for GatewayManager {
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
         let started = std::time::Instant::now();
         let mut upstream = None;
-        let error = match self
-            .call_tool_once(
-                id,
-                params.clone(),
-                caller,
-                surface,
-                scope,
-                &ctx,
-                &mut upstream,
-                false,
-            )
-            .await
+        let error = match Box::pin(self.call_tool_once(
+            id,
+            params.clone(),
+            caller,
+            surface,
+            scope,
+            &ctx,
+            &mut upstream,
+            false,
+        ))
+        .await
         {
             Err(error) if sign_in::wants_sign_in(&error) => error,
             answered => return answered,
@@ -1036,9 +1048,10 @@ impl CodeModeHost for GatewayManager {
         if outcome != sign_in::RunSignIn::Done {
             return Err(sign_in::explained(error, &help, &upstream, outcome));
         }
-        match self
-            .call_tool_once(id, params, caller, surface, scope, &ctx, &mut None, true)
-            .await
+        match Box::pin(
+            self.call_tool_once(id, params, caller, surface, scope, &ctx, &mut None, true),
+        )
+        .await
         {
             // Once is enough: a server that refuses a fresh sign-in would
             // send the person round in circles.
@@ -1063,6 +1076,17 @@ impl CodeModeHost for GatewayManager {
         scope: &ToolScope,
         artifacts: labby_codemode::file_handles::RunArtifacts,
     ) -> Result<Option<Value>, ToolError> {
+        // This save shows no question, so it may not stand in for one that does.
+        if super::labels::own_service_asks("stash") {
+            return if keep.choice == labby_codemode::StashChoice::Unsaid {
+                Ok(None)
+            } else {
+                Err(ToolError::Sdk {
+                    sdk_kind: "confirmation_required".to_string(),
+                    message: "Labby's settings ask the user before every `labby::stash` call, and `writeArtifact` cannot ask. Call `labby::stash` with `stash.save_file` instead".to_string(),
+                })
+            };
+        }
         match super::resources::stash_provider(self, surface, scope).await {
             Ok((token, provider)) => provider.keep_artifact(token, keep, artifacts).await,
             // Nobody asked, so a run that cannot use the Stash has lost nothing.
@@ -1099,18 +1123,40 @@ impl CodeModeHost for GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        seen: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
         let refused =
             |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "readResource");
         let intercepted = self.intercept_resource(&uri, None).await.map_err(refused)?;
         let Some(mut call) = intercepted else {
-            return self.read_resource_direct(uri, caller, surface, scope).await;
+            let result = self
+                .read_resource_direct(uri, caller, surface, scope)
+                .await?;
+            seen(&result);
+            return Ok(result);
         };
         call.commit();
         let result = self
             .read_resource_direct(uri, caller, surface, scope)
             .await?;
+        seen(&result);
         call.respond(result).await.map_err(refused)
+    }
+
+    async fn prompt_server(
+        &self,
+        prompt: &str,
+        caller: &CodeModeCaller,
+        scope: &ToolScope,
+    ) -> Option<String> {
+        let (server, _) = prompt
+            .strip_prefix("prompt::")
+            .map_or_else(|| prompt.split_once('/'), |rest| rest.split_once("::"))?;
+        if self.upstream_config(server).await.is_some() {
+            return None;
+        }
+        let linked = self.linked_namespace(server, caller, scope).await;
+        linked.ok().flatten().map(|(link, _)| link)
     }
 
     async fn get_prompt(
@@ -1120,6 +1166,7 @@ impl CodeModeHost for GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        seen: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
         let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "getPrompt");
         // Anything but an object is refused below, whatever an interceptor says.
@@ -1129,9 +1176,11 @@ impl CodeModeHost for GatewayManager {
             .await
             .map_err(refused)?;
         let Some(mut call) = intercepted else {
-            return self
+            let result = self
                 .get_prompt_direct(prompt, arguments, caller, surface, scope)
-                .await;
+                .await?;
+            seen(&result);
+            return Ok(result);
         };
         let arguments = if arguments.is_object() {
             Value::Object(object.unwrap_or_default())
@@ -1142,6 +1191,7 @@ impl CodeModeHost for GatewayManager {
         let result = self
             .get_prompt_direct(prompt, arguments, caller, surface, scope)
             .await?;
+        seen(&result);
         call.respond(result).await.map_err(refused)
     }
 
@@ -1570,6 +1620,7 @@ impl GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        intercepted: Option<&mut InterceptedCall>,
     ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
         let denied = || {
             CodeModeCallError::new(
@@ -1611,6 +1662,9 @@ impl GatewayManager {
                 CodeModeCallError::new("not_found", "Personal OAuth action is unavailable")
                     .with_tool(id.to_string()),
             ));
+        }
+        if let Some(call) = intercepted {
+            call.commit();
         }
         let data = provider.authorize(self, token, params).await?;
         Ok(ToolCallOutcome {
@@ -1714,7 +1768,9 @@ impl GatewayManager {
         scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
     ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
-        use crate::gateway::code_mode::native::NATIVE_NAMESPACE;
+        use crate::gateway::code_mode::native::{
+            NATIVE_NAMESPACE, NativeInterception, nested_execution_refused, starts_nested_execution,
+        };
         let id = format!("{NATIVE_NAMESPACE}::{tool}");
         let not_found = || {
             Box::new(
@@ -1776,6 +1832,29 @@ impl GatewayManager {
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
             ));
         };
+        let mut request = CallToolRequestParams::new(tool.to_string());
+        request.arguments = Some(arguments);
+        // Refused before anyone is asked or told about it.
+        if scope.is_scoped() && starts_nested_execution(&request) {
+            return Err(Box::new(
+                CodeModeCallError::from(nested_execution_refused(tool)).with_tool(id.clone()),
+            ));
+        }
+        // Interceptors first: a person is asked about what is sent.
+        let mut intercepted =
+            Box::pin(self.intercept_tool_call(InterceptTarget::Labby, &mut request))
+                .await
+                .map_err(|refusal| Box::new(interceptor_call_error(&refusal, &id)))?;
+        if let Some(call) = intercepted.as_ref()
+            && scope.is_scoped()
+            && starts_nested_execution(&request)
+        {
+            let refusal = call.refused(
+                "that changed the call",
+                "it turned the call into a nested Code Mode run, which this narrowed run may not start",
+            );
+            return Err(Box::new(interceptor_call_error(&refusal, &id)));
+        }
         let input_prefix = format!("cm{}", ctx.seq);
         if let Some(rules) = LabelRules::current() {
             super::labels::note_claims(&ctx.labels, &id, &native_tool.tool, &LabelSource::Labby);
@@ -1785,15 +1864,23 @@ impl GatewayManager {
                 &rules,
                 &called,
                 rules.undo(&called).as_ref(),
-                &arguments,
+                &request.arguments.clone().unwrap_or_default(),
                 ctx.input
                     .as_ref()
                     .map(|input| (input, input_prefix.as_str())),
             )
             .await?;
         }
-        let mut request = CallToolRequestParams::new(tool.to_string());
-        request.arguments = Some(arguments);
+        if let Some(call) = intercepted.as_mut() {
+            call.commit();
+        }
+        let intercepted = intercepted.map(|call| {
+            Arc::new(NativeInterception::new(
+                call,
+                ctx.labels.clone(),
+                id.clone(),
+            ))
+        });
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
@@ -1802,12 +1889,16 @@ impl GatewayManager {
                     request.clone(),
                     scope.is_scoped(),
                     ctx.artifacts.clone(),
+                    intercepted.clone(),
                 )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
                 CallToolResponse::Complete(result) => {
-                    super::labels::note_own_answer(&ctx.labels, &id, &result);
+                    // With interceptors, the host noted it before they saw it.
+                    if intercepted.is_none() {
+                        super::labels::note_own_answer(&ctx.labels, &id, &result);
+                    }
                     if result.is_error == Some(true) {
                         return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
@@ -1897,6 +1988,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         ctx: labby_codemode::ExecCtx,
+        intercepted: Option<&mut InterceptedCall>,
     ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
         let provider = self
             .core_provider_client
@@ -1976,6 +2068,10 @@ impl GatewayManager {
                     .map(|input| (input, input_prefix.as_str())),
             )
             .await?;
+        }
+
+        if let Some(call) = intercepted {
+            call.commit();
         }
 
         let request_id = format!(
@@ -2164,6 +2260,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
+        again: bool,
     ) -> Result<ToolCallOutcome, ToolError> {
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
@@ -2177,7 +2274,7 @@ impl GatewayManager {
             .await
             .map_err(|error| sign_in::readiness_error(error).into_contract_tool_error())?;
         let contract_hash = CapabilityContract::execution_hash_from_upstream_tool(&tool)?;
-        let input_prefix = format!("cm{}", ctx.seq);
+        let input_prefix = question_prefix(ctx.seq, again);
         let outcome = self
             .execute_upstream_tool_checked_traced(
                 link,
@@ -2324,9 +2421,41 @@ impl GatewayManager {
             .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
             .into());
         }
+        // Interceptors first: a person is asked about what is sent, not about what
+        // an interceptor then changes.
+        let mut upstream_params = CallToolRequestParams::new(tool.to_string());
+        upstream_params.arguments = Some(arguments);
+        if is_in_process_upstream(upstream)
+            && let Some(auth) = caller_auth.as_ref()
+        {
+            upstream_params.meta = Some(caller_meta(auth, caller_scope.as_ref()));
+        }
+        let outbound_trace = match trace_context {
+            Some(parent) => Some(
+                inject_outbound_tool_trace(&mut upstream_params, parent, correlation).map_err(
+                    |error| {
+                        CodeModeCallError::new(
+                            "server_error",
+                            format!("failed to generate outbound trace context: {error}"),
+                        )
+                        .with_tool(id.clone())
+                        .with_origin(CodeModeErrorOrigin::CodeMode)
+                        .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
+                    },
+                )?,
+            ),
+            None => None,
+        };
+        let target = InterceptTarget::tool(upstream, is_linked_tool(&previewed_tool.tool));
+        let mut intercepted = self
+            .intercept_tool_call(target, &mut upstream_params)
+            .await
+            .map_err(|refusal| interceptor_call_error(&refusal, &id))?;
+        let arguments = upstream_params.arguments.clone().unwrap_or_default();
         // Last before the send: what the person agrees to is what goes out. It
         // can take half an hour, so nothing about the connection is read before.
         let mut connected = true;
+        let from_script = labels.is_some();
         let labels = match labels {
             Some((run, shown)) => match LabelRules::current() {
                 Some(rules) => {
@@ -2460,20 +2589,13 @@ impl GatewayManager {
                 CodeModeCallError::new("not_found", format!("upstream tool `{id}` was not found"))
                     .with_tool(id.clone())
             })?;
-        let mut upstream_params = CallToolRequestParams::new(tool.to_string());
-        upstream_params.arguments = Some(arguments.clone());
-        if is_in_process_upstream(upstream)
-            && let Some(auth) = caller_auth.as_ref()
-        {
-            upstream_params.meta = Some(caller_meta(auth, caller_scope.as_ref()));
-        }
         // Tells a linked Labby that the name is one it listed as behind it.
         let linked = is_linked_tool(&previewed_tool.tool).then_some(&previewed_tool);
         // That it came over a link also matters there: only its own user can be
         // asked on its approval page.
         let runs_code = link.runs_code
             || labels.is_some()
-                && tool == crate::upstream::pool::linked::CODE_MODE_TOOL
+                && runs_linked_code(tool, Some(&arguments))
                 && self.is_linked_labby(upstream, oauth_subject).await;
         if linked.is_some() || runs_code {
             mark(
@@ -2495,28 +2617,6 @@ impl GatewayManager {
                     }),
                 );
         }
-        let outbound_trace = match trace_context {
-            Some(parent) => Some(
-                inject_outbound_tool_trace(&mut upstream_params, parent, correlation).map_err(
-                    |error| {
-                        CodeModeCallError::new(
-                            "server_error",
-                            format!("failed to generate outbound trace context: {error}"),
-                        )
-                        .with_tool(id.clone())
-                        .with_origin(CodeModeErrorOrigin::CodeMode)
-                        .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
-                    },
-                )?,
-            ),
-            None => None,
-        };
-        let target = InterceptTarget::tool(upstream, linked.is_some());
-        let mut intercepted = self
-            .intercept_tool_call(target, &mut upstream_params)
-            .await
-            .map_err(|refusal| interceptor_call_error(&refusal, &id))?;
-        let arguments = upstream_params.arguments.clone().unwrap_or_default();
         let caller_is_read_only = caller_auth.as_ref().is_some_and(|auth| {
             !auth.trusted_local
                 && !auth
@@ -2544,6 +2644,11 @@ impl GatewayManager {
                     .with_origin(CodeModeErrorOrigin::Policy)
                     .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
                     .into());
+                }
+                // Labels were turned on after the check above would have run.
+                // What else a linked Labby calls the tool is not known here.
+                if from_script && labels.is_none() && LabelRules::current().is_some() {
+                    return Err(contract_changed_call_error(&id).into());
                 }
                 // The server may have marked the tool since the person was, or
                 // was not, asked.
@@ -2791,6 +2896,15 @@ fn native_call_error(
             || completed_tool_error(id, result, safety),
             |error| error.with_tool(id.to_string()),
         )
+}
+
+/// The start of the keys of a call's questions. Each question of a run needs its
+/// own, also when the call is repeated after a sign-in.
+fn question_prefix(seq: u64, again: bool) -> String {
+    format!(
+        "cm{seq}{}",
+        if again { super::labels::REPEATED } else { "" }
+    )
 }
 
 fn interceptor_call_error(refusal: &InterceptorRefusal, id: &str) -> CodeModeCallError {

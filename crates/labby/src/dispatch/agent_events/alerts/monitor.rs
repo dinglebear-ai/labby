@@ -206,7 +206,9 @@ impl Monitor {
             }
         }
         let now = tokio::time::Instant::now();
-        let doubted = self.tracker.in_doubt();
+        let mut doubted: HashSet<ServerKey> = self.tracker.in_doubt().into_iter().collect();
+        let relayed = pool.subjects_in_doubt().into_iter();
+        doubted.extend(relayed.map(|(server, subject)| (server, Some(subject))));
         let shared = configs
             .iter()
             .filter(|config| config.enabled && config.oauth.is_none())

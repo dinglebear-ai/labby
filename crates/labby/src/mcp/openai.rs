@@ -18,6 +18,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use futures::{FutureExt as _, StreamExt as _};
+use labby_gateway::interceptors::InterceptTarget;
 use labby_gateway::upstream::pool::UpstreamPool;
 use labby_gateway::upstream::pool::extensions::{
     AggregatedExtensions, MENTIONS_EXTENSION_ID, MentionSource, UpstreamExtensionDeclaration,
@@ -417,8 +418,9 @@ impl LabMcpServer {
             return false;
         }
         for tool in tools {
-            let mut owners = pool.find_tool_candidates(tool).await;
-            owners.retain(|(owner, _)| self.route_scope.allows_upstream(owner));
+            let owners = pool
+                .find_exposed_tool_candidates_allowed(tool, self.route_scope.allowed_upstreams())
+                .await;
             if is_reserved_non_upstream_tool_name(tool)
                 || self.registry.service(tool).is_some()
                 || !matches!(owners.as_slice(), [(owner, _)] if owner == upstream)
@@ -734,13 +736,40 @@ impl LabMcpServer {
                     if !upstream_tool_is_read_only(&tool.tool) {
                         return Vec::new();
                     }
-                    let call = CallToolRequestParams::new(search_tool)
+                    let mut call = CallToolRequestParams::new(search_tool)
                         .with_arguments(Map::from_iter([("query".to_owned(), json!(query))]));
+                    let mut intercepted = match &self.gateway_manager {
+                        Some(manager) => match manager
+                            .intercept_tool_call(InterceptTarget::upstream(&upstream), &mut call)
+                            .await
+                        {
+                            Ok(intercepted) => intercepted,
+                            Err(_) => return Vec::new(),
+                        },
+                        None => None,
+                    };
                     let Some(result) = pool
-                        .search_mentions(&upstream, call, UPSTREAM_MENTION_TIMEOUT, &context.ct)
+                        .search_mentions(
+                            &upstream,
+                            call,
+                            UPSTREAM_MENTION_TIMEOUT,
+                            &context.ct,
+                            || {
+                                if let Some(call) = intercepted.as_mut() {
+                                    call.commit();
+                                }
+                            },
+                        )
                         .await
                     else {
                         return Vec::new();
+                    };
+                    let result = match intercepted {
+                        Some(call) => match call.respond(result).await {
+                            Ok(result) => result,
+                            Err(_) => return Vec::new(),
+                        },
+                        None => result,
                     };
                     let mut items = Vec::new();
                     for mut link in mention_links(result) {

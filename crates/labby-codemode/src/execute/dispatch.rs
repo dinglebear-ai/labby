@@ -87,7 +87,7 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 "timeout",
                 "Code Mode execution timed out",
             )),
-            result = self.call_tool_id_outcome(id, params, caller, surface, scope, ctx) => result,
+            result = Box::pin(self.call_tool_id_outcome(id, params, caller, surface, scope, ctx)) => result,
         }
     }
 
@@ -141,9 +141,8 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                 // call (read-only callers cannot run a tool the host marks
                 // destructive); it surfaces a `forbidden` error which passes
                 // straight through.
-                let outcome = host
-                    .call_tool(&id, params, &caller, surface, scope, ctx)
-                    .await?;
+                let outcome =
+                    Box::pin(host.call_tool(&id, params, &caller, surface, scope, ctx)).await?;
                 if let Some(ui) = outcome.ui {
                     if let Ok(mut sink) = self.ui_capture.lock() {
                         *sink = Some(ui.clone());
@@ -223,13 +222,13 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         ),
                     });
                 }
-                let answer = host
-                    .read_resource(uri.to_string(), caller, surface, scope)
-                    .await?;
-                if labels_on() {
-                    self.labels.note_result(uri, &answer, &resource_source(uri));
-                }
-                Ok(answer)
+                let seen = |answer: &Value| {
+                    if labels_on() {
+                        self.labels.note_result(uri, answer, &resource_source(uri));
+                    }
+                };
+                host.read_resource(uri.to_string(), caller, surface, scope, &seen)
+                    .await
             }
             "get_prompt" => {
                 let prompt = params
@@ -258,22 +257,32 @@ impl<H: CodeModeHost> CodeModeBroker<'_, H> {
                         param: "arguments".to_string(),
                     });
                 }
+                let sent = std::sync::Mutex::new(None);
+                let seen = |answer: &Value| {
+                    if labels_on()
+                        && let Ok(mut sent) = sent.lock()
+                    {
+                        *sent = Some(answer.clone());
+                    }
+                };
                 let answer = host
-                    .get_prompt(prompt.to_string(), arguments, caller, surface, scope)
-                    .await?;
-                if labels_on() {
-                    let server = prompt
+                    .get_prompt(prompt.to_string(), arguments, caller, surface, scope, &seen)
+                    .await;
+                // Also noted when an interceptor withholds it.
+                if let Some(sent) = sent.into_inner().ok().flatten() {
+                    let named = prompt
                         .strip_prefix("prompt::")
                         .and_then(|rest| rest.split_once("::"))
                         .or_else(|| prompt.split_once('/'))
                         .map_or(prompt, |(server, _)| server);
-                    self.labels.note_result(
-                        prompt,
-                        &answer,
-                        &LabelSource::Server(server.to_owned()),
-                    );
+                    let server = host
+                        .prompt_server(prompt, caller, scope)
+                        .await
+                        .unwrap_or_else(|| named.to_owned());
+                    self.labels
+                        .note_result(prompt, &sent, &LabelSource::Server(server));
                 }
-                Ok(answer)
+                answer
             }
             "list_skills" => host.list_skills(caller, surface, scope).await,
             "get_skill" => {

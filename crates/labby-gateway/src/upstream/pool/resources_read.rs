@@ -813,6 +813,7 @@ mod tests {
             &caller,
             labby_codemode::CodeModeSurface::Api,
             &labby_codemode::ToolScope::default(),
+            &|_| {},
         )
         .await;
         denied.push(result.is_err());

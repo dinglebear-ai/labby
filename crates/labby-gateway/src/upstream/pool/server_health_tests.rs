@@ -297,3 +297,47 @@ async fn a_server_with_a_call_under_way_is_not_asked() {
     // One failure did not replace the connection.
     assert!(pool.connections.read().await.contains_key("alpha"));
 }
+
+#[tokio::test]
+async fn a_failed_relayed_call_is_a_reason_to_ask_but_no_outage() {
+    let config = with_sign_in("alpha");
+    let pool = live_pool("alpha").await;
+    pool.register_upstream_config_for_tests(&config);
+    move_connection_to_subject_cache_with_tools(&pool, "alpha", "ana", vec![]).await;
+    let ana = [("alpha".to_owned(), "ana".to_owned())];
+    for answered in [
+        "unexpected server response: HTTP 429 Too Many Requests",
+        "oauth: auth required",
+    ] {
+        pool.note_relay_failure("alpha", "ana", answered);
+        assert_eq!(pool.subjects_in_doubt().len(), 0);
+    }
+    pool.note_relay_failure("alpha", "ana", "connection refused");
+    assert_eq!(pool.subjects_in_doubt(), ana);
+    assert_eq!(health(&pool, &config).await, [ServerHealth::Up]);
+    pool.forget_relay_failure("alpha", "ana");
+    assert_eq!(pool.subjects_in_doubt().len(), 0);
+    pool.note_relay_failure("alpha", "ana", "connection refused");
+    pool.recheck_subject(&config, "ana", false).await;
+    assert_eq!(pool.subjects_in_doubt().len(), 0);
+    assert_eq!(health(&pool, &config).await, [ServerHealth::Up]);
+}
+
+#[tokio::test]
+async fn a_check_drops_only_the_connection_it_used() {
+    let pool = live_pool("alpha").await;
+    move_connection_to_subject_cache_with_tools(&pool, "alpha", "ana", vec![]).await;
+    let other = live_pool("alpha").await;
+    move_connection_to_subject_cache_with_tools(&other, "alpha", "ana", vec![]).await;
+    let key = ("alpha".to_owned(), "ana".to_owned());
+    let info = async |pool: &UpstreamPool| {
+        let connections = pool.subject_connections.read().await;
+        connections[&key].peer.clone()
+    };
+    let replaced = info(&other).await;
+    assert!(!pool.evict_measured_connection(&key, &replaced).await);
+    assert!(pool.subject_connections.read().await.contains_key(&key));
+    let used = info(&pool).await;
+    assert!(pool.evict_measured_connection(&key, &used).await);
+    assert!(!pool.subject_connections.read().await.contains_key(&key));
+}

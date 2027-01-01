@@ -16,11 +16,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use labby_codemode::file_handles::RunArtifacts;
+use labby_codemode::labels::RunLabels;
 use labby_codemode::{ArtifactToKeep, CodeModeSurface, StashChoice, ToolScope};
 use labby_runtime::error::ToolError;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, ReadResourceResult, Tool};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ReadResourceResult, Tool,
+};
 use serde_json::Value;
 
+use crate::interceptors::InterceptedCall;
 use crate::upstream::types::UpstreamTool;
 
 /// Code Mode namespace for Labby's own services (`labby::gateway`, ...).
@@ -42,6 +46,55 @@ pub struct StashHandover {
     pub spool: tempfile::TempPath,
 }
 
+/// A script's call after its request interceptors. The host puts the answer
+/// through the response side.
+pub struct NativeInterception {
+    call: InterceptedCall,
+    labels: RunLabels,
+    id: String,
+}
+
+impl NativeInterception {
+    pub(super) fn new(call: InterceptedCall, labels: RunLabels, id: String) -> Self {
+        Self { call, labels, id }
+    }
+
+    #[must_use]
+    pub fn call(&self) -> &InterceptedCall {
+        &self.call
+    }
+
+    /// Note the labels on ANSWER for the run. Call it before an interceptor can
+    /// change or withhold the answer, or add labels in Labby's name.
+    pub fn note_answer(&self, answer: &CallToolResult) {
+        super::labels::note_own_answer(&self.labels, &self.id, answer);
+    }
+}
+
+/// Whether CALL starts a nested Code Mode execution. Such an execution rebuilds
+/// its scope from the route, so a narrowed run must not reach it.
+#[must_use]
+pub fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
+    let action = call
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get("action"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    call.name == "snippets" && crate::labels::snippet_action_runs_code(action)
+}
+
+/// What a narrowed run is told when it calls such an action of SERVICE.
+#[must_use]
+pub fn nested_execution_refused(service: &str) -> ToolError {
+    ToolError::Forbidden {
+        message: format!(
+            "`labby::{service}` cannot start a nested Code Mode execution from a run narrowed by `upstreams`, `tools`, read-only mode, or a snippet's declared tools; call it from an unrestricted `codemode` run or call the router directly"
+        ),
+        required_scopes: Vec::new(),
+    }
+}
+
 /// Host adapter that lists and dispatches Labby's own MCP services for one
 /// registered request. The gateway never interprets or persists the token.
 pub trait CodeModeNativeProvider: Send + Sync {
@@ -61,12 +114,16 @@ pub trait CodeModeNativeProvider: Send + Sync {
     /// that starts a nested Code Mode execution, because that execution would
     /// rebuild its scope from the route and escape the narrowing. `artifacts`
     /// opens the artifacts of the calling run, for an action that takes one.
+    /// `intercepted` is the call after its request interceptors, which ran
+    /// before the caller was asked about it: the host runs none of them again,
+    /// and puts the answer through the response side.
     fn call<'a>(
         &'a self,
         token: &'a str,
         request: CallToolRequestParams,
         scope_restricted: bool,
         artifacts: Option<RunArtifacts>,
+        intercepted: Option<Arc<NativeInterception>>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>;
 
     /// Read a resource that one of Labby's own services serves, with the
@@ -228,7 +285,7 @@ mod tests {
     use crate::gateway::manager::GatewayManager;
     use crate::gateway::runtime::GatewayRuntimeHandle;
     use labby_codemode::{CodeModeCaller, CodeModeHost, ExecCtx};
-    use rmcp::model::{CallToolResult, InputRequiredResult, ToolAnnotations};
+    use rmcp::model::{InputRequiredResult, ToolAnnotations};
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -290,6 +347,7 @@ mod tests {
             request: CallToolRequestParams,
             _scope_restricted: bool,
             _artifacts: Option<RunArtifacts>,
+            _intercepted: Option<Arc<NativeInterception>>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async move {
@@ -438,6 +496,7 @@ mod tests {
                 _: CallToolRequestParams,
                 _: bool,
                 _: Option<RunArtifacts>,
+                _: Option<Arc<NativeInterception>>,
             ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
             {
                 Box::pin(async {

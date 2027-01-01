@@ -6,7 +6,7 @@
 //! [`UpstreamPool::recheck_shared`] does. A server with per-person sign-in is
 //! known only per subject, and [`UpstreamPool::recheck_subject`] asks again.
 
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use labby_runtime::gateway_config::{UpstreamConfig, UpstreamTransport};
@@ -15,7 +15,8 @@ use super::super::types::{CIRCUIT_BREAKER_THRESHOLD, UpstreamCapability, Upstrea
 use super::UpstreamPool;
 use super::catalog_pagination;
 use super::helpers::{
-    DISCOVERY_TIMEOUT, auth_error_should_backoff_aggressively, classify_upstream_error,
+    DISCOVERY_TIMEOUT, SUBJECT_CONN_IDLE_TTL, auth_error_should_backoff_aggressively,
+    classify_upstream_error,
 };
 use super::incarnation::ConnectionIncarnation;
 use super::tools::MAX_UPSTREAM_TOOLS;
@@ -197,6 +198,44 @@ impl UpstreamPool {
         }
     }
 
+    /// Whose relayed requests to a server failed lately. Those have connections
+    /// of their own, which no health covers. The failure can be the request's
+    /// fault, so it is no evidence, only a reason for [`Self::recheck_subject`].
+    #[must_use]
+    pub fn subjects_in_doubt(&self) -> Vec<(String, String)> {
+        let failures = self
+            .relay_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recent = failures
+            .iter()
+            .filter(|(_, at)| at.elapsed() < SUBJECT_CONN_IDLE_TTL);
+        recent.map(|(key, _)| key.clone()).collect()
+    }
+
+    pub(super) fn note_relay_failure(&self, upstream: &str, subject: &str, error: &str) {
+        // A 429 is an answer, and a refused sign-in says nothing of the server.
+        if super::rate_limit::is_rate_limited(error) {
+            return;
+        }
+        if !matches!(failed_with_sign_in(error), ServerHealth::Down { .. }) {
+            return;
+        }
+        let mut failures = self
+            .relay_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        failures.retain(|_, at| at.elapsed() < SUBJECT_CONN_IDLE_TTL);
+        failures.insert((upstream.to_owned(), subject.to_owned()), Instant::now());
+    }
+
+    pub(super) fn forget_relay_failure(&self, upstream: &str, subject: &str) {
+        self.relay_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(upstream.to_owned(), subject.to_owned()));
+    }
+
     /// Ask a shared server that has been used whether it still answers, unless
     /// its probe task does. `known` is for one announced as down.
     ///
@@ -314,16 +353,33 @@ impl UpstreamPool {
     /// With `reconnect`, a kept connection that fails is replaced: it may not
     /// outlive the outage, and after one there is no call left on it to lose.
     pub async fn recheck_subject(&self, config: &UpstreamConfig, subject: &str, reconnect: bool) {
+        if !config.enabled || config.oauth.is_none() {
+            return;
+        }
+        let key = (config.name.clone(), subject.to_owned());
+        let measured = self
+            .subject_connections
+            .read()
+            .await
+            .get(&key)
+            .map(|connection| connection.peer.clone());
         // The outcome is recorded where `server_health` reads it.
         let mut asked = self
             .reprobe_tools_for_upstream_as(config, Some(subject), None)
             .await;
-        let key = (config.name.clone(), subject.to_owned());
-        if asked.is_err() && reconnect && self.subject_connections.read().await.contains_key(&key) {
-            self.evict_subject_connection(&config.name, subject).await;
+        if asked.is_err()
+            && reconnect
+            && let Some(measured) = measured
+            && self.evict_measured_connection(&key, &measured).await
+        {
             asked = self
                 .reprobe_tools_for_upstream_as(config, Some(subject), None)
                 .await;
+        }
+        // Without an outcome, as when the connection closed meanwhile, the next
+        // check has to ask again.
+        if asked.is_ok() || self.subject_connect_errors.read().await.contains_key(&key) {
+            self.forget_relay_failure(&config.name, subject);
         }
         if let Err(error) = asked {
             tracing::debug!(
@@ -332,6 +388,26 @@ impl UpstreamPool {
                 "upstream still does not answer"
             );
         }
+    }
+
+    /// Drop the connection of KEY that a check used, but not one that replaced
+    /// it meanwhile, such as after the person signed in again.
+    async fn evict_measured_connection(
+        &self,
+        key: &(String, String),
+        measured: &rmcp::service::Peer<rmcp::RoleClient>,
+    ) -> bool {
+        let mut connections = self.subject_connections.write().await;
+        let current = connections.get(key).map(|entry| entry.peer.peer_info());
+        let same = match (current.flatten(), measured.peer_info()) {
+            (Some(current), Some(measured)) => Arc::ptr_eq(&current, &measured),
+            _ => false,
+        };
+        if same {
+            connections.remove(key);
+            self.subject_connect_errors.write().await.remove(key);
+        }
+        same
     }
 }
 

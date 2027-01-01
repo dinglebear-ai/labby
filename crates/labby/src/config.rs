@@ -1979,7 +1979,7 @@ fn insert_if_some(target: &mut HashMap<String, String>, key: &str, value: Option
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogPreferences {
-    /// Tracing filter directive (e.g. `"labby=info,labby_apis=warn"`).
+    /// Tracing filter directive (e.g. `"labby=info,rmcp=warn"`).
     /// Overridden by `LABBY_LOG` env var.
     #[serde(default)]
     pub filter: Option<String>,

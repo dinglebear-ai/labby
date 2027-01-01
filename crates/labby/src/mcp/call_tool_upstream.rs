@@ -30,8 +30,8 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
-use labby_gateway::interceptors::InterceptTarget;
 use labby_gateway::gateway::sign_in::is_sign_in_kind;
+use labby_gateway::interceptors::InterceptTarget;
 use labby_gateway::trace_context::inject_outbound_tool_trace;
 use labby_gateway::upstream::pool::linked_wire::{clear_mark, mark, marked_hops, marked_read_only};
 use labby_gateway::upstream::pool::{CapabilityCallError, TaskRouteAuthorization, UpstreamPool};

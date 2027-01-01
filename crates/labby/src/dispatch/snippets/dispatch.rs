@@ -315,7 +315,9 @@ async fn dispatch_inner_owned(
             }
             to_json(list)
         }
-        "snippets.fixture" => super::fixtures::generate(manager, params, dispatch_context).await,
+        "snippets.fixture" => {
+            Box::pin(super::fixtures::generate(manager, params, dispatch_context)).await
+        }
         "snippets.history" | "snippets.artifact" => {
             super::history::dispatch(manager, action, params, dispatch_context).await
         }
@@ -449,9 +451,11 @@ async fn dispatch_inner_owned(
                     &context,
                 )
                 .await?;
-                return super::execution::execute_prepared_outcome(manager, prepared, &context)
-                    .await?
-                    .into_json();
+                return Box::pin(super::execution::execute_prepared_outcome(
+                    manager, prepared, &context,
+                ))
+                .await?
+                .into_json();
             }
             if let Some(expected) = params.expected_preview_fingerprint {
                 return super::preview::guarded_exec(
@@ -463,7 +467,7 @@ async fn dispatch_inner_owned(
                 )
                 .await;
             }
-            let outcome = execute_snippet_outcome(
+            let outcome = Box::pin(execute_snippet_outcome(
                 manager,
                 &name,
                 params.params,
@@ -471,12 +475,12 @@ async fn dispatch_inner_owned(
                 &execution_caller,
                 execution_surface,
                 dispatch_context.as_ref(),
-            )
+            ))
             .await?;
             outcome.into_json()
         }
         "snippets.test" => {
-            super::testing::test(
+            Box::pin(super::testing::test(
                 manager,
                 params,
                 &execution_scope,
@@ -484,7 +488,7 @@ async fn dispatch_inner_owned(
                 execution_surface,
                 source_limit_override,
                 dispatch_context.as_ref(),
-            )
+            ))
             .await
         }
         unknown => Err(ToolError::UnknownAction {

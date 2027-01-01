@@ -264,6 +264,7 @@ fn asker(requests: &CodeModeInputRequests) -> crate::progress::Asker {
 pub struct OutsideWait {
     broker: Arc<dyn CodeModeInputBroker>,
     _pause: ClockPause,
+    _waiting: Option<crate::progress::WaitingGuard>,
 }
 
 impl OutsideWait {
@@ -352,6 +353,10 @@ impl RunInput {
         OutsideWait {
             broker: Arc::clone(&self.broker),
             _pause: self.clock.pause(),
+            _waiting: self
+                .progress
+                .as_ref()
+                .map(|progress| progress.waiting(crate::progress::Asker::Labby)),
         }
     }
 

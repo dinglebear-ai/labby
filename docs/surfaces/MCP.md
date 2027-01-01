@@ -781,7 +781,7 @@ sensitive = ["mail::*"]           # its answers hold sensitive data
 
 A saved file applies at once. Your labels count over the server's own, and
 `irreversible` wins over `reversible`. The lists also cover Labby's own services
-(`labby::stash`) and Code Mode's `unraid`, `state`, `git`, `openapi` and `sandbox`
+(`labby::stash`) and Code Mode's `unraid`, `state`, `git` and `openapi`
 providers (`state::writeFile`).
 
 `irreversible` and `sensitive` match a tool behind a linked Labby under the name
@@ -877,7 +877,7 @@ Where it cannot work:
 
 - The draft keeps labels out of text and `structuredContent`, so a person or
   model sees them only when the app shows `_meta`. Many do not yet.
-- No server labels the local `state`, `git`, `openapi` and `sandbox` providers; only
+- No server labels the local `state`, `git` and `openapi` providers; only
   your lists do. Data that one run saves and a later one reads has lost its labels.
 - The `upstream_content` of a Code Mode trace holds a connected server's blocks as
   they came, with the labels it put on them, and no source beside them.
@@ -886,7 +886,9 @@ Where it cannot work:
 - Labby never marks its own tools as impossible to undo: one tool has many actions.
   Its destructive actions keep their own confirmation. Listing such a tool under
   `irreversible` asks before every action of it, so a destructive one asks twice, or more often by
-  link.
+  link. `writeArtifact` cannot ask, so while `labby::stash` is listed it keeps no
+  copy in the Stash. A page that a hosted agent shows in its chat is still kept
+  for the chat's owner.
 - A failed `labby code run` reports no labels.
 - A direct call through a linked Labby is asked about here or not at all. Code
   that runs on a linked Labby also asks there, if that Labby has this on.

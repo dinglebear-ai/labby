@@ -10,13 +10,18 @@
 //! Each scheme defines its own values, so this module combines the schemes it
 //! knows and reports every other scheme's value as it came.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::approval::ApprovalPage;
+
+mod schemes;
+
+use schemes::schemes_of;
+pub use schemes::{envelope_schemes, is_scheme_id, says_impossible};
 
 /// Labels on what a request returned: a result or a content block.
 pub const DATA_LABELS_KEY: &str = "io.modelcontextprotocol/data-labels";
@@ -47,7 +52,6 @@ const MAX_SCHEMES: usize = 16;
 const MAX_RECORD_BYTES: usize = 8 * 1024;
 /// Largest scheme value kept.
 const MAX_VALUE_BYTES: usize = 2048;
-const MAX_SCHEME_ID_BYTES: usize = 128;
 /// Most content blocks scanned for labels of their own.
 const MAX_BLOCKS: usize = 1024;
 /// Most values kept in one combined list.
@@ -115,6 +119,9 @@ struct State {
     combined: Combined,
     /// Calls the person refused in this run.
     refused: Vec<Value>,
+    /// What the person agreed to, by the key of its question, until the call is
+    /// repeated after a sign-in.
+    agreed: HashMap<String, [u8; 32]>,
 }
 
 /// Collects labels while a run is going. Clones share one collection.
@@ -159,6 +166,17 @@ impl RunLabels {
     pub fn refused(&self, call: &Value) -> bool {
         let refused = &self.lock().refused;
         refused.len() >= MAX_REFUSALS || refused.contains(call)
+    }
+
+    /// The person agreed to CALL when asked under KEY.
+    pub fn agree(&self, key: &str, call: [u8; 32]) {
+        self.lock().agreed.insert(key.to_owned(), call);
+    }
+
+    /// Whether the person agreed to exactly CALL under KEY. It counts once.
+    #[must_use]
+    pub fn take_agreed(&self, key: &str, call: &[u8; 32]) -> bool {
+        self.lock().agreed.remove(key).as_ref() == Some(call)
     }
 
     /// Take over the account of a nested run of this same Labby, sources
@@ -257,16 +275,6 @@ impl LabelRecord {
     }
 }
 
-/// Whether a label on a tool says that its calls cannot be undone.
-#[must_use]
-pub fn says_impossible(scheme: &str, value: &Value) -> bool {
-    match scheme {
-        ACTION_METADATA_KEY => value.get("outcome").and_then(Value::as_str) == Some("irreversible"),
-        UNDO_SCHEME => value.get("undo").and_then(Value::as_str) == Some("impossible"),
-        _ => false,
-    }
-}
-
 impl State {
     fn combine(&mut self, scheme: &str, value: &Value) {
         let dropped = self.combined.add(scheme, value);
@@ -335,42 +343,6 @@ impl State {
 
 fn fits(value: &Value) -> bool {
     crate::protocol::serialized_len_within(value, MAX_VALUE_BYTES).is_ok()
-}
-
-/// Whether ID is a scheme identifier the specification allows.
-#[must_use]
-pub fn is_scheme_id(id: &str) -> bool {
-    id.len() <= MAX_SCHEME_ID_BYTES
-        && id.starts_with(|first: char| first.is_ascii_alphanumeric())
-        && id
-            .chars()
-            .all(|char| char.is_ascii_alphanumeric() || matches!(char, '.' | '_' | '-' | '/'))
-}
-
-fn schemes_of<'a>(
-    meta: &'a Map<String, Value>,
-    key: &str,
-) -> impl Iterator<Item = (&'a str, &'a Value)> {
-    meta.get(key)
-        .and_then(|envelope| envelope.get("schemes"))
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(|(id, _)| is_scheme_id(id))
-        .map(|(id, value)| (id.as_str(), value))
-}
-
-/// The `schemes` of the KEY envelope in META, skipping malformed names. Those
-/// this module combines come first, so padding cannot push them out.
-pub fn envelope_schemes<'a>(
-    meta: &'a Map<String, Value>,
-    key: &str,
-) -> impl Iterator<Item = (&'a str, &'a Value)> {
-    let known = |scheme: &str| [BASIC_SCHEME, DATA_CLASS_SCHEME, FIDES_SCHEME].contains(&scheme);
-    schemes_of(meta, key)
-        .filter(move |(scheme, _)| known(scheme))
-        .chain(schemes_of(meta, key).filter(move |(scheme, _)| !known(scheme)))
-        .take(MAX_SCHEMES)
 }
 
 #[derive(Default)]

@@ -388,7 +388,21 @@ impl AuthLayer {
     pub async fn authenticate(&self, request: Request<Body>) -> Result<Request<Body>, Response> {
         authenticate(&self.inner, request).await
     }
+
+    /// [`Self::authenticate`] for the sign-in of a request that this layer let in
+    /// before. A DPoP proof counts only once, so this asks for none.
+    pub async fn authenticate_again(
+        &self,
+        mut request: Request<Body>,
+    ) -> Result<Request<Body>, Response> {
+        request.extensions_mut().insert(ProofChecked);
+        authenticate(&self.inner, request).await
+    }
 }
+
+/// Marks a request made again from one whose DPoP proof was checked.
+#[derive(Clone, Copy)]
+struct ProofChecked;
 
 impl Default for AuthLayer {
     fn default() -> Self {
@@ -702,6 +716,7 @@ async fn authenticate(
                     headers: request.headers(),
                     method: request.method(),
                     uris: &uris,
+                    proof_checked: request.extensions().get::<ProofChecked>().is_some(),
                 },
                 &expected_aud,
                 &expected_issuer,

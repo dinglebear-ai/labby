@@ -201,6 +201,21 @@ impl InterceptedCall {
         Ok(result)
     }
 
+    /// The refusal for a call that INTERCEPTOR changed into one Labby cannot make.
+    #[must_use]
+    pub fn refused(&self, interceptor: &str, reason: &str) -> InterceptorRefusal {
+        InterceptorRefusal {
+            event: self.plan.event,
+            phase: InterceptorPhase::Request,
+            cause: RefusalCause::Failed {
+                interceptor: interceptor.to_owned(),
+                reason: reason.to_owned(),
+                kind: None,
+                timed_out: false,
+            },
+        }
+    }
+
     /// The refusal for an answer that could not be put before its
     /// interceptors.
     #[must_use]

@@ -250,3 +250,13 @@ fn a_nested_run_keeps_its_sources() {
     assert_eq!(outer.schemes, report.schemes);
     assert_eq!(outer.omitted, 3);
 }
+
+#[test]
+fn many_other_schemes_cannot_push_out_what_labby_acts_on() {
+    let mut schemes: Map<String, Value> = (0..40).map(|n| (format!("a{n}"), json!(1))).collect();
+    schemes.insert(UNDO_SCHEME.into(), json!({"undo": "impossible"}));
+    let meta = json!({"key": {"schemes": schemes}});
+    let read: Vec<_> = envelope_schemes(meta.as_object().unwrap(), "key").collect();
+    assert_eq!(read.len(), MAX_SCHEMES);
+    assert_eq!(read[0].0, UNDO_SCHEME);
+}

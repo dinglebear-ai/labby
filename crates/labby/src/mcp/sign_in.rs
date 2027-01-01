@@ -39,6 +39,8 @@ const STATE_PREFIX: &str = "signin.";
 /// Before the state of a Labby behind this one, which has the same form. Each
 /// Labby on the way adds one, and takes it off again.
 const PASSED_PREFIX: &str = "signin.up.";
+/// A state of a call that the upstream had already answered once.
+const MIDWAY_PREFIX: &str = "signin.mid.";
 /// The question's key. Labby's own keys start with `labby.`.
 const INPUT_KEY: &str = "labby.signin";
 /// How long one request waits before the client is asked to call again. Short
@@ -117,7 +119,12 @@ fn states() -> MutexGuard<'static, States> {
 fn hold(call: Held) -> Option<String> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).ok()?;
-    let state = format!("{STATE_PREFIX}{}", hex::encode(bytes));
+    let prefix = if call.midway() {
+        MIDWAY_PREFIX
+    } else {
+        STATE_PREFIX
+    };
+    let state = format!("{prefix}{}", hex::encode(bytes));
     let mut states = states();
     let own = states
         .held
@@ -331,6 +338,15 @@ impl LabMcpServer {
                     return Err(ErrorData::invalid_request(
                         "the person declined to sign in, so the call was not run",
                         None,
+                    ));
+                }
+                // Without the upstream's own state, the call would start over.
+                None if state.starts_with(MIDWAY_PREFIX) => {
+                    return Err(ErrorData::invalid_request(
+                        "this call waited too long for a sign-in, or Labby restarted, and its place in the server's questions is lost. Part of it may have run, so check what it did before making it again",
+                        Some(json!({
+                            "side_effects": CodeModeSideEffectRisk::Possible,
+                        })),
                     ));
                 }
                 None => {}

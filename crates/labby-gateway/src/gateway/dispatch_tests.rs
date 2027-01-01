@@ -4649,11 +4649,20 @@ async fn a_call_after_a_failed_restart_reconnects() {
                     Host::list_resources(&manager, name.to_owned(), &caller, surface, &scope).await
                 }
                 "resources/read" => {
-                    Host::read_resource(&manager, uri, &caller, surface, &scope).await
+                    Host::read_resource(&manager, uri, &caller, surface, &scope, &|_| {}).await
                 }
                 _ => {
                     let prompt = format!("{name}/summary");
-                    Host::get_prompt(&manager, prompt, json!({}), &caller, surface, &scope).await
+                    Host::get_prompt(
+                        &manager,
+                        prompt,
+                        json!({}),
+                        &caller,
+                        surface,
+                        &scope,
+                        &|_| {},
+                    )
+                    .await
                 }
             };
             asked

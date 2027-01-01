@@ -463,7 +463,7 @@ impl SignedIn {
                 *request.headers_mut() = headers.clone();
                 // A lookup that fails is refused like a sign-out, so one
                 // refusal does not settle it.
-                let Ok(mut request) = layer.authenticate(request).await else {
+                let Ok(mut request) = layer.authenticate_again(request).await else {
                     return RefreshRequired;
                 };
                 elevate_request(&self.state, &mut request).await;

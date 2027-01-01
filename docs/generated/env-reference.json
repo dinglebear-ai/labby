@@ -365,7 +365,7 @@
     "required": false,
     "secret": false,
     "description": "Tracing filter directive",
-    "example": "labby=info,labby_apis=warn",
+    "example": "labby=info,rmcp=warn",
     "default_port": null
   },
   {

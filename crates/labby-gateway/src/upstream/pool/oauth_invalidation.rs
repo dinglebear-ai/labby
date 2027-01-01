@@ -137,6 +137,7 @@ impl UpstreamPool {
             .write()
             .await
             .remove(&(upstream.to_owned(), subject.to_owned()));
+        self.forget_relay_failure(upstream, subject);
         let generic_connection = {
             let matches = self
                 .generic_oauth_subjects

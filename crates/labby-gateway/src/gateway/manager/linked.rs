@@ -19,6 +19,7 @@ use crate::upstream::pool::linked::LinkedLookup;
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
 
 mod labels;
+pub(crate) use labels::runs_code as runs_linked_code;
 /// What this Labby lists to one that links to it.
 mod list;
 mod snippets;

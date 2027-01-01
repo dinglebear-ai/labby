@@ -486,7 +486,7 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             SettingsControl::Text,
             SettingsApplyMode::Restart,
             None,
-            Some("labby=info,labby_apis=warn"),
+            Some("labby=info,rmcp=warn"),
         ),
         enum_env(
             "core",
@@ -528,7 +528,7 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             SettingsControl::Text,
             SettingsApplyMode::Immediate,
             Some("LABBY_LOG"),
-            Some("labby=info,labby_apis=warn"),
+            Some("labby=info,rmcp=warn"),
         ),
         enum_editable_with_env(
             "core",
@@ -1361,7 +1361,7 @@ fn validate_string_field(field: &SettingsFieldSpec, value: &str) -> Result<(), T
     {
         return Err(invalid_field(
             field,
-            "must be a valid log filter, such as info or labby=debug,labby_apis=warn",
+            "must be a valid log filter, such as info or labby=debug,rmcp=warn",
         ));
     }
     if field.control == SettingsControl::Url && !value.is_empty() {
@@ -2068,7 +2068,7 @@ mod tests {
         let fields = settings_fields();
         for key in ["LABBY_LOG", "log.filter"] {
             let field = fields.iter().find(|field| field.key == key).unwrap();
-            for value in ["info", "off", "labby=debug,labby_apis=warn"] {
+            for value in ["info", "off", "labby=debug,rmcp=warn"] {
                 assert!(validate_string_field(field, value).is_ok(), "{value}");
             }
             assert!(validate_string_field(field, "labby=not-a-level").is_err());

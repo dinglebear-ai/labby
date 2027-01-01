@@ -597,21 +597,22 @@ impl LabMcpServer {
             "dispatch start"
         );
         let access_context_unavailable = binding.is_none();
-        let execution = async {
-            match (binding, self.gateway_manager.as_deref()) {
-                (Some((transport, identity)), Some(manager)) => {
-                    crate::mcp::tool_execution::execute_transport_bound_project_complete_tool(
-                        self.access_runtime.as_ref(),
-                        manager,
-                        transport,
-                        identity,
-                        request,
+        let execution =
+            async {
+                match (binding, self.gateway_manager.as_deref()) {
+                    (Some((transport, identity)), Some(manager)) => Box::pin(
+                        crate::mcp::tool_execution::execute_transport_bound_project_complete_tool(
+                            self.access_runtime.as_ref(),
+                            manager,
+                            transport,
+                            identity,
+                            request,
+                        ),
                     )
-                    .await
+                    .await,
+                    _ => Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Unavailable),
                 }
-                _ => Err(crate::mcp::tool_execution::ToolExecutionResolutionError::Unavailable),
-            }
-        };
+            };
         let cancellation = super::call_tool_upstream::request_cancellation_token(context);
         let result = tokio::select! {
             biased;
@@ -783,8 +784,7 @@ impl LabMcpServer {
         match project_execution_binding(&context.extensions, SystemTime::now()) {
             ProjectExecutionBinding::Legacy => {}
             ProjectExecutionBinding::Unavailable => {
-                return self
-                    .call_project_regular_tool_terminal(request, &context, None)
+                return Box::pin(self.call_project_regular_tool_terminal(request, &context, None))
                     .await;
             }
             // Project discovery proves only AssetDiscover. Every Bound call enters the exact
@@ -813,13 +813,12 @@ impl LabMcpServer {
                     return Box::pin(self.call_tool_response_dispatch_impl(request, context, true))
                         .await;
                 }
-                return self
-                    .call_project_regular_tool_terminal(
-                        request,
-                        &context,
-                        Some((transport, identity)),
-                    )
-                    .await;
+                return Box::pin(self.call_project_regular_tool_terminal(
+                    request,
+                    &context,
+                    Some((transport, identity)),
+                ))
+                .await;
             }
         }
         #[cfg(feature = "gateway")]
@@ -2200,7 +2199,7 @@ impl LabMcpServer {
             } else if self.registry.dispatch_capability(&service)
                 == Some(crate::registry::DispatchCapability::CallerBound)
             {
-                self.dispatch_caller_bound_service(&service, &action, params, &context)
+                Box::pin(self.dispatch_caller_bound_service(&service, &action, params, &context))
                     .await
             } else if service == "gateway" {
                 #[cfg(feature = "gateway")]

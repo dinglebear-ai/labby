@@ -120,7 +120,7 @@ impl Found {
         let name = if name.is_empty() { "file" } else { name };
         let known = mime_guess::from_path(name).first_raw();
         // Office documents and many others are archives inside.
-        if self.ending == "zip" && known.is_some_and(|known| !known.starts_with("text/")) {
+        if self.ending == "zip" && known.is_some_and(is_archive) {
             return (name.to_owned(), None);
         }
         let name = if known == Some(self.content_type) {
@@ -130,6 +130,19 @@ impl Found {
         };
         (name, Some(self.content_type))
     }
+}
+
+/// Whether files of TYPE are ZIP archives inside.
+fn is_archive(content_type: &str) -> bool {
+    content_type.starts_with("application/vnd.")
+        || content_type.ends_with("+zip")
+        || matches!(
+            content_type,
+            "application/zip"
+                | "application/java-archive"
+                | "application/x-xpinstall"
+                | "application/octet-stream"
+        )
 }
 
 #[cfg(test)]

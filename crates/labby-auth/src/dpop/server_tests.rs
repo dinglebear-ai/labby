@@ -44,7 +44,7 @@ impl Switched {
 
 impl Drop for Switched {
     fn drop(&mut self) {
-        restore(self.previous);
+        restore(self.previous.clone());
     }
 }
 
@@ -392,7 +392,7 @@ async fn refreshes_keep_the_key_even_after_the_setting_is_turned_off() {
     let (_, body) = redeem(&state, "code", &[token_proof(&mine)]).await;
     let first = text(&body, "refresh_token").to_owned();
 
-    let _ = set(false);
+    drop(set(false));
     let (status, body) = refresh(&state, &first, &[]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(text(&body, "error"), "invalid_dpop_proof");
@@ -596,7 +596,7 @@ async fn a_client_registered_as_dpop_only_cannot_get_a_bearer_token() {
         ("code_verifier", "verifier"),
     ];
     // The registration holds after the setting is turned off.
-    let _ = set(false);
+    drop(set(false));
     let (status, body) = token_request(&state, &fields, &[]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(text(&body, "error"), "invalid_dpop_proof");

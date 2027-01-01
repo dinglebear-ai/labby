@@ -1361,7 +1361,9 @@ impl UpstreamPool {
         subject: Option<&str>,
         error: impl Into<String>,
     ) {
-        if subject.is_none() {
+        if let Some(subject) = subject {
+            self.note_relay_failure(upstream_name, subject, &error.into());
+        } else {
             self.record_failure_for(upstream_name, capability, error)
                 .await;
         }
@@ -1373,7 +1375,9 @@ impl UpstreamPool {
         capability: UpstreamCapability,
         subject: Option<&str>,
     ) {
-        if subject.is_none() {
+        if let Some(subject) = subject {
+            self.forget_relay_failure(upstream_name, subject);
+        } else {
             self.record_success_for(upstream_name, capability).await;
         }
     }

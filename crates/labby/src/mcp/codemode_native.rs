@@ -18,7 +18,10 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use labby_codemode::file_handles::RunArtifacts;
-use labby_gateway::gateway::code_mode::native::{CodeModeNativeProvider, StashHandover};
+use labby_gateway::gateway::code_mode::native::{
+    CodeModeNativeProvider, NativeInterception, StashHandover, nested_execution_refused,
+    starts_nested_execution,
+};
 use labby_gateway::upstream::tool_error::mcp_error_data_kind;
 use labby_runtime::error::ToolError;
 use rmcp::RoleServer;
@@ -106,18 +109,10 @@ static REQUESTS: LazyLock<dashmap::DashMap<String, Arc<NativeRequest>>> =
 #[derive(Debug, Clone, Copy)]
 struct NativeCodeModeDispatch;
 
-/// Marks such a call from a run that may not start a nested execution, for the
-/// check after an interceptor changed it.
-#[derive(Debug, Clone, Copy)]
-struct NarrowedRun;
-
-/// Whether CALL would take a narrowed run past its limits.
-pub(super) fn escapes_narrowed_run(
-    call: &CallToolRequestParams,
-    context: &RequestContext<RoleServer>,
-) -> bool {
-    context.extensions.get::<NarrowedRun>().is_some() && starts_nested_execution(call)
-}
+/// The call after its request interceptors, if any covers it. They ran before
+/// the person was asked about the call, so none may change it again.
+#[derive(Clone)]
+pub(super) struct PastInterceptors(pub(super) Option<Arc<NativeInterception>>);
 
 /// Whether `context` belongs to a native call dispatched from Code Mode.
 pub(crate) fn is_native_code_mode_dispatch(context: &RequestContext<RoleServer>) -> bool {
@@ -239,18 +234,6 @@ impl LabMcpServer {
     }
 }
 
-/// Native actions that start a nested Code Mode execution. Such an execution
-/// rebuilds its scope from the route, so a narrowed run must not reach it.
-fn starts_nested_execution(call: &CallToolRequestParams) -> bool {
-    let action = call
-        .arguments
-        .as_ref()
-        .and_then(|arguments| arguments.get("action"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    call.name == "snippets" && labby_gateway::labels::snippet_action_runs_code(action)
-}
-
 /// Keep the JSON-RPC error's class (invalid params, a policy denial, …) instead
 /// of reporting an internal error.
 fn native_error(error: &rmcp::ErrorData) -> ToolError {
@@ -261,6 +244,48 @@ fn native_error(error: &rmcp::ErrorData) -> ToolError {
         sdk_kind: mcp_error_data_kind(error).to_owned(),
         message: error.message.to_string(),
     }
+}
+
+/// Dispatch one call with the registered request's own authority. PAST is unset
+/// for a call that has not met its interceptors yet.
+fn dispatch(
+    token: &str,
+    mut call: CallToolRequestParams,
+    scope_restricted: bool,
+    artifacts: Option<RunArtifacts>,
+    past: Option<PastInterceptors>,
+) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + '_>> {
+    Box::pin(async move {
+        let native = request(token)?;
+        if scope_restricted && starts_nested_execution(&call) {
+            return Err(nested_execution_refused(&call.name));
+        }
+        native.offers(&call.name).await?;
+        // The script's own `_meta` is dropped: per-call fields such as a
+        // progress token belong to the outer request. The caller's
+        // protocol and capabilities are carried over so request-scoped
+        // checks, like destructive confirmation, see the real client.
+        call.meta = caller_meta(&native.context);
+        let mut context = native.context.clone();
+        context.extensions.insert(NativeCodeModeDispatch);
+        // A nested run's request still carries the mark of the call around it.
+        context.extensions.remove::<PastInterceptors>();
+        if let Some(past) = past {
+            context.extensions.insert(past);
+        }
+        if let Some(artifacts) = artifacts {
+            context.extensions.insert(artifacts);
+        }
+        let mut response = native
+            .server
+            .boxed_call_tool_response_impl(call, context)
+            .await
+            .map_err(|error| native_error(&error))?;
+        if let CallToolResponse::Complete(result) = &mut response {
+            native.keep_pictures(result)?;
+        }
+        Ok(response)
+    })
 }
 
 /// The product adapter wired into the gateway manager at startup.
@@ -280,45 +305,13 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
     fn call<'a>(
         &'a self,
         token: &'a str,
-        mut call: CallToolRequestParams,
+        call: CallToolRequestParams,
         scope_restricted: bool,
         artifacts: Option<RunArtifacts>,
+        intercepted: Option<Arc<NativeInterception>>,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>> {
-        Box::pin(async move {
-            let native = request(token)?;
-            if scope_restricted && starts_nested_execution(&call) {
-                return Err(ToolError::Forbidden {
-                    message: format!(
-                        "`labby::{}` cannot start a nested Code Mode execution from a run narrowed by `upstreams`, `tools`, read-only mode, or a snippet's declared tools; call it from an unrestricted `codemode` run or call the router directly",
-                        call.name
-                    ),
-                    required_scopes: Vec::new(),
-                });
-            }
-            native.offers(&call.name).await?;
-            // The script's own `_meta` is dropped: per-call fields such as a
-            // progress token belong to the outer request. The caller's
-            // protocol and capabilities are carried over so request-scoped
-            // checks, like destructive confirmation, see the real client.
-            call.meta = caller_meta(&native.context);
-            let mut context = native.context.clone();
-            context.extensions.insert(NativeCodeModeDispatch);
-            if scope_restricted {
-                context.extensions.insert(NarrowedRun);
-            }
-            if let Some(artifacts) = artifacts {
-                context.extensions.insert(artifacts);
-            }
-            let mut response = native
-                .server
-                .boxed_call_tool_response_impl(call, context)
-                .await
-                .map_err(|error| native_error(&error))?;
-            if let CallToolResponse::Complete(result) = &mut response {
-                native.keep_pictures(result)?;
-            }
-            Ok(response)
-        })
+        let past = Some(PastInterceptors(intercepted));
+        dispatch(token, call, scope_restricted, artifacts, past)
     }
 
     fn read_resource<'a>(
@@ -395,7 +388,7 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 } else {
                     artifacts.unasked()
                 };
-                let answer = self.call(token, call, false, Some(artifacts)).await?;
+                let answer = dispatch(token, call, false, Some(artifacts), None).await?;
                 crate::mcp::file_stash::kept_answer(answer).map(Some)
             };
             match kept.await {

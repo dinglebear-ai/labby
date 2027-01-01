@@ -83,4 +83,4 @@ Plugins own skills/MCP metadata; the binary owns setup/repair and host lifecycle
 
 Regenerate `docs/generated/` with `just docs-generate` after metadata/CLI/schema changes; do not hand-edit catalogs. Keep standalone ACP/Marketplace/Fleet/Deploy retired; AHP host, Artifact discovery and Linux File Stash are separate contracts.
 
-`docs/sessions/` and `docs/superpowers/` are protected history: no edits, moves, or link audits without explicit scope and the `protected-docs-approved` label. `docs/references/` is an untracked cache, not product authority.
+`docs/sessions/` and `docs/superpowers/` live only in Git history. Adding files there needs explicit scope and the `protected-docs-approved` label. `docs/references/` is an untracked cache, not product authority.

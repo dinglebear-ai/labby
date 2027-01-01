@@ -304,12 +304,15 @@ pub trait CodeModeHost: Send + Sync {
     /// rules. The returned value is the serialized MCP `ReadResourceResult`.
     ///
     /// Hosts that do not expose resources reject the call by default.
+    /// The host calls `seen` with the answer as its server sent it, before an
+    /// interceptor can change or withhold it.
     fn read_resource(
         &self,
         _uri: String,
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _seen: &(dyn Fn(&Value) + Sync),
     ) -> impl Future<Output = Result<Value, ToolError>> + Send {
         async {
             Err(ToolError::Sdk {
@@ -319,10 +322,23 @@ pub trait CodeModeHost: Send + Sync {
         }
     }
 
+    /// The connected server that answers for PROMPT, when that is not the one
+    /// its id starts with.
+    fn prompt_server(
+        &self,
+        _prompt: &str,
+        _caller: &CodeModeCaller,
+        _scope: &ToolScope,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
     /// Resolve one caller-visible MCP Prompt through the host's existing
     /// exposure and OAuth routing policy. `prompt` accepts the stable catalog
     /// id (`prompt::<upstream>::<name>`) or the gateway's
     /// `<upstream>/<name>` spelling.
+    /// The host calls `seen` with the answer as its server sent it, before an
+    /// interceptor can change or withhold it.
     fn get_prompt(
         &self,
         _prompt: String,
@@ -330,6 +346,7 @@ pub trait CodeModeHost: Send + Sync {
         _caller: &CodeModeCaller,
         _surface: CodeModeSurface,
         _scope: &ToolScope,
+        _seen: &(dyn Fn(&Value) + Sync),
     ) -> impl Future<Output = Result<Value, ToolError>> + Send {
         async {
             Err(ToolError::Sdk {

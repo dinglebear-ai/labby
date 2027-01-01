@@ -77,10 +77,10 @@ const STASH_TOOL: &str = "Stash keeps and shares files, in folders: call `stash`
 
 const STASH_FILES: &str = "Stash files have `stash://` URIs. Call `stash` with `{ action: \"help\" }` to see what it can do.";
 
-const ARTIFACTS: &str = "For large output, `writeArtifact(path, text, { contentType })` returns an `artifact_id` that only you can open later, with `codemode.readArtifact(id)`.";
+const ARTIFACTS: &str = "For large output, `writeArtifact(path, text, { contentType })` returns an `artifact_id` (when signed in) that only you can open later, with `codemode.readArtifact(id)`.";
 
 const ARTIFACTS_IN_STASH: &str =
-    " It also puts a copy in Stash for a while; add `stash: { folder }` to keep it.";
+    " A copy stays in Stash for a while; add `stash: { folder }` to keep it.";
 
 const ARTIFACTS_EXPIRE: &str = " Old artifacts are removed.";
 
@@ -154,7 +154,7 @@ fn push_code_mode(out: &mut String, code_mode: &CodeModeInstructions, stash: Opt
             "Search also finds skills, prompts, commands and subagents."
         },
     );
-    out.push_str(" JavaScript variables do not carry over between runs.");
+    out.push_str(" Variables do not carry over between runs.");
     if code_mode.resources {
         out.push_str(" `codemode.listResources(server)` lists a server's resources");
         out.push_str(if code_mode.admin {

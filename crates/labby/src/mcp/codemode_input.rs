@@ -17,7 +17,7 @@
 //! broker bounds each wait with `code_mode.input_wait_ms`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -73,8 +73,22 @@ pub(crate) struct ChannelInputBroker {
 #[derive(Default)]
 pub(crate) struct Outside {
     pub(crate) calls: AtomicUsize,
+    /// One of them came back since a request last looked. What the run does
+    /// next should not have to fit in the rest of that request.
+    pub(crate) ended: AtomicBool,
     /// The client has no more rounds for it.
     pub(crate) over: CancellationToken,
+}
+
+impl Outside {
+    pub(crate) fn finishing(&self, busy: bool) {
+        if busy {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.ended.store(true, Ordering::SeqCst);
+            self.calls.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl CodeModeInputBroker for ChannelInputBroker {
@@ -106,11 +120,7 @@ impl CodeModeInputBroker for ChannelInputBroker {
     }
 
     fn finishing_outside(&self, busy: bool) {
-        if busy {
-            self.outside.calls.fetch_add(1, Ordering::SeqCst);
-        } else {
-            self.outside.calls.fetch_sub(1, Ordering::SeqCst);
-        }
+        self.outside.finishing(busy);
     }
 
     fn outside_over(&self) -> BoxFuture<'_, ()> {
@@ -302,16 +312,20 @@ impl LabMcpServer {
         let alert = RunAlert::new(self, &context);
         if promote_after.is_none() && input.is_none() {
             let run = self.call_tool_codemode_impl(&service, &run_args, &context);
-            let result = Box::pin(run).await;
+            let result = match Box::pin(run).await {
+                Ok(result) => {
+                    super::interceptors::respond_within(
+                        intercepted.as_ref(),
+                        result,
+                        max_bytes,
+                        &context,
+                    )
+                    .await
+                }
+                failed => failed,
+            };
             alert.ended(&result, context.ct.is_cancelled());
-            return super::interceptors::respond_within(
-                intercepted.as_ref(),
-                result?,
-                max_bytes,
-                &context,
-            )
-            .await
-            .map(Into::into);
+            return result.map(Into::into);
         }
         // The run owns its own cancellation. Before promotion or parking a
         // request cancel is forwarded to it; after that only tasks/cancel, an
@@ -334,15 +348,20 @@ impl LabMcpServer {
         let server = self.clone();
         let run = async move {
             let run = server.call_tool_codemode_impl(&service, &run_args, &run_context);
-            let result = Box::pin(run).await;
+            let result = match Box::pin(run).await {
+                Ok(result) => {
+                    super::interceptors::respond_within(
+                        intercepted.as_ref(),
+                        result,
+                        max_bytes,
+                        &run_context,
+                    )
+                    .await
+                }
+                failed => failed,
+            };
             alert.ended(&result, run_context.ct.is_cancelled());
-            super::interceptors::respond_within(
-                intercepted.as_ref(),
-                result?,
-                max_bytes,
-                &run_context,
-            )
-            .await
+            result
         };
         if let Some(after) = promote_after {
             return self

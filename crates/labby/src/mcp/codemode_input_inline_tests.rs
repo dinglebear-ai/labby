@@ -1,6 +1,4 @@
 //! Tests for inline Code Mode input delivery.
-use std::sync::atomic::Ordering;
-
 use super::*;
 use rmcp::model::ContentBlock;
 use serde_json::json;
@@ -326,13 +324,13 @@ async fn the_answering_retry_reports_the_parked_run() {
 #[tokio::test(start_paused = true)]
 async fn a_long_sign_in_does_not_hold_one_request() {
     let (asks_tx, asks) = mpsc::channel(4);
-    let mut input = input(asks, "owner-out", "binding-out", &RunProgress::default());
+    let mut input = input(asks, "owner-out", "binding-out");
     let outside = Arc::clone(&input.outside);
     let run: RunFuture = Box::pin(async move {
         ask(&asks_tx, "k1").await.unwrap();
-        outside.calls.fetch_add(1, Ordering::SeqCst);
+        outside.finishing(true);
         tokio::time::sleep(SIGN_IN_ROUND * 3 / 2).await;
-        outside.calls.fetch_sub(1, Ordering::SeqCst);
+        outside.finishing(false);
         // Another question comes up while the client is between two requests
         // or waits: it is asked once.
         let second = ask(&asks_tx, "k2").await.unwrap();
@@ -355,9 +353,16 @@ async fn a_long_sign_in_does_not_hold_one_request() {
     let mut answers = answer("k1");
     let text = loop {
         let state = asked.request_state.as_deref().unwrap();
-        let response = resume(&request_cancel, state, answers, "owner-out", "binding-out", &RunProgress::default())
-            .await
-            .unwrap();
+        let response = resume(
+            &request_cancel,
+            state,
+            answers,
+            "owner-out",
+            "binding-out",
+            &RunProgress::default(),
+        )
+        .await
+        .unwrap();
         match response {
             CallToolResponse::InputRequired(next) => asked = next,
             CallToolResponse::Complete(result) => break serde_json::to_string(&result).unwrap(),
@@ -384,13 +389,15 @@ async fn a_long_sign_in_does_not_hold_one_request() {
 #[tokio::test(start_paused = true)]
 async fn the_last_round_of_a_sign_in_ends_in_time() {
     let (asks_tx, asks) = mpsc::channel(4);
-    let input = input(asks, "owner-last", "binding-last", &RunProgress::default());
+    let input = input(asks, "owner-last", "binding-last");
     let outside = Arc::clone(&input.outside);
     let run: RunFuture = Box::pin(async move {
         ask(&asks_tx, "k1").await.unwrap();
-        outside.calls.fetch_add(1, Ordering::SeqCst);
+        outside.finishing(true);
         outside.over.cancelled().await;
-        outside.calls.fetch_sub(1, Ordering::SeqCst);
+        outside.finishing(false);
+        // The rest of the script has a whole request too.
+        tokio::time::sleep(Duration::from_secs(20)).await;
         Ok(CallToolResult::success(vec![ContentBlock::text("went on")]))
     });
     let cancel = CancellationToken::new();
@@ -401,16 +408,108 @@ async fn the_last_round_of_a_sign_in_ends_in_time() {
         CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
     let mut rounds = 0;
     while let CallToolResponse::InputRequired(asked) = response {
-        let sent = Instant::now();
+        let sent = tokio::time::Instant::now();
         let state = asked.request_state.unwrap();
-        response = resume(&cancel, &state, answers, "owner-last", "binding-last", &RunProgress::default())
-            .await
-            .unwrap();
+        response = resume(
+            &cancel,
+            &state,
+            answers,
+            "owner-last",
+            "binding-last",
+            &RunProgress::default(),
+        )
+        .await
+        .unwrap();
         assert!(sent.elapsed() <= SIGN_IN_ROUND + Duration::from_secs(1));
         answers = CodeModeInputResponses::new();
         rounds += 1;
     }
-    assert_eq!(rounds, usize::from(MAX_RESTS) + 1);
+    assert_eq!(rounds, usize::from(MAX_RESTS) + 2);
+}
+
+/// Runs that wait for an answer do not take the room of one in a sign-in.
+#[tokio::test(start_paused = true)]
+async fn waiting_runs_do_not_crowd_out_a_sign_in() {
+    let cancel = CancellationToken::new();
+    let start = async |binding: &str| {
+        let (asks_tx, asks) = mpsc::channel(4);
+        let input = input(asks, "owner-full", binding);
+        let outside = Arc::clone(&input.outside);
+        let run: RunFuture = Box::pin(async move {
+            drop(ask(&asks_tx, "k1").await);
+            outside.finishing(true);
+            std::future::pending().await
+        });
+        run_with_inline_input(&cancel, CancellationToken::new(), run, input).await
+    };
+    let Ok(CallToolResponse::InputRequired(asked)) = start("signs-in").await else {
+        panic!("expected input_required");
+    };
+    let state = asked.request_state.unwrap();
+    let answers = CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
+    let others = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for binding in ["one", "two"] {
+            start(binding).await.unwrap();
+        }
+        assert!(start("three").await.is_err(), "the fixture fills the room");
+    };
+    let progress = RunProgress::default();
+    let (rest, ()) = tokio::join!(
+        resume(
+            &cancel,
+            &state,
+            answers,
+            "owner-full",
+            "signs-in",
+            &progress
+        ),
+        others
+    );
+    let CallToolResponse::InputRequired(rest) = rest.unwrap() else {
+        panic!("expected a rest");
+    };
+    assert!(rest.input_requests.is_none());
+}
+
+/// The call after a sign-in does not have to fit in what is left of a request.
+#[tokio::test(start_paused = true)]
+async fn a_call_after_a_late_sign_in_gets_a_request_of_its_own() {
+    let (asks_tx, asks) = mpsc::channel(4);
+    let input = input(asks, "owner-after", "binding-after");
+    let outside = Arc::clone(&input.outside);
+    let run: RunFuture = Box::pin(async move {
+        ask(&asks_tx, "k1").await.unwrap();
+        outside.finishing(true);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        outside.finishing(false);
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        Ok(CallToolResult::success(vec![ContentBlock::text("called")]))
+    });
+    let cancel = CancellationToken::new();
+    let mut response = run_with_inline_input(&cancel, CancellationToken::new(), run, input)
+        .await
+        .unwrap();
+    let mut answers =
+        CodeModeInputResponses::from_iter([("k1".into(), json!({"action": "accept"}))]);
+    let mut took = Vec::new();
+    while let CallToolResponse::InputRequired(asked) = response {
+        let sent = tokio::time::Instant::now();
+        let state = asked.request_state.unwrap();
+        response = resume(
+            &cancel,
+            &state,
+            answers,
+            "owner-after",
+            "binding-after",
+            &RunProgress::default(),
+        )
+        .await
+        .unwrap();
+        took.push(sent.elapsed().as_secs());
+        answers = CodeModeInputResponses::new();
+    }
+    assert_eq!(took, [25, 10]);
 }
 
 /// A client that leaves during a sign-in does not leave its script running.
@@ -422,7 +521,7 @@ async fn a_client_that_does_not_come_back_ends_the_run() {
     let cancel = CancellationToken::new();
     let run: RunFuture = Box::pin(async move {
         ask(&asks_tx, "k1").await.unwrap();
-        outside.calls.fetch_add(1, Ordering::SeqCst);
+        outside.finishing(true);
         std::future::pending().await
     });
     let request_cancel = CancellationToken::new();
