@@ -565,13 +565,14 @@ impl Repo {
             run: None,
             added: have.skill(&self.config.url, Some(dir), &skill.name),
         });
+        let called = Some(&*plugin.name).filter(|name| *name != self.name);
         let agents = plugin.agents.iter().map(|(name, description)| Part {
             id: format!("agent/{name}"),
             kind: Kind::Agent,
             name: name.clone(),
             description: Some(description.clone()).filter(|text| !text.is_empty()),
             run: None,
-            added: have.agent(&self.config.url, dir, &plugin.name, name),
+            added: have.agent(&self.config.url, dir, called, name),
         });
         servers.chain(skills).chain(agents).collect()
     }

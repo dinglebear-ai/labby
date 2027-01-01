@@ -193,6 +193,47 @@ fn a_withdrawn_server_or_one_with_an_old_transport_is_no_item() {
 }
 
 #[test]
+fn only_one_key_behind_bearer_is_an_authorization_labby_can_send() {
+    let read = |value: &str, more: Value| {
+        let mut header = json!({"name": "Authorization", "value": value, "isSecret": true});
+        let header_fields = header.as_object_mut().unwrap();
+        header_fields.extend(more.as_object().unwrap().clone());
+        let (mut entries, _) = registry::entries(&[registry_answer(&[json!({
+            "name": "com.example/mcp",
+            "remotes": [{
+                "type": "streamable-http",
+                "url": "https://api.example.com/mcp",
+                "headers": [header],
+            }],
+        })])]);
+        entries.pop().map(|entry| entry.runs[0].needs.len())
+    };
+    for fine in [
+        "Bearer {token}",
+        "bearer {token}",
+        "{token}",
+        "Bearer <key>",
+    ] {
+        assert_eq!(read(fine, json!({})), Some(1), "{fine}");
+    }
+    for other in [
+        "Basic {login}",
+        "{user}:{key}",
+        "Bearer {a}-{b}",
+        "Basic abc",
+        "Token{key}",
+    ] {
+        assert_eq!(read(other, json!({})), None, "{other}");
+        // It works without what it does not need.
+        assert_eq!(
+            read(other, json!({"isRequired": false})),
+            Some(0),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn a_key_goes_where_it_belongs_and_never_into_the_spec() {
     let entry = one(json!({
         "name": "com.example/mcp",

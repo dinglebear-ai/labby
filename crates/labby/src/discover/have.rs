@@ -141,10 +141,17 @@ impl Have {
         })
     }
 
-    pub(crate) fn agent(&self, url: &str, dir: &str, plugin: &str, name: &str) -> Option<Added> {
+    /// A subagent of a plugin. One that says no name goes by that of its source.
+    pub(crate) fn agent(
+        &self,
+        url: &str,
+        dir: &str,
+        plugin: Option<&str>,
+        name: &str,
+    ) -> Option<Added> {
         let given = |source: &&GitSkillSourceConfig| {
             let exposed = source.expose_agents.as_deref().unwrap_or_default();
-            picks(exposed, plugin, name)
+            picks(exposed, plugin.unwrap_or(&source.name), name)
         };
         let source = self.sources_of(url, Some(dir)).find(given)?;
         Some(Added {

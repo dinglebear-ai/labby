@@ -63,3 +63,26 @@ async fn a_subagent_is_named_with_its_plugin_where_there_are_others() {
         assert_eq!(found, names(&[exposed]), "{root}");
     }
 }
+
+#[tokio::test]
+async fn a_subagent_of_a_plugin_without_a_name_goes_by_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let text = "---\nname: helper\ndescription: Helps\n---\nHelp.\n";
+    std::fs::write(agents.join("helper.md"), text).unwrap();
+    let repo = repo(dir.path());
+    let listing = repo.listing().await;
+    let plugin = &listing.plugins[0];
+    let mut kept = source(json!({}));
+    let exposed = as_exposed(&repo, plugin, &kept, names(&["helper"])).await;
+    assert_eq!(exposed, names(&["team:helper"]));
+    // And Discover sees that it is on.
+    kept.expose_agents = Some(exposed.into_iter().collect());
+    let have = Have {
+        sources: vec![kept],
+        ..Have::default()
+    };
+    let parts = repo.parts(plugin, &have);
+    assert!(parts[0].added.as_ref().is_some_and(|added| added.on));
+}

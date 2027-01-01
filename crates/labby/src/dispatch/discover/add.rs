@@ -348,8 +348,8 @@ async fn add_parts(
 }
 
 /// How `source` exposes the subagents `names` of `plugin`: with the name the
-/// plugin goes by there, which a folder of its own can change, or alone when
-/// the source holds no other plugin's.
+/// plugin goes by there, which a folder of its own or the name of the source can
+/// change, or alone when a source with a folder holds no other plugin's.
 async fn as_exposed(
     repo: &Repo,
     plugin: &Plugin,
@@ -362,9 +362,10 @@ async fn as_exposed(
             .map(|name| format!("{}:{name}", plugin.name))
             .collect()
     };
-    let Some(root) = source.root.as_deref().filter(|_| !names.is_empty()) else {
-        return whole(names);
-    };
+    if names.is_empty() {
+        return names;
+    }
+    let root = source.root.as_deref().unwrap_or_default();
     let root = root.trim_matches('/').to_string();
     let start = repo.config.root.as_deref().unwrap_or_default();
     let dir = crate::plugin_layout::join(start, &plugin.dir);
@@ -383,7 +384,7 @@ async fn as_exposed(
         let dir = within(&dir, &root)?;
         let all = agents_in(&files, &source.name);
         let own = all.iter().find(|agent| agent.dir == dir)?.plugin.clone();
-        let alone = all.iter().all(|agent| agent.plugin == own);
+        let alone = !root.is_empty() && all.iter().all(|agent| agent.plugin == own);
         let named = wanted
             .into_iter()
             .map(|name| if alone { name } else { format!("{own}:{name}") });

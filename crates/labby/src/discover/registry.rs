@@ -338,6 +338,20 @@ fn add_needs(run: &mut Run, needs: Vec<Need>) {
     }
 }
 
+/// Whether Labby can send `value` as an `Authorization` header: it always says
+/// `Bearer` in front of one key.
+fn is_bearer(value: &str) -> bool {
+    let value = value.trim();
+    let (scheme, rest) = value.split_once(char::is_whitespace).unwrap_or(("", value));
+    let bearer = scheme.eq_ignore_ascii_case("bearer");
+    let rest = rest.trim();
+    match names_in(rest).as_slice() {
+        [] => bearer || scheme.is_empty(),
+        [only] => (bearer || scheme.is_empty()) && rest == format!("${{{only}}}"),
+        _ => false,
+    }
+}
+
 fn web_run(remote: &Value) -> Option<Result<Run, &'static str>> {
     // Labby does not speak the older SSE transport.
     if remote.get("type").and_then(Value::as_str) != Some("streamable-http") {
@@ -364,6 +378,12 @@ fn web_run(remote: &Value) -> Option<Result<Run, &'static str>> {
         let value = header.get("value").and_then(Value::as_str).map(template);
         let open = value.as_deref().map(names_in).unwrap_or_default();
         let bearer = name.eq_ignore_ascii_case("authorization");
+        if bearer && value.as_deref().is_some_and(|value| !is_bearer(value)) {
+            if header.get("isRequired").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            return Some(Err("It signs in with a kind of key that Labby can't send."));
+        }
         let secret = header.get("isSecret").and_then(Value::as_bool) == Some(true);
         match (value, open.as_slice()) {
             (Some(value), []) if !secret && !bearer => {
