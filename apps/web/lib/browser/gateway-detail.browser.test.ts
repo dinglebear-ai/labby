@@ -166,6 +166,11 @@ test('Stash repo folders support filtering and moving with a stable URI on mobil
   await page.getByText('Uploads go to org/repo.', { exact: false }).waitFor()
   await page.getByRole('button', { name: 'Actions for handoff.md' }).click()
   await page.getByRole('menuitem', { name: 'Manage file' }).click()
+  const filename = page.getByRole('textbox', { name: 'Filename', exact: true })
+  await filename.waitFor()
+  // The menu hands focus back as it closes, after the dialog has opened.
+  await page.getByRole('menu').waitFor({ state: 'detached' })
+  assert.equal(await filename.evaluate(element => element === document.activeElement), true, 'the file dialog must open on its filename')
   await page.getByRole('textbox', { name: 'Folder', exact: true }).fill('org/other-repo')
   await page.getByRole('button', { name: 'Move to folder' }).click()
   await page.getByRole('combobox', { name: 'Document folder' }).selectOption('all')
