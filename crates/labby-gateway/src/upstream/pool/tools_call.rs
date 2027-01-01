@@ -899,6 +899,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1015,6 +1016,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1103,6 +1105,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1200,6 +1203,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1299,6 +1303,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1411,6 +1416,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1499,6 +1505,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 
@@ -1581,6 +1588,7 @@ mod tests {
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
         );
 

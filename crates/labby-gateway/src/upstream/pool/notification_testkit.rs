@@ -262,6 +262,7 @@ pub async fn add_subscription_server(
                 runtime: UpstreamRuntimeMetadata::default(),
                 header_refresh: Default::default(),
                 incarnation: None,
+                tools_fresh_until: None,
             },
             entry,
         )

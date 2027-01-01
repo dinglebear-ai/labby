@@ -405,6 +405,26 @@ For `skills/list` and `resources/directory/read`, a malformed or stale cursor
 returns JSON-RPC `-32602` with `data.kind = "invalid_cursor"`. Restart the
 listing without the cursor.
 
+### Cache times
+
+`tools/list`, `prompts/list`, `resources/list` and `resources/templates/list`
+carry the shortest `ttlMs` of the connected servers that the caller's list is
+made of, counted from when Labby read each list (connecting reads the tools) and
+never above 30 seconds, because a connected server or a setting can change at
+any time. The value is 0 when any of those servers gave no time, is failing, or
+has reconnected and not been listed again. It is also 0 for `tools/list` when
+Code Mode hides the connected tools, and for `resources/list` when it includes
+the caller's File Stash files. Servers with their own sign-in add no templates
+to the list, so they do not count for `resources/templates/list`.
+
+`resources/read` keeps the `ttlMs` that the connected server gave, up to one
+day. A read that carried `inputResponses` or a `requestState` always says 0, as the
+specification requires.
+
+`cacheScope` is always `private`, also where the server said `public`: what a
+caller sees depends on their route and sign-in. Labby itself does not answer
+from these caches; each request still goes to the server or to Labby's catalog.
+
 ## Tool discovery
 
 With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not
@@ -512,6 +532,16 @@ gateway) and fails with `input_timeout` when it expires. A client cancellation
 of the original call cancels the outstanding legacy request and fails the call
 with `cancelled`; the original request is not retried. A client that answers
 with a JSON-RPC error has that error returned unchanged.
+
+### Modern clients that cannot answer
+
+The same rule holds for a 2026-07-28 client, which gets `input_required`
+itself. When `tools/call`, `prompts/get`, `resources/read` or `tasks/get` would
+return a question of a kind that the request's `clientCapabilities` do not
+list, Labby returns the `-32021` error above instead, and the question is not
+shown to anyone. The error's data also has the specification's
+`requiredCapabilities` object. A task status notification with such a question
+is not sent.
 
 Not covered: Code Mode's nested upstream input (`codemode` runs) still requires
 a 2026-07-28 caller, and fails with `input_required_unsupported` for legacy
@@ -886,8 +916,8 @@ which is also published in-band as the `lab://contracts/skills-extension`
 resource so a client that does not speak the extension can still discover it.
 
 Labby declares `io.modelcontextprotocol/skills` in the peer's extension
-capabilities. The `directoryRead` setting is true on routes that serve native
-manifest-backed Skills without an enabled proxied Skills namespace. Check
+capabilities. The `directoryRead` setting is true on routes that expose Skills
+and Resources, also when Skills of connected servers are passed on. Check
 the connected peer's advertised setting before calling
 `resources/directory/read`. The server rechecks route policy on every call.
 

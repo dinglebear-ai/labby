@@ -885,8 +885,14 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(
+                    crate::mcp::cache_hints::UpstreamListing::Resources,
+                    &context,
+                )
+                .await;
             let mut result = ListResourcesResult::with_all_items(resources)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -1313,8 +1319,14 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(
+                crate::mcp::cache_hints::UpstreamListing::Resources,
+                &context,
+            )
+            .await;
         let mut result = ListResourcesResult::with_all_items(resources)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)
@@ -1414,8 +1426,14 @@ impl LabMcpServer {
                 elapsed_ms,
                 DispatchLogOutcome::Success,
             );
+            let ttl_ms = self
+                .merged_list_ttl_ms(
+                    crate::mcp::cache_hints::UpstreamListing::ResourceTemplates,
+                    &context,
+                )
+                .await;
             let mut result = ListResourceTemplatesResult::with_all_items(templates)
-                .with_ttl_ms(0)
+                .with_ttl_ms(ttl_ms)
                 .with_cache_scope(rmcp::model::CacheScope::Private);
             result.next_cursor = next_cursor;
             return Ok(result);
@@ -1546,8 +1564,14 @@ impl LabMcpServer {
             DispatchLogOutcome::Success,
         );
 
+        let ttl_ms = self
+            .merged_list_ttl_ms(
+                crate::mcp::cache_hints::UpstreamListing::ResourceTemplates,
+                &context,
+            )
+            .await;
         let mut result = ListResourceTemplatesResult::with_all_items(templates)
-            .with_ttl_ms(0)
+            .with_ttl_ms(ttl_ms)
             .with_cache_scope(rmcp::model::CacheScope::Private);
         result.next_cursor = next_cursor;
         Ok(result)

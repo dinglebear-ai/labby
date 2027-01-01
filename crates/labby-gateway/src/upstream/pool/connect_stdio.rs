@@ -19,6 +19,7 @@ use std::sync::{OnceLock, RwLock};
 
 use super::super::auth::{required_bearer_token, required_bearer_token_from_path};
 use super::super::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
+use super::catalog_freshness::PageFreshness;
 use super::catalog_pagination;
 use super::connect::{
     OrderedRelayNotificationTransport, RelayNotificationInterceptor, runtime_origin_label,
@@ -953,33 +954,38 @@ async fn connect_stdio_upstream_once<H: ClientHandler>(
     );
 
     // Discover tools
-    let tools =
-        match catalog_pagination::list_tools(&peer, STDIO_DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
-            .await
-        {
-            Ok(tools) => tools,
-            Err(error) => {
-                let log_error = redact_secret_like_segments(&error.to_string());
-                tracing::warn!(
-                    surface = "dispatch",
-                    service = "upstream.pool",
-                    upstream = %command.name,
-                    transport = "stdio",
-                    action = "upstream.catalog.refresh.failed",
-                    capability = "tools",
-                    pid = ?pid,
-                    generation,
-                    error = %log_error,
-                    "stdio upstream tool catalog discovery failed"
-                );
-                return Err(StdioConnectError::with_diagnostics(
-                    error.into_service_error(&command.name),
-                    &stderr_capture,
-                    child_exit.child_exited(),
-                )
-                .await);
-            }
-        };
+    let freshness = PageFreshness::default();
+    let tools = match catalog_pagination::list_tools_noting(
+        &peer,
+        STDIO_DISCOVERY_TIMEOUT,
+        MAX_UPSTREAM_TOOLS,
+        &freshness,
+    )
+    .await
+    {
+        Ok(tools) => tools,
+        Err(error) => {
+            let log_error = redact_secret_like_segments(&error.to_string());
+            tracing::warn!(
+                surface = "dispatch",
+                service = "upstream.pool",
+                upstream = %command.name,
+                transport = "stdio",
+                action = "upstream.catalog.refresh.failed",
+                capability = "tools",
+                pid = ?pid,
+                generation,
+                error = %log_error,
+                "stdio upstream tool catalog discovery failed"
+            );
+            return Err(StdioConnectError::with_diagnostics(
+                error.into_service_error(&command.name),
+                &stderr_capture,
+                child_exit.child_exited(),
+            )
+            .await);
+        }
+    };
     tracing::info!(
         surface = "dispatch",
         service = "upstream.pool",
@@ -1038,7 +1044,8 @@ async fn connect_stdio_upstream_once<H: ClientHandler>(
             server_version: None,
             protocol_version: None,
         },
-    );
+    )
+    .with_tools_freshness(&freshness);
 
     Ok((conn, tools))
 }
