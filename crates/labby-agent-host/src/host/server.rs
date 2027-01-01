@@ -361,6 +361,16 @@ impl Dispatcher {
         self.lock().update_meta(uri, change)
     }
 
+    /// Send clients an adapter message as it came, and the notice in it.
+    pub(crate) fn pass_through(&self, uri: &str, acp: Value) -> Result<u64, String> {
+        self.lock().pass_through(uri, acp)
+    }
+
+    /// Show a notice that no chat has a place for.
+    pub(crate) fn notify(&self, uri: &str, notice: &crate::summary::notices::Notice) {
+        self.lock().notify(uri, notice);
+    }
+
     /// Apply `actions` to a chat if no turn runs in it; says whether it did.
     pub fn dispatch_if_idle(&self, chat: &str, actions: Vec<StateAction>) -> bool {
         self.lock().dispatch_if_idle(chat, actions)
@@ -2865,6 +2875,7 @@ async fn read_history<S, P, A, M>(
         if acp.is_some_and(|acp| acp["method"] == "session/load") {
             drop(core.update_meta(uri, |meta| {
                 meta.remove("acp");
+                crate::summary::notices::reading(meta);
             }));
         }
         read
@@ -4708,13 +4719,9 @@ where
     }
     if !started.takes_client_tools && core.has_client_tools(uri) {
         tracing::info!(surface = "agent_host", session = %record.id, "the session's agent cannot call the tools its clients lend");
-        drop(core.update_meta(uri, |meta| {
-            let error = dispatchable::NO_CLIENT_TOOLS;
-            meta.insert(
-                "acp".to_owned(),
-                json!({"method": "session/activeClientSet", "error": error}),
-            );
-        }));
+        let error = dispatchable::NO_CLIENT_TOOLS;
+        let acp = json!({"method": "session/activeClientSet", "error": error});
+        drop(core.pass_through(uri, acp));
     }
     core.opened(uri);
     if record.provider == ProviderKind::Claude

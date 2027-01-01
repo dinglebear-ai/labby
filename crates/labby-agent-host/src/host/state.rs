@@ -66,6 +66,7 @@ mod past_use;
 pub(super) mod plugins;
 mod replies;
 mod sign_in;
+mod summary;
 mod tcp;
 mod telemetry;
 mod waiting;
@@ -3305,6 +3306,7 @@ impl Core {
             self.keep_waiting(channel, action, source);
             self.record_turn(channel, action);
             self.record_step(channel, action);
+            self.count_usage(channel, action);
         }
         let notify_mapper = source == Source::Client
             || (source == Source::Host
@@ -4230,15 +4232,10 @@ impl Core {
         uri: &str,
         change: impl FnOnce(&mut Map<String, Value>),
     ) -> Result<u64, String> {
-        let mut meta = self
-            .sessions
-            .get(uri)
-            .ok_or("unknown channel")?
-            .state
-            .meta
-            .clone()
-            .unwrap_or_default();
+        let before = &self.sessions.get(uri).ok_or("unknown channel")?.state.meta;
+        let mut meta = before.clone().unwrap_or_default();
         change(&mut meta);
+        self.summarize(uri, before.as_ref(), &mut meta);
         self.dispatch_server(
             uri,
             StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {

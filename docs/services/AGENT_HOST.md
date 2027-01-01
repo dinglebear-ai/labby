@@ -1482,7 +1482,49 @@ bridge (MIT). Every state change goes through the `ahp` crate's reducers.
 | `chat/responsePart` `systemNotification`, severity under `_meta.acp.notice` | `notice` (the host advertises `session.notices`); between turns it shows as a short turn of its own, or in the next turn when the last one can still be resumed |
 | `chat/turnsLoaded` | the replay of `session/load`, or of `_session/read` for a chat that does not open, between the provider's `_labby/history_started` and `_labby/history_loaded` |
 | `subscribe` with `view.turns`, `turnsNextCursor` and `fetchTurns` | nothing: the host has the whole chat. See [Old turns in pages](#old-turns-in-pages) |
+| `session/metaChanged` `_meta.labby` | nothing: the host's own. The [notices and usage](#notices-and-usage) of the session, ready to show |
 | `session/metaChanged` `_meta.acp` | everything else, including any agent request that [no chat can show](#requests-no-chat-can-show), and the answer the host gave it |
+
+### Notices and usage
+
+Agents report what a person should know, and what a chat used, in several
+places and count differently. The session's `_meta.labby` has both worked out,
+so that every app shows the same. What the agent said stays where it was.
+
+```json
+{"notices": [{"id": "…", "level": "warning", "text": "…", "at": "2027-01-01T10:00:00Z", "turn": "…"}],
+ "usage": {"input": 130, "cached": 100, "output": 5,
+   "context": {"used": 135, "size": 200000},
+   "cost": {"amount": 0.25, "currency": "USD"},
+   "limits": [{"window": "PT5H", "used_percent": 12.5, "resets_at": "2027-01-01T15:00:00Z"}]}}
+```
+
+`notices` has the last 16, oldest first, with secrets taken out and each text
+cut at 2,000 characters. `level` is `info`, `warning` or `error`, and `turn` is
+the turn that ran, if one did. Bookkeeping that tells a person nothing is not
+there, and neither is what the chat shows itself, such as an agent's own
+`notice`. One that is repeated in the same turn is listed once. One repeated
+with no turn running takes the place of the one before. That the agent is signed
+out goes away once it is signed in or its login is not known any more, and that
+the earlier messages could not be read goes away when they are read again. A
+history that is read out again brings no notices.
+
+`usage` is of the session's own chat. A subagent's chat is not in it, except for
+what the agent itself counts in the turn.
+
+- `input`, `cached` and `output` are the tokens of all turns whose use is known.
+  `input` always includes cached input, both read and written, also for an agent
+  that counts it apart. `cached` is the part that was read from the cache.
+- `context` is the running turn's, else what the agent said between turns, else
+  the last turn's that has one.
+- `cost` is the session's so far, as the newest turn that has it says. Turns that
+  are taken out of the chat take theirs with them.
+- `limits` has the five-hour (`PT5H`) and weekly (`P7D`) windows of the agent's
+  own plan.
+
+A number that is not known is missing, and is never 0. `usage` and `notices`
+are missing when there is nothing to say. Both start empty after Labby
+restarts; the tokens come back once the history has been read.
 
 ### Requests no chat can show
 
