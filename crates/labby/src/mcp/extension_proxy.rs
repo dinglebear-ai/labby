@@ -92,6 +92,12 @@ fn extension_call_error(upstream: &str, method: &str, error: &CapabilityCallErro
             message.clone(),
             Some(json!({ "upstream": upstream, "method": method, "kind": "rate_limited" })),
         ),
+        CapabilityCallError::SignInRequired { .. } => ErrorData::internal_error(
+            format!(
+                "upstream {upstream} needs a new sign-in, so extension request {method} was not sent. Call one of that server's tools to get the sign-in link or the steps, then try this again"
+            ),
+            Some(json!({ "upstream": upstream, "method": method, "kind": "oauth_needs_reauth" })),
+        ),
         other => ErrorData::internal_error(
             format!("upstream {upstream} extension request {method} failed: {other}"),
             data,
@@ -131,13 +137,9 @@ impl LabMcpServer {
 
     /// Add the extension and experimental keys the caller's visible upstreams
     /// declare, and Labby's A2UI entry. Labby's own entries are never replaced.
-    /// Returns whether anything that depends on the caller was added, so
-    /// `discover` can mark the result uncacheable across routes.
-    pub(crate) async fn merge_upstream_extensions(
-        &self,
-        capabilities: &mut ServerCapabilities,
-    ) -> bool {
-        let declarations = match self.extension_pool().await {
+    pub(crate) async fn merge_upstream_extensions(&self, capabilities: &mut ServerCapabilities) {
+        let pool = self.extension_pool().await;
+        let declarations = match &pool {
             Some(pool) => pool.upstream_extension_declarations().await,
             None => Vec::new(),
         };
@@ -148,6 +150,14 @@ impl LabMcpServer {
         // its entry is Labby's own reading of every visible upstream's
         // settings rather than the generic agreed-settings union.
         aggregated.extensions.remove(FILES_EXTENSION_ID);
+        let shown = declarations
+            .iter()
+            .filter(|declaration| visible(&declaration.upstream))
+            .collect::<Vec<_>>();
+        if let Some(pool) = &pool {
+            self.settle_openai_declarations(&mut aggregated, pool, &shown)
+                .await;
+        }
         let files = advertised_files_settings(
             declarations
                 .iter()
@@ -157,10 +167,6 @@ impl LabMcpServer {
         // A2UI is Labby's own extension too, and its catalog lists add up.
         aggregated.extensions.remove(A2UI_EXTENSION_ID);
         let a2ui = self.a2ui_settings(&declarations, &visible_upstreams).await;
-        let added = !aggregated.extensions.is_empty()
-            || !aggregated.experimental.is_empty()
-            || files.is_some()
-            || a2ui.is_some();
         merge_missing(&mut capabilities.extensions, aggregated.extensions);
         merge_missing(&mut capabilities.experimental, aggregated.experimental);
         for (key, settings) in [(FILES_EXTENSION_ID, files), (A2UI_EXTENSION_ID, a2ui)] {
@@ -171,7 +177,6 @@ impl LabMcpServer {
                     .insert(key.to_owned(), settings);
             }
         }
-        added
     }
 
     /// What Labby says about A2UI to this caller: its own catalogs where it can

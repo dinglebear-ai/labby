@@ -356,7 +356,7 @@ impl UpstreamOauthManager {
             invalid_expiry: AtomicBool::new(false),
         });
         let result = self
-            .exchange_unattended_grant(Arc::clone(&store), Arc::clone(&http))
+            .exchange_unattended_grant(subject, Arc::clone(&store), Arc::clone(&http))
             .await;
         if let Err(error) = result {
             if http.invalid_expiry.load(Ordering::Acquire) {
@@ -397,6 +397,7 @@ impl UpstreamOauthManager {
 
     async fn exchange_unattended_grant(
         &self,
+        subject: &str,
         store: Arc<SqliteCredentialStore>,
         http: Arc<GrantHttpClient>,
     ) -> Result<(), OauthError> {
@@ -422,6 +423,9 @@ impl UpstreamOauthManager {
         manager.set_metadata(metadata.clone());
         match &oauth.mode {
             UpstreamOauthMode::ClientCredentials { authentication } => {
+                if let Some(key) = Box::pin(self.new_grant_key(&metadata, subject)).await {
+                    http.inner.bind_grants_to(key);
+                }
                 let config = match authentication {
                     UpstreamMachineAuthentication::ClientSecret => {
                         ClientCredentialsConfig::ClientSecret {

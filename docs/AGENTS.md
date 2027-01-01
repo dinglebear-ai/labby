@@ -10,7 +10,7 @@ Use `docs/README.md` as the index. Current product behavior belongs in the servi
 
 ## Historical / Non-Canonical Material
 
-`docs/sessions/` and `docs/superpowers/` are protected historical/work-product trees: do not edit, move, retire, or link-audit them during a general documentation review. Explicitly approved PR changes require the maintainer-applied `protected-docs-approved` label. `docs/archive/` is historical, not current product truth.
+Old session notes and plans (`docs/sessions/`, `docs/superpowers/`) live only in Git history. Adding files there requires explicit approval and the maintainer-applied `protected-docs-approved` label.
 
 `docs/references/` is an untracked research cache. `docs/plans/` contains engineering plans, not implemented guarantees. Neither overrides current code or canonical contracts; preserve historical evidence rather than silently rewriting it as present behavior.
 

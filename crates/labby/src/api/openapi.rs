@@ -1044,6 +1044,34 @@ pub fn build_stash_paths() -> Vec<(String, PathItem)> {
                 None,
             ),
         ),
+        ("/v1/stash/changes".to_owned(), {
+            let mut item = operation(
+                HttpMethod::Get,
+                "Hear when caller-visible File Stash files change",
+                "200",
+                "Stream of MCP resource notifications",
+                None,
+                vec![
+                    query_parameter("owner_kind", "Stash to hear of: personal or team"),
+                    query_parameter("owner_id", "Team ID, for a team's Stash"),
+                ],
+                None,
+            );
+            if let Some(RefOr::T(stream)) = item
+                .get
+                .as_mut()
+                .and_then(|get| get.responses.responses.get_mut("200"))
+            {
+                stream.content.clear();
+                stream.content.insert(
+                    "text/event-stream".to_owned(),
+                    ContentBuilder::new()
+                        .schema(Some(RefOr::T(param_type_to_schema("string"))))
+                        .build(),
+                );
+            }
+            item
+        }),
         (
             "/v1/stash/stats".to_owned(),
             operation(

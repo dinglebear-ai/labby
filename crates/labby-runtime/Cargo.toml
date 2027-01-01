@@ -46,7 +46,6 @@ base64.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
-tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 
 [lints]

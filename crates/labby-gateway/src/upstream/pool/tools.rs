@@ -476,25 +476,7 @@ impl UpstreamPool {
             .clone()
     }
 
-    pub async fn find_tool_candidates(&self, tool_name: &str) -> Vec<(String, UpstreamTool)> {
-        let catalog = self.catalog.read().await;
-        let mut matches = Vec::new();
-        for (upstream_name, entry) in catalog.iter() {
-            if !entry.tool_health.is_routable() {
-                continue;
-            }
-            if let Some(tool) = entry.tools.get(tool_name)
-                && entry.exposure_policy.matches(tool.tool.name.as_ref())
-            {
-                matches.push((upstream_name.clone(), tool.clone()));
-            }
-        }
-        matches.sort_by(|a, b| a.0.cmp(&b.0));
-        matches
-    }
-
-    /// Like [`find_tool_candidates`](Self::find_tool_candidates) but constrained
-    /// to the route's allowed upstreams.
+    /// Look up a tool within the route's allowed upstreams.
     ///
     /// Returns every exposed, routable, route-scope-allowed upstream that exposes
     /// `tool_name`, sorted by upstream name. The Code Mode MCP App callback gate
@@ -518,51 +500,6 @@ impl UpstreamPool {
             if let Some(tool) = entry.tools.get(tool_name)
                 && entry.exposure_policy.matches(tool.tool.name.as_ref())
             {
-                matches.push((upstream_name.clone(), tool.clone()));
-            }
-        }
-        matches.sort_by(|a, b| a.0.cmp(&b.0));
-        matches
-    }
-
-    /// Return exposed tools whose upstream also exposes at least one MCP App UI tool.
-    ///
-    /// Code Mode keeps ordinary raw tools out of `list_tools`, but a rendered MCP
-    /// App can only talk back to its server through host `callServerTool`
-    /// callbacks. This lookup is the narrow callback allowlist: the requested
-    /// tool must still be exposed by its upstream, and that same upstream must
-    /// expose an MCP App UI tool.
-    pub async fn find_mcp_app_sibling_tool_candidates(
-        &self,
-        tool_name: &str,
-        allowed: Option<&BTreeSet<String>>,
-    ) -> Vec<(String, UpstreamTool)> {
-        let catalog = self.catalog.read().await;
-        let mut matches = Vec::new();
-        for (upstream_name, entry) in catalog.iter() {
-            if upstream_name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX)
-                || !upstream_allowed(allowed, upstream_name)
-                || !entry.tool_health.is_routable()
-                || !entry.proxy_resources
-                || !entry.proxy_apps
-            {
-                continue;
-            }
-            let Some(tool) = entry.tools.get(tool_name) else {
-                continue;
-            };
-            if !entry.exposure_policy.matches(tool.tool.name.as_ref()) {
-                continue;
-            }
-            let has_ui_sibling = entry.tools.values().any(|candidate| {
-                entry.exposure_policy.matches(candidate.tool.name.as_ref())
-                    && tool_has_mcp_app_ui_resource(candidate)
-                    && mcp_tool_resource_bindings_are_exposed(
-                        &candidate.tool,
-                        &entry.resource_exposure_policy,
-                    )
-            });
-            if has_ui_sibling {
                 matches.push((upstream_name.clone(), tool.clone()));
             }
         }
@@ -1360,11 +1297,13 @@ impl UpstreamPool {
     }
 
     /// Look up which upstream owns a given tool name.
+    #[cfg(test)]
     #[allow(clippy::significant_drop_tightening)]
     pub async fn find_tool(&self, tool_name: &str) -> Option<(String, UpstreamTool)> {
         self.find_tool_allowed(tool_name, None).await
     }
 
+    #[cfg(test)]
     #[allow(clippy::significant_drop_tightening)]
     pub async fn find_tool_allowed(
         &self,
@@ -1559,45 +1498,6 @@ impl UpstreamPool {
         }
         names
     }
-
-    /// Return just the names of all healthy exposed upstream tools.
-    ///
-    /// Cheaper than `healthy_tools()` for callers that only need tool names
-    /// (e.g. `snapshot_catalog` change-detection): avoids deep-cloning every
-    /// tool schema just to extract the name field.
-    pub async fn healthy_tool_names(&self) -> Vec<String> {
-        self.healthy_tool_names_allowed(None).await
-    }
-
-    /// Return just the names of healthy exposed upstream tools allowed by a
-    /// route scope.
-    ///
-    /// This is the lightweight counterpart to `healthy_tools_allowed`: it uses
-    /// the same exposure, health, and global cap rules without cloning schemas.
-    pub async fn healthy_tool_names_allowed(
-        &self,
-        allowed: Option<&BTreeSet<String>>,
-    ) -> Vec<String> {
-        let catalog = self.catalog.read().await;
-        let mut names = Vec::new();
-        for name in catalog
-            .iter()
-            .filter(|(name, entry)| {
-                upstream_allowed(allowed, name) && entry.tool_health.is_routable()
-            })
-            .flat_map(|(_, entry)| {
-                entry.tools.values().filter_map(|tool| {
-                    entry
-                        .exposure_policy
-                        .matches(tool.tool.name.as_ref())
-                        .then(|| tool.tool.name.to_string())
-                })
-            })
-        {
-            insert_bounded_name(&mut names, name, MAX_UPSTREAM_TOOLS);
-        }
-        names
-    }
 }
 
 /// The native UI resources that a tool names: its MCP Apps widget, its OpenAI
@@ -1620,10 +1520,6 @@ pub(super) fn mcp_tool_resource_bindings(tool: &rmcp::model::Tool) -> impl Itera
         .filter(|uri| {
             native_ui::authority(uri).is_some() && !native_ui::is_reserved_labby_ui_uri(uri)
         })
-}
-
-pub(super) fn tool_mcp_app_ui_resource_uri(tool: &UpstreamTool) -> Option<&str> {
-    mcp_tool_resource_bindings(&tool.tool).next()
 }
 
 pub(super) fn mcp_tool_owns_mcp_app_resource(tool: &rmcp::model::Tool, uri: &str) -> bool {
@@ -1782,11 +1678,6 @@ mod tests {
                 .await
                 .is_empty()
         );
-        assert!(
-            pool.find_mcp_app_sibling_tool_candidates("app_callback", None)
-                .await
-                .is_empty()
-        );
 
         pool.catalog_write()
             .await
@@ -1798,12 +1689,6 @@ mod tests {
                 .await
                 .len(),
             2
-        );
-        assert_eq!(
-            pool.find_mcp_app_sibling_tool_candidates("app_callback", None)
-                .await
-                .len(),
-            1
         );
     }
 
@@ -2426,90 +2311,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_app_sibling_lookup_requires_exposed_ui_tool_on_same_upstream() {
-        let pool = UpstreamPool::new();
-
-        let apps_name: Arc<str> = Arc::from("apps");
-        let mut apps_tools =
-            test_upstream_tools(&apps_name, &["youtube_search_ui", "youtube_probe"]);
-        let ui_meta = MetaObject(serde_json::Map::from_iter([(
-            "ui".to_string(),
-            serde_json::json!({ "resourceUri": "ui://apps/youtube-search.html" }),
-        )]));
-        apps_tools
-            .get_mut("youtube_search_ui")
-            .expect("ui tool")
-            .tool
-            .meta = Some(ui_meta);
-        let apps_entry = trusted_app_entry(Arc::clone(&apps_name), apps_tools);
-        pool.catalog
-            .write()
-            .await
-            .insert("apps".to_string(), apps_entry);
-
-        let plain_name: Arc<str> = Arc::from("plain");
-        let plain_tools = test_upstream_tools(&plain_name, &["youtube_probe"]);
-        let plain_entry = trusted_app_entry(Arc::clone(&plain_name), plain_tools);
-        pool.catalog
-            .write()
-            .await
-            .insert("plain".to_string(), plain_entry);
-
-        let candidates = pool
-            .find_mcp_app_sibling_tool_candidates("youtube_probe", None)
-            .await;
-        let upstreams = candidates
-            .iter()
-            .map(|(upstream, _)| upstream.as_str())
-            .collect::<Vec<_>>();
-
-        assert_eq!(upstreams, vec!["apps"]);
-
-        let allowed = BTreeSet::from(["plain".to_string()]);
-        assert!(
-            pool.find_mcp_app_sibling_tool_candidates("youtube_probe", Some(&allowed))
-                .await
-                .is_empty(),
-            "route scope must still constrain MCP App callback siblings"
-        );
-    }
-
-    #[tokio::test]
-    async fn mcp_app_sibling_lookup_returns_all_candidate_upstreams() {
-        // When a hidden tool name is exposed by more than one UI-bearing upstream,
-        // the lookup must surface every candidate so the call gate can detect the
-        // ambiguity and fail closed (rather than silently picking one).
-        let pool = UpstreamPool::new();
-        for upstream in ["apps_a", "apps_b"] {
-            let name: Arc<str> = Arc::from(upstream);
-            let mut tools = test_upstream_tools(&name, &["search_ui", "youtube_probe"]);
-            tools.get_mut("search_ui").expect("ui tool").tool.meta =
-                Some(MetaObject(serde_json::Map::from_iter([(
-                    "ui".to_string(),
-                    serde_json::json!({ "resourceUri": format!("ui://{upstream}/s.html") }),
-                )])));
-            let entry = trusted_app_entry(Arc::clone(&name), tools);
-            pool.catalog
-                .write()
-                .await
-                .insert(upstream.to_string(), entry);
-        }
-
-        let candidates = pool
-            .find_mcp_app_sibling_tool_candidates("youtube_probe", None)
-            .await;
-        let upstreams = candidates
-            .iter()
-            .map(|(upstream, _)| upstream.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            upstreams,
-            vec!["apps_a", "apps_b"],
-            "both UI-bearing upstreams must be returned so the gate can detect ambiguity"
-        );
-    }
-
-    #[tokio::test]
     async fn find_exposed_tool_candidates_allowed_filters_by_scope_and_exposure() {
         let pool = UpstreamPool::new();
 
@@ -2546,44 +2347,6 @@ mod tests {
                 .await
                 .is_empty(),
             "route scope must exclude `probe` on a non-allowed upstream"
-        );
-    }
-
-    #[tokio::test]
-    async fn mcp_app_sibling_lookup_respects_exposure_policy() {
-        let pool = UpstreamPool::new();
-        let upstream_name: Arc<str> = Arc::from("apps");
-        let mut tools = test_upstream_tools(
-            &upstream_name,
-            &["youtube_search_ui", "youtube_probe", "internal_delete"],
-        );
-        tools
-            .get_mut("youtube_search_ui")
-            .expect("ui tool")
-            .tool
-            .meta = Some(MetaObject(serde_json::Map::from_iter([(
-            "ui".to_string(),
-            serde_json::json!({ "resourceUri": "ui://apps/youtube-search.html" }),
-        )])));
-        let mut entry = trusted_app_entry(Arc::clone(&upstream_name), tools);
-        entry.exposure_policy = ToolExposurePolicy::from_patterns(vec![
-            "youtube_search_ui".to_string(),
-            "youtube_probe".to_string(),
-        ])
-        .expect("policy");
-        pool.catalog_write().await.insert("apps".to_string(), entry);
-
-        assert_eq!(
-            pool.find_mcp_app_sibling_tool_candidates("youtube_probe", None)
-                .await
-                .len(),
-            1
-        );
-        assert!(
-            pool.find_mcp_app_sibling_tool_candidates("internal_delete", None)
-                .await
-                .is_empty(),
-            "unexposed sibling tools must remain uncallable"
         );
     }
 
@@ -2671,34 +2434,6 @@ mod tests {
         assert_eq!(
             serialized_tool_bytes(tool),
             serde_json::to_vec(tool).expect("serialize fixture").len()
-        );
-    }
-
-    #[tokio::test]
-    async fn healthy_tool_names_allowed_matches_route_and_exposure_filters() {
-        let pool = UpstreamPool::new();
-        let allowed_name: Arc<str> = Arc::from("allowed");
-        let denied_name: Arc<str> = Arc::from("denied");
-
-        let allowed_tools = test_upstream_tools(&allowed_name, &["visible", "hidden"]);
-        let mut allowed_entry = healthy_in_process_entry(Arc::clone(&allowed_name), allowed_tools);
-        allowed_entry.exposure_policy =
-            ToolExposurePolicy::from_patterns(vec!["visible".to_string()]).expect("policy");
-        pool.catalog
-            .write()
-            .await
-            .insert("allowed".to_string(), allowed_entry);
-
-        let denied_tools = test_upstream_tools(&denied_name, &["denied_tool"]);
-        pool.catalog_write().await.insert(
-            "denied".to_string(),
-            healthy_in_process_entry(Arc::clone(&denied_name), denied_tools),
-        );
-
-        let allowed = BTreeSet::from(["allowed".to_string()]);
-        assert_eq!(
-            pool.healthy_tool_names_allowed(Some(&allowed)).await,
-            vec!["visible".to_string()]
         );
     }
 

@@ -521,6 +521,7 @@ mod tests {
                     runtime: super::super::UpstreamRuntimeMetadata::default(),
                     header_refresh: Default::default(),
                     incarnation: None,
+                    progress: Default::default(),
                 },
                 super::super::entries::healthy_in_process_entry(entry_name, HashMap::new()),
             )

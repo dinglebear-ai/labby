@@ -54,10 +54,14 @@ pub(crate) struct FileStashRuntime {
     max_query_bytes: usize,
     max_file_bytes: u64,
     principal_quota_bytes: u64,
+    /// Longest a read of a metadata database may take.
+    database_deadline: std::time::Duration,
     /// Labby's public address without a trailing slash, for one-time links.
     public_url: Option<String>,
     visits: super::LinkVisits,
     approvals: super::StashApprovals,
+    /// What the store tells of its files. Silent without a store.
+    changes: super::StashChanges,
     /// Who waits for a file to land. In memory only: a restart forgets them.
     #[cfg(feature = "gateway")]
     watches: super::watches::StashWatches,
@@ -78,9 +82,13 @@ impl FileStashRuntime {
             max_query_bytes: FileStashPreferences::default().max_query_bytes,
             max_file_bytes: FileStashPreferences::default().max_file_bytes,
             principal_quota_bytes: FileStashPreferences::default().principal_quota_bytes,
+            database_deadline: std::time::Duration::from_millis(
+                FileStashPreferences::default().database_deadline_ms,
+            ),
             public_url: None,
             visits: super::LinkVisits::default(),
             approvals: super::StashApprovals::default(),
+            changes: super::StashChanges::default(),
             #[cfg(feature = "gateway")]
             watches: super::watches::StashWatches::default(),
         }
@@ -107,6 +115,7 @@ impl FileStashRuntime {
         let max_query_bytes = preferences.max_query_bytes;
         let max_file_bytes = preferences.max_file_bytes;
         let principal_quota_bytes = preferences.principal_quota_bytes;
+        let database_deadline = std::time::Duration::from_millis(preferences.database_deadline_ms);
         #[cfg(not(target_os = "linux"))]
         {
             drop(preferences);
@@ -125,9 +134,11 @@ impl FileStashRuntime {
                 max_query_bytes,
                 max_file_bytes,
                 principal_quota_bytes,
+                database_deadline,
                 public_url: None,
                 visits: super::LinkVisits::default(),
                 approvals: super::StashApprovals::default(),
+                changes: super::StashChanges::default(),
                 #[cfg(feature = "gateway")]
                 watches: super::watches::StashWatches::default(),
             }
@@ -137,7 +148,7 @@ impl FileStashRuntime {
             let initialized = initialize_owned(&root, &preferences).await;
             let admission = Arc::new(Semaphore::new(1));
             let cancel = tokio_util::sync::CancellationToken::new();
-            let (state, root_handle, blobs, janitor_task) = match initialized {
+            let (state, root_handle, blobs, janitor_task, changes) = match initialized {
                 Ok((store, handle, tmp, blob_dir)) => {
                     let blob_store =
                         BlobStore::new(tmp, blob_dir, store.clone(), preferences.clone());
@@ -150,7 +161,13 @@ impl FileStashRuntime {
                         std::time::Duration::from_secs(preferences.janitor_interval_seconds),
                         std::time::Duration::from_secs(preferences.janitor_backoff_max_seconds),
                     );
-                    (state, Some(Arc::new(handle)), Some(blob_store), Some(task))
+                    (
+                        state,
+                        Some(Arc::new(handle)),
+                        Some(blob_store),
+                        Some(task),
+                        store.changes().clone(),
+                    )
                 }
                 Err(reason) => {
                     tracing::warn!(?reason, "file stash runtime initialization blocked");
@@ -159,6 +176,7 @@ impl FileStashRuntime {
                         None,
                         None,
                         None,
+                        super::StashChanges::default(),
                     )
                 }
             };
@@ -174,9 +192,11 @@ impl FileStashRuntime {
                 max_query_bytes,
                 max_file_bytes,
                 principal_quota_bytes,
+                database_deadline,
                 public_url: None,
                 visits: super::LinkVisits::default(),
                 approvals: super::StashApprovals::default(),
+                changes,
                 #[cfg(feature = "gateway")]
                 watches: super::watches::StashWatches::default(),
             }
@@ -192,6 +212,9 @@ impl FileStashRuntime {
     pub(crate) fn public_url(&self) -> Option<&str> {
         self.public_url.as_deref()
     }
+    pub(crate) const fn database_deadline(&self) -> std::time::Duration {
+        self.database_deadline
+    }
     /// People who are opening public links right now.
     pub(crate) const fn visits(&self) -> &super::LinkVisits {
         &self.visits
@@ -199,6 +222,10 @@ impl FileStashRuntime {
     /// Questions that people answer on Labby's own page.
     pub(crate) const fn approvals(&self) -> &super::StashApprovals {
         &self.approvals
+    }
+    /// What changes among the stored files, as it happens.
+    pub(crate) const fn changes(&self) -> &super::StashChanges {
+        &self.changes
     }
     #[cfg(feature = "gateway")]
     pub(crate) const fn watches(&self) -> &super::watches::StashWatches {
@@ -333,11 +360,13 @@ fn spawn_recovery_and_janitor(
             Ok(()) => {
                 let mut current = state.lock().await;
                 if let State::Recovering(store) = &*current {
+                    let changes = store.changes().clone();
                     *current = State::Ready(store.clone());
+                    drop(current);
+                    changes.tell_all();
                 } else {
                     return;
                 }
-                drop(current);
             }
             Err(error) => {
                 tracing::warn!(?error, "file stash recovery blocked initialization");

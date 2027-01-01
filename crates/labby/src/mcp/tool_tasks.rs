@@ -121,6 +121,7 @@ mod promote {
     };
     use crate::mcp::codemode_input::{InputAsk, serve_ask_on_task};
     use crate::mcp::codemode_input_inline::{InlineInput, RunFuture, run_with_inline_input};
+    use crate::mcp::codemode_progress;
     use crate::mcp::runtime::McpRouteRuntime;
     use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
 
@@ -319,6 +320,9 @@ mod promote {
             let options = TaskOptions::new()
                 .with_ttl_ms(ttl_ms)
                 .with_poll_interval_ms(POLL_INTERVAL_MS);
+            let progress = codemode_progress::of(context);
+            let mut shown = progress.status();
+            let options = options.with_status_message(shown.clone());
             let span = tracing::Span::current();
             let mut task = registry.manager.spawn(options, move |task| {
                 let task_id = format!("{TOOL_TASK_PREFIX}{}", task.task_id());
@@ -332,6 +336,7 @@ mod promote {
                         if let Some(ask) = first_ask {
                             serving.push(serve_ask_on_task(task.clone(), ask));
                         }
+                        let mut look = tokio::time::interval(codemode_progress::TICK);
                         let outcome = loop {
                             tokio::select! {
                                 result = std::panic::AssertUnwindSafe(&mut run).catch_unwind() => break result,
@@ -341,18 +346,28 @@ mod promote {
                                     tracing::info!(surface = "mcp", service = "codemode",
                                         action = "tool_task.cancelled", task_id,
                                         elapsed_ms = started.elapsed().as_millis(), "tool task cancelled");
+                                    // Clients may show this as the reason.
+                                    task.set_status_message("Cancelled");
                                     return Err(TaskExit::Cancelled);
                                 }
                                 ask = next_ask(&mut input) => {
                                     serving.push(serve_ask_on_task(task.clone(), ask));
                                 }
                                 Some(()) = serving.next(), if !serving.is_empty() => {}
+                                _ = look.tick() => {
+                                    let status = progress.status();
+                                    if status != shown {
+                                        task.set_status_message(status.clone());
+                                        shown = status;
+                                    }
+                                }
                             }
                         };
                         let Ok(result) = outcome else {
                             tracing::error!(surface = "mcp", service = "codemode",
                                 action = "tool_task.failed", task_id, kind = "panic",
                                 elapsed_ms = started.elapsed().as_millis(), "tool task panicked");
+                            task.set_status_message("Failed");
                             return Err(TaskExit::Error(ErrorData::internal_error(
                                 "Tool task failed",
                                 None,
@@ -375,6 +390,10 @@ mod promote {
                             )
                             .await;
                         }
+                        // Last, so that no poll sees a working task say so. A
+                        // script that threw or timed out completes the task,
+                        // with an error as its result.
+                        task.set_status_message(if kind == "ok" { "Finished" } else { "Failed" });
                         result.map_err(TaskExit::Error)
                     }
                     .instrument(span),

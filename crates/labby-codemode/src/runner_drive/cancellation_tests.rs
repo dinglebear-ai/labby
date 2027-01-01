@@ -219,3 +219,48 @@ sleep 3600
     assert_eq!(error.kind(), "timeout");
     assert!(runner.child.try_wait().expect("child status").is_some());
 }
+
+/// The step line names a step only while it runs. A step that throws sends no
+/// result; the runner names it in its next idle frame.
+#[tokio::test]
+async fn progress_names_a_running_step_and_forgets_a_failed_one() {
+    for (between, expected) in [
+        ("", "Fetch · fixture::pending"),
+        (
+            r#"printf '%s\n' '{"type":"idle","replies":1,"failed_steps":[1]}'"#,
+            "fixture::pending",
+        ),
+    ] {
+        let started = Arc::new(Notify::new());
+        let host = PendingHost {
+            inner: NoopHost::default(),
+            started: started.clone(),
+            dropped: Arc::new(Notify::new()),
+        };
+        let progress = crate::RunProgress::default();
+        let broker = CodeModeBroker::new(Some(&host)).with_progress(progress.clone());
+        let mut runner = PooledRunner::spawn_stub_script(&format!(
+            r#"
+IFS= read -r _
+printf '%s\n' '{{"type":"step_begin","seq":1,"name":"Fetch"}}'
+IFS= read -r _
+{between}
+printf '%s\n' '{{"type":"tool_call","seq":2,"id":"fixture::pending","params":{{}}}}'
+sleep 3600
+"#
+        ))
+        .expect("step stub");
+        let config = test_config(Duration::from_secs(20));
+        let deadline = tokio::time::Instant::now() + config.timeout;
+        // Borrowed, so that the run is still there when its status is read.
+        let mut run = Box::pin(broker.drive_runner(&mut runner, &config, deadline));
+        let shown = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                () = started.notified() => progress.status(),
+                _ = &mut run => "the run ended first".to_owned(),
+            }
+        })
+        .await;
+        assert_eq!(shown.as_deref(), Ok(expected));
+    }
+}

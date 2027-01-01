@@ -142,6 +142,11 @@ pub enum CapabilityCallError {
     RateLimited {
         message: String,
     },
+    /// Not run: the caller's stored sign-in to the upstream is missing or no
+    /// longer accepted. Signing in again and repeating the call is safe.
+    SignInRequired {
+        message: String,
+    },
     ResponseTooLarge {
         message: String,
     },
@@ -208,6 +213,7 @@ impl CapabilityCallError {
             | Self::Timeout { message }
             | Self::QueueSaturated { message }
             | Self::RateLimited { message }
+            | Self::SignInRequired { message }
             | Self::ResponseTooLarge { message }
             | Self::Transport { message }
             | Self::Protocol { message }
@@ -895,6 +901,8 @@ where
             // Keep the upstream's own JSON-RPC error for faithful proxying;
             // everything logged or stored below uses the bounded copy.
             let passthrough = upstream_error_passthrough(&error);
+            let sign_in =
+                subject.is_some() && super::sign_in_required::request_needs_sign_in(&error);
             let error = bound_upstream_service_error(error);
             let message = labby_runtime::agent_error::sanitize_error_text(
                 &error_message_fn(&error),
@@ -909,7 +917,11 @@ where
                         .await;
                 }
                 if let Some(subj) = subject {
-                    pool.evict_subject_connection(upstream_name, subj).await;
+                    if sign_in {
+                        pool.retire_subject_connection(upstream_name, subj).await;
+                    } else {
+                        pool.evict_subject_connection(upstream_name, subj).await;
+                    }
                 }
             } else {
                 // A valid MCP error response confirms the connection is alive.
@@ -932,6 +944,9 @@ where
                 "upstream_error",
                 start.elapsed().as_millis(),
             );
+            if sign_in {
+                return Err(CapabilityCallError::SignInRequired { message });
+            }
             Err(capability_error_with_passthrough(
                 passthrough,
                 error,

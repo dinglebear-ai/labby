@@ -285,7 +285,7 @@ pub(crate) fn is_reserved_non_upstream_tool_name(name: &str) -> bool {
             | GATEWAY_STATUS_TOOL_NAME
             | SETTINGS_TOOL_NAME
             | super::session_messages::TOOL_NAME
-    )
+    ) || super::openai::is_tool(name)
 }
 
 /// Keep proxy aggregation's names identical on the wire and in the peer contract.
@@ -316,6 +316,9 @@ pub(crate) fn proxy_upstream_descriptor(
             !super::handlers_resources::is_lab_owned_ui_resource_uri(uri)
         });
     }
+    let shown = format!("{upstream}::{}", tool.name);
+    let called = labby_gateway::labels::CalledTool::new(upstream, &shown, &tool.name);
+    labby_gateway::labels::label_listed_tool(&called, &mut tool);
     if registry.is_proxy_aggregate() {
         tool.name = format!("{upstream}::{}", tool.name).into();
     }
@@ -356,7 +359,7 @@ fn builtin_service_annotations(service: &RegisteredService) -> ToolAnnotations {
         // Stash mutates only Labby-owned local state. Its mixed action set is
         // neither read-only nor uniformly idempotent, and delete is destructive.
         "stash" => (false, derived_destructive, false, false),
-        "access" => (false, derived_destructive, false, false),
+        "access" | "memory" => (false, derived_destructive, false, false),
         "skills" => (true, derived_destructive, true, true),
         // A2UI reads catalogs and checks what it is given; it saves nothing.
         "a2ui" => (true, derived_destructive, true, false),
@@ -440,6 +443,8 @@ impl ToolProjectionMode {
 pub(crate) struct PermanentToolRegistry;
 
 fn native_tool_with_security(tool: Tool) -> Tool {
+    #[cfg(feature = "gateway")]
+    let tool = super::labels::label_own_tool(tool);
     with_labby_security(super::native_metadata::native_tool(tool))
 }
 
@@ -704,6 +709,14 @@ impl PermanentToolRegistry {
         .with_meta(add_server_tool_meta(ADD_SERVER_TOOL_NAME)))
     }
 
+    /// Descriptors of OpenAI's extensions: the sidebar page, the file viewer
+    /// and the @-mention search.
+    #[cfg(feature = "gateway")]
+    #[must_use]
+    pub(crate) fn openai_tools(&self) -> [Tool; 3] {
+        super::openai::tools().map(native_tool_with_security)
+    }
+
     /// Descriptor for the Gateway Status admin app tool.
     ///
     /// Its synthetic actions (`open`/`refresh`) all format through
@@ -878,7 +891,11 @@ mod tests {
         };
         let tool = descriptor();
         assert_eq!(tool.title.as_deref(), Some("Gateway Alpha"));
-        assert!(tool.icons.is_none());
+        assert_eq!(
+            tool.icons.as_deref().map(<[_]>::len),
+            Some(1),
+            "a service without an icon of its own has Labby's"
+        );
         assert_eq!(
             serde_json::to_value(&tool).unwrap(),
             serde_json::to_value(descriptor()).unwrap()
@@ -1150,6 +1167,7 @@ mod tests {
         ("setup", false, true, false, true),
         ("snippets", false, true, false, true),
         ("stash", false, true, false, false),
+        ("memory", false, true, false, false),
     ];
 
     /// Pinned action sets for services advertising `readOnlyHint: true`.

@@ -41,26 +41,6 @@ const CALLBACK_PATH: &str = "/auth/upstream/callback";
 const DEFAULT_CALLBACK_PORT: u16 = 0;
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_mins(5);
 
-/// Build a native OAuth runtime for `labby mcp`.
-///
-/// The callback listener is created before the OAuth managers so the exact
-/// loopback redirect URI is fixed into dynamic registration and every manager.
-/// A port can be pinned with `LABBY_STDIO_OAUTH_CALLBACK_PORT`; zero (the
-/// default) asks the OS for an ephemeral loopback port.
-pub async fn build_stdio_upstream_oauth_runtime(
-    upstreams: &[UpstreamConfig],
-    auth_config: &AuthConfig,
-    encryption_key_raw: Option<&str>,
-) -> Result<Option<UpstreamOauthRuntime>> {
-    build_stdio_upstream_oauth_runtime_with_theme(
-        upstreams,
-        auth_config,
-        encryption_key_raw,
-        default_oauth_theme(),
-    )
-    .await
-}
-
 /// Build a native OAuth runtime using the initiating CLI's presentation policy.
 pub(crate) async fn build_stdio_upstream_oauth_runtime_with_theme(
     upstreams: &[UpstreamConfig],
@@ -480,14 +460,6 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
-fn default_oauth_theme() -> CliTheme {
-    use crate::output::theme::{ColorPolicy, RenderContext, RenderEnv};
-    CliTheme::from_context(RenderContext::from_policy(
-        ColorPolicy::Auto,
-        RenderEnv::stderr(),
-    ))
-}
-
 fn present_browser_result(
     url: &str,
     result: Result<()>,
@@ -576,6 +548,14 @@ mod tests {
         unix_now,
     };
 
+    fn test_theme() -> super::CliTheme {
+        use crate::output::theme::{ColorPolicy, RenderContext, RenderEnv};
+        super::CliTheme::from_context(RenderContext::from_policy(
+            ColorPolicy::Auto,
+            RenderEnv::stderr(),
+        ))
+    }
+
     #[test]
     fn missing_browser_provides_manual_authorization_and_ssh_callback_guidance() {
         let url = "https://issuer.example/authorize?state=test&redirect_uri=http%3A%2F%2F127.0.0.1%3A37811%2Fauth%2Fupstream%2Fcallback";
@@ -585,8 +565,7 @@ mod tests {
             "browser executable missing",
         ))
         .context("launch browser command");
-        super::present_browser_result(url, Err(error), &mut output, super::default_oauth_theme())
-            .unwrap();
+        super::present_browser_result(url, Err(error), &mut output, test_theme()).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(url));
         assert!(output.contains("37811:127.0.0.1:37811"));
@@ -645,7 +624,7 @@ mod tests {
             "https://issuer.example/authorize?state=private",
             Ok(()),
             &mut output,
-            super::default_oauth_theme(),
+            test_theme(),
         )
         .unwrap();
         assert_eq!(output, Vec::<u8>::new());
@@ -716,16 +695,15 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: false,
                 requested_scopes: Vec::new(),
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now,
                 expires_at: now + 300,
             })
             .await
             .unwrap();
-        let coordinator = StdioOauthCoordinator::new(
-            Arc::new(DashMap::new()),
-            sqlite.clone(),
-            super::default_oauth_theme(),
-        );
+        let coordinator =
+            StdioOauthCoordinator::new(Arc::new(DashMap::new()), sqlite.clone(), test_theme());
         let task_coordinator = Arc::clone(&coordinator);
         let task = tokio::spawn(async move {
             task_coordinator.pending.insert(

@@ -229,8 +229,9 @@ impl SqliteStore {
             conn.execute(
                 "INSERT INTO upstream_oauth_state (
                     upstream_name, subject, csrf_token, pkce_verifier, expected_issuer,
-                    require_issuer, requested_scopes_json, created_at, expires_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    require_issuer, requested_scopes_json, created_at, expires_at,
+                    token_endpoint, redirect_uri
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     row.upstream_name,
                     row.subject,
@@ -241,34 +242,12 @@ impl SqliteStore {
                     requested_scopes_json,
                     row.created_at,
                     row.expires_at,
+                    row.token_endpoint,
+                    row.redirect_uri,
                 ],
             )
             .map_err(sqlite_error)?;
             Ok(())
-        })
-        .await
-    }
-
-    pub async fn find_upstream_oauth_state_subject(
-        &self,
-        upstream_name: &str,
-        csrf_token: &str,
-        now: i64,
-    ) -> Result<Option<String>, AuthError> {
-        let upstream_name = upstream_name.to_string();
-        let csrf_token = csrf_token.to_string();
-        self.with_conn(move |conn| {
-            conn.query_row(
-                "SELECT subject
-                 FROM upstream_oauth_state
-                 WHERE upstream_name = ?1
-                   AND csrf_token = ?2
-                   AND expires_at > ?3",
-                params![upstream_name, csrf_token, now],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sqlite_error)
         })
         .await
     }
@@ -383,64 +362,6 @@ impl SqliteStore {
         .await
     }
 
-    /// Bind a dynamic OAuth `client_id` to a pending CSRF state row.
-    ///
-    /// Called by `begin_authorization` after generating the authorization URL
-    /// so that `complete_authorization_callback` can later look up which
-    /// `client_id` was used for this specific flow (lab-77y5.15).
-    pub async fn set_upstream_oauth_state_client_id(
-        &self,
-        upstream_name: &str,
-        csrf_token: &str,
-        client_id: &str,
-    ) -> Result<(), AuthError> {
-        let upstream_name = upstream_name.to_string();
-        let csrf_token = csrf_token.to_string();
-        let client_id = client_id.to_string();
-        self.with_conn(move |conn| {
-            conn.execute(
-                "UPDATE upstream_oauth_state
-                 SET dynamic_client_id = ?1
-                 WHERE upstream_name = ?2
-                   AND csrf_token = ?3",
-                params![client_id, upstream_name, csrf_token],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
-        })
-        .await
-    }
-
-    /// Retrieve the `dynamic_client_id` bound to a pending CSRF state row.
-    ///
-    /// Returns `None` when no row matches or the row has expired. Used by
-    /// `complete_authorization_callback` to recover the exact `client_id` that
-    /// was used when the authorization URL was generated (lab-77y5.15).
-    pub async fn get_upstream_oauth_state_client_id(
-        &self,
-        upstream_name: &str,
-        csrf_token: &str,
-        now: i64,
-    ) -> Result<Option<String>, AuthError> {
-        let upstream_name = upstream_name.to_string();
-        let csrf_token = csrf_token.to_string();
-        self.with_conn(move |conn| {
-            conn.query_row(
-                "SELECT dynamic_client_id
-                 FROM upstream_oauth_state
-                 WHERE upstream_name = ?1
-                   AND csrf_token = ?2
-                   AND expires_at > ?3",
-                params![upstream_name, csrf_token, now],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map(|opt| opt.flatten())
-            .map_err(sqlite_error)
-        })
-        .await
-    }
-
     /// Read pending OAuth state without consuming it.
     ///
     /// rmcp validates RFC 9207 issuer after `StateStore::load` and only then
@@ -459,7 +380,8 @@ impl SqliteStore {
         self.with_conn(move |conn| {
             conn.query_row(
                 "SELECT upstream_name, subject, csrf_token, pkce_verifier, expected_issuer,
-                        require_issuer, requested_scopes_json, created_at, expires_at
+                        require_issuer, requested_scopes_json, created_at, expires_at,
+                        token_endpoint, redirect_uri
                  FROM upstream_oauth_state
                  WHERE upstream_name = ?1
                    AND subject = ?2
@@ -494,35 +416,6 @@ impl SqliteStore {
             )
             .map_err(sqlite_error)?;
             Ok(())
-        })
-        .await
-    }
-
-    /// Atomic take-once via `DELETE ... RETURNING`.
-    pub async fn take_upstream_oauth_state(
-        &self,
-        upstream_name: &str,
-        subject: &str,
-        csrf_token: &str,
-        now: i64,
-    ) -> Result<Option<UpstreamOauthStateRow>, AuthError> {
-        let upstream_name = upstream_name.to_string();
-        let subject = subject.to_string();
-        let csrf_token = csrf_token.to_string();
-        self.with_conn(move |conn| {
-            conn.query_row(
-                "DELETE FROM upstream_oauth_state
-                 WHERE upstream_name = ?1
-                   AND subject = ?2
-                   AND csrf_token = ?3
-                   AND expires_at > ?4
-                 RETURNING upstream_name, subject, csrf_token, pkce_verifier, expected_issuer,
-                           require_issuer, requested_scopes_json, created_at, expires_at",
-                params![upstream_name, subject, csrf_token, now],
-                row_to_upstream_oauth_state,
-            )
-            .optional()
-            .map_err(sqlite_error)
         })
         .await
     }
@@ -569,25 +462,6 @@ impl SqliteStore {
             )
             .optional()
             .map_err(sqlite_error)
-        })
-        .await
-    }
-
-    pub async fn delete_dynamic_client_registration(
-        &self,
-        upstream_name: &str,
-        subject: &str,
-    ) -> Result<(), AuthError> {
-        let upstream_name = upstream_name.to_string();
-        let subject = subject.to_string();
-        self.with_conn(move |conn| {
-            conn.execute(
-                "DELETE FROM upstream_oauth_dynamic_clients
-                 WHERE upstream_name = ?1 AND subject = ?2",
-                params![upstream_name, subject],
-            )
-            .map_err(sqlite_error)?;
-            Ok(())
         })
         .await
     }

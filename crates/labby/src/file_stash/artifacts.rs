@@ -15,7 +15,7 @@ use super::store::{
 };
 
 /// The folder a new artifact goes to. Its owner can move it.
-pub(crate) const FOLDER: &str = "artifacts";
+pub(crate) const FOLDER: &str = "agents/artifacts";
 /// Most versions an item has, the newest one included. The oldest goes first.
 pub(crate) const MAX_VERSIONS: i64 = 10;
 const MAX_NAME_BYTES: usize = 255;
@@ -124,7 +124,7 @@ impl NewArtifact {
 }
 
 /// Make an upload the newest version of its artifact's item, or a new item that
-/// is off for agents.
+/// agents may use: agents made it. An item that its owner turned off stays off.
 pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> Result<Committed> {
     let now = unix_now();
     let known: Option<(String, i64)> = c
@@ -138,7 +138,7 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
     let Some((file_id, version)) = known else {
         let (name, key) = free_name(c, &upload)?;
         c.execute(
-            "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,saved_by,agent_access) VALUES(?1,?2,?3,?4,?5,?1,1,?6,?6,?7,?8,?9,0)",
+            "INSERT INTO files(file_id,owner_principal_id,display_name,collision_key,size_bytes,blob_key,ready,created_at,updated_at,folder,content_type,saved_by,agent_access) VALUES(?1,?2,?3,?4,?5,?1,1,?6,?6,?7,?8,?9,1)",
             params![upload.blob_key, upload.owner, name, key, upload.size, now, upload.folder, upload.content_type, new.agent],
         )
         .map_err(map_constraint)?;
@@ -200,7 +200,7 @@ fn free_name(c: &Connection, upload: &Upload<'_>) -> Result<(String, String)> {
     }
 }
 
-fn numbered(name: &str, number: u32) -> String {
+pub(super) fn numbered(name: &str, number: u32) -> String {
     if number == 1 {
         return name.to_owned();
     }

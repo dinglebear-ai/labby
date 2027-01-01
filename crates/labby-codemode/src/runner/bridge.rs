@@ -45,10 +45,14 @@ globalThis.writeArtifact = (path, content, options = {{}}) => {{
   if (options.encoding !== undefined && options.encoding !== "utf8" && options.encoding !== "base64") {{
     throw new TypeError("writeArtifact options.encoding must be \"utf8\" or \"base64\"");
   }}
+  const stash = options.stash;
+  if (stash !== undefined && typeof stash !== "boolean" && (stash === null || typeof stash !== "object" || Array.isArray(stash))) {{
+    throw new TypeError("writeArtifact options.stash must be true, false, or {{folder, expires_in_seconds}}");
+  }}
   const contentType = options.contentType ?? null;
   const encoding = options.encoding === "base64" ? "base64" : null;
   return new Promise((resolve, reject) => {{
-    const seq = globalThis.__labEmitArtifactWrite(path, content, contentType, encoding);
+    const seq = globalThis.__labEmitArtifactWrite(path, content, contentType, encoding, stash === undefined ? null : __labEncodeResult(stash));
     globalThis.__labPendingToolCalls.set(seq, {{ kind: "artifact", resolve, reject }});
   }});
 }};
@@ -125,7 +129,10 @@ globalThis.__labSettlePendingOperation = (message) => {{
         globalThis.__labEmitStepResult(beginSeq, encoded);
         globalThis.__labPendingToolCalls.set(beginSeq, {{ kind: "step_result", value: value, resolve, reject }});
       }});
-    }}).then(pending.resolve, pending.reject);
+    }}).then(pending.resolve, (error) => {{
+      globalThis.__labStepFailed(beginSeq);
+      pending.reject(error);
+    }});
     return;
   }}
   if (input.type === "step_recorded") {{
@@ -287,6 +294,19 @@ pub(super) fn js_emit_artifact_write<'js>(
         .map(|value| js::val_to_string(&cx, value.clone()))
         .transpose()?;
 
+    let stash = args
+        .0
+        .get(4)
+        .filter(|value| !value.is_null() && !value.is_undefined())
+        .map(|value| cx.json_stringify(value.clone()))
+        .transpose()?
+        .flatten()
+        .map(|stash| stash.to_string())
+        .transpose()?
+        .map(|stash| js::parse_json(&stash))
+        .transpose()
+        .map_err(|_| js_type_error(cx.clone(), "writeArtifact options.stash must be JSON"))?;
+
     let seq = next_runner_seq(&cx)?;
 
     runner_emit(CodeModeRunnerOutput::ArtifactWrite {
@@ -295,6 +315,7 @@ pub(super) fn js_emit_artifact_write<'js>(
         content,
         content_type,
         encoding,
+        stash,
     })
     .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
@@ -368,6 +389,28 @@ pub(super) fn js_emit_step_begin<'js>(
     runner_emit(CodeModeRunnerOutput::StepBegin { seq, name })
         .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)
+}
+
+/// Failed steps kept for one idle frame. A run may start only
+/// 256 steps, so this only bounds a script that calls the native directly.
+const MAX_FAILED_STEPS: usize = 256;
+
+thread_local! {
+    static FAILED_STEPS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Remember that a step's function threw, for the next idle frame.
+pub(super) fn js_step_failed(seq: f64) {
+    FAILED_STEPS.with_borrow_mut(|failed| {
+        if failed.len() < MAX_FAILED_STEPS {
+            failed.push(seq as u64);
+        }
+    });
+}
+
+/// Take the steps that failed since the last call.
+pub(super) fn take_failed_steps() -> Vec<u64> {
+    FAILED_STEPS.take()
 }
 
 pub(super) fn js_emit_step_result<'js>(

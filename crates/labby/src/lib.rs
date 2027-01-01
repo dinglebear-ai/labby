@@ -61,6 +61,7 @@ pub mod live_gateway;
 pub mod log_fmt;
 #[allow(unreachable_pub)]
 pub mod mcp;
+pub(crate) mod memory;
 pub mod net;
 pub(crate) mod notifications;
 #[allow(unreachable_pub)]

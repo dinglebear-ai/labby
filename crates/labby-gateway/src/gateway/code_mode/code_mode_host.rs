@@ -6,6 +6,7 @@
 //! `UpstreamPool`, `UpstreamTool`, `UpstreamRuntimeOwner`, OAuth subjects, and
 //! the snippet store. The crate never sees any of it.
 
+use labby_codemode::labels::LabelSource;
 use labby_codemode::snippet::store::{
     builtin_snippet_dir, code_for_snippet, merge_snippet_input, resolve_snippet_for_agent,
 };
@@ -19,14 +20,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::interceptors::{InterceptTarget, InterceptedCall, InterceptorRefusal};
 use labby_primitives::trace::{LabbyTraceCorrelation, TraceContext};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
 use serde_json::{Map, Value};
 
 use crate::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 use crate::gateway::manager::GatewayManager;
-use crate::gateway::manager::linked;
+use crate::gateway::manager::linked::{self, runs_linked_code};
 use crate::gateway::palette::CapabilityContract;
+use crate::labels::{CalledTool, LabelRules, Undo, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
 use crate::upstream::pool::a2ui;
 use crate::upstream::pool::linked::is_linked_tool;
@@ -43,8 +46,10 @@ use labby_runtime::gateway_config::{CodeModeSearchConfig, CodeModeSearchKind};
 use labby_runtime::lab_home;
 
 use super::search;
+use super::sign_in;
 use super::tool_error::{completed_tool_error, upstream_tool_safety};
 use super::validate_code_mode_params_against_schema;
+use crate::gateway::sign_in::SignInRights;
 
 #[cfg(not(test))]
 const CODE_MODE_SKILL_CATALOG_TIMEOUT: Duration = Duration::from_secs(3);
@@ -163,6 +168,268 @@ fn configured_catalog_kinds(config: &CodeModeSearchConfig) -> Vec<CodeModeCatalo
 }
 
 impl GatewayManager {
+    async fn read_resource_direct(
+        &self,
+        uri: String,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        super::resources::validate_read_uri(&uri)?;
+        if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
+            return super::resources::read_local_resource(self, &uri, caller, scope).await;
+        }
+        if uri.starts_with("stash://") {
+            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
+        }
+        if !scope.allows_resources() {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".into(),
+                message: "upstream resources are disabled by the Code Mode scope".into(),
+            });
+        }
+        let allowed = self.scope_upstreams(scope).await;
+        let allowed = allowed.as_ref();
+        if let Some(upstream) = uri
+            .strip_prefix("lab://upstream/")
+            .and_then(|rest| rest.split_once('/').map(|(name, _)| name))
+            && allowed.is_none_or(|allowed| allowed.contains(upstream))
+            && let Some(config) = self.upstream_config(upstream).await
+            && config.serves_resources()
+            && config.oauth.is_none()
+        {
+            let owner = runtime_owner(caller, surface);
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
+                .await?;
+        }
+        let Some(pool) = self.current_pool().await else {
+            return Err(ToolError::Sdk {
+                sdk_kind: "provider_unavailable".to_string(),
+                message: "gateway upstream pool is unavailable".to_string(),
+            });
+        };
+
+        let result = if uri.starts_with("lab://upstream/") {
+            let upstream = uri
+                .strip_prefix("lab://upstream/")
+                .and_then(|rest| rest.split('/').next())
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "invalid_param".to_string(),
+                    message: "resource URI must include an upstream name".to_string(),
+                })?;
+            if allowed.is_some_and(|allowed| !allowed.contains(upstream)) {
+                return Err(ToolError::Sdk {
+                    sdk_kind: "forbidden".to_string(),
+                    message: format!(
+                        "resource upstream `{upstream}` is outside this Code Mode scope"
+                    ),
+                });
+            }
+
+            // OAuth upstreams require the caller's subject-scoped connection,
+            // matching the native MCP resource path. Plain upstreams use the
+            // shared pool path.
+            if let Some(config) = self.upstream_config(upstream).await
+                && config.oauth.is_some()
+            {
+                if !config.serves_resources() {
+                    return Err(ToolError::Sdk {
+                        sdk_kind: "forbidden".into(),
+                        message: format!("resource proxying is disabled for upstream `{upstream}`"),
+                    });
+                }
+                let subject = oauth_subject(caller)
+                    .filter(|subject| !subject.is_empty())
+                    .ok_or_else(|| ToolError::Sdk {
+                        sdk_kind: "forbidden".to_string(),
+                        message: format!(
+                            "resource upstream `{upstream}` requires a caller OAuth subject"
+                        ),
+                    })?;
+                Some(
+                    pool.subject_scoped_read_resource_request_typed(
+                        &config,
+                        subject,
+                        rmcp::model::ReadResourceRequestParams::new(&*uri),
+                    )
+                    .await,
+                )
+            } else {
+                pool.read_upstream_resource_request_allowed_typed(
+                    rmcp::model::ReadResourceRequestParams::new(&*uri),
+                    allowed,
+                )
+                .await
+            }
+        } else if crate::upstream::pool::is_native_ui_uri(&uri) {
+            pool.read_upstream_ui_resource_allowed_typed(&uri, allowed)
+                .await
+        } else {
+            None
+        };
+
+        let result = result.ok_or_else(|| ToolError::Sdk {
+            sdk_kind: "not_found".to_string(),
+            message: format!("resource `{uri}` was not found or is not exposed"),
+        })?;
+        let result = result.map_err(|error| {
+            let (kind, message) = code_mode_capability_error_info(&error);
+            ToolError::Sdk {
+                sdk_kind: kind.to_owned(),
+                message,
+            }
+        })?;
+        serde_json::to_value(result).map_err(|err| {
+            ToolError::internal_message(format!("failed to serialize resource: {err}"))
+        })
+    }
+
+    async fn get_prompt_direct(
+        &self,
+        prompt: String,
+        arguments: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
+            rest.split_once("::")
+        } else {
+            prompt.split_once('/')
+        }
+        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
+        .ok_or_else(|| ToolError::InvalidParam {
+            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
+                .to_string(),
+            param: "prompt".to_string(),
+        })?;
+
+        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
+        let linked = match self.upstream_config(upstream).await {
+            Some(_) => None,
+            None => self.linked_namespace(upstream, caller, scope).await?,
+        };
+        let linked = linked.map(|(link, address)| {
+            let prefix = linked::prompt_prefix(&address);
+            (link, format!("{prefix}{native_name}"))
+        });
+        let (upstream, native_name) = linked
+            .as_ref()
+            .map_or((upstream, native_name), |(link, name)| {
+                (link.as_str(), name.as_str())
+            });
+
+        if self
+            .scope_upstreams(scope)
+            .await
+            .is_some_and(|allowed| !allowed.contains(upstream))
+        {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".to_string(),
+                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
+            });
+        }
+
+        let config = self
+            .upstream_config(upstream)
+            .await
+            .ok_or_else(|| ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: format!("prompt upstream `{upstream}` is not configured"),
+            })?;
+        if !config.enabled || config.priority <= 0.0 {
+            return Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: format!("prompt upstream `{upstream}` is disabled"),
+            });
+        }
+
+        if !config.proxy_prompts {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".into(),
+                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
+            });
+        }
+
+        let exposure =
+            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
+        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
+            return Err(ToolError::Sdk {
+                sdk_kind: "not_found".into(),
+                message: "prompt is unavailable".into(),
+            });
+        }
+
+        let Some(pool) = self.current_pool().await else {
+            return Err(ToolError::Sdk {
+                sdk_kind: "provider_unavailable".to_string(),
+                message: "gateway upstream pool is unavailable".to_string(),
+            });
+        };
+
+        let arguments = arguments
+            .as_object()
+            .cloned()
+            .ok_or_else(|| ToolError::InvalidParam {
+                message: "prompt arguments must be an object".to_string(),
+                param: "arguments".to_string(),
+            })?;
+        let params = rmcp::model::GetPromptRequestParams::new(format!("{upstream}/{native_name}"))
+            .with_arguments(arguments);
+
+        let result = if config.oauth.is_some() {
+            let subject = oauth_subject(caller)
+                .filter(|subject| !subject.is_empty())
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "forbidden".to_string(),
+                    message: format!(
+                        "prompt upstream `{upstream}` requires a caller OAuth subject"
+                    ),
+                })?;
+            pool.subject_scoped_get_prompt_typed(&config, subject, params)
+                .await
+                .map_err(prompt_fetch_error)?
+        } else {
+            let owner = runtime_owner(caller, surface);
+            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
+                .await?;
+            pool.get_prompt_typed(upstream, params)
+                .await
+                .ok_or_else(|| ToolError::Sdk {
+                    sdk_kind: "not_found".to_string(),
+                    message: format!("prompt `{prompt}` was not found"),
+                })?
+                .map_err(prompt_fetch_error)?
+        };
+
+        serde_json::to_value(result).map_err(|error| {
+            ToolError::internal_message(format!("failed to serialize prompt result: {error}"))
+        })
+    }
+
+    /// Put a call that the host serves without an MCP connection before its
+    /// interceptors. Arguments that are no object go on to be refused. Who makes
+    /// the call tells the recorders, once nothing can stop it any more.
+    #[allow(clippy::result_large_err)] // The host contract's own error.
+    async fn intercept_host_call(
+        &self,
+        target: InterceptTarget<'_>,
+        id: &str,
+        tool: &str,
+        params: Value,
+    ) -> Result<(Value, Option<InterceptedCall>), CodeModeCallError> {
+        let Value::Object(arguments) = params else {
+            return Ok((params, None));
+        };
+        let mut request = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        let call = self
+            .intercept_tool_call(target, &mut request)
+            .await
+            .map_err(|refusal| interceptor_call_error(&refusal, id))?;
+        Ok((Value::Object(request.arguments.unwrap_or_default()), call))
+    }
+
     async fn code_mode_catalog_for_caller(
         &self,
         caller: &CodeModeCaller,
@@ -444,37 +711,20 @@ impl LinkCall<'_> {
     }
 }
 
-impl CodeModeHost for GatewayManager {
-    async fn list_tools(
-        &self,
-        caller: &CodeModeCaller,
-        surface: CodeModeSurface,
-        scope: &ToolScope,
-        include_snippets: bool,
-        use_cache: bool,
-    ) -> Result<ToolsRender, ToolError> {
-        self.code_mode_catalog_for_caller(caller, surface, scope, include_snippets, use_cache, true)
-            .await
-    }
-
-    async fn catalog_proxy_cache(
-        &self,
-        render: &ToolsRender,
-    ) -> Option<Arc<labby_codemode::host::CatalogProxyCache>> {
-        self.cached_catalog_render(&render.fingerprint)
-            .await
-            .filter(|cache| Arc::ptr_eq(&cache.entries, &render.entries))
-            .map(|cache| cache.proxy_sources)
-    }
-
-    async fn call_tool(
+impl GatewayManager {
+    /// One attempt at a script's tool call. CALLED receives the configured
+    /// server it goes to, once that is known.
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
+    async fn call_tool_once(
         &self,
         id: &str,
         params: Value,
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
-        ctx: labby_codemode::ExecCtx,
+        ctx: &labby_codemode::ExecCtx,
+        called: &mut Option<String>,
+        again: bool,
     ) -> Result<ToolCallOutcome, CodeModeCallError> {
         let (upstream, tool) =
             labby_codemode::split_namespaced_id(id).ok_or_else(|| ToolError::Sdk {
@@ -486,66 +736,93 @@ impl CodeModeHost for GatewayManager {
         // identity. Personal OAuth uses the product host's request-bound
         // authority adapter, never generic in-process dispatch.
         if is_in_process_upstream(upstream) && tool == "gateway.gateway.oauth.authorize" {
-            return self
+            let intercept = self.intercept_host_call(InterceptTarget::Labby, id, tool, params);
+            let (params, mut intercepted) = Box::pin(intercept).await?;
+            let outcome = self
                 .call_personal_oauth_from_code_mode(
-                    id, upstream, tool, params, caller, surface, scope,
-                )
-                .await
-                .map_err(|error| *error);
-        }
-
-        if crate::gateway::code_mode::native::is_native_namespace(upstream)
-            && let Some((token, provider)) = self.code_mode_native_token(scope, surface).await
-        {
-            return self
-                .call_native_from_code_mode(
-                    token,
-                    provider.as_ref(),
+                    id,
+                    upstream,
                     tool,
                     params,
                     caller,
                     surface,
                     scope,
-                    &ctx,
+                    intercepted.as_mut(),
                 )
                 .await
-                .map_err(|error| *error);
+                .map_err(|error| *error)?;
+            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
+        }
+
+        if crate::gateway::code_mode::native::is_native_namespace(upstream)
+            && let Some((token, provider)) = self.code_mode_native_token(scope, surface).await
+        {
+            return Box::pin(self.call_native_from_code_mode(
+                token,
+                provider.as_ref(),
+                tool,
+                params,
+                caller,
+                surface,
+                scope,
+                ctx,
+            ))
+            .await
+            .map_err(|error| *error);
         }
 
         if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
-            return self
-                .call_core_provider(tool, params, caller, surface, scope, ctx)
-                .await
-                .map_err(|error| *error);
+            let intercept =
+                self.intercept_host_call(InterceptTarget::Server(upstream), id, tool, params);
+            let (params, mut intercepted) = Box::pin(intercept).await?;
+            let outcome = Box::pin(self.call_core_provider(
+                tool,
+                params,
+                caller,
+                surface,
+                scope,
+                ctx.clone(),
+                intercepted.as_mut(),
+            ))
+            .await
+            .map_err(|error| *error)?;
+            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
         }
         if let Some(link) = linked::snippet_call_link(upstream) {
-            return self
-                .call_linked_snippet(link, tool, params, caller, surface, scope, &ctx)
-                .await
-                .map_err(Into::into);
+            *called = Some(link.to_owned());
+            return Box::pin(
+                self.call_linked_snippet(link, tool, params, caller, surface, scope, ctx, again),
+            )
+            .await
+            .map_err(Into::into);
         }
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
 
         // A name that is no configured upstream's may be one behind a linked
         // Labby. The call then goes to the link, under the name it uses.
-        let (upstream, upstream_tool, linked_id) = match self
-            .canonical_code_mode_upstream(upstream, scope)
-            .await
-        {
-            Ok(upstream) => {
-                let resolved = self
-                    .resolve_code_mode_upstream_tool(&upstream, tool, Some(&owner), oauth_subject)
-                    .await?;
-                (upstream, resolved, None)
-            }
-            Err(not_local) => {
-                let target = self
-                    .resolve_linked_call(upstream, tool, caller, scope, not_local)
-                    .await?;
-                (target.link, target.tool, Some(target.id))
-            }
-        };
+        let (upstream, upstream_tool, linked_id) =
+            match self.canonical_code_mode_upstream(upstream, scope).await {
+                Ok(upstream) => {
+                    *called = Some(upstream.clone());
+                    let resolved = Box::pin(self.resolve_code_mode_upstream_tool(
+                        &upstream,
+                        tool,
+                        Some(&owner),
+                        oauth_subject,
+                    ))
+                    .await
+                    .map_err(sign_in::readiness_error)?;
+                    (upstream, resolved, None)
+                }
+                Err(not_local) => {
+                    let target = self
+                        .resolve_linked_call(upstream, tool, caller, scope, not_local)
+                        .await?;
+                    (target.link, target.tool, Some(target.id))
+                }
+            };
+        *called = Some(upstream.clone());
         let upstream = upstream.as_str();
         let tool_name = upstream_tool.tool.name.to_string();
         let tool = tool_name.as_str();
@@ -644,47 +921,195 @@ impl CodeModeHost for GatewayManager {
             ),
             _ => None,
         };
-        // Input keys must stay unique for the whole run: the protocol seq is.
-        let input_prefix = format!("cm{}", ctx.seq);
+        // Input keys must stay unique for the whole run: the protocol seq is,
+        // but for a call repeated after a sign-in.
+        let input_prefix = question_prefix(ctx.seq, again);
         let input_handle = ctx
             .input
             .as_ref()
             .map(|input| (input, input_prefix.as_str()));
-        let mut outcome = self
-            .execute_upstream_tool_checked_traced(
-                upstream,
-                tool,
-                params,
-                &owner,
-                oauth_subject,
-                Some(propagated_caller_auth(caller)),
-                // The scope names what is behind a link, not the link, and has
-                // been applied to that name above.
-                match linked_id {
-                    Some(_) => None,
-                    None => Some(PropagatedCallerUpstreamScope::new(
-                        self.scope_upstreams(scope).await,
-                    )),
-                },
-                Some(upstream_tool),
-                &checked_contract_hash,
-                destructive_permitted(surface, caller),
-                "forbidden",
-                ctx.trace_context.as_deref(),
-                correlation.as_ref(),
-                input_handle,
-                files.as_ref(),
-                LinkCall {
-                    a2ui_client: ctx.a2ui_client.as_ref(),
-                    ..LinkCall::of(scope)
-                },
-            )
-            .await
-            .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
-            .outcome;
+        let mut outcome = Box::pin(self.execute_upstream_tool_checked_traced(
+            upstream,
+            tool,
+            params,
+            &owner,
+            oauth_subject,
+            Some(propagated_caller_auth(caller)),
+            // The scope names what is behind a link, not the link, and has
+            // been applied to that name above.
+            match linked_id {
+                Some(_) => None,
+                None => Some(PropagatedCallerUpstreamScope::new(
+                    self.scope_upstreams(scope).await,
+                )),
+            },
+            Some(upstream_tool),
+            &checked_contract_hash,
+            destructive_permitted(surface, caller),
+            "forbidden",
+            ctx.trace_context.as_deref(),
+            correlation.as_ref(),
+            input_handle,
+            ctx.progress.as_ref(),
+            files.as_ref(),
+            LinkCall {
+                a2ui_client: ctx.a2ui_client.as_ref(),
+                ..LinkCall::of(scope)
+            },
+            Some((&ctx.labels, &shown_id)),
+        ))
+        .await
+        .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
+        .outcome;
         let trusted = self.trusts_upstream_ui(upstream).await;
         link_ui(&mut outcome, upstream, &drawing_tool, tool_ui, trusted);
+        if let Some(artifacts) = ctx.artifacts.as_ref() {
+            self.keep_returned_files(&mut outcome, surface, scope, artifacts)
+                .await;
+        }
         Ok(outcome)
+    }
+}
+
+impl CodeModeHost for GatewayManager {
+    async fn list_tools(
+        &self,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        include_snippets: bool,
+        use_cache: bool,
+    ) -> Result<ToolsRender, ToolError> {
+        self.code_mode_catalog_for_caller(caller, surface, scope, include_snippets, use_cache, true)
+            .await
+    }
+
+    async fn catalog_proxy_cache(
+        &self,
+        render: &ToolsRender,
+    ) -> Option<Arc<labby_codemode::host::CatalogProxyCache>> {
+        self.cached_catalog_render(&render.fingerprint)
+            .await
+            .filter(|cache| Arc::ptr_eq(&cache.entries, &render.entries))
+            .map(|cache| cache.proxy_sources)
+    }
+
+    async fn call_tool(
+        &self,
+        id: &str,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<ToolCallOutcome, CodeModeCallError> {
+        let started = std::time::Instant::now();
+        let mut upstream = None;
+        let error = match Box::pin(self.call_tool_once(
+            id,
+            params.clone(),
+            caller,
+            surface,
+            scope,
+            &ctx,
+            &mut upstream,
+            false,
+        ))
+        .await
+        {
+            Err(error) if sign_in::wants_sign_in(&error) => error,
+            answered => return answered,
+        };
+        let (Some(upstream), Some(subject)) = (upstream, oauth_subject(caller)) else {
+            return Err(error);
+        };
+        let rights = match caller {
+            _ if caller.is_admin() => SignInRights::Admin,
+            _ if caller.can_execute() => SignInRights::Write,
+            _ => SignInRights::Read,
+        };
+        let help = self.sign_in_help(&upstream, subject, rights).await;
+        if sign_in::lapsed_midway(&error) {
+            return Err(sign_in::explained(
+                error,
+                &help,
+                &upstream,
+                sign_in::RunSignIn::Open,
+            ));
+        }
+        let outcome = if self.signed_in_since(&upstream, subject, started) {
+            sign_in::RunSignIn::Done
+        } else {
+            self.sign_in_during_run(&help, &ctx).await
+        };
+        tracing::info!(
+            surface = surface.tag(),
+            service = "code_mode",
+            action = "upstream.sign_in",
+            upstream = %upstream,
+            outcome = ?outcome,
+            "a Code Mode call needed a new upstream sign-in"
+        );
+        if outcome != sign_in::RunSignIn::Done {
+            return Err(sign_in::explained(error, &help, &upstream, outcome));
+        }
+        match Box::pin(
+            self.call_tool_once(id, params, caller, surface, scope, &ctx, &mut None, true),
+        )
+        .await
+        {
+            // Once is enough: a server that refuses a fresh sign-in would
+            // send the person round in circles.
+            Err(error) if sign_in::wants_sign_in(&error) => {
+                self.sign_in_did_not_help(&upstream, subject, &ctx);
+                let help = self.sign_in_help(&upstream, subject, rights).await;
+                Err(sign_in::explained(
+                    error,
+                    &help,
+                    &upstream,
+                    sign_in::RunSignIn::Open,
+                ))
+            }
+            answered => answered,
+        }
+    }
+
+    async fn keep_artifact(
+        &self,
+        keep: labby_codemode::ArtifactToKeep,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        artifacts: labby_codemode::file_handles::RunArtifacts,
+    ) -> Result<Option<Value>, ToolError> {
+        // This save shows no question, so it may not stand in for one that does.
+        if super::labels::own_service_asks("stash") {
+            return if keep.choice == labby_codemode::StashChoice::Unsaid {
+                Ok(None)
+            } else {
+                Err(ToolError::Sdk {
+                    sdk_kind: "confirmation_required".to_string(),
+                    message: "Labby's settings ask the user before every `labby::stash` call, and `writeArtifact` cannot ask. Call `labby::stash` with `stash.save_file` instead".to_string(),
+                })
+            };
+        }
+        match super::resources::stash_provider(self, surface, scope).await {
+            Ok((token, provider)) => provider.keep_artifact(token, keep, artifacts).await,
+            // Nobody asked, so a run that cannot use the Stash has lost nothing.
+            Err(_) if keep.choice == labby_codemode::StashChoice::Unsaid => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn decide_local(
+        &self,
+        ctx: labby_codemode::ExecCtx,
+        id: &str,
+        params: &Value,
+    ) -> labby_codemode::StepDecision {
+        match super::labels::before_local_call(&ctx, id, params).await {
+            Ok(()) => labby_codemode::StepDecision::Execute,
+            Err(error) => labby_codemode::StepDecision::Refuse(error),
+        }
     }
 
     async fn list_resources(
@@ -703,115 +1128,40 @@ impl CodeModeHost for GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        seen: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
-        super::resources::validate_read_uri(&uri)?;
-        if uri.starts_with("lab://gateway/") || uri == "lab://capabilities" {
-            return super::resources::read_local_resource(self, &uri, caller, scope).await;
-        }
-        if uri.starts_with("stash://") {
-            return super::resources::read_stash_resource(self, &uri, surface, scope).await;
-        }
-        if !scope.allows_resources() {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: "upstream resources are disabled by the Code Mode scope".into(),
-            });
-        }
-        let allowed = self.scope_upstreams(scope).await;
-        let allowed = allowed.as_ref();
-        if let Some(upstream) = uri
-            .strip_prefix("lab://upstream/")
-            .and_then(|rest| rest.split_once('/').map(|(name, _)| name))
-            && allowed.is_none_or(|allowed| allowed.contains(upstream))
-            && let Some(config) = self.upstream_config(upstream).await
-            && config.serves_resources()
-            && config.oauth.is_none()
-        {
-            let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
+        let refused =
+            |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "readResource");
+        let intercepted = self.intercept_resource(&uri, None).await.map_err(refused)?;
+        let Some(mut call) = intercepted else {
+            let result = self
+                .read_resource_direct(uri, caller, surface, scope)
                 .await?;
+            seen(&result);
+            return Ok(result);
+        };
+        call.commit();
+        let result = self
+            .read_resource_direct(uri, caller, surface, scope)
+            .await?;
+        seen(&result);
+        call.respond(result).await.map_err(refused)
+    }
+
+    async fn prompt_server(
+        &self,
+        prompt: &str,
+        caller: &CodeModeCaller,
+        scope: &ToolScope,
+    ) -> Option<String> {
+        let (server, _) = prompt
+            .strip_prefix("prompt::")
+            .map_or_else(|| prompt.split_once('/'), |rest| rest.split_once("::"))?;
+        if self.upstream_config(server).await.is_some() {
+            return None;
         }
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
-        };
-
-        let result = if uri.starts_with("lab://upstream/") {
-            let upstream = uri
-                .strip_prefix("lab://upstream/")
-                .and_then(|rest| rest.split('/').next())
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "invalid_param".to_string(),
-                    message: "resource URI must include an upstream name".to_string(),
-                })?;
-            if allowed.is_some_and(|allowed| !allowed.contains(upstream)) {
-                return Err(ToolError::Sdk {
-                    sdk_kind: "forbidden".to_string(),
-                    message: format!(
-                        "resource upstream `{upstream}` is outside this Code Mode scope"
-                    ),
-                });
-            }
-
-            // OAuth upstreams require the caller's subject-scoped connection,
-            // matching the native MCP resource path. Plain upstreams use the
-            // shared pool path.
-            if let Some(config) = self.upstream_config(upstream).await
-                && config.oauth.is_some()
-            {
-                if !config.serves_resources() {
-                    return Err(ToolError::Sdk {
-                        sdk_kind: "forbidden".into(),
-                        message: format!("resource proxying is disabled for upstream `{upstream}`"),
-                    });
-                }
-                let subject = oauth_subject(caller)
-                    .filter(|subject| !subject.is_empty())
-                    .ok_or_else(|| ToolError::Sdk {
-                        sdk_kind: "forbidden".to_string(),
-                        message: format!(
-                            "resource upstream `{upstream}` requires a caller OAuth subject"
-                        ),
-                    })?;
-                Some(
-                    pool.subject_scoped_read_resource_request_typed(
-                        &config,
-                        subject,
-                        rmcp::model::ReadResourceRequestParams::new(&*uri),
-                    )
-                    .await,
-                )
-            } else {
-                pool.read_upstream_resource_request_allowed_typed(
-                    rmcp::model::ReadResourceRequestParams::new(&*uri),
-                    allowed,
-                )
-                .await
-            }
-        } else if crate::upstream::pool::is_native_ui_uri(&uri) {
-            pool.read_upstream_ui_resource_allowed_typed(&uri, allowed)
-                .await
-        } else {
-            None
-        };
-
-        let result = result.ok_or_else(|| ToolError::Sdk {
-            sdk_kind: "not_found".to_string(),
-            message: format!("resource `{uri}` was not found or is not exposed"),
-        })?;
-        let result = result.map_err(|error| {
-            let (kind, message) = code_mode_capability_error_info(&error);
-            ToolError::Sdk {
-                sdk_kind: kind.to_owned(),
-                message,
-            }
-        })?;
-        serde_json::to_value(result).map_err(|err| {
-            ToolError::internal_message(format!("failed to serialize resource: {err}"))
-        })
+        let linked = self.linked_namespace(server, caller, scope).await;
+        linked.ok().flatten().map(|(link, _)| link)
     }
 
     async fn get_prompt(
@@ -821,120 +1171,33 @@ impl CodeModeHost for GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        seen: &(dyn Fn(&Value) + Sync),
     ) -> Result<Value, ToolError> {
-        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
-            rest.split_once("::")
-        } else {
-            prompt.split_once('/')
-        }
-        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
-        .ok_or_else(|| ToolError::InvalidParam {
-            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
-                .to_string(),
-            param: "prompt".to_string(),
-        })?;
-
-        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
-        let linked = match self.upstream_config(upstream).await {
-            Some(_) => None,
-            None => self.linked_namespace(upstream, caller, scope).await?,
-        };
-        let linked = linked.map(|(link, address)| {
-            let prefix = linked::prompt_prefix(&address);
-            (link, format!("{prefix}{native_name}"))
-        });
-        let (upstream, native_name) = linked
-            .as_ref()
-            .map_or((upstream, native_name), |(link, name)| {
-                (link.as_str(), name.as_str())
-            });
-
-        if self
-            .scope_upstreams(scope)
+        let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "getPrompt");
+        // Anything but an object is refused below, whatever an interceptor says.
+        let mut object = arguments.as_object().cloned();
+        let intercepted = self
+            .intercept_prompt(&prompt, &mut object, None)
             .await
-            .is_some_and(|allowed| !allowed.contains(upstream))
-        {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
-            });
-        }
-
-        let config = self
-            .upstream_config(upstream)
-            .await
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is not configured"),
-            })?;
-        if !config.enabled || config.priority <= 0.0 {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is disabled"),
-            });
-        }
-
-        if !config.proxy_prompts {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
-            });
-        }
-
-        let exposure =
-            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
-        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".into(),
-                message: "prompt is unavailable".into(),
-            });
-        }
-
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
-        };
-
-        let arguments = arguments
-            .as_object()
-            .cloned()
-            .ok_or_else(|| ToolError::InvalidParam {
-                message: "prompt arguments must be an object".to_string(),
-                param: "arguments".to_string(),
-            })?;
-        let params = rmcp::model::GetPromptRequestParams::new(format!("{upstream}/{native_name}"))
-            .with_arguments(arguments);
-
-        let result = if config.oauth.is_some() {
-            let subject = oauth_subject(caller)
-                .filter(|subject| !subject.is_empty())
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "forbidden".to_string(),
-                    message: format!(
-                        "prompt upstream `{upstream}` requires a caller OAuth subject"
-                    ),
-                })?;
-            pool.subject_scoped_get_prompt_typed(&config, subject, params)
-                .await
-                .map_err(prompt_fetch_error)?
-        } else {
-            let owner = runtime_owner(caller, surface);
-            self.ensure_upstream_call_ready(upstream, Some(&owner), None)
+            .map_err(refused)?;
+        let Some(mut call) = intercepted else {
+            let result = self
+                .get_prompt_direct(prompt, arguments, caller, surface, scope)
                 .await?;
-            pool.get_prompt_typed(upstream, params)
-                .await
-                .ok_or_else(|| ToolError::Sdk {
-                    sdk_kind: "not_found".to_string(),
-                    message: format!("prompt `{prompt}` was not found"),
-                })?
-                .map_err(prompt_fetch_error)?
+            seen(&result);
+            return Ok(result);
         };
-
-        serde_json::to_value(result).map_err(|error| {
-            ToolError::internal_message(format!("failed to serialize prompt result: {error}"))
-        })
+        let arguments = if arguments.is_object() {
+            Value::Object(object.unwrap_or_default())
+        } else {
+            arguments
+        };
+        call.commit();
+        let result = self
+            .get_prompt_direct(prompt, arguments, caller, surface, scope)
+            .await?;
+        seen(&result);
+        call.respond(result).await.map_err(refused)
     }
 
     async fn list_skills(
@@ -980,7 +1243,29 @@ impl CodeModeHost for GatewayManager {
                 sdk_kind: "not_found".to_string(),
                 message: "Code Mode Skill provider is unavailable".to_string(),
             })?;
-        provider.read(&uri, caller, scope).await
+        // The same file as `resources/read` of its URI.
+        let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "readSkill");
+        let Some(mut call) = self.intercept_resource(&uri, None).await.map_err(refused)? else {
+            return provider.read(&uri, caller, scope).await;
+        };
+        call.commit();
+        let mut file = provider.read(&uri, caller, scope).await?;
+        let sent = skill_file_as_resource(&file);
+        let answer = call.respond(sent.clone()).await.map_err(refused)?;
+        if answer != sent {
+            let changed = match answer["contents"].as_array().map(Vec::as_slice) {
+                Some([one]) => one,
+                _ => {
+                    let reason = "a skill file must stay one resource".to_owned();
+                    return Err(refused(call.withheld(reason)));
+                }
+            };
+            file["text"] = changed["text"].clone();
+            file["blob"] = changed["blob"].clone();
+            // It was that of the file as its server holds it.
+            file["digest"] = Value::Null;
+        }
+        Ok(file)
     }
 
     /// Buffer one `codemode.step` boundary for the run's `execution_id`.
@@ -1146,7 +1431,7 @@ impl CodeModeHost for GatewayManager {
         // sandbox's own `__codemodeDiscovery` contains for this scope —
         // labby-codemode's `discovery_entry_visible`, the SAME function
         // `build_code_mode_proxy` filters with. This is the security
-        // invariant: `rank_by_similarity` is only ever given scope-allowed
+        // invariant: `rank_top_k_by_similarity_where` is only ever given scope-allowed
         // ids, so it is structurally impossible to return an id the sandbox
         // cannot see.
         let endpoint = config.tei_url.as_deref().expect("configured TEI endpoint");
@@ -1269,7 +1554,12 @@ impl CodeModeHost for GatewayManager {
             .access_token_for_subject(subject)
             .await
             .map_err(crate::gateway::oauth_lifecycle::tool_error_from_oauth)?;
-        Ok(Some(labby_openapi::OpenApiCredential::BearerToken(token)))
+        Ok(Some(labby_openapi::OpenApiCredential::PerRequest(
+            Arc::new(move |request| {
+                let token = token.clone();
+                Box::pin(async move { labby_auth::upstream::dpop::send(request, &token).await })
+            }),
+        )))
     }
 }
 
@@ -1335,6 +1625,7 @@ impl GatewayManager {
         caller: &CodeModeCaller,
         surface: CodeModeSurface,
         scope: &ToolScope,
+        intercepted: Option<&mut InterceptedCall>,
     ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
         let denied = || {
             CodeModeCallError::new(
@@ -1377,6 +1668,9 @@ impl GatewayManager {
                     .with_tool(id.to_string()),
             ));
         }
+        if let Some(call) = intercepted {
+            call.commit();
+        }
         let data = provider.authorize(self, token, params).await?;
         Ok(ToolCallOutcome {
             full_result: None,
@@ -1388,6 +1682,77 @@ impl GatewayManager {
             }),
             ui: None,
         })
+    }
+
+    /// Keep the files a tool returned in the caller's Stash too, where the run
+    /// has one, and say so beside each.
+    async fn keep_returned_files(
+        &self,
+        outcome: &mut ToolCallOutcome,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        artifacts: &labby_codemode::file_handles::RunArtifacts,
+    ) {
+        /// Together, as the tool's own answer waits for them.
+        const LONGEST: Duration = Duration::from_secs(3);
+        let extension = crate::upstream::pool::extensions::FILES_EXTENSION_ID;
+        let Some(saved) = outcome
+            .full_result
+            .as_mut()
+            .and_then(|result| {
+                result
+                    .get_mut("_meta")?
+                    .get_mut(extension)?
+                    .get_mut("saved")?
+                    .as_array_mut()
+            })
+            .filter(|saved| !saved.is_empty())
+        else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + LONGEST;
+        for (at, file) in saved.iter_mut().enumerate() {
+            let text = |key: &str| file.get(key).and_then(Value::as_str).map(str::to_owned);
+            let (Some(artifact_id), Some(name), Some(content_type)) =
+                (text("artifactId"), text("name"), text("mimeType"))
+            else {
+                continue;
+            };
+            // Tools give unrelated files the same name, so each gets its own.
+            let unique = artifact_id.get(artifact_id.len().saturating_sub(8)..);
+            let path = format!("files/{}-{name}", unique.unwrap_or_default());
+            let keep = labby_codemode::ArtifactToKeep {
+                artifact_id,
+                path,
+                content_type,
+                choice: labby_codemode::StashChoice::Unsaid,
+                in_chat: None,
+            };
+            let kept = tokio::time::timeout_at(
+                deadline,
+                self.keep_artifact(keep, surface, scope, artifacts.clone()),
+            )
+            .await;
+            let kept = match kept {
+                Ok(Ok(Some(kept))) => kept,
+                Ok(Ok(None)) => continue,
+                // The file is an artifact all the same.
+                Ok(Err(error)) => serde_json::json!({
+                    "error": {"kind": error.kind(), "message": error.user_message()}
+                }),
+                Err(_) => break,
+            };
+            if let Some(shown) = outcome
+                .value
+                .pointer_mut(&format!("/files/{at}"))
+                .and_then(Value::as_object_mut)
+            {
+                shown.insert("stash".to_owned(), kept.clone());
+            }
+            if let Some(file) = file.as_object_mut() {
+                file.insert("stash".to_owned(), kept);
+            }
+        }
     }
 
     /// Dispatch one of Labby's own services through the host adapter, with the
@@ -1408,7 +1773,9 @@ impl GatewayManager {
         scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
     ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
-        use crate::gateway::code_mode::native::NATIVE_NAMESPACE;
+        use crate::gateway::code_mode::native::{
+            NATIVE_NAMESPACE, NativeInterception, nested_execution_refused, starts_nested_execution,
+        };
         let id = format!("{NATIVE_NAMESPACE}::{tool}");
         let not_found = || {
             Box::new(
@@ -1472,7 +1839,53 @@ impl GatewayManager {
         };
         let mut request = CallToolRequestParams::new(tool.to_string());
         request.arguments = Some(arguments);
+        // Refused before anyone is asked or told about it.
+        if scope.is_scoped() && starts_nested_execution(&request) {
+            return Err(Box::new(
+                CodeModeCallError::from(nested_execution_refused(tool)).with_tool(id.clone()),
+            ));
+        }
+        // Interceptors first: a person is asked about what is sent.
+        let mut intercepted =
+            Box::pin(self.intercept_tool_call(InterceptTarget::Labby, &mut request))
+                .await
+                .map_err(|refusal| Box::new(interceptor_call_error(&refusal, &id)))?;
+        if let Some(call) = intercepted.as_ref()
+            && scope.is_scoped()
+            && starts_nested_execution(&request)
+        {
+            let refusal = call.refused(
+                "that changed the call",
+                "it turned the call into a nested Code Mode run, which this narrowed run may not start",
+            );
+            return Err(Box::new(interceptor_call_error(&refusal, &id)));
+        }
         let input_prefix = format!("cm{}", ctx.seq);
+        if let Some(rules) = LabelRules::current() {
+            super::labels::note_claims(&ctx.labels, &id, &native_tool.tool, &LabelSource::Labby);
+            let called = CalledTool::new(NATIVE_NAMESPACE, &id, tool);
+            super::labels::before_call(
+                &ctx.labels,
+                &rules,
+                &called,
+                rules.undo(&called).as_ref(),
+                &request.arguments.clone().unwrap_or_default(),
+                ctx.input
+                    .as_ref()
+                    .map(|input| (input, input_prefix.as_str())),
+            )
+            .await?;
+        }
+        if let Some(call) = intercepted.as_mut() {
+            call.commit();
+        }
+        let intercepted = intercepted.map(|call| {
+            Arc::new(NativeInterception::new(
+                call,
+                ctx.labels.clone(),
+                id.clone(),
+            ))
+        });
         let mut state_only_rounds = 0_usize;
         for round in 0..crate::upstream::pool::MAX_CODE_MODE_INPUT_ROUNDS {
             let response = provider
@@ -1481,11 +1894,16 @@ impl GatewayManager {
                     request.clone(),
                     scope.is_scoped(),
                     ctx.artifacts.clone(),
+                    intercepted.clone(),
                 )
                 .await
                 .map_err(|error| Box::new(CodeModeCallError::from(error).with_tool(id.clone())))?;
             let required = match response {
                 CallToolResponse::Complete(result) => {
+                    // With interceptors, the host noted it before they saw it.
+                    if intercepted.is_none() {
+                        super::labels::note_own_answer(&ctx.labels, &id, &result);
+                    }
                     if result.is_error == Some(true) {
                         return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
@@ -1580,6 +1998,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         ctx: labby_codemode::ExecCtx,
+        intercepted: Option<&mut InterceptedCall>,
     ) -> Result<ToolCallOutcome, Box<CodeModeCallError>> {
         let provider = self
             .core_provider_client
@@ -1636,12 +2055,33 @@ impl GatewayManager {
             }
             .into());
         }
-        if !params.is_object() {
+        let Some(arguments) = params.as_object() else {
             return Err(ToolError::Sdk {
                 sdk_kind: "invalid_param".to_string(),
                 message: format!("Unraid Core operation `unraid::{tool}` params must be an object"),
             }
             .into());
+        };
+        if let Some(rules) = LabelRules::current() {
+            let namespace = crate::core_provider::CORE_PROVIDER_NAMESPACE;
+            let id = format!("{namespace}::{tool}");
+            let input_prefix = format!("cm{}", ctx.seq);
+            let called = CalledTool::new(namespace, &id, tool);
+            super::labels::before_call(
+                &ctx.labels,
+                &rules,
+                &called,
+                rules.undo(&called).as_ref(),
+                arguments,
+                ctx.input
+                    .as_ref()
+                    .map(|input| (input, input_prefix.as_str())),
+            )
+            .await?;
+        }
+
+        if let Some(call) = intercepted {
+            call.commit();
         }
 
         let request_id = format!(
@@ -1811,7 +2251,9 @@ impl GatewayManager {
             None,
             None,
             None,
+            None,
             LinkCall::default(),
+            None,
         )
         .await
     }
@@ -1828,6 +2270,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
+        again: bool,
     ) -> Result<ToolCallOutcome, ToolError> {
         let owner = runtime_owner(caller, surface);
         let oauth_subject = oauth_subject(caller);
@@ -1838,9 +2281,10 @@ impl GatewayManager {
                 Some(&owner),
                 oauth_subject,
             )
-            .await?;
+            .await
+            .map_err(|error| sign_in::readiness_error(error).into_contract_tool_error())?;
         let contract_hash = CapabilityContract::execution_hash_from_upstream_tool(&tool)?;
-        let input_prefix = format!("cm{}", ctx.seq);
+        let input_prefix = question_prefix(ctx.seq, again);
         let outcome = self
             .execute_upstream_tool_checked_traced(
                 link,
@@ -1859,12 +2303,17 @@ impl GatewayManager {
                 ctx.input
                     .as_ref()
                     .map(|input| (input, input_prefix.as_str())),
+                ctx.progress.as_ref(),
                 None,
                 LinkCall {
                     runs_code: true,
                     response_bytes,
                     ..LinkCall::of(scope)
                 },
+                Some((
+                    &ctx.labels,
+                    &format!("{link}::{}", crate::upstream::pool::linked::CODE_MODE_TOOL),
+                )),
             )
             .await?
             .outcome;
@@ -1888,8 +2337,12 @@ impl GatewayManager {
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
         link: LinkCall<'_>,
+        // `Some` for a call from a script, which is where labels are asked
+        // about and collected, with the tool id the script used.
+        labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
     ) -> Result<CheckedToolCallOutcome, ToolError> {
         self.execute_upstream_tool_checked_inner(
             upstream,
@@ -1906,8 +2359,10 @@ impl GatewayManager {
             trace_context,
             correlation,
             input,
+            progress,
             files,
             link,
+            labels,
         )
         .await
         .map_err(|error| CodeModeCallError::into_contract_tool_error(*error))
@@ -1929,8 +2384,12 @@ impl GatewayManager {
         trace_context: Option<&TraceContext>,
         correlation: Option<&LabbyTraceCorrelation>,
         input: Option<(&labby_codemode::RunInput, &str)>,
+        progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
         link: LinkCall<'_>,
+        // `Some` for a call from a script, which is where labels are asked
+        // about and collected, with the tool id the script used.
+        labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
     ) -> Result<CheckedToolCallOutcome, Box<CodeModeCallError>> {
         let id = format!("{upstream}::{tool}");
         let arguments =
@@ -1954,7 +2413,7 @@ impl GatewayManager {
             None => self
                 .resolve_code_mode_upstream_tool(upstream, tool, Some(owner), oauth_subject)
                 .await
-                .map_err(CodeModeCallError::from)?,
+                .map_err(sign_in::readiness_error)?,
         };
         let previewed_contract_hash =
             CapabilityContract::execution_hash_from_upstream_tool(&previewed_tool)
@@ -1972,9 +2431,84 @@ impl GatewayManager {
             .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
             .into());
         }
+        // Interceptors first: a person is asked about what is sent, not about what
+        // an interceptor then changes.
+        let mut upstream_params = CallToolRequestParams::new(tool.to_string());
+        upstream_params.arguments = Some(arguments);
+        if is_in_process_upstream(upstream)
+            && let Some(auth) = caller_auth.as_ref()
+        {
+            upstream_params.meta = Some(caller_meta(auth, caller_scope.as_ref()));
+        }
+        let outbound_trace = match trace_context {
+            Some(parent) => Some(
+                inject_outbound_tool_trace(&mut upstream_params, parent, correlation).map_err(
+                    |error| {
+                        CodeModeCallError::new(
+                            "server_error",
+                            format!("failed to generate outbound trace context: {error}"),
+                        )
+                        .with_tool(id.clone())
+                        .with_origin(CodeModeErrorOrigin::CodeMode)
+                        .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
+                    },
+                )?,
+            ),
+            None => None,
+        };
+        let target = InterceptTarget::tool(upstream, is_linked_tool(&previewed_tool.tool));
+        let mut intercepted = self
+            .intercept_tool_call(target, &mut upstream_params)
+            .await
+            .map_err(|refusal| interceptor_call_error(&refusal, &id))?;
+        let arguments = upstream_params.arguments.clone().unwrap_or_default();
+        // Last before the send: what the person agrees to is what goes out. It
+        // can take half an hour, so nothing about the connection is read before.
+        let mut connected = true;
+        let from_script = labels.is_some();
+        let labels = match labels {
+            Some((run, shown)) => match LabelRules::current() {
+                Some(rules) => {
+                    let mut called = CalledTool::new(upstream, shown, tool);
+                    connected = self
+                        .name_linked_copy(&rules, &mut called, &previewed_tool.tool, oauth_subject)
+                        .await;
+                    Some((run, called, rules))
+                }
+                None => None,
+            },
+            None => None,
+        };
+        let mut undo = None;
+        if let Some((run, called, rules)) = &labels {
+            undo = undo_label(rules, called, &previewed_tool.tool);
+            // What the settings say about this call itself stands.
+            if !undo.as_ref().is_some_and(|label| {
+                label.undo == Undo::Impossible || label.source == LabelSource::Settings
+            }) && let Some(reached) = self
+                .code_reaches(
+                    rules,
+                    upstream,
+                    &previewed_tool.tool,
+                    &arguments,
+                    oauth_subject,
+                )
+                .await
+            {
+                undo = Some(reached);
+            }
+            super::labels::note_claims(
+                run,
+                &called.shown,
+                &previewed_tool.tool,
+                &LabelSource::Server(upstream.to_owned()),
+            );
+            super::labels::before_call(run, rules, called, undo.as_ref(), &arguments, input)
+                .await?;
+        }
         self.ensure_upstream_tool_runtime_ready(upstream, Some(owner), oauth_subject)
             .await
-            .map_err(CodeModeCallError::from)?;
+            .map_err(sign_in::readiness_error)?;
         // A failed restart keeps the tools but no connection: connect again. If
         // that fails too, the call below says so (`not_connected` and this
         // error, or `rate_limited` during a hold). An OAuth upstream's own
@@ -2004,6 +2538,40 @@ impl GatewayManager {
         } else {
             None
         };
+        // Only now it shows whether the server is a linked Labby, and with that
+        // what else a rule may call the tool, or what its code can reach.
+        if let Some((run, called, rules)) = &labels
+            && !connected
+            && reconnect_error.is_none()
+        {
+            let settled = undo.as_ref().is_some_and(|label| {
+                label.undo == Undo::Impossible || label.source == LabelSource::Settings
+            });
+            let known_sensitive = rules.sensitive(called);
+            let mut called = called.clone();
+            self.name_linked_copy(rules, &mut called, &previewed_tool.tool, oauth_subject)
+                .await;
+            if !settled
+                && (rules
+                    .undo(&called)
+                    .is_some_and(|label| label.undo == Undo::Impossible)
+                    || self
+                        .code_reaches(
+                            rules,
+                            upstream,
+                            &previewed_tool.tool,
+                            &arguments,
+                            oauth_subject,
+                        )
+                        .await
+                        .is_some())
+            {
+                return Err(contract_changed_call_error(&id).into());
+            }
+            if !known_sensitive {
+                super::labels::note_sensitive(run, rules, &called);
+            }
+        }
         let (enabled, upstream_config, pool) = self.published_code_mode_upstream(upstream).await;
         let Some(pool) = pool else {
             return Err(CodeModeCallError::new(
@@ -2031,16 +2599,15 @@ impl GatewayManager {
                 CodeModeCallError::new("not_found", format!("upstream tool `{id}` was not found"))
                     .with_tool(id.clone())
             })?;
-        let mut upstream_params = CallToolRequestParams::new(tool.to_string());
-        upstream_params.arguments = Some(arguments.clone());
-        if is_in_process_upstream(upstream)
-            && let Some(auth) = caller_auth.as_ref()
-        {
-            upstream_params.meta = Some(caller_meta(auth, caller_scope.as_ref()));
-        }
         // Tells a linked Labby that the name is one it listed as behind it.
         let linked = is_linked_tool(&previewed_tool.tool).then_some(&previewed_tool);
-        if linked.is_some() || link.runs_code {
+        // That it came over a link also matters there: only its own user can be
+        // asked on its approval page.
+        let runs_code = link.runs_code
+            || labels.is_some()
+                && runs_linked_code(tool, Some(&arguments))
+                && self.is_linked_labby(upstream, oauth_subject).await;
+        if linked.is_some() || runs_code {
             mark(
                 &mut upstream_params.meta,
                 link.hops.saturating_add(1),
@@ -2063,22 +2630,6 @@ impl GatewayManager {
         if let Some(settings) = link.a2ui_client {
             a2ui::declare_client(&mut upstream_params, settings);
         }
-        let outbound_trace = match trace_context {
-            Some(parent) => Some(
-                inject_outbound_tool_trace(&mut upstream_params, parent, correlation).map_err(
-                    |error| {
-                        CodeModeCallError::new(
-                            "server_error",
-                            format!("failed to generate outbound trace context: {error}"),
-                        )
-                        .with_tool(id.clone())
-                        .with_origin(CodeModeErrorOrigin::CodeMode)
-                        .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
-                    },
-                )?,
-            ),
-            None => None,
-        };
         let caller_is_read_only = caller_auth.as_ref().is_some_and(|auth| {
             !auth.trusted_local
                 && !auth
@@ -2107,6 +2658,21 @@ impl GatewayManager {
                     .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
                     .into());
                 }
+                // Labels were turned on after the check above would have run.
+                // What else a linked Labby calls the tool is not known here.
+                if from_script && labels.is_none() && LabelRules::current().is_some() {
+                    return Err(contract_changed_call_error(&id).into());
+                }
+                // The server may have marked the tool since the person was, or
+                // was not, asked.
+                if let Some((_, called, _)) = &labels
+                    && let Some(rules) = LabelRules::current()
+                    && let Some(now) = undo_label(&rules, called, &current_tool.tool)
+                    && now.undo == Undo::Impossible
+                    && undo.as_ref() != Some(&now)
+                {
+                    return Err(contract_changed_call_error(&id).into());
+                }
                 if caller_is_read_only && !tool_is_explicitly_read_only(current_tool) {
                     return Err(CodeModeCallError::new(
                         "forbidden",
@@ -2125,6 +2691,9 @@ impl GatewayManager {
                 )
                 .map_err(CodeModeCallError::from)
                 .map_err(Box::new)?;
+                if let Some(call) = intercepted.as_mut() {
+                    call.commit();
+                }
                 Ok(CheckedDispatch {
                     safety: upstream_tool_safety(current_tool),
                     contract_hash: current_contract_hash,
@@ -2133,6 +2702,7 @@ impl GatewayManager {
             input,
             files,
             linked,
+            progress,
         );
         let checked =
             instrument_outbound_future(checked_call, outbound_trace.as_ref(), correlation)
@@ -2145,13 +2715,25 @@ impl GatewayManager {
                     }
                     (error, _) => map_checked_call_error(error, &id),
                 })?;
+        // The server's own answer carries its labels, so note them before an
+        // interceptor can change it.
+        if let Some((run, shown, _)) = &labels {
+            super::labels::note_answer(run, &shown.shown, &checked.result, upstream);
+        }
+        let result = match &intercepted {
+            Some(call) => call
+                .respond(checked.result)
+                .await
+                .map_err(|refusal| interceptor_call_error(&refusal, &id))?,
+            None => checked.result,
+        };
         let outcome = self
             .finish_dispatched_tool(
                 Arc::clone(&pool),
                 upstream,
                 tool,
                 checked.checked.safety,
-                Some(Ok(checked.result)),
+                Some(Ok(result)),
             )
             .await?;
         Ok(CheckedToolCallOutcome {
@@ -2333,6 +2915,77 @@ fn native_call_error(
         )
 }
 
+/// The start of the keys of a call's questions. Each question of a run needs its
+/// own, also when the call is repeated after a sign-in.
+fn question_prefix(seq: u64, again: bool) -> String {
+    format!(
+        "cm{seq}{}",
+        if again { super::labels::REPEATED } else { "" }
+    )
+}
+
+fn interceptor_call_error(refusal: &InterceptorRefusal, id: &str) -> CodeModeCallError {
+    let error = CodeModeCallError::new(refusal.kind(), refusal.message())
+        .with_tool(id.to_owned())
+        .with_origin(CodeModeErrorOrigin::Policy);
+    let error = match refusal.recovery() {
+        Some(recovery) => error.with_recovery(recovery),
+        None => error,
+    };
+    error.with_side_effects(if refusal.may_have_run() {
+        CodeModeSideEffectRisk::Possible
+    } else {
+        CodeModeSideEffectRisk::NoneExpected
+    })
+}
+
+/// The answer side of [`GatewayManager::intercept_host_call`]: interceptors see
+/// the value as a tool result's structured content.
+#[allow(clippy::result_large_err)] // The host contract's own error.
+async fn intercept_host_outcome(
+    call: Option<InterceptedCall>,
+    id: &str,
+    mut outcome: ToolCallOutcome,
+) -> Result<ToolCallOutcome, CodeModeCallError> {
+    let Some(call) = call.filter(InterceptedCall::wants_response) else {
+        return Ok(outcome);
+    };
+    let refused = |refusal: InterceptorRefusal| interceptor_call_error(&refusal, id);
+    let sent = CallToolResult::structured(outcome.value);
+    let result = call.respond(sent.clone()).await.map_err(refused)?;
+    // The script gets the structured form. A redaction of the text alone would
+    // be lost on it.
+    if result.content != sent.content && result.structured_content == sent.structured_content {
+        return Err(refused(call.withheld(
+            "the change left the structured content as it was".to_owned(),
+        )));
+    }
+    outcome.value = result.structured_content.ok_or_else(|| {
+        refused(call.withheld("the changed result has no structured content".to_owned()))
+    })?;
+    outcome.full_result = None;
+    Ok(outcome)
+}
+
+/// A file from the Skill provider as the `resources/read` answer it stands for.
+fn skill_file_as_resource(file: &Value) -> Value {
+    let mut content = serde_json::json!({ "uri": file["uri"] });
+    for (from, to) in [
+        ("mime_type", "mimeType"),
+        ("text", "text"),
+        ("blob", "blob"),
+    ] {
+        if !file[from].is_null() {
+            content[to] = file[from].clone();
+        }
+    }
+    serde_json::json!({ "contents": [content] })
+}
+
+fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
+    interceptor_call_error(refusal, id).into_contract_tool_error()
+}
+
 /// A failed prompt fetch. One held after a 429 was never sent, and its own
 /// kind says so.
 fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
@@ -2378,18 +3031,38 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
                 .with_origin(CodeModeErrorOrigin::CodeMode)
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected)
         }
+        CheckedToolCallError::SignInLapsed(error) => {
+            let (kind, message) = code_mode_capability_error_info(&error);
+            sign_in::midway(CodeModeCallError::new(kind, message).with_tool(id.to_string()))
+        }
         CheckedToolCallError::MissingTool => contract_changed_call_error(id),
         CheckedToolCallError::Unavailable => upstream_not_connected_call_error(id),
         CheckedToolCallError::SubjectRequired => CodeModeCallError::new(
             "auth_required", "An authenticated subject is required to connect to this upstream.",
         ).with_tool(id.to_string()),
         CheckedToolCallError::Connect(error) => {
-            if let Some(auth) = error.downcast_ref::<labby_auth::upstream::types::OauthError>() {
-                CodeModeCallError::new(auth.kind(), labby_runtime::agent_error::sanitize_error_text(
-                    &auth.to_string(), MAX_UPSTREAM_MCP_MESSAGE_CHARS,
-                )).with_tool(id.to_string()).with_side_effects(CodeModeSideEffectRisk::NoneExpected)
+            let sign_in = crate::upstream::pool::sign_in_required::connect_needs_sign_in(&error);
+            let auth = error.downcast_ref::<labby_auth::upstream::types::OauthError>();
+            if auth.is_none() && !sign_in {
+                return upstream_not_connected_call_error(id);
+            }
+            let (kind, text) = auth.map_or_else(
+                || ("oauth_needs_reauth", error.to_string()),
+                |auth| (auth.kind(), auth.to_string()),
+            );
+            let error = CodeModeCallError::new(
+                kind,
+                labby_runtime::agent_error::sanitize_error_text(
+                    &text,
+                    MAX_UPSTREAM_MCP_MESSAGE_CHARS,
+                ),
+            )
+            .with_tool(id.to_string())
+            .with_side_effects(CodeModeSideEffectRisk::NoneExpected);
+            if sign_in {
+                sign_in::mark(error)
             } else {
-                upstream_not_connected_call_error(id)
+                error
             }
         }
         CheckedToolCallError::AuthorityChangedAfterDispatch => CodeModeCallError::new(
@@ -2416,6 +3089,9 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
                     ),
                 )
                 .with_tool(id.to_string()),
+                CapabilityCallError::SignInRequired { .. } => sign_in::mark(
+                    CodeModeCallError::new(kind, message).with_tool(id.to_string()),
+                ),
                 _ => CodeModeCallError::upstream_transport_classified(
                     id.to_string(),
                     kind,
@@ -2644,6 +3320,7 @@ fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str
         // the `queue_saturated` outcome the pool already logs/records.
         CapabilityCallError::QueueSaturated { message } => ("queue_saturated", message.clone()),
         CapabilityCallError::RateLimited { message } => ("rate_limited", message.clone()),
+        CapabilityCallError::SignInRequired { message } => ("oauth_needs_reauth", message.clone()),
         CapabilityCallError::ResponseTooLarge { message } => {
             ("response_too_large", message.clone())
         }
@@ -3597,6 +4274,8 @@ mod tests {
             input: None,
             a2ui_client: None,
             artifacts: None,
+            progress: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "fetch", &serde_json::json!({"id": 7}))
             .await
@@ -3638,6 +4317,8 @@ mod tests {
             input: None,
             a2ui_client: None,
             artifacts: None,
+            progress: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "x", &serde_json::json!(1))
             .await
@@ -3657,6 +4338,8 @@ mod tests {
             input: None,
             a2ui_client: None,
             artifacts: None,
+            progress: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(
             ctx,
@@ -3701,6 +4384,8 @@ mod tests {
             input: None,
             a2ui_client: None,
             artifacts: None,
+            progress: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, &huge, &serde_json::json!(1))
             .await
@@ -3733,6 +4418,8 @@ mod tests {
             input: None,
             a2ui_client: None,
             artifacts: None,
+            progress: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3754,6 +4441,8 @@ mod tests {
             input: None,
             a2ui_client: None,
             artifacts: None,
+            progress: None,
+            labels: labby_codemode::labels::RunLabels::default(),
         };
         mgr.record_step(ctx, "s", &serde_json::json!(1))
             .await
@@ -3776,6 +4465,8 @@ mod tests {
                 input: None,
                 a2ui_client: None,
                 artifacts: None,
+                progress: None,
+                labels: labby_codemode::labels::RunLabels::default(),
             },
             "first",
             &serde_json::json!({"value": 1}),

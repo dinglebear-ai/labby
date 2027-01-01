@@ -70,8 +70,12 @@ Consumers must treat unknown kinds as opaque and fall back on `recovery` and
   upstream kept returning `input_required` past Labby's input-round cap
   (including the 10-round cap when Labby answers `input_required` on a legacy
   session's behalf). Labby
-  never returns it for its own confirmation of a proxied upstream tool; it does
-  not confirm those.
+  does not confirm proxied upstream tools, with one exception: with
+  `[mcp.extensions.labels]` on, it is the answer to a Code Mode call that is
+  marked as impossible to undo and that the user did not agree to. Nothing was
+  sent, and `recovery.action` is `do_not_retry`. An app that cannot show that
+  question gets the same kind with an `approval_url` and `expires_in_seconds`, or
+  `input_required_unsupported` where Labby has no address to give.
 - `conflict`: the requested identifier already exists.
 - `forbidden`: caller lacks required scopes; includes `required_scopes`.
 
@@ -207,7 +211,9 @@ Supported code may emit additional stable kinds, including:
   `labby state access migrate` in place of owner setup. A blocked store
   (locked, corrupt, insecure, newer schema, read-only, unavailable) is a real
   outage and stays `service_unavailable`);
-- internal failures: `internal_error`, `server_error`, `decode_error`.
+- internal failures: `internal_error`, `server_error`, `decode_error`;
+- [interceptors](../services/INTERCEPTORS.md): `interceptor_refused` (one said
+  no; 422) and `interceptor_failed` (one that has to run could not; 503).
 
 The emitting subsystem owns the precise remediation text. New stable kinds require
 API mapping tests and documentation.
@@ -234,6 +240,15 @@ Two classifiers look at raw upstream transport failures, on purpose:
   `unauthorized`, `invalid_token`, OAuth wording, …) becomes an envelope that
   carries `recovery.action: reauthenticate` and points the agent at
   `gateway.oauth.start` for that upstream instead of a generic auth failure.
+
+An OAuth upstream called with the caller's own sign-in does not go through these
+text classifiers. The pool reports `CapabilityCallError::SignInRequired` when no
+connection could be made for want of a sign-in, or when the server refused the
+request over HTTP (`401`, or `403` for a missing scope) before any MCP handler saw
+it. That error has `side_effects: none_expected`, and the surfaces answer it with a
+[sign-in link](../services/UPSTREAM.md#sign-in-links): in the app where it can show
+one, else in the error as `sign_in_url`, `expires_in_seconds` and instructions. An
+MCP error or tool result that talks about authentication is never read this way.
 
 Keep the two auth heuristics aligned when either changes; both sites carry
 cross-referencing comments.
@@ -419,5 +434,5 @@ text ends with a ` …[truncated]` marker. See
 
 Error kinds used only by ACP, Registry installers, Marketplace artifacts,
 Fleet/node transport, Deploy-product, or retired Stash surfaces must be removed with those
-features, including stale status-mapping tests. Their historical definitions are
-available in [../archive/retired-labby/current-docs/dev/ERRORS.md](../archive/retired-labby/current-docs/dev/ERRORS.md).
+features, including stale status-mapping tests. Their historical definitions
+remain in Git history.

@@ -182,6 +182,13 @@ pub fn redact_secret_like_segments(input: &str) -> String {
         .into_owned()
 }
 
+/// Redact only what `SECRET_REGEX` matches in full, for text that a person has
+/// to judge: a harmless word that merely starts like a token stays readable.
+#[must_use]
+pub fn redact_known_secrets(input: &str) -> String {
+    SECRET_REGEX.replace_all(input, "[REDACTED]").into_owned()
+}
+
 /// Returns `true` only for fields whose values are credentials or directly
 /// secret-bearing authentication material.
 ///
@@ -442,41 +449,6 @@ pub fn redact_stdio_args(args: &[String]) -> Vec<String> {
     }
 
     redacted
-}
-
-/// Redact the embedded original URI in a `lab://upstream/<name>/...` resource URI.
-pub fn redact_upstream_resource_uri(uri: &str) -> String {
-    let Some(rest) = uri.strip_prefix("lab://upstream/") else {
-        return redact_url(uri);
-    };
-    let Some(slash_pos) = rest.find('/') else {
-        return "lab://upstream/[redacted]".to_string();
-    };
-    let upstream_name = &rest[..slash_pos];
-    let original_uri = &rest[slash_pos + 1..];
-    // Preserve non-sensitive pagination/id query params so observability can
-    // still distinguish resources; only `is_sensitive_key` entries are masked.
-    let redacted_original = redact_uri_or_path(original_uri);
-    format!("lab://upstream/{upstream_name}/{redacted_original}")
-}
-
-fn redact_uri_or_path(value: &str) -> String {
-    if let Ok(parsed) = Url::parse(value) {
-        return redact_parsed_url(parsed);
-    }
-    let (path, query) = match value.split_once('?') {
-        // Strip any `#fragment` from BOTH the path and the query so fragment
-        // content cannot survive into redacted output (under-redaction guard).
-        Some((path, rest)) => (
-            path.split('#').next().unwrap_or(path),
-            Some(rest.split('#').next().unwrap_or(rest)),
-        ),
-        None => (value.split('#').next().unwrap_or(value), None),
-    };
-    match query.map(redact_query_pairs) {
-        Some(q) if !q.is_empty() => format!("{path}?{q}"),
-        _ => path.to_string(),
-    }
 }
 
 fn redact_parsed_url(mut parsed: Url) -> String {
@@ -796,46 +768,6 @@ mod tests {
         assert!(
             !is_sensitive_key("code"),
             "generic error/source-code fields stay observable outside URL query context"
-        );
-    }
-
-    #[test]
-    fn redact_upstream_resource_uri_masks_embedded_credentials() {
-        assert_eq!(
-            redact_upstream_resource_uri(
-                "lab://upstream/demo/https://user:pass@example.com/path?token=secret"
-            ),
-            "lab://upstream/demo/https://example.com/path?token=[redacted]"
-        );
-    }
-
-    #[test]
-    fn redact_upstream_resource_uri_preserves_non_sensitive_query_params() {
-        assert_eq!(
-            redact_upstream_resource_uri(
-                "lab://upstream/demo/https://example.com/items?page=2&limit=50"
-            ),
-            "lab://upstream/demo/https://example.com/items?page=2&limit=50"
-        );
-    }
-
-    #[test]
-    fn redact_upstream_resource_uri_mixed_query_keys() {
-        assert_eq!(
-            redact_upstream_resource_uri(
-                "lab://upstream/demo/https://example.com/items?page=2&api_key=abc"
-            ),
-            "lab://upstream/demo/https://example.com/items?page=2&api_key=[redacted]"
-        );
-    }
-
-    #[test]
-    fn redact_upstream_resource_uri_strips_fragment_after_query() {
-        // A `#fragment` following a query string must not survive into the
-        // redacted output (it could carry sensitive data into logs).
-        assert_eq!(
-            redact_upstream_resource_uri("lab://upstream/demo/items?page=2#token=leak"),
-            "lab://upstream/demo/items?page=2"
         );
     }
 

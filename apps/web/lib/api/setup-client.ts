@@ -280,8 +280,36 @@ export interface SettingsFieldSpec {
   env_override: string | null
   min: number | null
   max: number | null
+  /** The only values an enum takes; suggestions for any other control. */
   options: SettingsOption[]
   example: string | null
+  /** The SettingsGroupSpec it is shown in. */
+  group?: string | null
+  /** Few people need it. */
+  advanced?: boolean
+  /** What holds when nothing is set, where that is one value. */
+  default?: unknown
+  unit?: string | null
+  step?: number | null
+  presets?: SettingsPreset[]
+  /** One case in words, or a value to copy. */
+  for_example?: string | null
+  /** What a change does to the people and apps that use this Labby. */
+  effect?: string | null
+  /** The key of the setting to look at next. */
+  related?: string | null
+  /** Older config.toml keys for the same thing. One that is still set can win. */
+  old_keys?: string[]
+}
+
+export interface SettingsPreset {
+  value: number
+  label: string
+}
+
+export interface SettingsGroupSpec {
+  name: string
+  description: string
 }
 
 export interface SettingsSectionSpec {
@@ -294,6 +322,8 @@ export interface SettingsSectionSpec {
 export interface SettingsSchemaResponse {
   schema_version: number
   sections: SettingsSectionSpec[]
+  /** In the order to show them. */
+  groups?: SettingsGroupSpec[]
   fields: SettingsFieldSpec[]
 }
 
@@ -335,12 +365,6 @@ export interface EnvSettingSpec {
   editable: boolean
 }
 
-export interface SettingsUpdate {
-  services: {
-    built_in_upstream_apis_enabled: boolean
-  }
-}
-
 export const MOCK_SETTINGS_SCHEMA: SettingsSchemaResponse = {
   schema_version: 1,
   sections: [
@@ -352,7 +376,7 @@ export const MOCK_SETTINGS_SCHEMA: SettingsSchemaResponse = {
   fields: [
     { key: 'LABBY_LOG', label: 'Log filter', description: 'Tracing filter directive.', section: 'core', backend: 'env', control: 'text', risk: 'restart', write_policy: 'editable', apply_mode: 'restart', secret: false, required: false, env_override: null, min: null, max: null, options: [], example: 'labby=info' },
     { key: 'LABBY_AUTH_ADMIN_EMAIL', label: 'Administrators', description: 'Emails whose browser sign-in receives full admin access.', section: 'authentication', backend: 'env', control: 'string_list', risk: 'security_sensitive', write_policy: 'editable', apply_mode: 'restart', secret: false, required: true, env_override: null, min: null, max: null, options: [], example: 'owner@example.com' },
-    { key: 'services.built_in_upstream_apis_enabled', label: 'Built-in upstream API services', description: 'Enable bundled external API integrations.', section: 'features', backend: 'config_toml', control: 'bool', risk: 'low', write_policy: 'editable', apply_mode: 'immediate', secret: false, required: false, env_override: null, min: null, max: null, options: [], example: 'true' },
+    { key: 'gateway.auto_reconnect', label: 'Bring lost servers back', description: 'Connect again by itself to a server that went away.', section: 'features', backend: 'config_toml', control: 'bool', risk: 'low', write_policy: 'editable', apply_mode: 'immediate', secret: false, required: false, env_override: null, min: null, max: null, options: [], example: 'false' },
     { key: 'auth', label: 'Auth config', description: 'Redacted auth settings.', section: 'advanced', backend: 'config_toml', control: 'read_only', risk: 'security_sensitive', write_policy: 'secret_write_only_future', apply_mode: 'read_only', secret: true, required: false, env_override: null, min: null, max: null, options: [], example: null },
   ],
 }
@@ -364,9 +388,9 @@ export const MOCK_ENV_SCHEMA: EnvSettingSpec[] = [
 
 function mockSettingsState(section: string, updates: SettingsUpdateEntry[] = []): SettingsState {
   const values: Record<string, unknown> = {
-    LABBY_LOG: 'labby=info,labby_apis=warn',
+    LABBY_LOG: 'labby=info,rmcp=warn',
     LABBY_AUTH_ADMIN_EMAIL: ['owner@example.com'],
-    'services.built_in_upstream_apis_enabled': true,
+    'gateway.auto_reconnect': false,
     auth: { google_client_secret: { has_value: true } },
   }
   for (const update of updates) values[update.key] = update.value
@@ -379,7 +403,7 @@ function mockSettingsState(section: string, updates: SettingsUpdateEntry[] = [])
     sources: {
       LABBY_LOG: { source: 'env', overridden_by_env: null },
       LABBY_AUTH_ADMIN_EMAIL: { source: 'env', overridden_by_env: null },
-      'services.built_in_upstream_apis_enabled': { source: 'config_toml', overridden_by_env: null },
+      'gateway.auto_reconnect': { source: 'config_toml', overridden_by_env: null },
       auth: { source: 'config_toml', overridden_by_env: null },
     },
   }
@@ -449,20 +473,6 @@ export const setupApi = {
       return Promise.resolve(structuredClone(MOCK_ENV_SCHEMA))
     }
     return setupAction<EnvSettingSpec[]>('settings.env_schema', {}, signal)
-  },
-
-  settingsUpdate(patch: SettingsUpdate, signal?: AbortSignal): Promise<SettingsState> {
-    if (USE_MOCK_DATA) {
-      signal?.throwIfAborted?.()
-      return Promise.resolve(mockSettingsState('features', [
-        {
-          key: 'services.built_in_upstream_apis_enabled',
-          value: patch.services.built_in_upstream_apis_enabled,
-          previous: null,
-        },
-      ]))
-    }
-    return setupAction<SettingsState>('settings.update', { ...patch, confirm: true }, signal)
   },
 
   draftGet(signal?: AbortSignal): Promise<{ entries: DraftEntry[] }> {

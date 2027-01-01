@@ -7,6 +7,7 @@ use std::sync::Arc;
 use labby_runtime::gateway_config::UpstreamConfig;
 
 use crate::gateway::code_mode::split_namespaced_id;
+use crate::gateway::sign_in::is_sign_in_kind;
 use crate::upstream::pool::{
     CatalogKnowledge, UpstreamPool, tool_is_mcp_app_host_visible_for_config,
     upstream_has_mcp_app_ui_owner_for_config,
@@ -101,6 +102,23 @@ pub enum CallbackToolLookup {
     SiblingOfMcpApp,
 }
 
+/// Why no tool could be looked up for a widget's callback.
+#[derive(Debug)]
+pub struct CallbackLookupError {
+    pub error: ToolError,
+    /// The server that offered the tool until its sign-in lapsed.
+    pub sign_in: Option<String>,
+}
+
+impl From<ToolError> for CallbackLookupError {
+    fn from(error: ToolError) -> Self {
+        Self {
+            error,
+            sign_in: None,
+        }
+    }
+}
+
 impl GatewayManager {
     pub async fn resolve_widget_callback_tool_candidates_scoped(
         &self,
@@ -109,13 +127,14 @@ impl GatewayManager {
         owner: Option<&UpstreamRuntimeOwner>,
         oauth_subject: Option<&str>,
         lookup: CallbackToolLookup,
-    ) -> Result<Vec<(String, UpstreamTool)>, ToolError> {
+    ) -> Result<Vec<(String, UpstreamTool)>, CallbackLookupError> {
         let (cfg, pool) = self.published_config_and_pool().await;
         let Some(pool) = pool else {
             return Ok(Vec::new());
         };
 
         let mut matches = Vec::new();
+        let mut lapsed = None;
         for upstream in cfg.upstream.iter().filter(|upstream| {
             upstream.enabled
                 && is_routable(upstream.priority)
@@ -129,8 +148,26 @@ impl GatewayManager {
             // transport error. OAuth is the exception because its catalog is
             // never global; ensure only that subject-scoped cache here.
             if upstream.oauth.is_some() {
-                self.ensure_upstream_tool_runtime_ready(&upstream.name, owner, oauth_subject)
-                    .await?;
+                let ready = self
+                    .ensure_upstream_tool_runtime_ready(&upstream.name, owner, oauth_subject)
+                    .await;
+                if let Err(error) = ready {
+                    if !is_sign_in_kind(error.kind()) {
+                        return Err(error.into());
+                    }
+                    // Its sign-in is gone. That matters if the tool was its;
+                    // otherwise another server may have the tool.
+                    if oauth_subject.is_some_and(|subject| {
+                        pool.subject_last_saw_tool(&upstream.name, subject, tool)
+                    }) {
+                        return Err(CallbackLookupError {
+                            error,
+                            sign_in: Some(upstream.name.clone()),
+                        });
+                    }
+                    lapsed.get_or_insert(error);
+                    continue;
+                }
             }
             if lookup == CallbackToolLookup::LegacyAnyExposed {
                 if let Some(candidate) =
@@ -181,6 +218,11 @@ impl GatewayManager {
             if matched {
                 matches.push((upstream.name.clone(), candidate.clone()));
             }
+        }
+        if matches.is_empty()
+            && let Some(error) = lapsed
+        {
+            return Err(error.into());
         }
         matches.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(matches)

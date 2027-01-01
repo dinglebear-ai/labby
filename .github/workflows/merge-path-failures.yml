@@ -1,6 +1,6 @@
 name: Merge-path failure report
 
-# Pull requests skip the extended suites (gateway-only shards, MCP focused
+# Pull requests skip the extended suites (MCP focused
 # regressions, MSRV, slices, macOS installers, conformance outside their own
 # inputs), Live E2E, the Rust CodeQL scan, and most ARM64 smokes. Those run on
 # pushes to main and on schedule instead, so a failure there must not be
@@ -19,6 +19,7 @@ on:
       - Rust coverage
       - Native Linux ARM64 package smoke
       - CodeQL
+      - MCP upstream drift
     types: [completed]
     branches: [main]
 

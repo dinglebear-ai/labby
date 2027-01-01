@@ -410,6 +410,8 @@ pub fn origin_for_kind(kind: &str) -> AgentErrorOrigin {
         "forbidden"
         | "permission_denied"
         | "app_disabled"
+        | "interceptor_refused"
+        | "interceptor_failed"
         | "confirmation_required"
         | "input_required_unsupported"
         | "input_timeout"
@@ -698,6 +700,18 @@ pub fn recovery_for_kind(
             action: AgentRecoveryAction::Confirm,
             same_arguments: AgentSameArgumentsRetry::Never,
             guidance: "Obtain explicit user confirmation and retry through the confirmed destructive-action path.".to_string(),
+            retry_after_ms: None,
+        },
+        "interceptor_refused" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::ReviseAndRetry,
+            same_arguments: AgentSameArgumentsRetry::Never,
+            guidance: "An interceptor the operator set up refused this. Read its reason in the message and change the request to meet it, or ask the user. Do not look for a way around it.".to_string(),
+            retry_after_ms: None,
+        },
+        "interceptor_failed" => AgentRecoveryAdvice {
+            action: AgentRecoveryAction::InspectAndEscalate,
+            same_arguments: AgentSameArgumentsRetry::Conditional,
+            guidance: "An interceptor the operator requires could not run, so Labby held this back. Tell the user; gateway.interceptors.status shows which one and why. Retry once it works.".to_string(),
             retry_after_ms: None,
         },
         "input_required_unsupported" => AgentRecoveryAdvice {

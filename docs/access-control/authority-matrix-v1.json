@@ -121,6 +121,9 @@
     "stash": {
       "ownerScopes": ["team", "project", "personal"]
     },
+    "memory": {
+      "ownerScopes": ["personal"]
+    },
     "agent": {
       "ownerScopes": ["team", "project", "personal"]
     },
@@ -226,6 +229,13 @@
     {
       "service": "snippets",
       "resourceFamily": "snippet",
+      "readCapability": "scope.read",
+      "operateCapability": "scope.operate",
+      "manageCapability": "scope.manage"
+    },
+    {
+      "service": "memory",
+      "resourceFamily": "memory",
       "readCapability": "scope.read",
       "operateCapability": "scope.operate",
       "manageCapability": "scope.manage"

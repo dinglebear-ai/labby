@@ -40,6 +40,8 @@ use rmcp::service::{PeerRequestOptions, RequestContext};
 use rmcp::{ErrorData, RoleServer};
 use serde_json::{Value, json};
 
+#[cfg(feature = "gateway")]
+use labby_gateway::upstream::pool::openai_forms;
 use labby_runtime::agent_error::AgentErrorContext;
 
 /// Deadline for one forwarded legacy request when the caller has no configured
@@ -355,6 +357,11 @@ fn missing_capability(
     request: &InputRequest,
 ) -> Option<&'static str> {
     match request {
+        // An older client declares only the extension for these.
+        #[cfg(feature = "gateway")]
+        InputRequest::Elicitation(request) if openai_forms::is_extended(request) => {
+            (!openai_forms::supported(capabilities)).then_some(openai_forms::ELICITATION_EXTENSION)
+        }
         InputRequest::Elicitation(request) => {
             let elicitation = capabilities.elicitation.as_ref();
             match &request.params {
@@ -391,6 +398,9 @@ async fn send_legacy_request(
 ) -> Result<Value, ErrorData> {
     let method = request_method(request);
     let outbound = match request.clone() {
+        #[cfg(feature = "gateway")]
+        InputRequest::Elicitation(request) => openai_forms::for_older_client(request),
+        #[cfg(not(feature = "gateway"))]
         InputRequest::Elicitation(request) => ServerRequest::ElicitRequest(request),
         InputRequest::CreateMessage(request) => ServerRequest::CreateMessageRequest(request),
         InputRequest::ListRoots(request) => ServerRequest::ListRootsRequest(request),

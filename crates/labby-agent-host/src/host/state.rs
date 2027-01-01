@@ -50,6 +50,7 @@ use super::replay::{DedupeWindow, ReplayRing};
 use super::terminal::Login;
 use super::window::{Incoming, Out, Windows};
 use super::{Chore, GoBack, Job, Limits, Reopen, Rewind, Unset};
+use crate::summary::notices;
 use crate::usage::{Ending, Event, EventKind, Place, Usage, UsageRow};
 use crate::{AccountId, ForkPoint, OwnerId, ProviderKind, SessionExtras, SessionId, SessionRecord};
 
@@ -66,6 +67,7 @@ mod past_use;
 pub(super) mod plugins;
 mod replies;
 mod sign_in;
+mod summary;
 mod tcp;
 mod telemetry;
 mod waiting;
@@ -206,6 +208,8 @@ pub(super) struct SessionEntry {
     pub(super) extras_unsaved: bool,
     /// A [`Job::PersistExtras`] waits that will keep what they are by then.
     extras_queued: bool,
+    /// What its agent was told that the person had Labby remember.
+    pub(super) told: crate::remembered::Told,
     /// The draft changed, and is written soon.
     draft_unsaved: bool,
     /// The copies of clients' plugins, by customization id.
@@ -497,6 +501,8 @@ pub(super) struct Core {
     canvases: HashMap<String, canvases::CanvasEntry>,
     /// Where the artifacts that agents make are kept, if anywhere.
     pub(super) keeping: Option<super::keeping::Keeping>,
+    /// Finds what people had Labby remember.
+    pub(super) recaller: Option<Arc<dyn crate::Recaller>>,
     folders: folders::Folders,
     chores: mpsc::UnboundedSender<Chore>,
     /// What they are read from, until something does them.
@@ -612,6 +618,7 @@ impl Core {
             changesets: HashMap::new(),
             canvases: HashMap::new(),
             keeping: None,
+            recaller: None,
             folders: HashMap::new(),
             chores,
             chores_waiting: Some(waiting),
@@ -1455,9 +1462,13 @@ impl Core {
             return;
         };
         let state = &self.sessions[&uri].state;
-        let marked = |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD);
+        let marked =
+            |meta: &Map<String, Value>| meta.contains_key(HISTORY_UNREAD) || notices::unread(meta);
         if state.default_chat.as_deref() == Some(chat) && state.meta.as_ref().is_some_and(marked) {
-            let told = self.update_meta(&uri, |meta| drop(meta.remove(HISTORY_UNREAD)));
+            let told = self.update_meta(&uri, |meta| {
+                meta.remove(HISTORY_UNREAD);
+                notices::reading(meta);
+            });
             if let Err(error) = told {
                 tracing::debug!(surface = "agent_host", error, "session metadata skipped");
             }
@@ -1614,6 +1625,7 @@ impl Core {
                 record,
                 extras,
                 extras_queued: false,
+                told: crate::remembered::Told::default(),
                 draft_unsaved: false,
                 extras_unread: false,
                 extras_unsaved: false,
@@ -3305,6 +3317,7 @@ impl Core {
             self.keep_waiting(channel, action, source);
             self.record_turn(channel, action);
             self.record_step(channel, action);
+            self.count_usage(channel, action);
         }
         let notify_mapper = source == Source::Client
             || (source == Source::Host
@@ -4177,6 +4190,30 @@ impl Core {
         Some(record.clone())
     }
 
+    /// Note the `facts` that go to the agent of `uri` with the message that
+    /// starts `turn` of `chat`, or with the message `steer` into it, without
+    /// those it has read. Returns the ones that go.
+    pub(super) fn told(
+        &mut self,
+        uri: &str,
+        chat: &str,
+        turn: &str,
+        steer: Option<&str>,
+        facts: Vec<String>,
+    ) -> Vec<String> {
+        let state = self.chats.get(chat).map(|chat| &chat.state);
+        let is_there = |id: &str| {
+            state.is_some_and(|it| {
+                let open = it.active_turn.as_ref().is_some_and(|turn| turn.id == id);
+                open || it.turns.iter().any(|turn| turn.id == id)
+            })
+        };
+        self.sessions
+            .get_mut(uri)
+            .map(|entry| entry.told.add(turn, steer, facts, is_there))
+            .unwrap_or_default()
+    }
+
     pub(super) fn set_attached(
         &mut self,
         uri: &str,
@@ -4230,15 +4267,10 @@ impl Core {
         uri: &str,
         change: impl FnOnce(&mut Map<String, Value>),
     ) -> Result<u64, String> {
-        let mut meta = self
-            .sessions
-            .get(uri)
-            .ok_or("unknown channel")?
-            .state
-            .meta
-            .clone()
-            .unwrap_or_default();
+        let before = &self.sessions.get(uri).ok_or("unknown channel")?.state.meta;
+        let mut meta = before.clone().unwrap_or_default();
         change(&mut meta);
+        self.summarize(uri, before.as_ref(), &mut meta);
         self.dispatch_server(
             uri,
             StateAction::SessionMetaChanged(ahp_types::actions::SessionMetaChangedAction {

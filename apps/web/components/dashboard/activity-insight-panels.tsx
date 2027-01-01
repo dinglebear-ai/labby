@@ -2,12 +2,12 @@
 
 import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { Bot, Globe, HardDrive, Network, TrendingDown } from 'lucide-react'
+import { Bot, Globe, HardDrive, TrendingDown } from 'lucide-react'
 import { useMayOpenPage } from '@/components/auth/page-access'
 import { DashboardPanel } from './panel'
 import { MetricBarList } from './metric-bars'
 import { readableTarget } from '@/lib/dashboard/readable-target'
-import { DASH_METRIC_SM, dashPill } from './ui'
+import { dashPill } from './ui'
 import { formatCompactNumber, WINDOW_LABELS } from '@/lib/dashboard/dashboard-metrics'
 import type {
   ActorKind,
@@ -165,49 +165,6 @@ export function MostActivePanel({
           )}
         </ul>
       )}
-    </DashboardPanel>
-  )
-}
-
-function FanOutStat({ value, label }: { value: ReactNode; label: string }) {
-  return (
-    <div>
-      <p className={cn(DASH_METRIC_SM, 'text-aurora-text-primary')}>{value}</p>
-      <p className="mt-1 text-xs text-aurora-text-muted">{label}</p>
-    </div>
-  )
-}
-
-/** Code Mode fan-out — orchestrated multi-tool execute runs. */
-export function FanOutPanel({
-  fanOut,
-  collected = true,
-}: {
-  fanOut: DashboardMetrics['fan_out']
-  collected?: boolean
-}) {
-  const pct = (rate: number) => `${Math.round(rate * 100)}%`
-  if (!collected) {
-    return (
-      <DashboardPanel title="Code Mode fan-out" icon={<Network className="size-4" />}>
-        <p className="text-sm text-aurora-text-muted">Fan-out telemetry is not collected.</p>
-      </DashboardPanel>
-    )
-  }
-  return (
-    <DashboardPanel
-      title="Code Mode fan-out"
-      icon={<Network className="size-4" />}
-      meta={`${pct(fanOut.truncation_rate)} truncated · retained sample`}
-    >
-      <div className="grid grid-cols-3 gap-x-4 gap-y-4">
-        <FanOutStat value={formatCompactNumber(fanOut.total_calls)} label="Fanned-out" />
-        <FanOutStat value={formatCompactNumber(fanOut.runs)} label="Execute runs" />
-        <FanOutStat value={fanOut.avg_calls_per_run} label="Avg / run" />
-        <FanOutStat value={fanOut.max_calls_in_run} label="Max in run" />
-        <FanOutStat value={pct(fanOut.timeout_rate)} label="Timeout rate" />
-        <FanOutStat value={formatCompactNumber(fanOut.artifact_writes)} label="Artifacts" />
-      </div>
     </DashboardPanel>
   )
 }

@@ -16,7 +16,7 @@ use std::time::Instant;
 use labby_codemode::error::ToolError as CodeModeToolError;
 use labby_codemode::{
     CodeModeExecutedCall, CodeModeExecutionError, CodeModeExecutionResponse, MAX_SOURCE_BYTES,
-    SERVICE as CODE_MODE_SERVICE,
+    RunProgress, SERVICE as CODE_MODE_SERVICE,
 };
 use labby_runtime::catalog_notify::SOURCE_MCP_CALL_CODEMODE;
 use rmcp::ErrorData;
@@ -43,14 +43,17 @@ use crate::mcp::result_format::{
 };
 use crate::mcp::server::LabMcpServer;
 use crate::mcp::trace_context::request_trace_context;
+use labby_gateway::labels::run_meta;
 
+/// `_meta` entries with the labels a run touched; its followers need them too.
+type LabelsMeta = serde_json::Map<String, Value>;
 type SharedCodeModeResult = Result<CodeModeExecutionResponse, Box<CodeModeExecutionError>>;
 
 /// How a leader's turn ended, as its followers see it.
 #[derive(Clone)]
 enum InflightCodeModeOutcome {
     /// The run ended by itself; its result, success or error, is everyone's.
-    Finished(Box<SharedCodeModeResult>),
+    Finished(Box<SharedCodeModeResult>, LabelsMeta),
     /// The leader's own request went away first. That says nothing about the
     /// followers' requests, so one of them runs the code next.
     Abandoned,
@@ -58,6 +61,8 @@ enum InflightCodeModeOutcome {
 
 struct InflightCodeModeExecution {
     leader_execution_id: String,
+    /// What the leading run is doing, for its followers to report.
+    progress: RunProgress,
     outcome: Mutex<Option<InflightCodeModeOutcome>>,
     notify: Notify,
 }
@@ -83,7 +88,7 @@ enum CodeModeTurn {
     /// Executes, publishing to followers when it leads.
     Execute(Option<CodeModeInflightLeader>),
     /// Takes the result of the leader with this execution id.
-    Joined(String, Box<SharedCodeModeResult>),
+    Joined(String, Box<SharedCodeModeResult>, LabelsMeta),
 }
 
 /// Decide whether this run may share one execution with identical concurrent
@@ -97,9 +102,10 @@ fn code_mode_execution_role(
     scope: &ToolScope,
     key: String,
     execution_id: &str,
+    progress: &RunProgress,
 ) -> InflightCodeModeRole {
     if scope.is_read_only() {
-        begin_code_mode_execution(key, execution_id.to_string())
+        begin_code_mode_execution(key, execution_id.to_string(), progress.clone())
     } else {
         InflightCodeModeRole::Solo
     }
@@ -144,7 +150,11 @@ fn code_mode_dedup_key(
     ]))
 }
 
-fn begin_code_mode_execution(key: String, execution_id: String) -> InflightCodeModeRole {
+fn begin_code_mode_execution(
+    key: String,
+    execution_id: String,
+    progress: RunProgress,
+) -> InflightCodeModeRole {
     let mut inflight = code_mode_inflight()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -153,6 +163,7 @@ fn begin_code_mode_execution(key: String, execution_id: String) -> InflightCodeM
     }
     let entry = Arc::new(InflightCodeModeExecution {
         leader_execution_id: execution_id,
+        progress,
         outcome: Mutex::new(None),
         notify: Notify::new(),
     });
@@ -190,8 +201,11 @@ struct CodeModeInflightLeader {
 }
 
 impl CodeModeInflightLeader {
-    fn complete(mut self, result: &SharedCodeModeResult) {
-        self.publish(InflightCodeModeOutcome::Finished(Box::new(result.clone())));
+    fn complete(mut self, result: &SharedCodeModeResult, labels: LabelsMeta) {
+        self.publish(InflightCodeModeOutcome::Finished(
+            Box::new(result.clone()),
+            labels,
+        ));
         self.completed = true;
     }
 
@@ -839,13 +853,18 @@ impl LabMcpServer {
             .extensions
             .get::<crate::mcp::codemode_input::CodeModeInputHandle>()
             .cloned();
-        let mut broker = CodeModeBroker::new(Some(manager.as_ref()));
+        let progress = crate::mcp::codemode_progress::of(context);
+        let mut broker =
+            CodeModeBroker::new(Some(manager.as_ref())).with_progress(progress.clone());
         if let Some(handle) = &input_handle {
             let input: Arc<dyn labby_codemode::CodeModeInputBroker> = handle.0.clone();
             broker = broker.with_input_broker(input);
         }
         let a2ui_client = crate::mcp::a2ui_extension::client_settings(context);
         broker = broker.with_a2ui_client(a2ui_client.clone());
+        if let Some(page) = self.run_approval_page(context).await {
+            broker = broker.with_approval_page(page);
+        }
         // What a hosted agent saves shows beside its chat.
         let hosted = crate::mcp::context::access_token_id_from_extensions(&context.extensions)
             .and_then(crate::dispatch::agent_host::artifact_saved);
@@ -891,6 +910,7 @@ impl LabMcpServer {
                 &capability_filter,
                 dedup_key.clone(),
                 &execution_id,
+                &progress,
             ) {
                 InflightCodeModeRole::Solo => break CodeModeTurn::Execute(None),
                 InflightCodeModeRole::Leader(leader) => break CodeModeTurn::Execute(Some(leader)),
@@ -909,21 +929,29 @@ impl LabMcpServer {
                 leader_execution_id = %entry.leader_execution_id,
                 "joining identical in-flight read-only Code Mode execution"
             );
+            progress.follow(&entry.progress);
             let outcome = tokio::select! {
                 biased;
                 () = context.ct.cancelled() => {
-                    InflightCodeModeOutcome::Finished(Box::new(Err(Box::new(cancellation_error()))))
+                    InflightCodeModeOutcome::Finished(
+                        Box::new(Err(Box::new(cancellation_error()))),
+                        LabelsMeta::new(),
+                    )
                 }
                 outcome = await_code_mode_execution(&entry) => outcome,
             };
-            if let InflightCodeModeOutcome::Finished(result) = outcome {
-                break CodeModeTurn::Joined(entry.leader_execution_id.clone(), result);
+            if let InflightCodeModeOutcome::Finished(result, labels) = outcome {
+                break CodeModeTurn::Joined(entry.leader_execution_id.clone(), result, labels);
             }
+            progress.unfollow();
         };
         // A joined run is persisted by the leader that executed it.
         let executes = matches!(&turn, CodeModeTurn::Execute(_));
-        let (execution_id, broker_result) = match turn {
-            CodeModeTurn::Joined(leader_execution_id, result) => (leader_execution_id, *result),
+        let run_labels = broker.labels();
+        let (execution_id, broker_result, labels) = match turn {
+            CodeModeTurn::Joined(leader_execution_id, result, labels) => {
+                (leader_execution_id, *result, labels)
+            }
             CodeModeTurn::Execute(leader) => {
                 // Keep runner state out of the enclosing MCP dispatch future.
                 // The runner's catalog lookups share the same Tokio worker.
@@ -948,12 +976,12 @@ impl LabMcpServer {
                         // SharedCodeModeResult with every waiter.
                         let result = result.map_err(Box::new);
                         if let Some(leader) = leader {
-                            leader.complete(&result);
+                            leader.complete(&result, run_meta(&run_labels));
                         }
                         result
                     }
                 };
-                (execution_id, result)
+                (execution_id, result, run_meta(&run_labels))
             }
         };
         self.notify_possible_tool_change(SOURCE_MCP_CALL_CODEMODE)
@@ -1030,6 +1058,7 @@ impl LabMcpServer {
                 });
                 let mut result = CallToolResult::error(vec![ContentBlock::text(env.to_string())]);
                 result.structured_content = Some(structured);
+                super::labels::label_run(&mut result, labels, notice_budget);
                 bound_upstream_content(&mut result, notice_budget);
                 notice_control.attach(&mut result, notice_budget).await;
                 return Ok(result);
@@ -1169,6 +1198,7 @@ impl LabMcpServer {
             self.route_scope.exposes_resources(),
         );
         response_budget::echo(&mut result, response_budget);
+        super::labels::label_run(&mut result, labels, notice_budget);
         bound_upstream_content(&mut result, notice_budget);
         notice_control.attach(&mut result, notice_budget).await;
         // After what the response budget bounds: a surface is the client's to
@@ -1242,6 +1272,6 @@ pub(crate) use description::{
 #[cfg(test)]
 mod tests;
 
-mod response_budget;
+pub(super) mod response_budget;
 mod upstream_budget;
 use upstream_budget::bound_upstream_content;

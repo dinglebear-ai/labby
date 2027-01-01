@@ -210,6 +210,7 @@ async fn auth_protected_resource_metadata(
                 )],
                 scopes_supported: route.scopes,
                 bearer_methods_supported: vec!["header".to_string()],
+                dpop_signing_alg_values_supported: labby_auth::dpop::advertised_algorithms(),
             },
         ));
     }
@@ -227,6 +228,7 @@ async fn auth_protected_resource_metadata(
             )],
             scopes_supported: auth_state.config.scopes_supported.clone(),
             bearer_methods_supported: vec!["header".to_string()],
+            dpop_signing_alg_values_supported: labby_auth::dpop::advertised_algorithms(),
         },
     ))
 }
@@ -285,6 +287,7 @@ async fn protected_route_metadata_response(
         )],
         scopes_supported: route.scopes,
         bearer_methods_supported: vec!["header".to_string()],
+        dpop_signing_alg_values_supported: labby_auth::dpop::advertised_algorithms(),
     })
 }
 
@@ -534,6 +537,9 @@ fn build_v1_router(
         #[cfg(feature = "gateway")]
         if state.enabled_services.contains("discover") {
             v1 = v1.nest("/discover", services::discover::routes(state.clone()));
+        }
+        if state.enabled_services.contains("memory") {
+            v1 = v1.nest("/memory", services::memory::routes(state.clone()));
         }
     } else {
         #[cfg(feature = "skills")]
@@ -1053,6 +1059,21 @@ pub(crate) fn build_router_with_external_auth(
         let browser_oauth = crate::api::upstream_oauth::browser_routes(state.clone());
         let well_known_oauth = crate::api::upstream_oauth::well_known_routes(state.clone());
         route_group = route_group.merge(browser_oauth).merge(well_known_oauth);
+        if credential_auth_configured {
+            use crate::api::upstream_oauth::sign_in;
+            route_group = route_group.merge(sign_in::routes().map_router(|router| {
+                router
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        platform_admin_elevation::elevate,
+                    ))
+                    .route_layer(make_auth_layer(true))
+                    .route_layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        sign_in::explain_login,
+                    ))
+            }));
+        }
         route_group = route_group.merge(services::agent_host::webhooks::public_routes());
     }
     if !integrated_trusted_host {
@@ -1504,6 +1525,7 @@ fn build_cors_layer(config_origins: &[String]) -> CorsLayer {
             CONTENT_TYPE,
             HeaderName::from_static("x-request-id"),
             HeaderName::from_static(labby_auth::session::BROWSER_CSRF_HEADER_NAME),
+            HeaderName::from_static(labby_auth::dpop::server::PROOF_HEADER),
         ])
 }
 
@@ -1598,8 +1620,8 @@ mod tests {
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
             name @ ("a2ui" | "access" | "artifacts" | "browser" | "discover" | "doctor"
-            | "gateway" | "oauth_relay" | "server_logs" | "setup" | "skill_sources"
-            | "snippets") => service_dispatch_path(name),
+            | "gateway" | "memory" | "oauth_relay" | "server_logs" | "setup"
+            | "skill_sources" | "snippets") => service_dispatch_path(name),
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),
@@ -4090,6 +4112,7 @@ mod tests {
                     token_endpoint_auth_methods: Vec::new(),
                     jwks: None,
                     jwks_uri: None,
+                    dpop_bound_access_tokens: false,
                 })
                 .await
                 .unwrap();
@@ -5376,6 +5399,7 @@ mod tests {
                 identity_issuer: None,
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap();
         let app = build_router(
@@ -6150,6 +6174,7 @@ mod tests {
                 identity_issuer: Some("https://accounts.google.com".to_string()),
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .unwrap()
     }

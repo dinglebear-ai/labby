@@ -217,13 +217,6 @@ impl GatewayManager {
             .collect()
     }
 
-    /// Approve a pending import by name: move from `upstream_pending` into `upstream`
-    /// with `enabled = false` (same as auto-import — operator must explicitly enable).
-    pub async fn approve_pending_import(&self, name: &str) -> Result<PendingImportView, ToolError> {
-        self.approve_pending_import_scoped(name, GatewayEnrichmentScope::default())
-            .await
-    }
-
     pub(crate) async fn approve_pending_import_scoped(
         &self,
         name: &str,

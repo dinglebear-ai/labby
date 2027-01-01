@@ -403,6 +403,7 @@ fn oauth_claims(resource: &str, issuer: &str, scope: &str) -> AccessClaims {
         identity_issuer: Some("https://accounts.google.com".to_string()),
         identity_credential_id: None,
         grant_family: None,
+        cnf: None,
     }
 }
 

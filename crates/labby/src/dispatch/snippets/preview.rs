@@ -428,12 +428,6 @@ fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ToolError> 
     })
 }
 
-fn outcome_json(outcome: super::dispatch::SnippetExecutionOutcome) -> Result<Value, ToolError> {
-    let mut response = crate::dispatch::helpers::to_json(outcome.display_response)?;
-    response["receipt_status"] = json!(outcome.receipt_status);
-    Ok(response)
-}
-
 pub(super) async fn guarded_exec(
     manager: Option<&GatewayManager>,
     name: &str,
@@ -452,12 +446,11 @@ pub(super) async fn guarded_exec(
     authorize(&context)?;
     let prepared = prepare(manager, name, input, &context, None).await?;
     check_guard(&prepared, expected)?;
-    outcome_json(
-        super::own_operation_future(|| {
-            super::execution::execute_prepared_outcome(manager, prepared, &context)
-        })
-        .await?,
-    )
+    super::own_operation_future(|| {
+        super::execution::execute_prepared_outcome(manager, prepared, &context)
+    })
+    .await?
+    .into_json()
 }
 
 pub(super) async fn dispatch(
@@ -520,12 +513,11 @@ pub(super) async fn dispatch(
     )?;
     // Keep execution and its construction temporaries outside this poll frame:
     // replay retains its receipt and preview while awaiting the runner.
-    outcome_json(
-        super::own_operation_future(|| {
-            super::execution::execute_prepared_outcome(manager, prepared, &context)
-        })
-        .await?,
-    )
+    super::own_operation_future(|| {
+        super::execution::execute_prepared_outcome(manager, prepared, &context)
+    })
+    .await?
+    .into_json()
 }
 
 #[cfg(test)]

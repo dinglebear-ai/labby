@@ -104,6 +104,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `gateway` | `gateway.import_tombstones.clear` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`source_client: string`<br>`source_path: string`<br>`server_name: string`<br>`transport_fingerprint: string` | `ImportTombstoneView[]` | mcp, api, web |
 | `gateway` | `gateway.import_tombstones.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `ImportTombstoneView[]` | mcp, api |
 | `gateway` | `gateway.import_tombstones.restore` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` | `name*: string`<br>`source_client: string`<br>`source_path: string`<br>`server_name: string`<br>`transport_fingerprint: string` | `GatewayView` | mcp, api, web |
+| `gateway` | `gateway.interceptors.status` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `InterceptorsStatus` | mcp, api |
 | `gateway` | `gateway.list` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `gateway` |  | `ServerView[]` | cli, mcp, api, web |
 | `gateway` | `gateway.loadout.add` | false | false | false |  | `resource_capability` | `scope.manage` | `gateway` | `loadout*: json` | `GatewayLoadoutConfig` | cli, mcp, api, web |
 | `gateway` | `gateway.loadout.get` | false | false | false |  | `resource_capability` | `scope.read` | `gateway` | `name*: string` | `GatewayLoadoutConfig` | cli, mcp, api, web |
@@ -162,6 +163,16 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `lab_admin` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp |
 | `lab_admin` | `onboarding.audit` | false | false | false |  | `transport` | `-` | `-` | `services*: string[]` | `AuditReport` | mcp |
 | `lab_admin` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp |
+| `memory` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
+| `memory` | `memory.edit` | false | false | false |  | `resource_capability` | `scope.manage` | `memory` | `id*: string`<br>`text*: string`<br>`previous_text*: string` | `MemoryEdited` | mcp, api, web |
+| `memory` | `memory.forget` | false | true | false |  | `resource_capability` | `scope.delete` | `memory` | `id*: string`<br>`previous_text*: string` | `MemoryForgotten` | mcp, api, web |
+| `memory` | `memory.import` | false | false | false |  | `resource_capability` | `scope.create` | `memory` | `facts*: object[]` | `MemoryImported` | mcp, api |
+| `memory` | `memory.list` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `before: string` | `MemoryPage` | mcp, api, web |
+| `memory` | `memory.recall` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `message*: string`<br>`about: string`<br>`max_facts: integer`<br>`max_chars: integer` | `MemoryRecalled` | mcp, api |
+| `memory` | `memory.save` | false | false | false |  | `resource_capability` | `scope.create` | `memory` | `text*: string` | `MemorySaved` | mcp, api, web |
+| `memory` | `memory.search` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `query*: string`<br>`limit: integer` | `MemoryFacts` | mcp, api, web |
+| `memory` | `memory.settings` | false | false | false |  | `resource_capability` | `scope.read` | `memory` | `on: boolean` | `MemorySettings` | mcp, api, web |
+| `memory` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
 | `oauth_relay` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `oauth_relay` | `oauth_relay.add` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`target*: string`<br>`description: string` | `OauthRelayList` | cli, mcp, api, web |
 | `oauth_relay` | `oauth_relay.check` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `machine_id*: string`<br>`source: string` | `OauthRelayCheck` | cli, mcp, api, web |
@@ -201,7 +212,7 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `setup` | `settings.restart.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SettingsRestartState` | mcp, api |
 | `setup` | `settings.schema` | false | false | false |  | `transport` | `-` | `-` |  | `SettingsSchema` | mcp, api, web |
 | `setup` | `settings.state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` | `section: string` | `SettingsState` | mcp, api, web |
-| `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api, web |
+| `setup` | `settings.update` | false | true | true | lab:admin | `transport_admin` | `-` | `-` | `services.built_in_upstream_apis_enabled*: boolean` | `SettingsState` | mcp, api |
 | `setup` | `state` | false | false | true | lab:admin | `transport_admin` | `-` | `-` |  | `SetupSnapshot` | cli, mcp, api, web |
 | `skill_sources` | `help` | false | false | false |  | `transport` | `-` | `-` |  | `Catalog` | mcp, api |
 | `skill_sources` | `schema` | false | false | false |  | `transport` | `-` | `-` | `action*: string` | `Schema` | mcp, api |
@@ -239,17 +250,18 @@ This is a global inventory, not the active runtime exposure. `Admin` and `Requir
 | `stash` | `stash.grants.create` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`grantee_principal_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashGrant` | mcp, api, web |
 | `stash` | `stash.grants.list` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `GrantPage` | mcp, api, web |
 | `stash` | `stash.grants.revoke` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`grant_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Revoked` | mcp, api, web |
-| `stash` | `stash.list` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `folder: string`<br>`artifact_id: string`<br>`cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FilePage` | mcp, api, web |
+| `stash` | `stash.list` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `folder: string`<br>`space: agents\|yours`<br>`artifact_id: string`<br>`cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FilePage` | mcp, api, web |
 | `stash` | `stash.metadata` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `file_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
 | `stash` | `stash.move` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`folder*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api, web |
 | `stash` | `stash.public_links.create` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`slug: string`<br>`expires_in_seconds: integer`<br>`password: string`<br>`email_domains: string[]`<br>`max_uses: integer`<br>`show_name: boolean`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `PublicLink` | mcp, api |
 | `stash` | `stash.public_links.list` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `PublicLinkList` | mcp, api |
 | `stash` | `stash.public_links.revoke` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`link_id*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `Revoked` | mcp, api |
 | `stash` | `stash.read_text` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `uri*: string`<br>`cursor: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `TextPage` | mcp, api |
+| `stash` | `stash.recipients` | false | false | true | lab:admin | `resource_capability` | `platform.manage` | `stash` | `query*: string` | `StashRecipientList` | mcp, api |
 | `stash` | `stash.rename` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`display_name*: string`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api, web |
 | `stash` | `stash.restore_version` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`version*: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api, web |
 | `stash` | `stash.save_file` | false | false | false |  | `resource_capability` | `scope.create` | `stash` | `filename: string`<br>`artifact: string`<br>`data: string`<br>`content_type: string`<br>`folder: string`<br>`expires_in_seconds: integer`<br>`saved_by: string`<br>`replace: boolean`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
-| `stash` | `stash.save_text` | false | false | false |  | `resource_capability` | `scope.create` | `stash` | `filename*: string`<br>`content*: string`<br>`format: markdown\|text`<br>`folder: string`<br>`expires_in_seconds: integer`<br>`saved_by: string`<br>`replace: boolean`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
+| `stash` | `stash.save_text` | false | false | false |  | `resource_capability` | `scope.create` | `stash` | `filename*: string`<br>`content*: string`<br>`format: markdown\|text`<br>`folder: string`<br>`expires_in_seconds: integer`<br>`saved_by: string`<br>`replace: boolean`<br>`keep_base64: boolean`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
 | `stash` | `stash.search` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `folder: string`<br>`query*: string`<br>`in: name\|content`<br>`cursor: string`<br>`limit: integer`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `FilePage` | mcp, api, web |
 | `stash` | `stash.set_agent_access` | false | false | false |  | `resource_capability` | `scope.manage` | `stash` | `file_id*: string`<br>`allowed*: boolean`<br>`owner_kind: personal\|team`<br>`owner_id: string` | `StashFile` | mcp, api |
 | `stash` | `stash.stats` | false | false | false |  | `resource_capability` | `scope.read` | `stash` | `owner_kind: personal\|team`<br>`owner_id: string` | `StashStats` | mcp, api, web |

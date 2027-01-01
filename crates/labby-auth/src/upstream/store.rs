@@ -86,6 +86,13 @@ impl SqliteCredentialStore {
         self
     }
 
+    /// Let requests find the key of a token that the server bound to one.
+    fn remember_binding(&self, credentials: &StoredCredentials) {
+        if let Some(token) = &credentials.token_response {
+            super::dpop::remember(&self.key, &self.upstream_name, &self.subject, token);
+        }
+    }
+
     /// Restrict runtime loads to one grant configuration; `None` selects legacy PKCE.
     #[must_use]
     pub fn with_grant_binding(mut self, binding: Option<String>) -> Self {
@@ -154,6 +161,7 @@ impl CredentialStore for SqliteCredentialStore {
                     return Ok(None);
                 }
             }
+            self.remember_binding(&creds);
             Ok(Some(creds))
         })
     }
@@ -285,6 +293,7 @@ impl CredentialStore for SqliteCredentialStore {
                 .loaded_blob
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(next_blob);
+            self.remember_binding(&credentials);
             Ok(())
         })
     }
@@ -416,7 +425,7 @@ impl SqliteStateStore {
 }
 
 /// TTL for pending authorization state (5 minutes).
-const STATE_TTL_SECS: i64 = 300;
+pub(super) const STATE_TTL_SECS: i64 = 300;
 
 impl StateStore for SqliteStateStore {
     fn save<'life0, 'life1, 'async_trait>(
@@ -445,6 +454,8 @@ impl StateStore for SqliteStateStore {
                 expected_issuer,
                 require_issuer,
                 requested_scopes: state.requested_scopes,
+                token_endpoint: state.token_endpoint,
+                redirect_uri: state.redirect_uri,
                 created_at,
                 expires_at: created_at.saturating_add(STATE_TTL_SECS),
             };
@@ -499,6 +510,8 @@ impl StateStore for SqliteStateStore {
                 );
                 state.created_at = created_at;
                 state.requested_scopes = r.requested_scopes;
+                state.token_endpoint = r.token_endpoint;
+                state.redirect_uri = r.redirect_uri;
                 Ok(Some(state))
             })
             .unwrap_or(Ok(None))
@@ -660,10 +673,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorization_state_round_trips_issuer_requirement_and_requested_scopes() {
+    async fn authorization_state_round_trips_everything_rmcp_checks() {
         let store = make_state_store(temp_store().await, "acme", "alice");
         let csrf = "issuer-bound-state";
-        let state = StoredAuthorizationState::new_with_expected_issuer(
+        let mut state = StoredAuthorizationState::new_with_expected_issuer(
             &PkceCodeVerifier::new("verifier-value".to_string()),
             &CsrfToken::new(csrf.to_string()),
             Some("https://auth.example/tenant".to_string()),
@@ -671,8 +684,14 @@ mod tests {
         )
         .with_requested_scopes(vec!["mcp:read".to_string(), "mcp:write".to_string()]);
 
+        state.token_endpoint = Some("https://auth.example/token".to_string());
+        state.redirect_uri = Some("https://lab.example/callback".to_string());
+        // The next field rmcp adds must fail here, not at someone's sign-in.
+        let saved = serde_json::to_value(&state).unwrap();
+
         store.save(csrf, state).await.unwrap();
         let loaded = store.load(csrf).await.unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), saved);
         assert_eq!(
             loaded.expected_issuer.as_deref(),
             Some("https://auth.example/tenant")
@@ -696,6 +715,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: true,
                 requested_scopes: vec!["mcp:read".to_string()],
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now,
                 expires_at: now + 300,
             })
@@ -734,6 +755,8 @@ mod tests {
             expected_issuer: None,
             require_issuer: false,
             requested_scopes: Vec::new(),
+            token_endpoint: None,
+            redirect_uri: None,
             created_at: now - 400,
             expires_at: now - 1, // already expired
         };

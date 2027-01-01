@@ -278,10 +278,11 @@ async fn execute_operation_inner(
     req = inject_credential(req, op);
     req = apply_body(req, op, &params, &used_path_params);
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| map_send_err(e, &op.operation_id))?;
+    let resp = match &op.credential {
+        Some(crate::config::OpenApiCredential::PerRequest(send)) => send(req).await,
+        _ => req.send().await,
+    }
+    .map_err(|e| map_send_err(e, &op.operation_id))?;
     if let Some(pinned_ip) = pinned_ip {
         recheck_peer(&resp, pinned_ip, &op.operation_id)?;
     }
@@ -449,7 +450,8 @@ fn inject_credential(
         Some(crate::config::OpenApiCredential::ApiKey { header, value }) => {
             req.header(header, value)
         }
-        None => req,
+        // Added when the finished request is sent.
+        Some(crate::config::OpenApiCredential::PerRequest(_)) | None => req,
     }
 }
 

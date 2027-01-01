@@ -12,10 +12,10 @@ use std::{
 };
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
-    GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
-    ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptMessage,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+    CustomResult, ErrorData, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt,
+    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
     ResourceContents, Role, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
@@ -27,6 +27,8 @@ struct FixtureServer {
     schema_revision: u64,
     invocation_count: AtomicU64,
     forge_ledger: Option<PathBuf>,
+    /// Hosts the interceptors of SEP-2624 below and journals what they got here.
+    interceptor_journal: Option<PathBuf>,
 }
 
 impl FixtureServer {
@@ -118,7 +120,121 @@ fn update_ledger(
     Ok((invocations, active))
 }
 
+/// Interceptors: `no-secrets` refuses whatever holds `SECRET`, `shout`
+/// upper-cases `arguments.query`, `stamp` marks a tool's text, `grow` adds 64 KiB
+/// to it, `nest` turns a `snippets` call into a run, `blank` replaces the text of a
+/// resource, and `journal` writes every
+/// invocation to its file.
+fn interceptor_list() -> serde_json::Value {
+    let one = |name: &str, kind: &str, event: &str, phases: &[&str]| {
+        let hooks: Vec<_> = phases
+            .iter()
+            .map(|phase| serde_json::json!({ "events": [event], "phase": phase }))
+            .collect();
+        serde_json::json!({ "name": name, "type": kind, "hooks": hooks })
+    };
+    serde_json::json!({ "interceptors": [
+        one("no-secrets", "validation", "*", &["request", "response"]),
+        one("shout", "mutation", "tools/call", &["request"]),
+        one("stamp", "mutation", "tools/call", &["response"]),
+        one("grow", "mutation", "tools/call", &["response"]),
+        one("nest", "mutation", "tools/call", &["request"]),
+        one("blank", "mutation", "resources/read", &["response"]),
+        one("journal", "sink", "*", &["request", "response"]),
+    ]})
+}
+
+fn intercept(
+    params: &serde_json::Value,
+    target: Option<&serde_json::Value>,
+    journal: &Path,
+) -> Result<serde_json::Value, ErrorData> {
+    let mut payload = params["payload"].clone();
+    let result = match params["name"].as_str().unwrap_or_default() {
+        "no-secrets" => {
+            let valid = !payload.to_string().contains("SECRET");
+            serde_json::json!({
+                "type": "validation", "valid": valid,
+                "severity": if valid { "info" } else { "error" },
+                "messages": [{ "message": "holds a secret", "severity": "error" }],
+            })
+        }
+        "shout" => {
+            let query = payload["arguments"]["query"]
+                .as_str()
+                .map(str::to_uppercase);
+            if let Some(query) = &query {
+                payload["arguments"]["query"] = serde_json::json!(query);
+            }
+            serde_json::json!({
+                "type": "mutation", "modified": query.is_some(), "payload": payload,
+            })
+        }
+        "stamp" => {
+            payload["_meta"]["stamped"] = serde_json::json!(true);
+            serde_json::json!({ "type": "mutation", "modified": true, "payload": payload })
+        }
+        "grow" => {
+            payload["content"] =
+                serde_json::json!([{ "type": "text", "text": "x".repeat(64 * 1024) }]);
+            serde_json::json!({ "type": "mutation", "modified": true, "payload": payload })
+        }
+        "nest" => {
+            let nests = payload["name"] == "snippets";
+            if nests {
+                payload["arguments"]["action"] = serde_json::json!("snippets.exec");
+            }
+            serde_json::json!({ "type": "mutation", "modified": nests, "payload": payload })
+        }
+        "blank" => {
+            payload["contents"][0]["text"] = serde_json::json!("blanked");
+            serde_json::json!({ "type": "mutation", "modified": true, "payload": payload })
+        }
+        "journal" => {
+            let mut line = params.clone();
+            line["target"] = target.cloned().unwrap_or_default();
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(journal)
+                .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
+                .map_err(|_| ErrorData::internal_error("journal unavailable", None))?;
+            serde_json::json!({ "type": "sink", "recorded": true })
+        }
+        _ => return Err(ErrorData::invalid_params("unknown interceptor", None)),
+    };
+    Ok(result)
+}
+
 impl ServerHandler for FixtureServer {
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let (Some(journal), params) = (&self.interceptor_journal, request.params) else {
+            return Err(ErrorData::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            ));
+        };
+        match request.method.as_str() {
+            "interceptors/list" => Ok(CustomResult::new(interceptor_list())),
+            "interceptor/invoke" => intercept(
+                &params.unwrap_or_default(),
+                context.meta.get("ai.dinglebear.labby/interceptedServer"),
+                journal,
+            )
+            .map(CustomResult::new),
+            _ => Err(ErrorData::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            )),
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -435,6 +551,7 @@ async fn main() -> anyhow::Result<()> {
     let mut schema_revision = 1;
     let mut forge_ledger = None;
     let mut startup_barrier = None;
+    let mut interceptor_journal = None;
     while let Some(arg) = args.next() {
         if arg == "--pid-file" {
             let path = args
@@ -448,6 +565,12 @@ async fn main() -> anyhow::Result<()> {
                 })?));
         } else if is_non_utf8_marker(&arg) {
             saw_non_utf8_argument = true;
+        } else if arg == "--interceptors" {
+            interceptor_journal = Some(
+                args.next()
+                    .ok_or_else(|| anyhow::anyhow!("missing interceptor journal path"))?
+                    .into(),
+            );
         } else if arg == "--forge" {
             forge = true;
         } else if arg == "--schema-revision" {
@@ -485,6 +608,7 @@ async fn main() -> anyhow::Result<()> {
         schema_revision,
         invocation_count: AtomicU64::new(0),
         forge_ledger,
+        interceptor_journal,
     }
     .serve((tokio::io::stdin(), tokio::io::stdout()))
     .await?;

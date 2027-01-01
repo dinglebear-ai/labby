@@ -422,7 +422,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "settings.update",
-        description: "Update non-secret operator settings with validation",
+        description: "Kept for older clients: saves a retired switch that no longer changes anything. Use settings.config.update for settings",
         destructive: true,
         requires_admin: true,
         returns: "SettingsState",
@@ -431,7 +431,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             name: "services.built_in_upstream_apis_enabled",
             ty: "boolean",
             required: true,
-            description: "Enable built-in upstream API service integrations",
+            description: "Retired switch; no built-in service reads it",
         }],
     },
     ActionSpec {

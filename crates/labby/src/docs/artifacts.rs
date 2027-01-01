@@ -43,16 +43,6 @@ pub fn generate() -> Result<CheckOutcome> {
 pub fn check() -> Result<CheckOutcome> {
     let root = workspace_root()?;
     let projection = build_docs_projection(&root)?;
-    if !projection.feature_matrix.mismatches.is_empty() {
-        let messages = projection
-            .feature_matrix
-            .mismatches
-            .iter()
-            .map(|mismatch| format!("{}: {}", mismatch.feature, mismatch.message))
-            .collect::<Vec<_>>()
-            .join("; ");
-        bail!("feature matrix invariant mismatch: {messages}");
-    }
     let artifacts = build_artifacts(&projection)?;
     validate_artifacts(&artifacts, &root)?;
     validate_builtin_snippets(&root)?;

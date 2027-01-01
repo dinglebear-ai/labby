@@ -187,6 +187,10 @@ pub(crate) fn classify_fetch_failure(
         CapabilityCallError::RateLimited { message } => {
             return ("rate_limited", format!("was not read: {message}").into());
         }
+        CapabilityCallError::SignInRequired { .. } => (
+            "oauth_needs_reauth",
+            "was not read: its server needs a new sign-in. Call one of that server's tools to get the sign-in link or the steps, then try this again",
+        ),
         CapabilityCallError::Timeout { .. } => ("timeout", "read timed out"),
         CapabilityCallError::Cancelled { .. } => ("cancelled", "read was cancelled"),
         CapabilityCallError::NotExposed { .. } => ("not_found", "is unavailable"),

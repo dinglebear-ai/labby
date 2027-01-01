@@ -2813,6 +2813,10 @@ pub struct GatewayConfig {
     /// Gateway spawn-guard and command-allowlist preferences.
     #[serde(default)]
     pub gateway: GatewayPreferences,
+    /// Interceptors to run, from `[mcp.extensions.interceptors]`. The host
+    /// owns that table, so a gateway change never writes it.
+    #[serde(skip)]
+    pub interceptors: crate::mcp_extensions::interceptors::InterceptorsConfig,
 }
 
 impl GatewayConfig {

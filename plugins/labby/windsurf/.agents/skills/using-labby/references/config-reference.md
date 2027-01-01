@@ -24,7 +24,7 @@ let Labby derive `LABBY_GW_<NAME>_AUTH_HEADER` when possible.
 ## Logging
 
 ```
-LABBY_LOG=labby=info,labby_apis=warn  # tracing filter directive (default)
+LABBY_LOG=labby=info,rmcp=warn  # tracing filter directive (default)
 LABBY_LOG_FORMAT=json                # emit newline-delimited JSON (for prod/CI)
 ```
 
@@ -36,6 +36,10 @@ Root `[code_mode]` controls Code Mode limits:
 [code_mode]
 enabled = true
 mcp_ui_enabled = false
+read_tool_enabled = true         # false removes codemode_read
+task_promotion = true            # long runs become MCP Tasks where supported
+task_after_ms = 2000
+input_wait_ms = 1800000          # how long a question to the person may wait
 trace_params = true
 result_shape_policy = "off"      # off | truncate
 timeout_ms = 300000

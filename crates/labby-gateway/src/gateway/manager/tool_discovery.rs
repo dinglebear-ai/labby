@@ -196,17 +196,21 @@ impl GatewayManager {
 }
 
 /// What a client has to know to call the tools of `upstream`, and what decides
-/// who is listed them: the annotations and the `ui` metadata. Not their texts:
+/// who is listed them: the annotations, the `ui` metadata and, while they are on,
+/// the labels. Not their texts:
 /// a server that writes the time into them would have every listing announce a
 /// change, and so lead to the next listing.
 async fn tool_contracts(pool: &UpstreamPool, upstream: &str) -> Vec<impl PartialEq + use<>> {
+    let labels = crate::labels::LabelRules::current().is_some();
     let tools = pool.healthy_tools_for_upstream(upstream).await;
     tools
         .into_iter()
         .map(|tool| {
             let tool = tool.tool;
+            let labels = labels.then(|| crate::labels::tool_claims(&tool));
             let annotations = tool.annotations.map(|mut annotations| {
                 annotations.title = None;
+                annotations.extra.clear();
                 annotations
             });
             let ui = tool.meta.and_then(|meta| meta.get("ui").cloned());
@@ -216,6 +220,7 @@ async fn tool_contracts(pool: &UpstreamPool, upstream: &str) -> Vec<impl Partial
                 tool.output_schema,
                 annotations,
                 ui,
+                labels,
             )
         })
         .collect()

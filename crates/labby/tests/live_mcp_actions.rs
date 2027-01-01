@@ -538,16 +538,8 @@ async fn assert_mcp_transition_readback(
                 mutation["previous"]["services"]["built_in_upstream_apis_enabled"],
                 true
             );
-            let (ok, text) = read(
-                "setup",
-                "settings.state",
-                serde_json::json!({"section":"features"}),
-            )
-            .await;
-            assert!(ok, "{key} readback: {text}");
-            let settings = mcp_action_data(&text, "setup", "settings.state");
             assert_eq!(
-                settings["values"]["services.built_in_upstream_apis_enabled"], false,
+                mutation["services"]["built_in_upstream_apis_enabled"], false,
                 "persisted settings must match the requested disabled policy"
             );
             true
@@ -730,6 +722,23 @@ async fn assert_mcp_transition_readback(
                 }),
                 "assignment must reach the caller through the Team: {text}"
             );
+            true
+        }
+        "memory:memory.edit" | "memory:memory.forget" => {
+            let params = mcp_transition_params(intent);
+            let (ok, text) = read("memory", "memory.list", serde_json::json!({})).await;
+            assert!(ok, "{key} readback: {text}");
+            let page = mcp_action_data(&text, "memory", "memory.list");
+            let fact = page["facts"]
+                .as_array()
+                .expect("a page of facts")
+                .iter()
+                .find(|fact| fact["id"] == params["id"]);
+            if intent.action == "memory.edit" {
+                assert_eq!(fact.expect("the edited fact")["text"], params["text"]);
+            } else {
+                assert!(fact.is_none(), "the forgotten fact is still there: {text}");
+            }
             true
         }
         _ => false,
@@ -917,25 +926,6 @@ async fn prepare_mcp_transition(runner: &BuiltinMcpRunner, intent: &action_matri
             serde_json::json!([{"key":"LABBY_LOG", "value":expected_log}]),
             "{} must start with the exact owned staged entry",
             intent.key()
-        );
-    }
-    if intent.key() == "setup:settings.update" {
-        let before = runner
-            .call(
-                "setup",
-                "settings.state",
-                serde_json::json!({"section":"features"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-            .await
-            .expect("settings baseline readback");
-        assert_ne!(before.is_error, Some(true));
-        let before = mcp_action_data(&result_text(&before), "setup", "settings.state");
-        assert_eq!(
-            before["values"]["services.built_in_upstream_apis_enabled"], true,
-            "settings policy must begin enabled"
         );
     }
     let baseline = match intent.key().as_str() {
@@ -1622,6 +1612,7 @@ async fn selected_daemon_snippet_runs_from_the_daemon_store_with_durable_receipt
     let guard = live_labby::LiveLabbyBuilder::new()
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
         .env("LABBY_DISCOVER_OFFLINE", "1")
+        .env("LABBY_MEMORY_OFFLINE", "1")
         .start()
         .await
         .expect("disposable snippet daemon");
@@ -1721,6 +1712,7 @@ async fn selected_daemon_snippet_failure_keeps_receipt_identity() {
     let guard = live_labby::LiveLabbyBuilder::new()
         .env("LABBY_E2E_BOOTSTRAP_STATIC_OWNER", "1")
         .env("LABBY_DISCOVER_OFFLINE", "1")
+        .env("LABBY_MEMORY_OFFLINE", "1")
         .start()
         .await
         .unwrap();

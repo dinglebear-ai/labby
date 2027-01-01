@@ -118,12 +118,6 @@ impl PropagatedCallerAuth {
         self
     }
 
-    #[must_use]
-    pub fn with_access_principal_id(mut self, principal_id: String) -> Self {
-        self.access_principal_id = Some(principal_id);
-        self
-    }
-
     /// Whether these facts satisfy an admin-gated action.
     #[must_use]
     pub fn is_admin(&self) -> bool {

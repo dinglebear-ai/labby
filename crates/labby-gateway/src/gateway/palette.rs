@@ -328,6 +328,7 @@ impl PaletteCaller {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn scoped_read_only(
         subject: Option<&str>,
@@ -502,6 +503,7 @@ impl GatewayManager {
         Ok(descriptor)
     }
 
+    #[cfg(test)]
     pub async fn palette_catalog(
         &self,
         caller: &PaletteCaller,

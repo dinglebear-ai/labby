@@ -46,7 +46,6 @@ pub enum ServiceExposure {
     AlwaysOn,
     FeatureGated,
     RuntimeConditional,
-    SdkOnly,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +98,6 @@ pub struct ParamDoc {
 #[derive(Debug, Clone, Serialize)]
 pub struct FeatureMatrix {
     pub features: Vec<FeatureDoc>,
-    pub mismatches: Vec<FeatureMismatch>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,8 +115,6 @@ pub struct FeatureDoc {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FeatureClass {
-    ServicePassthrough,
-    SdkOnly,
     ProductSlice,
     /// Feature-gated base capability (acp/nodes/stash): member of `all`,
     /// excluded from gateway-only builds, not a standalone product slice.
@@ -128,12 +124,6 @@ pub enum FeatureClass {
     ExtractedCrate,
     AggregateDefault,
     IntentionalException,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FeatureMismatch {
-    pub feature: String,
-    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -27,6 +27,7 @@ fn client(client_id: &str, created_at: i64) -> RegisteredClient {
         token_endpoint_auth_methods: Vec::new(),
         jwks: None,
         jwks_uri: None,
+        dpop_bound_access_tokens: false,
     }
 }
 

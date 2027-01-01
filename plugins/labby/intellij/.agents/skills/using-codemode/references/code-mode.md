@@ -33,7 +33,7 @@ MCP tools with `callTool()` or generated `codemode.<upstream>.<tool>()` helpers:
 
 ```js
 async () => {
-  const issues = await callTool("github::search_issues", { q: "bug" });
+  const issues = await callTool("github::search_issues", { query: "bug" });
   return issues.items?.length ?? 0;
 }
 ```
@@ -45,31 +45,21 @@ generated TypeScript parameter docs.
 
 ## Complete Working Examples
 
-Search for candidate tools and return only compact catalog fields:
+The names below are examples. Use what your own search returns. Search for candidate
+tools and return only compact catalog fields:
 
 ```json
 {
-  "code": "async () => {\n    const hits = await codemode.search({ query: \"axon\", limit: 5 });\n    return hits.results.map(t => ({ path: t.path, id: t.id, signature: t.signature }));\n  }"
+  "code": "async () => {\n    const hits = await codemode.search({ query: \"github issues\", limit: 5 });\n    return hits.results.map(t => ({ path: t.path, id: t.id, signature: t.signature }));\n  }"
 }
 ```
 
-Call a discovered tool by raw ID. Prefer this when the upstream/tool is selected
-from search results:
+Call a discovered tool by raw ID, and narrow the run to it:
 
 ```json
 {
-  "code": "async () => {\n    const help = await callTool(\"axon::axon\", { action: \"help\" });\n    return { ok: true, actions: help.actions ?? help };\n  }",
-  "tools": ["axon::axon"]
-}
-```
-
-Call an action-dispatched upstream using the shape from `codemode.search()` and
-`codemode.describe()`. Axon uses flat action fields:
-
-```json
-{
-  "code": "async () => {\n    const result = await callTool(\"axon::axon\", {\n      action: \"search\",\n      query: \"Labby Code Mode examples\",\n      limit: 5\n    });\n    const results = result.data?.data?.results ?? [];\n    return { count: results.length, results };\n  }",
-  "upstreams": ["axon"]
+  "code": "async () => {\n    const found = await callTool(\"github::search_issues\", { query: \"repo:acme/shop is:open\", perPage: 5 });\n    return (found.items ?? []).map(i => ({ number: i.number, title: i.title }));\n  }",
+  "tools": ["github::search_issues"]
 }
 ```
 
@@ -77,8 +67,16 @@ Use a generated helper after `codemode.search()` confirms the exact helper path:
 
 ```json
 {
-  "code": "async () => {\n    const help = await codemode.axon.axon({ action: \"help\" });\n    return { ok: true, help_type: typeof help };\n  }",
-  "upstreams": ["axon"]
+  "code": "async () => {\n    const found = await codemode.github.search_issues({ query: \"repo:acme/shop is:open\", perPage: 5 });\n    return { count: found.total_count };\n  }",
+  "upstreams": ["github"]
+}
+```
+
+Call one of Labby's own services, which take an `action` and its `params`:
+
+```json
+{
+  "code": "async () => {\n    const help = await callTool(\"labby::gateway\", { action: \"help\" });\n    return help.data.actions.map(a => a.name);\n  }"
 }
 ```
 
@@ -87,17 +85,8 @@ first-class fail-soft batch helper:
 
 ```json
 {
-  "code": "async () => codemode.batch([\n    () => callTool(\"axon::axon\", { action: \"help\" }),\n    () => callTool(\"unraid::unraid\", { action: \"help\" }),\n    () => callTool(\"cortex::cortex\", { action: \"help\" })\n  ])",
-  "upstreams": ["axon", "unraid", "cortex"]
-}
-```
-
-Call a Windows helper through the live-confirmed helper path:
-
-```json
-{
-  "code": "async () => {\n    const result = await codemode.windows_windows_mcp.PowerShell({\n      command: \"$PSVersionTable.PSVersion.ToString()\"\n    });\n    return { ok: true, result };\n  }",
-  "tools": ["windows_windows-mcp::PowerShell"]
+  "code": "async () => codemode.batch([\n    () => callTool(\"github::search_issues\", { query: \"repo:acme/shop is:open\" }),\n    () => callTool(\"github::search_pull_requests\", { query: \"repo:acme/shop is:open\" })\n  ])",
+  "upstreams": ["github"]
 }
 ```
 
@@ -118,6 +107,11 @@ Each `codemode.search()` entry contains:
 | `tools` | Optional snippet dependency declaration; it narrows native saved-snippet execution and never grants authority. |
 | `safety` | Optional compact intrinsic safety facts from the live descriptor. |
 | `score` | Search relevance score. |
+
+Pass `kinds`, such as `kinds: ["skill", "snippet"]`, to search only those. When
+`codemode_read` hides tools that are not marked read-only, the answer may have
+`withheld`, with the number for each upstream, mostly when nothing matched or you
+named the upstream. `codemode` reaches them.
 
 The catalog searched by `codemode.search()` is complete for capabilities that
 were successfully discovered and are visible to the current caller, route, and
@@ -174,7 +168,7 @@ unclear:
 
 ```js
 async () => {
-  return await callTool("github::search_issues", { q: "fix" });
+  return await callTool("github::search_issues", { query: "fix" });
 }
 ```
 
@@ -182,7 +176,7 @@ Use `codemode.<upstream>.<tool>` only after `codemode.search()` confirms the hel
 
 ```js
 async () => {
-  return await codemode.github.search_issues({ q: "fix" });
+  return await codemode.github.search_issues({ query: "fix" });
 }
 ```
 
@@ -205,12 +199,24 @@ the sandbox. Namespace/tool-scoped runs cannot access these operator views.
 host under `$LABBY_HOME/code-mode-artifacts/<run>/<relativePath>`. Writes by
 trusted-local or authenticated callers return an opaque `artifact_id` in the
 receipt; a scoped credential owns its artifacts apart from the same subject's
-other scopes. Write binary content as base64 with `{ encoding: "base64" }`.
+other scopes. `{ encoding: "base64" }` is for bytes the script itself worked out.
+Never use it to carry a file from a disk: that is `stash.upload_link` and `curl`.
 Keep this ID, rather than relying on its host path. The same authenticated owner
 can retrieve it in a later execution with `codemode.readArtifact(id, options)`,
 inspect metadata with `codemode.artifactInfo(id)`, or list their outputs with
 `codemode.listArtifacts({ limit: 25, cursor })`. Listing returns `artifacts`,
 `next_cursor`, and `incomplete`; follow the cursor and report incomplete coverage.
+It lists what scripts wrote on purpose. Copies that Labby keeps of large tool
+results have a budget of their own and show only with `include_automatic: true`.
+
+A caller that can use the Stash also gets each written artifact there, in
+`agents/<app>/` for 30 days, and `receipt.stash` says where:
+`{ file_id, uri, open_url, folder, display_name, expires_at }`. Pass
+`{ stash: { folder, expires_in_seconds } }` to choose the place and make it stay, or
+`{ stash: false }` for no copy. When it could not be kept, `receipt.stash.error`
+says why and the artifact itself is still written. A connection bound to a Team
+keeps a copy only when asked. Give the person `open_url`; see
+[files.md](files.md).
 
 Reads return `content`, `metadata`, `offset`, `next_offset`, and `done`. Offset
 and length count UTF-8 bytes; a read returns up to 1 MiB, ending at a character
@@ -241,7 +247,8 @@ the file name and type yourself in the tool's own fields (from
 (about 6 MiB of files as base64). On a field the schema marks as base64, the
 bare `{ stash: id }` is enough; on a file parameter, leave `as` out. When a tool returns a file,
 the host saves it as a new artifact and the call returns
-`{ result, files: [{ artifactId, name, mimeType, size, sha256 }] }`; pass
+`{ result, files: [{ artifactId, name, mimeType, size, sha256, stash }] }`, where
+`stash` is its copy in the Stash as above; pass
 `files[0].artifactId` straight to the next tool that takes a file. Files that
 could not be saved are listed in `failedFiles` with a reason. If sending a file
 fails, the tool did not run. A `failedFiles` entry means the tool did run and
@@ -261,53 +268,48 @@ persist between executions.
   `codemode.readResource(uri)`; resource URIs are not tool IDs.
 - `codemode.run(name, input)` executes a discovered saved snippet within the
   enclosing run scope; frontmatter tool declarations are not reapplied on this
-  nested path. Snippet discovery and execution require unscoped `lab:admin` or
-  trusted-local authority and are unavailable through `codemode_read`,
-  route-scoped, or tool-scoped runs.
+  nested path. This helper, and finding saved snippets with `codemode.search()`,
+  require unscoped `lab:admin` or trusted-local authority, or a route whose
+  Loadout lists the snippet. Other callers run a snippet, from a run without
+  `upstreams` or `tools`, with
+  `callTool("labby::snippets", { action: "snippets.exec", params: { name, params } })`.
 - `codemode.getPrompt(id, args)` resolves a discovered Prompt using its exact
   `prompt::<upstream>::<name>` ID.
 - `codemode.listSkills()` lists caller-visible Agent Skills;
-  `codemode.getSkill(uri)` returns authorized metadata and
-  `codemode.readSkill(uri)` reads verified manifest-bound content.
+  `codemode.getSkill(uri)` returns authorized metadata, with the files of the
+  skill under `skill.resources`, and `codemode.readSkill(uri)` reads one file as
+  `text`, or as base64 `blob`.
+- Resource, artifact, prompt, and skill helpers share a limit of 32 calls for one
+  run with `codemode.search()` and `codemode.describe()`. More fail with `internal_call_budget_exceeded`: split the work over runs.
 - `codemode.step(name, fn)` adds bounded, redacted best-effort journal data.
   It does not provide public resume/replay, and a successful run does not prove
   the detached journal flush completed.
+  While the step runs, its name is the progress line the person sees, so wrap
+  each stage of a long run in one and name it for them (`Fetch open PRs`).
 - The `state` and `git` providers, plus static/no-auth OpenAPI operations,
   require unscoped admin/trusted-local execution. An OpenAPI operation with
   `oauth_upstream` may be used by an authenticated, unscoped, execute-capable
   caller with a verified subject. These providers remain unavailable on
   protected/tool-scoped routes and through `codemode_read`.
 
-## Action-Dispatched Upstreams
+## Action-Dispatched Tools
 
-Many upstreams expose a single action-dispatched tool instead of one tool per
-operation — `axon`, and the rmcp family (`unraid`, `unifi`,
-`cortex`, ...). They all take an `action`, but the rest of the envelope is
-upstream-specific. Do not guess the envelope shape from memory.
-
-- Discover operations with the tool's own `{ "action": "help" }`, or read the
-  compact docs returned by `codemode.search()` and `codemode.describe()`.
-- Put operation arguments exactly where the upstream schema expects them:
+Labby's own services, and some upstreams, expose one tool that takes an `action`
+instead of one tool for each operation. Where the other arguments go differs from
+tool to tool, so do not guess it from memory:
 
 ```js
-// Axon search uses flat action fields.
-async () => callTool("axon::axon", {
-  action: "search",
-  query: "mcpb",
-  limit: 5
-});
+// Labby's own services: the arguments go inside `params`.
+async () => callTool("labby::gateway", { action: "gateway.get", params: { name: "github" } });
 
-// Wrong for Axon: guessed nested params rejects with `invalid_param`
-//   ("... must match exactly one schema").
-async () => callTool("axon::axon", {
-  action: "search",
-  params: { query: "mcpb", limit: 5 }
-});
+// Many upstreams: the arguments sit beside `action`.
+async () => callTool("<upstream>::<tool>", { action: "search", query: "mcpb", limit: 5 });
 ```
 
-An `invalid_param` that mentions `must match exactly one schema` means the
-envelope matched no action variant. Re-read the schema and move arguments to the
-expected fields. It is not a bug in the upstream tool.
+Discover operations with the tool's own `{ "action": "help" }`, or read the compact
+docs returned by `codemode.search()` and `codemode.describe()`. An `invalid_param`
+that mentions `must match exactly one schema` means the envelope matched no action
+variant: re-read the schema and move the arguments. It is not a bug in the tool.
 
 ## Destructive Tools
 
@@ -323,7 +325,18 @@ Rules:
   `recovery.guidance`. Only if the live upstream schema declares a confirmation
   field should you obtain explicit user confirmation and populate that field.
   Otherwise use the upstream/client's supported elicitation or operator flow.
+- An upstream that asks the person a question itself has it forwarded to them. The
+  script waits and sees only the final result, and the wait does not use up the
+  run's time. `input_required_unsupported` means that this client cannot show the
+  question, and `input_timeout` that nobody answered: tell the person, and do not
+  call again in the hope of another outcome.
 - `allow_destructive_actions` is internal-only. Do not use it as a public param.
+
+## Long Runs
+
+A client that supports MCP Tasks gets a task in place of the result when a run takes
+longer than about 2 seconds, and fetches the result itself. The run goes on
+meanwhile, so never send the same script again because no result came yet.
 
 ## Return Shape
 
@@ -419,7 +432,10 @@ Common error kinds:
 | `response_too_large` | The gateway capped an oversized upstream response; narrow the query or paginate. Distinct from `result_too_large`/`artifact_too_large`, which cap Code Mode's own result/artifact output. |
 | `timeout` | Split work into smaller executions. |
 | `network_error` / `server_error` / `decode_error` / `upstream_error` | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. An error that starts with `Error: out of memory` means the script or its result did not fit in the 80 MiB JavaScript heap: do less work per run. It is usually a `server_error`; when another error ended the run, the message names both and the error keeps its own kind. `catch` and `finally` blocks around it do not run. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
-| `oauth_needs_reauth` | Check `labby server auth status <upstream> --json`. |
+| `rate_limited` | Wait, then retry with less at once. |
+| `input_required_unsupported` / `input_timeout` | The upstream asked the person something that could not be shown or was not answered. See [Destructive Tools](#destructive-tools). |
+| `auth_failed` | The upstream refused its sign-in. Check `labby server auth status <upstream> --json`. |
+| `oauth_needs_reauth` | The call did not run. Give the person the link in `diagnostics.sign_in_url` whole, or follow the message if there is none. Make the same call again once they have signed in. |
 | `snippet_not_found` | Check the snippet name with `codemode.search()`. |
 
 ## Runtime And Limits
@@ -435,8 +451,8 @@ Implementation facts that affect operation:
 - The runner process starts with a cleared environment and temp cwd.
 - The parent host brokers all tool calls, validates schemas, enforces
   scope/tool policy, and terminates runaway executions.
-- CLI `labby code run` is operator-driven and has its own policy for
-  destructive upstream tools. MCP execution arguments are `code`, `upstreams`,
+- CLI `labby code run` is operator-driven and may always call destructive
+  upstream tools. MCP execution arguments are `code`, `upstreams`,
   and `tools`; write-capable calls also support the advertised
   `notification_inbox` and `ack_notifications` controls.
 - Code Mode does not add a generic destructive-call confirmation gate. An
@@ -554,6 +570,16 @@ and deduplicate and ACK using `meta.notice_id`. With `labby serve --mcp-events`,
 authenticated HTTP clients can subscribe to `labby.notification.created` for
 that same caller's future notices. Use the delivered `eventId` when ACKing.
 Neither a channel write nor an HTTP callback receipt is an agent ACK.
+
+On a running daemon, a registered inbox also hears about Labby itself for 24
+hours, or until Labby restarts: a connected server went down or came back, or
+your sign-in to one expired. Their `source` is `labby.server.down`,
+`labby.server.up` or `labby.sign_in.expired`. Only servers you may see are
+named, and a server that keeps dropping out is reported once until it settles.
+Each of these notices is offered once, so there is no need to acknowledge it.
+MCP Events clients can ask for these types by name, and for
+`labby.run.finished`, which tells when one of your Code Mode runs of 30 seconds
+or longer ended.
 
 Normal results and executed-script failures can include `notifications`,
 `notifications_remaining`, and `notifications_are_advisory: true`. Every notice

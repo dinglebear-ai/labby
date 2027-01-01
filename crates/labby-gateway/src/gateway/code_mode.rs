@@ -12,6 +12,7 @@ pub(crate) mod catalog_cache;
 pub(crate) mod code_mode_host;
 pub(crate) mod embeddings;
 pub(crate) mod files;
+mod labels;
 pub mod native;
 pub mod oauth;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod oauth_subject_tests;
 mod reconstruction_tests;
 mod resources;
 pub(crate) mod search;
+pub(crate) mod sign_in;
 pub mod skills;
 mod tool_error;
 

@@ -161,6 +161,8 @@ pub(super) async fn handle_tool_call_event<'a, H: CodeModeHost>(
             execution_start,
             cfg,
             tool_deadline,
+            clock,
+            deadline.saturating_duration_since(tool_deadline),
             cancellation,
             state.artifact_root.clone(),
             pending_tool_calls,

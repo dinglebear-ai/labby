@@ -37,7 +37,7 @@ OUTPUT_KEYS = [
 ]
 
 # Events that run the extended suites: duplicated or slow lanes that pull
-# requests skip (gateway-only runtime shards, focused MCP regressions, MSRV,
+# requests skip (focused MCP regressions, MSRV,
 # feature slices, macOS installers, and the path-routed conformance lanes).
 # Pushes to main and the nightly schedule keep them on the merge path, and
 # a manual dispatch on a branch opts a pull request into the full set.
@@ -107,6 +107,7 @@ RUST_TEST_INPUTS = {
     "apps/web/components/console/nav-model.ts",
     "apps/web/lib/api/doctor-client.ts",
     "apps/web/lib/api/gateway-client.ts",
+    "apps/web/lib/api/memory-client.ts",
     "apps/web/lib/api/metrics-client.ts",
     "apps/web/lib/api/oauth-relay-client.ts",
     "apps/web/lib/api/server-logs-client.ts",
@@ -311,7 +312,11 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "scripts/ci/mcp-conformance.sh",
             "scripts/ci/mcp_upstream_drift.py",
             "scripts/ci/test_mcp_upstream_drift.py",
+            "scripts/ci/mcp_upstream_pr.py",
+            "scripts/ci/test_mcp_upstream_pr.py",
             "tools/verification/conformance/upstream-baseline.json",
+            # Holds extension pins that the drift script reads as text.
+            "crates/labby-runtime/src/mcp_extensions.rs",
             "tools/verification/conformance/auth-requirements.json",
             "tools/verification/conformance/mcp-auth-normative.json",
             "scripts/ci/test_auth_spec_matrix.py",
@@ -368,12 +373,12 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
     )
     # `just docs-check` validates both generated inventories and local links in
     # maintained Markdown. Canonical prose participates in the check; explicit
-    # historical/work-product trees (archive, sessions, superpowers) do not.
+    # historical/work-product trees (sessions, superpowers) do not.
     docs_check = any_match(
         paths,
         lambda p: (
             starts(p, "docs/")
-            and not starts(p, "docs/archive/", "docs/sessions/", "docs/superpowers/")
+            and not starts(p, "docs/sessions/", "docs/superpowers/")
         )
         # `just docs-check` also checks the license every manifest declares and
         # the address the installer plugin suggests.

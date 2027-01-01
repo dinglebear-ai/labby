@@ -253,25 +253,3 @@ export function useConsoleStatus(enabled = true): ConsoleStatusState {
   if (!enabled) return { kind: 'unauthorized' }
   return result.identity === identity ? result.state : { kind: 'loading' } as ConsoleStatusState
 }
-
-export function ConsoleStatusStrip({ state }: { state: ConsoleStatusState }) {
-
-  return (
-    <div
-      data-console-status-strip="1"
-      className="max-[1040px]:!hidden"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0,
-        minWidth: 0,
-        marginLeft: 14,
-        paddingLeft: 8,
-        borderLeft: '1px solid color-mix(in srgb, var(--aurora-border-default) 70%, transparent)',
-        flexShrink: 0,
-      }}
-    >
-      <ConsoleStatusContent state={state} />
-    </div>
-  )
-}

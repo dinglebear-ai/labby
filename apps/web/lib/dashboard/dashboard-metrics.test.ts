@@ -8,7 +8,6 @@ import {
   formatDuration,
   formatRelativeTime,
   successRatePercent,
-  warningsSignature,
 } from './dashboard-metrics.ts'
 
 function gateway(overrides: {
@@ -106,18 +105,6 @@ test('formatDuration scales ms to seconds', () => {
   assert.equal(formatDuration(120), '120ms')
   assert.equal(formatDuration(1200), '1.2s')
   assert.equal(formatDuration(45000), '45s')
-})
-
-test('warningsSignature is order-independent and tracks set changes', () => {
-  const mk = (id: string, ...codes: string[]) =>
-    ({ id, warnings: codes.map((code) => ({ code, message: '', timestamp: '' })) }) as unknown as Gateway
-
-  const s1 = warningsSignature([mk('a', 'x', 'y'), mk('b', 'z')])
-  const s2 = warningsSignature([mk('b', 'z'), mk('a', 'y', 'x')])
-  assert.equal(s1, s2) // same warnings, any order → same signature
-
-  assert.notEqual(s1, warningsSignature([mk('a', 'x', 'y')])) // removing a warning re-surfaces
-  assert.equal(warningsSignature([]), '')
 })
 
 test('disabled servers with retained healthy status are not counted as healthy or offline', () => {

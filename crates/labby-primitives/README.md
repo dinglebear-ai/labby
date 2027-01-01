@@ -34,15 +34,11 @@ payload. Product adapters own authorization, confirmation, and wire projection.
 `PluginMeta` and `EnvVar` describe services and their configuration fields;
 `UiSchema` describes field kind, validation, dependencies, and wizard hints.
 Declaring an environment-variable name does not read it or register a service.
-`file_path_within_root` is lexical UI validation: it rejects traversal components
-but does not canonicalize paths or protect against symlinks. Actual I/O needs
-the owning runtime's filesystem checks.
 
 Public variants, fields, wire labels, schema versions, URI/scope compatibility
 names, cancellation identifiers, and error-prefix strings are contracts. Keep
 names such as `lab://`, `lab:read`, `lab`, and `lab:admin` across the product
-rename. SDK compatibility re-exports in `labby-apis::core` refer to these same
-types; change the canonical definitions here rather than creating another copy.
+rename. Change the canonical definitions here rather than creating another copy.
 
 ## Digests
 

@@ -30,6 +30,8 @@
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
+use labby_gateway::gateway::sign_in::is_sign_in_kind;
+use labby_gateway::interceptors::InterceptTarget;
 use labby_gateway::trace_context::inject_outbound_tool_trace;
 use labby_gateway::upstream::pool::linked_wire::{clear_mark, mark, marked_hops, marked_read_only};
 use labby_gateway::upstream::pool::{CapabilityCallError, TaskRouteAuthorization, UpstreamPool};
@@ -59,6 +61,7 @@ use crate::mcp::result_format::{
     tool_error_envelope,
 };
 use crate::mcp::server::{LabMcpServer, LabRequestCancellation};
+use crate::mcp::sign_in::{Attempt, SignInNeeded};
 use crate::mcp::trace_context::{request_trace_context, resolve_inbound_trace};
 use crate::mcp::upstream::{
     normalize_upstream_result, qualified_upstream_tool, upstream_rpc_error,
@@ -74,6 +77,18 @@ pub(crate) struct PreResolvedUpstreamTool {
     pub(crate) route: &'static str,
 }
 
+/// How a call finds its tool.
+#[derive(Debug, Clone)]
+pub(crate) enum UpstreamTarget {
+    /// By its name, as listed to this caller.
+    Named,
+    /// Code Mode hides the tool, so only a widget or a linked Labby may call it.
+    /// Looked up in each attempt: after a sign-in the tool is there again.
+    BehindCodeMode,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Resolved(Box<PreResolvedUpstreamTool>),
+}
+
 fn prepare_upstream_tool_request(
     mut request: CallToolRequestParams,
     upstream_tool_name: &str,
@@ -84,6 +99,21 @@ fn prepare_upstream_tool_request(
 
 fn relay_capabilities_for_request(request: &CallToolRequestParams) -> ClientCapabilities {
     crate::mcp::context::forwardable_client_capabilities(request.meta.as_ref())
+}
+
+/// Withholds Tasks when interceptors have to see the answer: a task would hand
+/// it over later, past them.
+fn interceptable_capabilities(
+    request: &CallToolRequestParams,
+    intercepted: Option<&labby_gateway::interceptors::InterceptedCall>,
+) -> ClientCapabilities {
+    let mut capabilities = relay_capabilities_for_request(request);
+    if intercepted.is_some_and(labby_gateway::interceptors::InterceptedCall::wants_response)
+        && let Some(extensions) = capabilities.extensions.as_mut()
+    {
+        extensions.remove(rmcp::model::TASKS_EXTENSION_ID);
+    }
+    capabilities
 }
 
 pub(super) fn request_cancellation_token(
@@ -170,7 +200,7 @@ fn upstream_transport_error_envelope(
     let cause = sanitize_error_text(raw_error, 4096);
     let message = if kind == "oauth_needs_reauth" {
         format!(
-            "Tool `{tool}` did not return a completed MCP result because upstream `{upstream_name}` requires authorization. Do not retry this tool call unchanged. Call the `gateway` tool with action `gateway.oauth.start` and parameter `upstream = {upstream_name}`, complete authorization, then verify whether the original operation took effect before retrying."
+            "Tool `{tool}` did not return a completed MCP result because upstream `{upstream_name}` refused the gateway's credential. Do not retry this tool call unchanged. If the upstream uses OAuth, an administrator calls the `gateway` tool with action `gateway.oauth.start` and parameter `upstream = {upstream_name}` and completes the authorization; otherwise the operator checks the credential configured for it. Then verify whether the original operation took effect before retrying."
         )
     } else {
         format!(
@@ -276,6 +306,7 @@ fn failure_leaves_outcome_unknown(failure: &UpstreamCallFailure) -> bool {
     match error.as_ref() {
         CapabilityCallError::QueueSaturated { .. }
         | CapabilityCallError::RateLimited { .. }
+        | CapabilityCallError::SignInRequired { .. }
         | CapabilityCallError::NotExposed { .. } => false,
         // The upstream answered. Its `-32602` on a files retry is an unknown
         // outcome too, but only a gateway that sent the bytes from its own
@@ -400,6 +431,13 @@ fn upstream_classified_error_envelope(
             ),
             sanitize_error_text(message, 4096),
         ),
+        CapabilityCallError::SignInRequired { message } => (
+            "oauth_needs_reauth",
+            format!(
+                "Tool `{tool}` was not run because upstream `{upstream_name}` needs a new sign-in."
+            ),
+            sanitize_error_text(message, 4096),
+        ),
         // Transport/protocol/unknown failures: preserve the historical string
         // classification (including the oauth_needs_reauth refinement).
         CapabilityCallError::Transport { message }
@@ -432,11 +470,105 @@ impl LabMcpServer {
         service: &'a str,
         action: &'a str,
         upstream_request: CallToolRequestParams,
+        target: UpstreamTarget,
+        start: Instant,
+        subject: &'a str,
+        actor_key: Option<&'a str>,
+        context: &'a RequestContext<RoleServer>,
+    ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ErrorData>> + Send + 'a>> {
+        Box::pin(self.call_with_sign_in(
+            service,
+            "call_tool",
+            upstream_request,
+            start,
+            context,
+            move |request, settled| {
+                self.boxed_upstream_attempt(
+                    service,
+                    action,
+                    request,
+                    target.clone(),
+                    settled,
+                    start,
+                    subject,
+                    actor_key,
+                    context,
+                )
+            },
+        ))
+    }
+
+    /// One attempt at the call, and the sign-in it needs, if any.
+    pub(super) fn boxed_upstream_attempt<'a>(
+        &'a self,
+        service: &'a str,
+        action: &'a str,
+        upstream_request: CallToolRequestParams,
+        target: UpstreamTarget,
+        settled: Option<String>,
+        start: Instant,
+        subject: &'a str,
+        actor_key: Option<&'a str>,
+        context: &'a RequestContext<RoleServer>,
+    ) -> Attempt<'a> {
+        Box::pin(async move {
+            let resolved_upstream_tool = match target {
+                UpstreamTarget::Named => None,
+                UpstreamTarget::Resolved(resolved) => Some(*resolved),
+                UpstreamTarget::BehindCodeMode => {
+                    let gate = self.resolve_behind_code_mode(
+                        service,
+                        action,
+                        upstream_request.meta.as_ref(),
+                        context,
+                    );
+                    match Box::pin(gate).await {
+                        Ok(resolved) => Some(resolved),
+                        Err((response, sign_in)) => return (Ok(response), sign_in),
+                    }
+                }
+            };
+            if let (Some(settled), Some(resolved)) = (&settled, &resolved_upstream_tool)
+                && *settled != resolved.upstream_name
+            {
+                let message = format!(
+                    "tool `{service}` is not on `{settled}` any more, so the call was not run"
+                );
+                let envelope = build_error(service, "call_tool", "not_found", &message);
+                return (Ok(error_result_from_envelope(envelope).into()), None);
+            }
+            let mut files_trace = files_extension::UpstreamTrace {
+                settled,
+                ..Default::default()
+            };
+            let response = self
+                .files_upstream_attempt(
+                    service,
+                    action,
+                    upstream_request,
+                    resolved_upstream_tool,
+                    start,
+                    subject,
+                    actor_key,
+                    context,
+                    &mut files_trace,
+                )
+                .await;
+            (response, files_trace.sign_in)
+        })
+    }
+
+    fn files_upstream_attempt<'a>(
+        &'a self,
+        service: &'a str,
+        action: &'a str,
+        upstream_request: CallToolRequestParams,
         resolved_upstream_tool: Option<PreResolvedUpstreamTool>,
         start: Instant,
         subject: &'a str,
         actor_key: Option<&'a str>,
         context: &'a RequestContext<RoleServer>,
+        files_trace: &'a mut files_extension::UpstreamTrace,
     ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ErrorData>> + Send + 'a>> {
         Box::pin(async move {
             // MCP files extension: open Labby's own sealed requestState on a
@@ -453,7 +585,6 @@ impl LabMcpServer {
                 files_extension::DeclaredFiles::from_meta(upstream_request.meta.as_ref());
             let retry = files_extension::open_request_state(&mut upstream_request, &binding)?;
             let arguments = upstream_request.arguments.clone();
-            let mut files_trace = files_extension::UpstreamTrace::default();
             let response = self
                 .call_tool_upstream_impl(
                     service,
@@ -464,7 +595,7 @@ impl LabMcpServer {
                     subject,
                     actor_key,
                     context,
-                    &mut files_trace,
+                    files_trace,
                 )
                 .await;
             // A retry that answered an upload request, or came later in the
@@ -651,10 +782,10 @@ impl LabMcpServer {
         let mut raw_resolved = if let Some(resolved) = resolved_upstream_tool {
             Some(Ok((resolved.upstream_name, resolved.tool, resolved.route)))
         } else if let Some(manager) = &self.gateway_manager {
-            Some(
+            let resolve = async |name: &str| {
                 manager
                     .resolve_raw_upstream_tool_scoped(
-                        service,
+                        name,
                         self.route_scope.allowed_upstreams(),
                         Some(&raw_runtime_owner),
                         raw_oauth_subject.as_deref(),
@@ -664,8 +795,45 @@ impl LabMcpServer {
                         },
                     )
                     .await
-                    .map(|(upstream_name, tool)| (upstream_name, tool, "upstream")),
-            )
+                    .map(|(upstream_name, tool)| (upstream_name, tool, "upstream"))
+            };
+            let mut resolved = match &files_trace.settled {
+                Some(upstream) if !service.contains("::") => {
+                    resolve(&format!("{upstream}::{service}")).await
+                }
+                _ => resolve(service).await,
+            };
+            let mut named = service
+                .split_once("::")
+                .map(|(name, _)| name.to_owned())
+                .or_else(|| files_trace.settled.clone());
+            // A rejected sign-in takes the caller's tools of that server out
+            // of the catalog, but the client still has their names.
+            if let Err(error) = &resolved
+                && matches!(error.kind(), "unknown_tool" | "not_found")
+                && named.is_none()
+                && let Some(subject) = raw_oauth_subject.as_deref()
+                && let Some(lapsed) = manager
+                    .lapsed_upstream_for_tool(
+                        service,
+                        self.route_scope.allowed_upstreams(),
+                        subject,
+                    )
+                    .await
+            {
+                resolved = resolve(&format!("{lapsed}::{service}")).await;
+                named = Some(lapsed);
+            }
+            if let Err(error) = &resolved
+                && is_sign_in_kind(error.kind())
+                && let (Some(upstream), Some(subject)) = (named, raw_oauth_subject.as_deref())
+            {
+                files_trace.sign_in = Some(SignInNeeded {
+                    upstream,
+                    subject: subject.to_owned(),
+                });
+            }
+            Some(resolved)
         } else {
             None
         };
@@ -788,11 +956,14 @@ impl LabMcpServer {
             }
             raw_resolved = Some(current.map(|tool| (upstream_name.clone(), tool, *route)));
         }
-        // A tool that was resolved for the caller is that upstream's or none:
+        // A tool that was resolved for the caller, or whose server they signed
+        // in to for this call, is that upstream's or none:
         // the lookups below could find its name on another upstream, which the
         // widget policy never allowed.
         if let Some(Err(err)) = &raw_resolved
-            && (widget_resolved || !matches!(err.kind(), "unknown_tool" | "not_found"))
+            && (widget_resolved
+                || files_trace.settled.is_some()
+                || !matches!(err.kind(), "unknown_tool" | "not_found"))
         {
             let elapsed_ms = start.elapsed().as_millis();
             let kind = canonical_kind(err.kind());
@@ -875,9 +1046,19 @@ impl LabMcpServer {
                 span_id = %outbound_trace.span_id().to_hex(),
             );
 
+            let intercepted = self
+                .intercept_upstream_tool(
+                    InterceptTarget::tool(&upstream_name, linked),
+                    &mut upstream_params,
+                    service,
+                    start,
+                    context,
+                )
+                .await?;
+
             // The 2026-07-28 protocol declares client capabilities per request.
             // Use the current request snapshot on dedicated relay connections.
-            let capabilities = relay_capabilities_for_request(&upstream_params);
+            let capabilities = interceptable_capabilities(&upstream_params, intercepted.as_ref());
             let relay_config = match &self.gateway_manager {
                 Some(manager) => manager
                     .upstream_config(&upstream_name)
@@ -948,6 +1129,15 @@ impl LabMcpServer {
                     // The pool already recorded circuit-breaker success for
                     // every completed outcome on both call paths — no proxy-
                     // level `record_success` here.
+                    let result = crate::mcp::interceptors::respond(
+                        intercepted.as_ref(),
+                        result,
+                        Some(context),
+                    )
+                    .await
+                    .map_err(|refusal| {
+                        self.interceptor_refusal(&refusal, service, start, context)
+                    })?;
                     let CallToolResponse::Complete(result) = result else {
                         let elapsed_ms = start.elapsed().as_millis();
                         tracing::info!(
@@ -1195,7 +1385,17 @@ impl LabMcpServer {
                 // MRTR input requirements are preserved for the downstream
                 // agent. The relay connect forwards `oauth_subject` so the
                 // dedicated connection authenticates as this caller.
-                let capabilities = relay_capabilities_for_request(&upstream_params);
+                let intercepted = self
+                    .intercept_upstream_tool(
+                        InterceptTarget::upstream(&upstream_name),
+                        &mut upstream_params,
+                        service,
+                        start,
+                        context,
+                    )
+                    .await?;
+                let capabilities =
+                    interceptable_capabilities(&upstream_params, intercepted.as_ref());
                 // Health accounting is owned by the callee on both paths
                 // (`call_tool_relayed` / `timed_capability_call`); this branch
                 // records nothing, as before.
@@ -1253,6 +1453,15 @@ impl LabMcpServer {
                     };
                 match call_result {
                     Ok(result) => {
+                        let result = crate::mcp::interceptors::respond(
+                            intercepted.as_ref(),
+                            result,
+                            Some(context),
+                        )
+                        .await
+                        .map_err(|refusal| {
+                            self.interceptor_refusal(&refusal, service, start, context)
+                        })?;
                         let CallToolResponse::Complete(result) = result else {
                             return Ok(result);
                         };
@@ -1332,6 +1541,13 @@ impl LabMcpServer {
                         return Ok(result.into());
                     }
                     Err(failure) => {
+                        let UpstreamCallFailure::Classified(error) = &failure;
+                        if matches!(**error, CapabilityCallError::SignInRequired { .. }) {
+                            files_trace.sign_in = Some(SignInNeeded {
+                                upstream: upstream_name.clone(),
+                                subject: oauth_subject.to_string(),
+                            });
+                        }
                         if connected && failure_leaves_outcome_unknown(&failure) {
                             files_trace.outcome = files_extension::UpstreamOutcome::Unknown;
                         }
@@ -2937,7 +3153,9 @@ mod tests {
                         TOOL_NAME,
                         "call_tool",
                         request,
-                        Some(resolved),
+                        crate::mcp::call_tool_upstream::UpstreamTarget::Resolved(Box::new(
+                            resolved,
+                        )),
                         Instant::now(),
                         subject,
                         None,

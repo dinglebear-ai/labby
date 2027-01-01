@@ -18,6 +18,7 @@ use crate::dispatch::redact::redact_url;
 use labby_auth::VerifiedIdentity;
 
 mod browser;
+pub(crate) mod sign_in;
 
 pub fn gateway_routes(_state: AppState) -> crate::api::route_registry::RouteGroup {
     use crate::api::route_registry::RouteGroup;
@@ -296,6 +297,43 @@ async fn callback_subject(
         sdk_kind: "oauth_state_invalid".to_string(),
         message: "oauth_state_invalid: authenticated browser session required".to_string(),
     })
+}
+
+enum BrowserOwner {
+    Same,
+    Other,
+    /// The linked Labby this sign-in was for has moved.
+    AddressChanged,
+}
+
+/// Whether the browser belongs to SUBJECT, whose personal sign-in to UPSTREAM
+/// it opened.
+async fn browser_owner(
+    state: &AppState,
+    manager: &crate::dispatch::gateway::manager::GatewayManager,
+    upstream: &str,
+    subject: &str,
+    auth: Option<crate::api::oauth::AuthContext>,
+    headers: &HeaderMap,
+) -> BrowserOwner {
+    let same = match Filed::parse(subject) {
+        Some(filed) => {
+            let link = manager.upstream_config(upstream).await;
+            if link.and_then(|config| config.url) != filed.url {
+                return BrowserOwner::AddressChanged;
+            }
+            callback_identity(state, headers).await == Some((filed.issuer, filed.subject))
+        }
+        None => matches!(
+            callback_subject(state, auth, headers).await,
+            Ok(current) if current == subject
+        ),
+    };
+    if same {
+        BrowserOwner::Same
+    } else {
+        BrowserOwner::Other
+    }
 }
 
 /// The login issuer and subject of the browser's own session.
@@ -739,28 +777,28 @@ async fn callback(
     // Personal grants require the browser to belong to the initiating MCP caller.
     // The credential owner comes only from server-stored, expiring OAuth state.
     if state_subject != SHARED_GATEWAY_OAUTH_SUBJECT {
-        let same_person = match Filed::parse(&state_subject) {
-            Some(filed) => {
-                let link = manager.upstream_config(&upstream).await;
-                if link.and_then(|config| config.url) != filed.url {
-                    return browser::address_changed(&upstream);
-                }
-                callback_identity(&state, &headers).await == Some((filed.issuer, filed.subject))
+        match browser_owner(
+            &state,
+            &manager,
+            &upstream,
+            &state_subject,
+            auth.map(|auth| auth.0),
+            &headers,
+        )
+        .await
+        {
+            BrowserOwner::Same => {}
+            BrowserOwner::AddressChanged => return browser::address_changed(&upstream),
+            BrowserOwner::Other => {
+                return browser::redirect_or_explain(
+                    &state,
+                    &query,
+                    &headers,
+                    &upstream,
+                    &state_subject,
+                )
+                .await;
             }
-            None => matches!(
-                callback_subject(&state, auth.map(|e| e.0), &headers).await,
-                Ok(subject) if subject == state_subject
-            ),
-        };
-        if !same_person {
-            return browser::redirect_or_explain(
-                &state,
-                &query,
-                &headers,
-                &upstream,
-                &state_subject,
-            )
-            .await;
         }
     }
 
@@ -820,6 +858,9 @@ async fn callback(
                 action = "callback",
                 "failed to revoke oauth state token after authorization error: {revoke_err}"
             );
+        }
+        if query.error.as_deref() == Some("access_denied") {
+            manager.sign_in_declined(&upstream, &state_subject);
         }
         redirect_url
             .query_pairs_mut()
@@ -1318,6 +1359,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: false,
                 requested_scopes: vec![],
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now,
                 expires_at: now + 300,
             })
@@ -1416,6 +1459,8 @@ mod tests {
                     expected_issuer: None,
                     require_issuer: false,
                     requested_scopes: vec![],
+                    token_endpoint: None,
+                    redirect_uri: None,
                     created_at: now_seconds(),
                     expires_at: now_seconds() + 300,
                 })
@@ -1712,6 +1757,8 @@ mod tests {
                     expected_issuer: None,
                     require_issuer: false,
                     requested_scopes: Vec::new(),
+                    token_endpoint: None,
+                    redirect_uri: None,
                     created_at: now,
                     expires_at: now + 300,
                 })

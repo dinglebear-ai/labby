@@ -4,7 +4,7 @@ This directory is the canonical documentation entrypoint for the current Labby p
 
 The current Rust/TypeScript implementation owns product behavior. The catalogs under [generated/](./generated/README.md) describe the all-feature documentation projection, not a live deployment: platform, startup configuration, route exposure, and caller authorization still determine which operations are available. Product prose should explain these boundaries rather than preserve old product shapes.
 
-Historical material under `docs/archive/`, plans, and dated task records is not current product authority. Completed implementation packets should identify their historical status and point to the current contracts. `docs/sessions/` and `docs/superpowers/` are protected history, excluded from a general audit, including link audits. `docs/references/` is an untracked research cache. See [Documentation Maintenance](./dev/DOCUMENTATION.md#audit-the-tree-before-editing) for classification and update rules.
+Historical material in plans and dated task records is not current product authority. Completed implementation packets should identify their historical status and point to the current contracts. `docs/sessions/` and `docs/superpowers/` live only in Git history. `docs/references/` is an untracked research cache. See [Documentation Maintenance](./dev/DOCUMENTATION.md#audit-the-tree-before-editing) for classification and update rules.
 
 ## Start Here
 
@@ -47,9 +47,11 @@ The generated [service catalog](./generated/service-catalog.md) is authoritative
 | upstream proxy runtime | [services/UPSTREAM.md](./services/UPSTREAM.md) | HTTP/Unix/stdio upstream MCP connections, discovery, filtering, health, OAuth, skills |
 | `setup` | [services/SETUP.md](./services/SETUP.md) | Bootstrap, settings, repair, proxy setup, host provisioning |
 | `server_logs` | [services/SERVER_LOGS.md](./services/SERVER_LOGS.md) | Labby's own server-process log query and journal tail |
+| `memory` | [services/MEMORY.md](./services/MEMORY.md) | Facts a person wants remembered, found by words and meaning, and recalled in chats |
 | `oauth_relay` | [services/OAUTH_RELAY.md](./services/OAUTH_RELAY.md) | Machines that OAuth sign-in callbacks are passed on to, and whether they answer |
 | `skill_sources` | [services/SKILL_SOURCES.md](./services/SKILL_SOURCES.md) | Git repositories whose skills Labby ingests and keeps in sync |
 | `stash` | [services/STASH.md](./services/STASH.md) | Linux principal-scoped file upload, download, sharing, and bounded MCP reads |
+| interceptors (experimental) | [services/INTERCEPTORS.md](./services/INTERCEPTORS.md) | Let a connected server check, change or record calls that pass through Labby |
 | `snippets` | [services/SNIPPETS.md](./services/SNIPPETS.md) | Reusable Code Mode workflow storage, validation, execution, testing, promotion |
 | `artifacts` | [services/SKILLS.md](./services/SKILLS.md) and [artifacts/](./artifacts/) | Durable Artifact library, exact-revision import, and native Agent Skills projection |
 | `lab_admin` | [services/LAB_ADMIN.md](./services/LAB_ADMIN.md) | Runtime-conditional onboarding audit surface |

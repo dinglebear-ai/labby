@@ -491,7 +491,7 @@ class ProductDocsInstructionTests(unittest.TestCase):
         self.assertTrue(any("private instructions must remain" in failure for failure in self.failures()))
 
     def test_protected_history_is_excluded_even_when_tracked(self) -> None:
-        for prefix in ("docs/sessions", "docs/superpowers", "docs/archive"):
+        for prefix in ("docs/sessions", "docs/superpowers"):
             directory = self.root / prefix
             directory.mkdir(parents=True)
             (directory / "CLAUDE.md").write_text("# Historical\n[old](missing.md)\n", encoding="utf-8")
@@ -750,7 +750,7 @@ class ProductDocsJustRecipeTests(unittest.TestCase):
             "plugins/labby/.apm/skills/s/SKILL.md", "tools/verification/README.md",
         )
         dated = (
-            "CHANGELOG.md", "docs/archive/A.md", "docs/plans/A.md", "docs/sessions/A.md",
+            "CHANGELOG.md", "docs/plans/A.md", "docs/sessions/A.md",
             "docs/superpowers/A.md", "plugins/labby/codex/skills/s/SKILL.md",
         )
         for name in (*checked, *dated):

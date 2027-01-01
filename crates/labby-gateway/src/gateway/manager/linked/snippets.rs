@@ -120,6 +120,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         ctx: &labby_codemode::ExecCtx,
+        again: bool,
     ) -> Result<ToolCallOutcome, ToolError> {
         let shown = snippet_call_id(link, name);
         if !caller.can_use_snippets()
@@ -150,6 +151,7 @@ impl GatewayManager {
                 surface,
                 scope,
                 ctx,
+                again,
             )
             .await?;
         // `codemode` answers with an envelope; the snippet's value is inside.

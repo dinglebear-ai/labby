@@ -40,6 +40,7 @@ use super::{
 };
 use crate::library::{Library, LibraryOffer, LibraryUser};
 use crate::mcp_token::McpTokens;
+use crate::summary::notices;
 use crate::usage::{Event, EventKind, Place, Reason, Usage};
 use crate::{
     AccountId, AccountResolver, ForkPoint, OwnerId, ProviderEvent, ProviderKind, ProviderRuntime,
@@ -266,6 +267,104 @@ impl Dispatcher {
         self.lock().attached_chats(chat, message)
     }
 
+    /// What the person had Labby remember that fits their `message`, which
+    /// starts `turn`, for its agent. The same again when it is sent again, and
+    /// nothing that the agent has read already.
+    pub(crate) async fn remembered(
+        &self,
+        session: &SessionId,
+        chat: &str,
+        turn: &str,
+        message: &Value,
+    ) -> Option<String> {
+        let uri = self.session_uri(session);
+        {
+            let core = self.lock();
+            if let Some(facts) = core.sessions.get(&uri)?.told.with(turn) {
+                return crate::remembered::block(facts);
+            }
+        }
+        let open = self.has_open(chat, turn);
+        let facts = self.recalled(session, message).await?;
+        if open && !self.has_open(chat, turn) {
+            // Stopped in the meantime: the agent gets none of it.
+            return None;
+        }
+        let facts = self.lock().told(&uri, chat, turn, None, facts);
+        crate::remembered::block(&facts)
+    }
+
+    /// Whether `turn` of `chat` is the one that runs or waits for its agent.
+    pub(crate) fn has_open(&self, chat: &str, turn: &str) -> bool {
+        let active = self.chat_state(chat).and_then(|state| state.active_turn);
+        active.is_some_and(|active| active.id == turn)
+    }
+
+    /// Every fact that fits the person's `message`. The chat can change
+    /// while this looks, and nothing that other sessions wait for may.
+    pub(crate) async fn recalled(
+        &self,
+        session: &SessionId,
+        message: &Value,
+    ) -> Option<Vec<String>> {
+        let said = crate::remembered::asked(message)?;
+        let uri = self.session_uri(session);
+        let (recaller, owner) = {
+            let core = self.lock();
+            let owner = core.sessions.get(&uri)?.owner.clone();
+            (core.recaller.clone()?, owner)
+        };
+        let recalled = recaller.recall(&owner, said);
+        let Ok(facts) = tokio::time::timeout(crate::remembered::WAIT, recalled).await else {
+            tracing::warn!(
+                subsystem = "agent_host",
+                session = session.as_str(),
+                "memory took too long, so the message goes without it"
+            );
+            return None;
+        };
+        Some(facts)
+    }
+
+    /// The `facts` to send with the message `steer` into the open turn of
+    /// `chat`, without those that the agent has read already.
+    pub(crate) fn remembered_into_turn(
+        &self,
+        session: &SessionId,
+        chat: &str,
+        steer: &str,
+        facts: Vec<String>,
+    ) -> Option<String> {
+        let uri = self.session_uri(session);
+        let turn = self.chat_state(chat)?.active_turn?.id;
+        let facts = self.lock().told(&uri, chat, &turn, Some(steer), facts);
+        crate::remembered::block(&facts)
+    }
+
+    /// The agent did not take the message `steer`, nor what went along.
+    pub(crate) fn steer_not_taken(&self, session: &SessionId, steer: &str) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.told.not_taken(steer);
+        }
+    }
+
+    /// The message `steer` opens `turn`, so its facts go when that turn does.
+    pub(crate) fn steer_opens(&self, session: &SessionId, steer: &str, turn: &str) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.told.opens(steer, turn);
+        }
+    }
+
+    /// The agent has only a summary now of what it read before.
+    pub(crate) fn compacted(&self, session: &SessionId) {
+        let uri = self.session_uri(session);
+        if let Some(entry) = self.lock().sessions.get_mut(&uri) {
+            entry.told = crate::remembered::Told::default();
+        }
+    }
+
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
@@ -359,6 +458,16 @@ impl Dispatcher {
         change: impl FnOnce(&mut serde_json::Map<String, Value>),
     ) -> Result<u64, String> {
         self.lock().update_meta(uri, change)
+    }
+
+    /// Send clients an adapter message as it came, and the notice in it.
+    pub(crate) fn pass_through(&self, uri: &str, acp: Value) -> Result<u64, String> {
+        self.lock().pass_through(uri, acp)
+    }
+
+    /// Show a notice that no chat has a place for.
+    pub(crate) fn notify(&self, uri: &str, notice: &notices::Notice) {
+        self.lock().notify(uri, notice);
     }
 
     /// Apply `actions` to a chat if no turn runs in it; says whether it did.
@@ -657,6 +766,11 @@ where
     pub fn set_keeper(&self, keeper: Arc<dyn super::Keeper>) {
         let keeping = super::keeping::Keeping::start(keeper);
         self.inner.dispatcher.lock().keeping = Some(keeping);
+    }
+
+    /// Tell agents what `recaller` finds for each message, from now on.
+    pub fn set_recaller(&self, recaller: Arc<dyn crate::Recaller>) {
+        self.inner.dispatcher.lock().recaller = Some(recaller);
     }
 
     /// Give every agent session a Labby MCP endpoint from `tokens`. Set once,
@@ -2861,10 +2975,17 @@ async fn read_history<S, P, A, M>(
         entry.kept_settings = Some(config.map(|config| config.values).unwrap_or_default());
         let read = (entry.record.clone(), entry.extras.unopened);
         // Why the last read failed says nothing of this one.
-        let acp = entry.state.meta.as_ref().and_then(|meta| meta.get("acp"));
-        if acp.is_some_and(|acp| acp["method"] == "session/load") {
+        let failed = |meta: &serde_json::Map<String, Value>| {
+            meta.get("acp")
+                .is_some_and(|acp| acp["method"] == "session/load")
+        };
+        let meta = entry.state.meta.as_ref();
+        if meta.is_some_and(|meta| failed(meta) || notices::unread(meta)) {
             drop(core.update_meta(uri, |meta| {
-                meta.remove("acp");
+                if failed(meta) {
+                    meta.remove("acp");
+                }
+                notices::reading(meta);
             }));
         }
         read
@@ -4708,13 +4829,9 @@ where
     }
     if !started.takes_client_tools && core.has_client_tools(uri) {
         tracing::info!(surface = "agent_host", session = %record.id, "the session's agent cannot call the tools its clients lend");
-        drop(core.update_meta(uri, |meta| {
-            let error = dispatchable::NO_CLIENT_TOOLS;
-            meta.insert(
-                "acp".to_owned(),
-                json!({"method": "session/activeClientSet", "error": error}),
-            );
-        }));
+        let error = dispatchable::NO_CLIENT_TOOLS;
+        let acp = json!({"method": "session/activeClientSet", "error": error});
+        drop(core.pass_through(uri, acp));
     }
     core.opened(uri);
     if record.provider == ProviderKind::Claude

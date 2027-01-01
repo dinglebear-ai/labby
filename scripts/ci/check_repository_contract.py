@@ -22,7 +22,7 @@ PRIVATE_NAMES = {
     "AGENTS.md.local", "CLAUDE.md.local",
 }
 PROTECTED_PREFIXES = (
-    "docs/sessions/", "docs/superpowers/", "docs/archive/",
+    "docs/sessions/", "docs/superpowers/",
     "docs/references/", ".full-review-archive/", "vendor/",
 )
 LEGACY_MESSAGES = {

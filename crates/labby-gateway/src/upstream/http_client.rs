@@ -800,6 +800,17 @@ fn chunk_contains_event_boundary(chunk: &[u8], prev_ended_with_lf: bool) -> bool
     chunk.windows(2).any(|w| w == b"\n\n")
 }
 
+/// Send with the upstream's token: a bearer, or one tied to Labby's key (DPoP).
+fn send_authorized(
+    request: reqwest::RequestBuilder,
+    token: Option<&str>,
+) -> futures::future::BoxFuture<'_, reqwest::Result<reqwest::Response>> {
+    match token {
+        Some(token) => labby_auth::upstream::dpop::send(request, token),
+        None => Box::pin(request.send()),
+    }
+}
+
 impl StreamableHttpClient for BodyCappedHttpClient {
     type Error = reqwest::Error;
 
@@ -821,11 +832,10 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         if let Some(last_event_id) = last_event_id {
             request_builder = request_builder.header(HEADER_LAST_EVENT_ID, last_event_id);
         }
-        if let Some(auth_header) = auth_token {
-            request_builder = request_builder.bearer_auth(auth_header);
-        }
         request_builder = apply_custom_headers(request_builder, custom_headers)?;
-        let response = request_builder.send().await.map_err(client_error)?;
+        let response = send_authorized(request_builder, auth_token.as_deref())
+            .await
+            .map_err(client_error)?;
         self.observe_scope_challenge(&response);
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
@@ -850,7 +860,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             self.max_bytes,
             self.budgets.reservation(ResponseClass::Subscription),
         );
-        Ok(SseStream::from_bytes_stream(capped).boxed())
+        Ok(SseStream::from_bytes_stream(super::sse_fields::normalize(capped)).boxed())
     }
 
     async fn delete_session(
@@ -864,11 +874,10 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             .inner
             .delete(uri.as_ref())
             .header(HEADER_SESSION_ID, session.as_ref());
-        if let Some(auth_header) = auth_token {
-            request = request.bearer_auth(auth_header);
-        }
         request = apply_custom_headers(request, custom_headers)?;
-        let response = request.send().await.map_err(client_error)?;
+        let response = send_authorized(request, auth_token.as_deref())
+            .await
+            .map_err(client_error)?;
         self.observe_scope_challenge(&response);
         if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
             return Ok(());
@@ -900,9 +909,6 @@ impl StreamableHttpClient for BodyCappedHttpClient {
             .inner
             .post(uri.as_ref())
             .header(ACCEPT, [EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE].join(", "));
-        if let Some(auth_header) = auth_token {
-            request = request.bearer_auth(auth_header);
-        }
         // rmcp 3.x already adds Mcp-Method to the per-request custom-header
         // map for negotiated modern peers. Remove that copy before applying
         // headers because reqwest's `header` appends repeated values; the
@@ -922,7 +928,9 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         if let Some(session_id) = session_id {
             request = request.header(HEADER_SESSION_ID, session_id.as_ref());
         }
-        let response = request.json(&message).send().await.map_err(client_error)?;
+        let response = send_authorized(request.json(&message), auth_token.as_deref())
+            .await
+            .map_err(client_error)?;
         self.observe_scope_challenge(&response);
         if matches!(
             response.status(),
@@ -1033,7 +1041,7 @@ impl StreamableHttpClient for BodyCappedHttpClient {
                     self.budgets.reservation(response_class),
                 );
                 Ok(StreamableHttpPostResponse::Sse(
-                    SseStream::from_bytes_stream(capped).boxed(),
+                    SseStream::from_bytes_stream(super::sse_fields::normalize(capped)).boxed(),
                     response_session_id,
                 ))
             }
@@ -1067,6 +1075,9 @@ impl StreamableHttpClient for BodyCappedHttpClient {
         }
     }
 }
+
+#[cfg(test)]
+mod dpop_tests;
 
 #[cfg(test)]
 #[allow(clippy::panic)]

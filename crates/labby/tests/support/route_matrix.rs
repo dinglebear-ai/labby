@@ -134,8 +134,8 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // metadata, and the handler-authenticated
 // POST /auth/bearer-session exchange, and the admin-only GET /v1/notifications
 // inbox route and POST /v1/notifications/agent publication, the caller-authenticated
-// GET /v1/stash/folders listing, the GET and POST /v1/stash/approvals/{id}
-// that only a signed-in browser may answer, and
+// GET /v1/stash/folders listing and GET /v1/stash/changes stream, the GET and
+// POST /v1/stash/approvals/{id} that only a signed-in browser may answer, and
 // local setup handoff minting plus one-shot redemption and the opt-in
 // local messaging bridge proof plus the provider-selected Linear OAuth callback
 // and the GET /login callback of the OIDC provider, plus the opt-in verified
@@ -144,6 +144,7 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the admin-only POST /v1/discover dispatch for Discover,
 // and the POST /v1/a2ui dispatch for A2UI,
 // and the admin-only POST /v1/oauth_relay dispatch for OAuth relay machines,
+// and the caller-authenticated POST /v1/memory dispatch for the caller's own facts,
 // and the admin-only GET /v1/agent-host AHP WebSocket upgrade, its relay to a
 // linked Labby or a device (GET /v1/agent-host/peers/{name}), its
 // POST account-action dispatch, here and on a device
@@ -153,10 +154,12 @@ pub(crate) const SECURITY_INVARIANTS: &[SecurityInvariant] = &[
 // and the public POST /webhooks/{address} for signed events,
 // and the one-time GET and PUT /stash-links/{token},
 // and public Stash links: GET and POST /s/{slug}, and the visitor's sign-in at
-// GET /s/{slug}/sign-in and GET /s/{slug}/signed-in.
-pub(crate) const PINNED_ROUTE_COUNT: usize = 138;
+// GET /s/{slug}/sign-in and GET /s/{slug}/signed-in,
+// and the signed-in GET /auth/upstream/sign-in/{id} that opens an upstream's
+// sign-in for a run that waits for it.
+pub(crate) const PINNED_ROUTE_COUNT: usize = 141;
 pub(crate) const PINNED_METHOD_PATH_SHA256: &str =
-    "5666b5661f2401e24b9083ea89a6c1141c90b64e39418df716480759535fe572";
+    "8085b4fa84be8e9685d7b9e3bfa9a147cac9e3afaf73ea49b75fcc12439c7890";
 
 const MESSAGE_BRIDGE_PROOF: &str = "/v1/notifications/agent/message-bridge-proof";
 

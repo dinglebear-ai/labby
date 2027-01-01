@@ -89,6 +89,15 @@ pub(crate) struct LinkedCatalog {
     /// ones that are not its own upstreams.
     pub(crate) addresses: BTreeMap<String, Vec<String>>,
     pub(crate) snippets: BTreeMap<String, LinkedSnippet>,
+    /// Tools that this Labby does not show, but that code over there can call.
+    /// Only their names and labels are kept.
+    pub(crate) hidden: Vec<Tool>,
+    /// Labbys of whose tools some are in no list, as the way to them. The first
+    /// is the linked one, when it listed a tool that cannot be read here.
+    pub(crate) gaps: BTreeSet<Vec<String>>,
+    pub(crate) instance: String,
+    /// It can also call tools of this Labby, which it does not list.
+    pub(crate) leads_back: bool,
 }
 
 impl LinkedCatalog {
@@ -341,7 +350,7 @@ fn names_after(
 }
 
 /// Whether the server at PEER is a Labby that lists what is behind it.
-fn declares_linked(peer: &Peer<RoleClient>) -> bool {
+pub(super) fn declares_linked(peer: &Peer<RoleClient>) -> bool {
     linked_instance(peer).is_some()
 }
 
@@ -516,6 +525,15 @@ impl UpstreamPool {
             .await
             .get(name)
             .is_some_and(|entry| entry.supports_skills.is_some())
+    }
+
+    /// Whether the tools of NAME are known and a listing has them now.
+    pub(crate) async fn lists_tools(&self, name: &str) -> bool {
+        self.catalog
+            .read()
+            .await
+            .get(name)
+            .is_some_and(|entry| entry.supports_skills.is_some() && entry.tool_health.is_routable())
     }
 
     /// The open connection a call to CONFIG for SUBJECT would use. Never opens

@@ -173,7 +173,7 @@ pub(super) const DEFAULT_MAX_SKILL_RESPONSE_BYTES: usize = 24 * 1024 * 1024;
 pub(super) const IN_PROCESS_PEER_BUFFER_BYTES: usize = 256 * 1024;
 pub(super) const AUTH_FAILURE_REPROBE_ATTEMPT_FLOOR: u32 = 5;
 
-pub(super) fn upstream_call_concurrency() -> usize {
+pub(crate) fn upstream_call_concurrency() -> usize {
     std::env::var("LABBY_GW_UPSTREAM_MAX_IN_FLIGHT")
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())

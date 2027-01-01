@@ -251,6 +251,7 @@ impl AgentMcpTokens {
                 identity_issuer: None,
                 identity_credential_id: None,
                 grant_family: None,
+                cnf: None,
             })
             .map_err(|_| "Labby could not sign an agent token".to_owned())?;
         Ok(Minted {

@@ -42,6 +42,7 @@ mod turns;
 
 pub(crate) use cursors::CURSORS_KEY;
 pub use own_names::OwnNames;
+pub(crate) use turns::notice_part;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -304,6 +305,11 @@ struct Live {
     /// id with the text sent and the prompt it went beside, so one is never
     /// sent twice to the same prompt and an edit still is.
     steering: HashMap<String, (Value, Option<String>)>,
+    /// What the person had Labby remember that fits the steering message with
+    /// that id and text. Looked up before it is sent, as sending must not wait.
+    steer_facts: Option<(String, Value, Vec<String>)>,
+    /// The steering message whose facts are looked up, until it is sent.
+    looks_for: Option<String>,
     /// Session config values the agent last confirmed.
     config: Map<String, Value>,
     /// The settings change the agent is working on. They go one at a time, so
@@ -879,7 +885,21 @@ impl AcpMapper {
         P: ProviderRuntime + Clone + 'static,
     {
         let chats = attached_chats(context.dispatcher, chat, message);
-        let blocks = prompt::to_acp_prompt(message, &annotations(context, message), &chats);
+        let mut blocks = prompt::to_acp_prompt(message, &annotations(context, message), &chats);
+        let open = context.dispatcher.has_open(chat, turn_id);
+        if let Ok(blocks) = &mut blocks {
+            let (dispatcher, session) = (context.dispatcher, context.session);
+            let remembered = dispatcher.remembered(session, chat, turn_id, message);
+            blocks.extend(
+                remembered
+                    .await
+                    .map(|it| json!({"type": "text", "text": it})),
+            );
+        }
+        if open && !context.dispatcher.has_open(chat, turn_id) {
+            // The person stopped it while Labby looked up what to remember.
+            return;
+        }
         let result = agent_result(context.dispatcher, context.session);
         let asked = models::settings(&result, message);
         self.recall_names(context.dispatcher, context.session);
@@ -1393,6 +1413,7 @@ impl AcpMapper {
             {
                 return true;
             }
+            live.looks_for.take_if(|looks_for| looks_for == id);
             live.steering.insert(id.to_owned(), claim.clone()) == Some(claim)
         });
         if sent {
@@ -1400,7 +1421,17 @@ impl AcpMapper {
         }
         let chats = attached_chats(context.dispatcher, chat, message);
         match prompt::to_acp_prompt(message, &annotations(context, message), &chats) {
-            Ok(blocks) => {
+            Ok(mut blocks) => {
+                let (dispatcher, session) = (context.dispatcher, context.session);
+                let recalled = self.with(session, |live| {
+                    let found = live.steer_facts.as_ref();
+                    found
+                        .filter(|(of, text, _)| of == id && text == message)
+                        .map(|(_, _, facts)| facts.clone())
+                        .unwrap_or_default()
+                });
+                let remembered = dispatcher.remembered_into_turn(session, chat, id, recalled);
+                blocks.extend(remembered.map(|it| json!({"type": "text", "text": it})));
                 let uri = context.dispatcher.session_uri(context.session);
                 context.dispatcher.prompted(&uri);
                 self.spawn_request(
@@ -1423,6 +1454,44 @@ impl AcpMapper {
                 );
             }
         }
+    }
+
+    /// Look up the facts that go along with a steering message. Returns whether
+    /// it still goes: not when the person stopped, edited it or took it back in
+    /// the meantime, nor when the agent has it by now. One that another message
+    /// took the place of goes, as both do.
+    async fn recall_steer<P>(
+        &self,
+        context: &MapContext<'_, P>,
+        chat: &str,
+        id: &str,
+        message: &Value,
+    ) -> bool {
+        // Whether the chat waits to send it, as it reads here.
+        let waiting = || {
+            let (steer, taken) = context.dispatcher.waiting_steer(chat)?;
+            let same = serde_json::to_value(&steer.message).is_ok_and(|it| it == *message);
+            Some((steer.id == id, same && !taken))
+        };
+        let before = waiting();
+        if before == Some((true, false)) {
+            return false;
+        }
+        self.with(context.session, |live| live.looks_for = Some(id.to_owned()));
+        if let Some(facts) = context.dispatcher.recalled(context.session, message).await {
+            self.with(context.session, |live| {
+                live.steer_facts = Some((id.to_owned(), message.clone(), facts));
+            });
+        }
+        // It went out in the meantime, as the turn that it waited for began.
+        if self
+            .with(context.session, |live| live.looks_for.take())
+            .is_none()
+        {
+            return false;
+        }
+        before != Some((true, true))
+            || waiting().is_some_and(|(this, as_it_was)| !this || as_it_was)
     }
 
     /// Send a steering message left pending while a turn was starting.
@@ -1465,6 +1534,9 @@ impl AcpMapper {
         if params.get("error").is_some() || !matches!(outcome, Some("injected" | "startedNewTurn"))
         {
             // The steering message stays pending; clients see why.
+            if let Some(pending) = text(params, "pendingId") {
+                dispatcher.steer_not_taken(session, pending);
+            }
             pass_through(
                 dispatcher,
                 session,
@@ -1510,6 +1582,9 @@ impl AcpMapper {
             );
             return;
         };
+        if let Some(pending) = pending {
+            dispatcher.steer_opens(session, pending, &turn_id);
+        }
         self.publish(dispatcher, session, actions);
     }
 
@@ -1599,6 +1674,12 @@ impl AcpMapper {
         let update = field(params, "update");
         let child = self.with(session, |live| live.child_of(params));
         self.update_used(dispatcher, session, child.as_deref(), update);
+        if child.is_none()
+            && text(update, "sessionUpdate") == Some("compaction_update")
+            && text(update, "status") == Some("completed")
+        {
+            dispatcher.compacted(session);
+        }
         if text(update, "sessionUpdate") == Some("subagent_update") {
             self.subagent_update(dispatcher, session, child.as_deref(), params);
             return;
@@ -1732,6 +1813,10 @@ impl AcpMapper {
             set_meta(dispatcher, session, CONTEXT_KEY, context);
         }
         let shown = without_mark(params);
+        // A history that is read out again tells of nothing new.
+        let past = self.with(session, |live| {
+            live.lane(child).is_some_and(|lane| lane.history.is_some())
+        });
         // Extension metadata, or content with no typed home, still reaches
         // clients beside what the update mapped to.
         let extended = unmapped
@@ -1743,18 +1828,39 @@ impl AcpMapper {
                 self.publish_in(dispatcher, session, child, actions);
                 self.watch_quiet(session, child, self.quiet_after);
                 if extended {
-                    pass_through(
+                    // Only what has no typed home is not in the chat.
+                    let pass = if unmapped && !past {
+                        pass_through
+                    } else {
+                        pass_quietly
+                    };
+                    pass(
                         dispatcher,
                         session,
                         json!({"method": "session/update", "params": shown}),
                     );
                 }
             }
-            None => pass_through(
+            None if past => pass_quietly(
                 dispatcher,
                 session,
                 json!({"method": "session/update", "params": shown}),
             ),
+            None => {
+                // The session's own shows as a turn. A subagent's chat with no
+                // turn open has no place for one.
+                if child.is_some()
+                    && text(update, "sessionUpdate") == Some("notice")
+                    && let Some(notice) = crate::summary::notices::titled(update)
+                {
+                    dispatcher.notify(&dispatcher.session_uri(session), &notice);
+                }
+                pass_through(
+                    dispatcher,
+                    session,
+                    json!({"method": "session/update", "params": shown}),
+                );
+            }
         }
     }
 
@@ -1765,7 +1871,7 @@ impl AcpMapper {
         let quiet = self.with(session, |live| {
             live.root.history.is_none() && live.mapper().active_turn_id().is_none()
         });
-        let Some(part) = turns::notice_part(update).filter(|_| quiet) else {
+        let Some(part) = notice_part(update).filter(|_| quiet) else {
             return;
         };
         let Some(chat) = self.chat_of(dispatcher, session) else {
@@ -2661,8 +2767,9 @@ impl AcpMapper {
         });
         if hold {
             if child.is_none() {
-                // The agent may load no further without its answer.
-                pass_through(
+                // The agent may load no further without its answer. Its form
+                // comes once the history is in.
+                pass_quietly(
                     dispatcher,
                     session,
                     json!({"method": method, "params": without_mark(&params), "requestId": request_id}),
@@ -3676,10 +3783,23 @@ fn without_mark(params: &Value) -> Value {
 /// Send an adapter message to clients verbatim, as the session's
 /// `_meta.acp`.
 pub(crate) fn pass_through(dispatcher: &Dispatcher, session: &SessionId, acp: Value) {
-    let changed = dispatcher.update_meta(&dispatcher.session_uri(session), |meta| {
+    let passed = dispatcher.pass_through(&dispatcher.session_uri(session), acp);
+    if let Err(error) = passed {
+        tracing::debug!(
+            surface = "agent_host",
+            error,
+            "passthrough dispatch skipped"
+        );
+    }
+}
+
+/// [`pass_through`] of what the chat shows too, or of what happened long ago,
+/// so that it is no notice.
+fn pass_quietly(dispatcher: &Dispatcher, session: &SessionId, acp: Value) {
+    let passed = dispatcher.update_meta(&dispatcher.session_uri(session), |meta| {
         meta.insert("acp".to_owned(), acp);
     });
-    if let Err(error) = changed {
+    if let Err(error) = passed {
         tracing::debug!(
             surface = "agent_host",
             error,
@@ -3697,8 +3817,8 @@ pub(crate) fn suggest(dispatcher: &Dispatcher, session: &SessionId, suggestions:
 /// The session `_meta` keys that hold what the agent said of its login and its
 /// quota (ACP `auth/status` and `quota/status`), and which of `fork`, `delete`
 /// and `title` it offers.
-const AUTH_KEY: &str = "acpAuth";
-const QUOTA_KEY: &str = "acpQuota";
+pub(crate) const AUTH_KEY: &str = "acpAuth";
+pub(crate) const QUOTA_KEY: &str = "acpQuota";
 const OFFERS_KEY: &str = "acpOffers";
 
 /// The session `_meta` key for the context window the agent reported with no
@@ -3882,7 +4002,12 @@ where
                 if pending.kind == PendingMessageKind::Steering =>
             {
                 let message = serde_json::to_value(&pending.message).unwrap_or_default();
-                self.steer(&context, channel, &pending.id, &message).await;
+                if self
+                    .recall_steer(&context, channel, &pending.id, &message)
+                    .await
+                {
+                    self.steer(&context, channel, &pending.id, &message).await;
+                }
             }
             // ACP cannot take one back.
             StateAction::ChatPendingMessageRemoved(removed)

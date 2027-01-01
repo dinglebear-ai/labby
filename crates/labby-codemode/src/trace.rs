@@ -383,6 +383,7 @@ mod tests {
                 content_type: "text/markdown".to_string(),
                 bytes: 42,
                 sha256: "abc123".to_string(),
+                stash: None,
             }],
         });
 

@@ -53,11 +53,6 @@ export function phoenixEventTime(event: PhoenixEvent): number | undefined {
   return typeof event.received_at_ms === 'number' ? event.received_at_ms : undefined
 }
 
-export function phoenixEventTurnId(event: PhoenixEvent): string | undefined {
-  const params = record(event.params)
-  return firstText(params, ['turnId', 'turn_id']) ?? firstText(record(params.turn), ['id'])
-}
-
 export function isPhoenixAgentDelta(event: PhoenixEvent): boolean {
   return event.method === 'item/agentMessage/delta'
 }
@@ -235,14 +230,22 @@ const STYLE: Record<EventKind, { icon: LucideIcon; tone: string; ring: string; g
   other: { icon: Wrench, tone: 'text-aurora-text-muted', ring: 'border-aurora-border-strong', glow: 'bg-[var(--gw0-0_40)]' },
 }
 
-function clusterEvents(events: PhoenixEvent[]): EventCluster[] {
+/** Whether what an event says is a notice of its own, and not a newer state of the one before. */
+function isNotice(entry: EventView): boolean {
+  return entry.kind === 'warning' || entry.kind === 'error' || entry.key === 'status:status/notification'
+}
+
+export function clusterEvents(events: PhoenixEvent[]): EventCluster[] {
   const visible = events.map(summarize).filter((entry): entry is EventView => entry !== undefined)
   const result: EventCluster[] = []
   for (const entry of visible) {
     const previous = result.at(-1)
     if (previous && previous.key === entry.key && previous.kind === entry.kind) {
+      if (!isNotice(entry)) previous.detail = entry.detail ?? previous.detail
+      else if (!previous.entries.some((before) => before.detail === entry.detail)) {
+        previous.detail = [previous.detail, entry.detail].filter(Boolean).join('\n')
+      }
       previous.entries.push(entry)
-      previous.detail = entry.detail ?? previous.detail
       previous.status = entry.status ?? previous.status
     } else {
       result.push({ ...entry, entries: [entry] })

@@ -24,6 +24,7 @@ use super::GatewayManager;
 use crate::gateway::code_mode::code_mode_host::{
     oauth_subject, runtime_owner, tool_is_explicitly_read_only,
 };
+use crate::labels::CalledTool;
 use crate::upstream::pool::a2ui::withhold_tool_surfaces;
 use crate::upstream::pool::linked_wire::{
     LINKED_EXTENSION_KEY, LinkedEntry, LinkedListParams, LinkedListResult, MAX_LINK_HOPS,
@@ -191,12 +192,15 @@ impl GatewayManager {
             ..LinkedListResult::default()
         };
         let entries = if params.via.iter().any(|instance| instance == instance_id()) {
+            result.leads_back = true;
             Vec::new()
         } else {
-            let (entries, partial) = self
+            let (entries, said) = self
                 .linked_entries(&params.via, caller, surface, scope, resources)
                 .await?;
-            result.partial = partial;
+            result.partial = said.partial;
+            result.leads_back = said.leads_back;
+            result.gaps = said.gaps;
             entries
         };
         let mut digest = Sha256::new();
@@ -208,6 +212,8 @@ impl GatewayManager {
             digest.update(b"\n");
         }
         digest.update(result.max_programmatic_response_bytes.to_be_bytes());
+        digest.update([u8::from(result.leads_back)]);
+        digest.update(format!("{:?}", result.gaps));
         result.revision = hex::encode(digest.finalize());
         if params.revision.as_ref() == Some(&result.revision) {
             result.unchanged = true;
@@ -223,7 +229,7 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
         resources: bool,
-    ) -> Result<(Vec<Value>, bool), ToolError> {
+    ) -> Result<(Vec<Value>, LinkedListResult), ToolError> {
         let (tools, starting) = self.tools_for_linked_labby(caller, surface, scope).await?;
         let view = self.linked_view_for_relay(caller, scope).await;
         let config = self.current_config().await;
@@ -242,6 +248,7 @@ impl GatewayManager {
         };
 
         let mut entries = Vec::new();
+        let mut left_out = false;
         for row in &tools {
             let namespace = row.upstream_name.as_ref();
             if namespace.starts_with(IN_PROCESS_UPSTREAM_PREFIX)
@@ -255,6 +262,14 @@ impl GatewayManager {
             if !resources || !passes_apps(config_of(namespace)) {
                 without_widgets(&mut tool);
             }
+            crate::labels::label_listed_tool(
+                &CalledTool::new(
+                    namespace,
+                    &format!("{namespace}::{}", row.tool.name),
+                    &row.tool.name,
+                ),
+                &mut tool,
+            );
             entries.push(LinkedEntry::Tool {
                 namespace: namespace.to_owned(),
                 tool,
@@ -271,9 +286,11 @@ impl GatewayManager {
                 continue;
             }
             for (name, linked) in namespace.tools() {
-                if leads_back(&linked.path)
-                    || (scope.is_read_only() && !tool_is_explicitly_read_only(&linked.tool))
-                {
+                if leads_back(&linked.path) {
+                    left_out = true;
+                    continue;
+                }
+                if scope.is_read_only() && !tool_is_explicitly_read_only(&linked.tool) {
                     continue;
                 }
                 let mut tool = linked.tool.tool.clone();
@@ -284,6 +301,14 @@ impl GatewayManager {
                 if !resources || !passes_apps(config_of(&namespace.link)) {
                     without_widgets(&mut tool);
                 }
+                crate::labels::label_listed_tool(
+                    &CalledTool::new(
+                        &namespace.link,
+                        &format!("{}::{name}", namespace.name),
+                        &linked.tool.tool.name,
+                    ),
+                    &mut tool,
+                );
                 entries.push(LinkedEntry::Tool {
                     namespace: namespace.name.clone(),
                     tool,
@@ -348,7 +373,43 @@ impl GatewayManager {
             .map_err(|error| {
                 ToolError::internal_message(format!("cannot serialize the linked list: {error}"))
             })?;
-        Ok((entries, starting || view.incomplete()))
+        let mut gaps = view.gaps();
+        gaps.retain(|path| !leads_back(path));
+        // Code here can call a server that is down once it is back.
+        if view.failed() || self.some_server_is_down(scope).await {
+            gaps.insert(Vec::new());
+        }
+        let said = LinkedListResult {
+            partial: starting || view.incomplete(),
+            leads_back: left_out,
+            gaps: gaps.into_iter().collect(),
+            ..LinkedListResult::default()
+        };
+        Ok((entries, said))
+    }
+
+    /// Whether an upstream in SCOPE has no list of its tools now. One that each
+    /// person signs in to says nothing here: without a sign-in, code cannot call
+    /// it either.
+    async fn some_server_is_down(&self, scope: &ToolScope) -> bool {
+        let allowed = self.scope_upstreams(scope).await;
+        let (config, pool) = self.published_config_and_pool().await;
+        let Some(pool) = pool else {
+            return true;
+        };
+        for upstream in &config.upstream {
+            if upstream.enabled
+                && upstream.priority > 0.0
+                && upstream.oauth.is_none()
+                && allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&upstream.name))
+                && !pool.lists_tools(&upstream.name).await
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The caller's own catalog, and whether more of it is on its way. A Labby

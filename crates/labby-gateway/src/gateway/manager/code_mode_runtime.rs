@@ -412,6 +412,14 @@ impl GatewayManager {
                         message: labby_runtime::agent_error::sanitize_error_text(&error.to_string(), 512),
                     };
                 }
+                if subject.is_some()
+                    && crate::upstream::pool::sign_in_required::connect_needs_sign_in(&err)
+                {
+                    return ToolError::Sdk {
+                        sdk_kind: "oauth_needs_reauth".to_owned(),
+                        message: labby_runtime::agent_error::sanitize_error_text(&err.to_string(), 512),
+                    };
+                }
                 let recovery = if subject.is_some_and(|subject| subject != SHARED_GATEWAY_OAUTH_SUBJECT)
                     && upstream.oauth.as_ref().is_some_and(|oauth| !oauth.credential.is_google_provider())
                 {

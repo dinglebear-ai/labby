@@ -88,6 +88,46 @@ pub(super) struct SnippetExecutionOutcome {
     pub(super) raw_response: CodeModeExecutionResponse,
     pub(super) display_response: CodeModeExecutionResponse,
     pub(super) receipt_status: String,
+    /// `_meta` entries with the labels the run touched.
+    pub(super) labels: serde_json::Map<String, Value>,
+}
+
+impl SnippetExecutionOutcome {
+    pub(super) fn into_json(self) -> Result<Value, ToolError> {
+        let mut response = to_json(self.display_response)?;
+        response["receipt_status"] = json!(self.receipt_status);
+        put_run_meta(&mut response, self.labels);
+        Ok(response)
+    }
+}
+
+/// Show a run's labels beside its answer. Over MCP [`take_run_meta`] moves them
+/// to the result's own `_meta`, where the specification wants them.
+fn put_run_meta(response: &mut Value, labels: serde_json::Map<String, Value>) {
+    if !labels.is_empty() {
+        response["_meta"] = Value::Object(labels);
+    }
+}
+
+pub(crate) fn take_run_meta(response: &mut Value) -> serde_json::Map<String, Value> {
+    match response
+        .as_object_mut()
+        .and_then(|response| response.remove("_meta"))
+    {
+        Some(Value::Object(labels)) => labels,
+        _ => serde_json::Map::new(),
+    }
+}
+
+/// The same for the error of a run.
+pub(crate) fn take_error_meta(error: &mut ToolError) -> serde_json::Map<String, Value> {
+    match error {
+        ToolError::Contract { payload, .. } => match payload.extra.remove("_meta") {
+            Some(Value::Object(labels)) => labels,
+            _ => serde_json::Map::new(),
+        },
+        _ => serde_json::Map::new(),
+    }
 }
 
 impl SnippetDispatchContext {
@@ -275,7 +315,9 @@ async fn dispatch_inner_owned(
             }
             to_json(list)
         }
-        "snippets.fixture" => super::fixtures::generate(manager, params, dispatch_context).await,
+        "snippets.fixture" => {
+            Box::pin(super::fixtures::generate(manager, params, dispatch_context)).await
+        }
         "snippets.history" | "snippets.artifact" => {
             super::history::dispatch(manager, action, params, dispatch_context).await
         }
@@ -409,11 +451,11 @@ async fn dispatch_inner_owned(
                     &context,
                 )
                 .await?;
-                let outcome =
-                    super::execution::execute_prepared_outcome(manager, prepared, &context).await?;
-                let mut response = to_json(outcome.display_response)?;
-                response["receipt_status"] = json!(outcome.receipt_status);
-                return Ok(response);
+                return Box::pin(super::execution::execute_prepared_outcome(
+                    manager, prepared, &context,
+                ))
+                .await?
+                .into_json();
             }
             if let Some(expected) = params.expected_preview_fingerprint {
                 return super::preview::guarded_exec(
@@ -425,7 +467,7 @@ async fn dispatch_inner_owned(
                 )
                 .await;
             }
-            let outcome = execute_snippet_outcome(
+            let outcome = Box::pin(execute_snippet_outcome(
                 manager,
                 &name,
                 params.params,
@@ -433,14 +475,12 @@ async fn dispatch_inner_owned(
                 &execution_caller,
                 execution_surface,
                 dispatch_context.as_ref(),
-            )
+            ))
             .await?;
-            let mut response = to_json(outcome.display_response)?;
-            response["receipt_status"] = json!(outcome.receipt_status);
-            Ok(response)
+            outcome.into_json()
         }
         "snippets.test" => {
-            super::testing::test(
+            Box::pin(super::testing::test(
                 manager,
                 params,
                 &execution_scope,
@@ -448,7 +488,7 @@ async fn dispatch_inner_owned(
                 execution_surface,
                 source_limit_override,
                 dispatch_context.as_ref(),
-            )
+            ))
             .await
         }
         unknown => Err(ToolError::UnknownAction {
@@ -617,12 +657,14 @@ pub(super) fn snippet_test_result(
     outcome: SnippetExecutionOutcome,
 ) -> Result<Value, ToolError> {
     let passed = snippet_response_passed(&outcome.raw_response);
-    to_json(json!({
+    let mut result = to_json(json!({
         "name": name,
         "passed": passed,
         "response": outcome.display_response,
         "receipt_status": outcome.receipt_status,
-    }))
+    }))?;
+    put_run_meta(&mut result, outcome.labels);
+    Ok(result)
 }
 
 fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ToolError> {

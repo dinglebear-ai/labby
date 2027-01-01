@@ -1528,6 +1528,17 @@ pub const ACTIONS: &[ActionSpec] = &[
         }],
     },
     ActionSpec {
+        name: "gateway.interceptors.status",
+        description: "Show each MCP interceptor set under [mcp.extensions.interceptors] (experimental): whether it works, its resolved policy, and how often it ran, refused, changed or failed",
+        destructive: false,
+        requires_admin: true,
+        returns: "InterceptorsStatus",
+        output_schema: Some(
+            labby_primitives::action::schema_for::<crate::interceptors::status::InterceptorsStatus>,
+        ),
+        params: &[],
+    },
+    ActionSpec {
         name: "gateway.discovered_tools",
         description: "List discovered upstream tool metadata and exposure state for one gateway",
         destructive: false,

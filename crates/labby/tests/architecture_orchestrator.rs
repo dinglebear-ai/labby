@@ -95,6 +95,8 @@ const KNOWN_SERVICES: &[&str] = &[
     "file_stash",
     "gateway",
     "lab_admin",
+    // What a person had Labby remember: their own facts, one store each.
+    "memory",
     // OAuth callback relay machines: registry edits and reachability checks.
     "oauth_relay",
     "server_logs",
@@ -145,6 +147,9 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     // agent_host → file_stash: Labby saves what a hosted agent makes as its
     //   owner's own file, so it uses the Stash's authorization and upload path.
     ("agent_host", "file_stash"),
+    // agent_host → memory: a chat's message goes to its agent with the facts
+    //   that fit it, found under the same authorization as `memory.recall`.
+    ("agent_host", "memory"),
     // setup → gateway: setup.settings.update refreshes the gateway's built-in
     //   service registry via current_gateway_manager after a config change.
     ("setup", "gateway"),

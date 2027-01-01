@@ -219,7 +219,6 @@ fn live_repository_text_does_not_teach_retired_cli_prefixes() {
             || relative == "crates/labby/src/cli/migration.rs"
             || relative == "plugins/scripts/health-check"
             || relative == "docs/generated/cli-migration.md"
-            || relative.starts_with("docs/archive/")
             || relative.starts_with("docs/plans/")
             || relative.starts_with("docs/sessions/")
             || relative.starts_with("docs/superpowers/")

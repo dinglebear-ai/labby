@@ -38,6 +38,16 @@ pub struct AccessClaims {
     /// it is renewed. Absent from tokens that have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_family: Option<String>,
+    /// The key that must prove every use of this token (RFC 7800). A token
+    /// with it is refused wherever it arrives as a bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<Confirmation>,
+}
+
+/// The proof-of-possession key of a token, by its thumbprint (RFC 9449).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Confirmation {
+    pub jkt: String,
 }
 
 #[must_use]
@@ -138,7 +148,30 @@ impl SigningKeys {
     /// pass — the issuer is enforced via `Validation::set_issuer` BEFORE
     /// decode (RFC 7519 §4.1.1 compliant) rather than via a manual
     /// `claims.iss != expected` check after decode.
+    ///
+    /// Accepts bearer tokens only: one that is tied to a client's key needs the
+    /// proof that [`crate::state::AuthState::validate_request_token`] checks.
     pub fn validate_access_token_with_issuer(
+        &self,
+        token: &str,
+        expected_audience: &str,
+        expected_issuer: &str,
+    ) -> Result<AccessClaims, AuthError> {
+        let claims = self.validate_any_access_token(token, expected_audience, expected_issuer)?;
+        if claims.cnf.is_some() {
+            warn!(
+                kind = "auth_failed",
+                reason = "dpop_bound_token_as_bearer",
+                "access token rejected"
+            );
+            return Err(AuthError::InvalidAccessToken);
+        }
+        Ok(claims)
+    }
+
+    /// As [`Self::validate_access_token_with_issuer`], but leaves `cnf` to the
+    /// caller, who must not admit such a token without its proof.
+    pub(crate) fn validate_any_access_token(
         &self,
         token: &str,
         expected_audience: &str,
@@ -419,6 +452,7 @@ mod tests {
             identity_issuer: Some(crate::google::GOOGLE_ISSUER.to_string()),
             identity_credential_id: None,
             grant_family: None,
+            cnf: None,
         }
     }
 }

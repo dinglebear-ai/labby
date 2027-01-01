@@ -39,7 +39,7 @@ test('every nav item belongs to exactly one space, matching the Orbit informatio
     home: ['Map', 'Needs attention', 'Agent requests'],
     gateway: ['Servers', 'Skills', 'Plugins', 'Import queue', 'Browsers', 'Clients', 'Capabilities', 'Loadouts', 'Routes', 'Code Mode'],
     catalog: ['Create', 'Skills', 'Artifacts', 'Snippets'],
-    workspace: ['Devices', 'Sessions', 'Agent usage', 'Stash'],
+    workspace: ['Devices', 'Sessions', 'Agent usage', 'Stash', 'Memory'],
     observe: ['Activity', 'Logs', 'Traces', 'Host'],
   })
   assert.deepEqual(consoleNavItems.map((item) => item.id), consoleSpaces.flatMap((space) => space.items.map((item) => item.id)))

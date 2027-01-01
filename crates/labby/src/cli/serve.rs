@@ -713,6 +713,13 @@ async fn run_server(
     config
         .artifact_private_hosts()
         .map_err(anyhow::Error::msg)?;
+    // Only a server with a login of its own has the page a sign-in link opens:
+    // it must tell who is there.
+    #[cfg(feature = "gateway")]
+    let sign_in_page =
+        (!matches!(transport, Transport::Stdio) && !integrated_trusted_host && !peer_auth_enabled)
+            .then(|| crate::api::upstream_oauth::sign_in::sign_in_url(&auth_config, ""))
+            .flatten();
     #[cfg(feature = "gateway")]
     let gateway_manager = build_gateway_runtime(
         config,
@@ -726,6 +733,7 @@ async fn run_server(
         resource_registry.clone(),
         integrated_trusted_host,
         oauth_theme,
+        sign_in_page,
     )
     .await?;
     #[cfg(feature = "gateway")]
@@ -1832,6 +1840,25 @@ async fn run_http(
         }
     };
     #[cfg(feature = "gateway")]
+    let alert_watcher =
+        agent_events
+            .clone()
+            .zip(code_mode_shutdown.clone())
+            .map(|(events, manager)| {
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let guard = cancel.clone().drop_guard();
+                let door = Arc::clone(&door);
+                let watcher = tokio::spawn(async move {
+                    // Until an update hands over, the old process still watches.
+                    tokio::select! {
+                        () = cancel.cancelled() => return,
+                        () = door.released() => {}
+                    }
+                    events.watch_gateway(manager, cancel).await;
+                });
+                (guard, watcher)
+            });
+    #[cfg(feature = "gateway")]
     let event_worker = agent_events
         .filter(|events| events.webhooks_enabled())
         .map(|events| {
@@ -1855,6 +1882,11 @@ async fn run_http(
     } else {
         hosted_listener.await
     };
+    #[cfg(feature = "gateway")]
+    if let Some((guard, watcher)) = alert_watcher {
+        drop(guard);
+        watcher.await.context("join the alert watcher")?;
+    }
     #[cfg(feature = "gateway")]
     if let Some((guard, worker)) = event_worker {
         drop(guard);
@@ -2824,6 +2856,8 @@ pub(crate) fn build_http_router(
     mount_http_mcp: bool,
     external_auth_configured: bool,
 ) -> Result<axum::Router> {
+    let mut state = state;
+    state.stopping = notifier.peers.stopping.clone();
     let mcp_router = if mount_http_mcp {
         // Build the MCP streamable HTTP service in the serve path (not in the
         // router module) to avoid an api->mcp dependency.
@@ -2878,6 +2912,7 @@ async fn build_gateway_runtime(
     resource_registry: Option<labby_auth::resource_registry::ResourceRegistry>,
     integrated_trusted_host: bool,
     oauth_theme: CliTheme,
+    sign_in_page: Option<url::Url>,
 ) -> Result<Arc<GatewayManager>> {
     let gateway_runtime = GatewayRuntimeHandle::default();
     let upstream_oauth_runtime = if suppress_upstream_runtime {
@@ -3093,6 +3128,10 @@ async fn build_gateway_runtime(
     ));
     let gateway_manager = gateway_manager
         .with_personal_oauth_return_origins(auth_config.personal_oauth_return_origins.clone());
+    let gateway_manager = match sign_in_page {
+        Some(page) => gateway_manager.with_sign_in_page(page),
+        None => gateway_manager,
+    };
 
     // Code Mode `openapi` provider: config-parse errors DO fail boot (bad TOML),
     // but spec-LOAD failures never do — `OpenApiRegistry::load` degrades + WARNs
@@ -3358,6 +3397,13 @@ async fn run_stdio_bridge(
     } else {
         (None, None)
     };
+    // Ends with this function, as the channel does.
+    let _channel_alerts = channel.as_ref().map(|channel| {
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(crate::mcp::channel_alerts::relay(
+            service.peer().clone(),
+            Arc::clone(channel),
+        )))
+    });
     let handler = BridgeServerHandler::new(service)
         .with_local_messages(messages.clone())
         .with_stdio_channel(channel.clone(), code_mode.response_envelope_max_bytes())
@@ -3680,6 +3726,14 @@ fn build_mcp_service(
     )
 }
 
+/// How Labby's MCP endpoint answers: no sessions, and plain JSON unless a
+/// notification comes before the answer.
+pub(crate) fn stateless_http_config() -> StreamableHttpServerConfig {
+    StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+}
+
 fn build_mcp_service_with_scope(
     state: &AppState,
     mcp_config: &crate::config::McpPreferences,
@@ -3717,15 +3771,13 @@ fn build_mcp_service_with_scope(
             origin_hosts.push(host.clone());
         }
     }
-    let config = StreamableHttpServerConfig::default()
+    let config = stateless_http_config()
         .with_allowed_hosts(allowed_hosts.clone())
         .with_allowed_origins(allowed_origins(
             &origin_hosts,
             mcp_config.port.unwrap_or(8765),
             resource_url,
-        ))
-        .with_legacy_session_mode(false)
-        .with_json_response(true);
+        ));
     tracing::info!(
         surface = "mcp",
         service = "labby",

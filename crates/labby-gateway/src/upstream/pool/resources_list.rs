@@ -1393,6 +1393,7 @@ fn capability_schema_error(upstream: &str, error: &CapabilityCallError) -> ToolE
         CapabilityCallError::Timeout { .. } => "timeout",
         CapabilityCallError::QueueSaturated { .. } => "queue_saturated",
         CapabilityCallError::RateLimited { .. } => "rate_limited",
+        CapabilityCallError::SignInRequired { .. } => "auth_failed",
         CapabilityCallError::ResponseTooLarge { .. } => "response_too_large",
         CapabilityCallError::Protocol { .. } => "decode_error",
         CapabilityCallError::Cancelled { .. } => "cancelled",

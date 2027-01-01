@@ -211,6 +211,56 @@ fn code_mode_runner_reports_idle_with_its_consumed_reply_count() {
     child.wait().expect("runner exits");
 }
 
+/// A step whose function throws sends no step result, so the next idle frame
+/// names it. A frame without one keeps its old shape.
+#[test]
+fn code_mode_runner_names_a_failed_step_in_its_next_idle_frame() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_labby"))
+        .args(["internal", "code-mode-runner"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn code mode runner");
+    let mut stdin = child.stdin.take().expect("runner stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("runner stdout"));
+    let code = r#"async () => {
+        try { await codemode.step("broken", async () => { throw new Error("no"); }); } catch {}
+        await callTool("lab::gateway.next", {});
+    }"#;
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type": "start", "code": code, "proxy": STEP_PROXY})
+    )
+    .expect("write start");
+    assert_eq!(read_raw_frame(&mut stdout)["type"], "step_begin");
+    assert_eq!(
+        read_raw_frame(&mut stdout),
+        json!({"type": "idle", "replies": 0})
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type": "step_decision", "seq": 0, "replay": Value::Null})
+    )
+    .expect("step decision");
+    assert_eq!(read_raw_frame(&mut stdout)["type"], "tool_call");
+    assert_eq!(
+        read_raw_frame(&mut stdout),
+        json!({"type": "idle", "replies": 1, "failed_steps": [0]})
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({"type": "tool_result", "seq": 1, "result": {}})
+    )
+    .expect("reply");
+    assert_eq!(read_raw_frame(&mut stdout)["type"], "done");
+    drop(stdin);
+    child.wait().expect("runner exits");
+}
+
 #[test]
 fn code_mode_runner_codemode_batch_partitions_success_and_failure() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_labby"))

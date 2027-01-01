@@ -1,7 +1,7 @@
 ---
 title: "MCP 2026-07-28 Conformance"
 created: "2026-07-30"
-updated: "2026-12-20"
+updated: "2027-01-01"
 ---
 
 # MCP 2026-07-28 Conformance
@@ -32,7 +32,7 @@ An assertion about one role is not accepted as evidence for another role.
 | Component | Pin |
 |---|---|
 | MCP protocol | `2026-07-28` |
-| Labby rmcp dependency | fork `3.16.0`, Git revision [`46cf2df8302864d42edede56a37cdd76779bc53a`](https://github.com/dinglebear-ai/rust-sdk/commit/46cf2df8302864d42edede56a37cdd76779bc53a) |
+| Labby rmcp dependency | fork `3.17.1`, Git revision [`0f8da88f5df36ae3c32d2f8d42f4b45569bae11b`](https://github.com/dinglebear-ai/rust-sdk/commit/0f8da88f5df36ae3c32d2f8d42f4b45569bae11b) |
 | rmcp conformance fixture | stock upstream `3.7.0` |
 | rmcp fixture tag commit | `5d6a11f2ae022f513aec0f6e0f10f89a57891a7f` |
 | MCP conformance package | `0.2.0` |
@@ -152,11 +152,11 @@ unroutable.
 | Request envelopes | Metadata, input responses, request state, cancellation, and progress association survive proxy routes | request-envelope tests and relay module |
 | Cache hints | Dynamic Labby lists/reads emit `ttlMs: 0` with private scope; immutable embedded contracts use 60 seconds, private scope | tool, prompt, resource, and server serialization tests |
 | MRTR | Tool, prompt, and resource intermediate results remain first-class; legacy sessions get them as legacy server-to-client requests, gated on declared capabilities | relay tests, multi-hop driver, and `mcp/legacy_input_tests.rs` |
-| Legacy upstream client requests | A legacy upstream's `elicitation/create`, `sampling/createMessage` and `roots/list` during a relayed request become MRTR `input_required` rounds (single-use, caller-bound, expiring `requestState`) for 2026-07-28 clients and are forwarded to live legacy sessions; only servable capabilities are advertised, the rest get `method_not_found`; pooled connections advertise and serve none | `labby-gateway` `pool/relay_input_tests.rs`, `pool/legacy_pooled_events_tests.rs` |
+| Legacy upstream client requests | A legacy upstream's `elicitation/create`, `sampling/createMessage` and `roots/list` during a relayed request become MRTR `input_required` rounds (single-use, caller-bound, expiring `requestState`) for 2026-07-28 clients and are forwarded to live legacy sessions; only servable capabilities are advertised, the rest get `method_not_found` (`-32602` for sampling with tools); pooled connections advertise and serve none | `labby-gateway` `pool/relay_input_tests.rs`, `pool/legacy_pooled_events_tests.rs` |
 | Tasks | Upstream tasks use durable handles; Code Mode tool tasks (`labby:tooltask:`) are a second, process-scoped, non-durable kind; current owner/route authorization on get/cancel; retained upstream relay still required | task routing, durable-store, registration-race, and relay task-status regressions |
 | Subscriptions | Labby consumes upstream listen streams, and a legacy upstream's notifications and `resources/subscribe` on its pooled connection, and forwards subscribed list/resource notifications, to modern listeners and to persistent legacy sessions | upstream subscription, peer fanout, legacy session and `pool/legacy_pooled_events_tests.rs` tests |
-| Resource subscriptions | Labby acknowledges only exact URIs an upstream accepted | subscription filter tests |
-| Progress and cancellation | Request IDs and progress tokens are translated per relay connection; cancellation targets the actual upstream request | relay connector/route tests plus the multi-hop driver |
+| Resource subscriptions | Labby acknowledges only exact URIs an upstream accepted, and well-formed File Stash addresses over HTTP; a Stash listener hears only of files it can read, or could until the change | subscription filter tests, `mcp/file_stash/changes_tests.rs` |
+| Progress and cancellation | Request IDs and progress tokens are translated per relay connection; a Code Mode call on a shared pooled connection hears only its own progress (see [Progress during a run](../dev/CODE_MODE.md#progress-during-a-run)); cancellation targets the actual upstream request | relay connector/route tests plus the multi-hop driver |
 | Provenance | Ordinary results identify Labby and preserve distinct upstream server identity under `ai.dinglebear.labby/upstreamServerInfo` | provenance unit test and multi-hop driver |
 | Error fidelity | Tool error classification is observational; `isError` content, structured content, and metadata pass through unchanged (Labby adds only `_meta["ai.dinglebear.labby/error"]` and the URI prefix below); upstream JSON-RPC errors on tools, resources, prompts, completion and Tasks keep code, message and data; `-32022` and Labby's own routing/limit failures keep Labby envelopes | upstream normalization tests, `call_tool_upstream` proxy tests, `mcp/upstream_error_passthrough_tests.rs`, routed task tests |
 | Resource links | `resource_link` and embedded `resource` URIs in upstream tool results, prompts and completed tasks get the prefix `resources/list` uses, so a client can read them; `ui://`, web and `data:` URIs, and ones no caller could read, stay as sent | `mcp/upstream_resource_links_tests.rs`, `labby-gateway` `pool/resource_links_tests.rs`, completed-task delivery test |
@@ -349,14 +349,38 @@ against `expected-failures-production.yaml`, which lists `auth/dpop`,
 revision and runs after the stock client, preserving the stock server fixture
 and reporting both implementations separately.
 
-The fork is stock 3.16.0 plus two transport patches and one
-`subscriptions/listen` filter patch, so its conformance client
+The fork is stock 3.17.1 plus [four patches](./RMCP.md#fork-compatibility),
+none of them for authorization, so its conformance client
 fails `auth/wif-jwt-bearer` like stock does. Labby builds workload JWT-bearer
-grants itself in `machine_jwt_bearer.rs`. DPoP stays out because Labby never
-enables `auth-dpop`.
+grants itself in `machine_jwt_bearer.rs`. Labby also does DPoP itself, for both
+directions, in `labby-auth`'s `dpop.rs` and `upstream/dpop.rs`, so the SDK client
+keeps failing `auth/dpop` and `auth/dpop-nonce`. There they
+test the SDK; `scripts/ci/mcp_dpop_conformance.py` runs them against Labby. See
+[DPoP conformance](#dpop-conformance).
 Labby exposes workload grants through its existing unattended, caller-scoped
-credential lifecycle. Labby's gateway OAuth client remains a bearer client. These outbound
+credential lifecycle. Labby's gateway OAuth client is a bearer client unless the experimental DPoP
+setting is on. These outbound
 fixtures do not qualify Labby's inbound authorization server.
+
+### DPoP conformance
+
+`scripts/ci/mcp_dpop_conformance.py --labby <binary> --output <dir>` grades a
+production `labby serve` with `[mcp.extensions.dpop]` on. Every check must pass.
+
+| Scenario | What it grades |
+| --- | --- |
+| `auth/dpop`, `auth/dpop-nonce` | Labby signs in to the runner's server and calls its tool from Code Mode, with and without nonces |
+| `auth/dpop-server-validation` | How `/mcp` checks bound tokens and proofs. Labby asks for no nonce, so that check is skipped |
+
+The runner is conformance pull request 395, pinned in `extensions/pins.json`
+with `extensions/dpop-runner.patch`. The patch puts the runner's authorization
+server on the address of its MCP server, because Labby refuses one on another
+loopback address, and gives the tokens it mints the claims Labby requires. The
+runner signs them with the key of the Labby under test, which the script made.
+
+The runner's authorization-server scenario needs a person to sign in with a real
+login provider, so CI does not run it. `labby-auth`'s `dpop/server_tests.rs`
+covers what it checks.
 
 ### Authorization requirement denominator
 
@@ -507,7 +531,7 @@ it fails. The current entries fall into six groups:
 
 | Group | Why the check cannot pass here |
 |---|---|
-| Labby's own event type | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
+| Labby's own event types | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
 | Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
 | Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
@@ -533,10 +557,9 @@ adopt version changes together only after reviewing the dated fixture baseline,
 and review the Labby-native matrix plus dated and extension baselines on every
 update.
 
-The separate `MCP upstream drift` workflow compares
-`tools/verification/conformance/upstream-baseline.json` with the current specification branch and
-latest rmcp release. Detected drift opens or updates one stable issue; advance
-the baseline only in the PR that adopts and verifies the upstream change.
+The separate `MCP upstream drift` workflow reports changes in the specification,
+rmcp and every extension Labby follows since their pinned revisions. See
+[CI/CD](../runtime/CICD.md) for where the pins live and when to move one.
 
 Primary references:
 

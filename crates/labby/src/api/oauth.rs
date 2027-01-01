@@ -8,5 +8,4 @@
 pub use labby_auth::auth_context::AuthContext;
 // Re-exported for lab callers that build WWW-Authenticate headers directly;
 // not used within this crate itself.
-#[allow(unused_imports)]
 pub use labby_auth::www_authenticate_value;

@@ -567,7 +567,9 @@ never reads what a wider one wrote. A caller on a Team-bound route shares the
 team's credential subject with every member, so its writes are not enrolled and it
 cannot list or read artifacts. Use `codemode.readArtifact(id, { offset, length })` in later runs,
 `codemode.artifactInfo(id)` for metadata/retention, and
-`codemode.listArtifacts({ limit, cursor })` for owner-filtered pagination.
+`codemode.listArtifacts({ limit, cursor })` for owner-filtered pagination. It lists
+what was written on purpose; `include_automatic: true` adds
+[automatic copies](#automatic-response-artifacts), marked `automatic: true`.
 Read offsets are UTF-8 byte offsets. Reads return at most 1 MiB in `content`,
 with `next_offset` and `done`; aggregate chunks in the sandbox before parsing
 large JSON. Each read verifies the entire file against its persisted size and
@@ -580,6 +582,18 @@ fail closed. Binary content can be written with `writeArtifact(path, base64,
 that take them, as `{ artifact: id }`, or as `{ artifact: id, as: "base64" | "text" }`
 where the tool takes the contents as a string; File Stash files go the same way
 as `{ stash: id }` (see [MCP files extension](../surfaces/MCP.md#files-in-code-mode)).
+
+A caller with a File Stash also gets each written artifact there, in
+[the agents' space](../services/STASH.md#the-agents-space). The receipt's `stash` has its
+`file_id`, `uri`, `open_url`, `folder`, `display_name`, and `expires_at`. The option
+`stash: { folder, expires_in_seconds }` chooses the place and keeps the file for good
+unless it has a lifetime, `stash: true` asks for the usual place also where nothing is
+kept by itself, and `stash: false` keeps no copy. The artifact is written first: when the
+copy fails or takes too long (10 seconds when the script asked for it, else 3), `stash`
+is `{ error: { kind, message } }` and the write still succeeds. In a hosted chat, the
+chat keeps what it shows, and `stash` has that item's `artifact_id` with the same fields.
+They are missing, and `message` says how to find the file, while it is still being saved.
+With a `stash` option, the script's own copy is the only one. The copies are ordinary Stash files under its quota.
 
 Unscoped admin/trusted-local callers can also use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,
@@ -821,13 +835,53 @@ from `codemode` instead of a `CallToolResult`:
   the run is cancelled.
 - Set `code_mode.task_promotion = false` to keep every run inline.
 
+## Progress during a run
+
+A run reports what it is doing: the current `codemode.step`, the tool call most
+recently heard from, and that server's own progress, for example
+`Fetch PRs · github::list_prs 3/10 (page 3) · 1 more running · 4 calls done`.
+Steps that are open together are all named (`Fetch PRs + Fetch issues`, at most
+three), since a call is not tied to one of them. While a question is open the
+line starts with who asks it: `github::merge is waiting for your answer`, or
+`Labby is waiting for your answer` for one of Labby's own.
+
+Only names, counts and the server's own message appear, never call arguments or
+results. The server's message is redacted, cut to one line and shown in brackets
+after the tool it belongs to, since it is that server's claim.
+
+- **While the call is open**, a caller that sent a `progressToken` gets
+  `notifications/progress`, over stdio and over HTTP, on every protocol
+  version. The first comes after one second, changes come at most twice a
+  second, and a run with no news repeats its last line every 10 seconds.
+  `progress` is the seconds since the call began; there is no `total`, because
+  a script's amount of work is unknown.
+- **Over HTTP the first notification turns the answer into an event stream.**
+  A run that ends within a second, or a caller without a token, still gets
+  plain JSON.
+- **Once the run is a Task** its call is answered and its stream is closed. The
+  same line is then the task's `statusMessage`, refreshed twice a second for
+  the client's next `tasks/get`, and ends as `Finished`, `Failed` or
+  `Cancelled`. A task that outlives its `ttl` fails with its last line.
+- **After an inline `input_required`** the answering retry reports the run if
+  the retry sent a token of its own.
+- A joined identical read-only run reports the run it joined.
+- Progress never extends `code_mode.timeout_ms` or an upstream's request
+  timeout.
+
+What the script can do for it is name its work with `codemode.step(name, fn)`.
+Labby's own services (`labby::*`) show as a running call without inner
+progress. Snippets run with `codemode.run` are part of the same run, so their
+steps show. A linked Labby reports the run inside it as that call's progress.
+The HTTP API and the CLI do not report progress.
+
 ## Upstream input requests
 
 An upstream tool called from a Code Mode script may answer with an MRTR
 `input_required` result (MCP elicitation: a confirmation or a form). Labby
 forwards that prompt to the MCP caller and returns the answer to the upstream
-retry; the script sees only the upstream's final result. Labby never adds a
-prompt of its own here: only the upstream server's own requests are forwarded.
+retry; the script sees only the upstream's final result. Labby adds a prompt of
+its own for an upstream call in one case only, off by default: the call is
+[marked as impossible to undo](#labels-and-calls-that-cannot-be-undone).
 
 - **The wait does not count against `code_mode.timeout_ms`.** The run clock
   stops while a person is being asked *and* the runner reports that it is
@@ -854,7 +908,8 @@ prompt of its own here: only the upstream server's own requests are forwarded.
   (an authenticated HTTP caller, or stdio). Otherwise an upstream prompt fails
   the call with `input_required_unsupported`; the script can catch it.
 - Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`),
-  so parallel calls cannot collide and each key is used once per task.
+  so parallel calls cannot collide and each key is used once per task. Labby's
+  own question is `labby.cm<seq>.undo`.
 - Client limits to keep in mind: Claude Code allows 10 inline rounds and 16
   prompt keys per task; Codex allows 10 rounds, has no Tasks support, needs
   `features.mcp_2026_07_28 = true`, and declines prompts under
@@ -1236,7 +1291,7 @@ Canonical error kinds:
 | `timeout` | Retry with smaller work | The live QuickJS runner wall-clock backstop interrupted execution. |
 | `rate_limited` | Retry later | Upstream or host-side rate limit was hit. |
 | `network_error` / `server_error` / `decode_error` / `upstream_error` | Inspect retry metadata and verify outcome | Retry unchanged only when `side_effects` is `none_expected` and `recovery.same_arguments` permits it. Otherwise verify the outcome or idempotency first and follow `recovery.guidance`. An error that starts with `Error: out of memory` means the script, or the result it returned, did not fit in the 80 MiB JavaScript heap: do less work per run. It is usually a `server_error`; when another error ended the run, the message names both and the error keeps its own kind. `catch` and `finally` blocks around it do not run. Unknown structured upstream-local kinds are returned as `upstream_error` without poisoning upstream health. |
-| `auth_failed` / `oauth_needs_reauth` | Reauthenticate | Upstream credentials are absent or rejected. |
+| `auth_failed` / `oauth_needs_reauth` | Reauthenticate | Upstream credentials are absent or rejected. For a server with a sign-in, Labby first asks the person with a link where the app can show one, pauses the run budget until they are back, and repeats the call once. A script sees this error only when that was not possible or did not help. `message` then says what to do, and `diagnostics.sign_in_url` holds the link if there is one. |
 | `snippet_not_found` | Fix and retry | Requested snippet name does not exist. |
 | `internal_error` | Bug or unsupported state | Unexpected host/runner failure. |
 
@@ -1248,11 +1303,25 @@ inspect `side_effects` and verify the outcome before retrying smaller work.
 Wasmtime reference engine has been deleted; legacy error mappings are not a
 second execution backend.
 
+## Labels and calls that cannot be undone
+
+Off by default (`[mcp.extensions.labels]`). While it is on, a script's call to a
+tool marked as impossible to undo waits for the caller's yes, and the final
+answer's `_meta` holds every label the run touched with its source. Code sent to a
+linked Labby (`<link>::codemode`, its snippets) asks too when it could make such a
+call there. See
+[Tool and data labels](../surfaces/MCP.md#tool-and-data-labels-experimental).
+Waiting does not count against `timeout_ms`. An app that cannot show the question
+gets an address where the person signs in and answers; that run does not wait. In `Promise.all` each such call asks
+its own question, and a refusal is an ordinary error that a script can catch, so
+earlier calls of the run stay done.
+
 ## Destructive tool calls
 
 Destructive upstream tools on the full surface are gated by host-side metadata
 (`destructive_permitted` in `labby-codemode`'s `types.rs`) before dispatch, and
-by nothing else. Full Code Mode execution is itself scope-gated — a caller needs
+by nothing else: the question above depends on an explicit "cannot be undone"
+mark, never on `destructiveHint`. Full Code Mode execution is itself scope-gated — a caller needs
 `lab` or `lab:admin` to reach `codemode` or `codemode_ui` — so there is no
 additional per-call confirmation or pause step on top of that. Concretely:
 
@@ -1272,8 +1341,8 @@ additional per-call confirmation or pause step on top of that. Concretely:
 - **CLI:** Code Mode execution is operator-driven and always execute-capable,
   so destructive upstream calls are permitted unconditionally.
 
-Code Mode keeps a best-effort **append-only step journal** and read-only notebook
-projection for each `codemode.step(name, fn)` boundary (owner-scoped and
+Code Mode keeps a best-effort **append-only step journal**
+for each `codemode.step(name, fn)` boundary (owner-scoped and
 redacted at rest). The callback executes in the current run; current runtime
 code never reads an older journal row to resume or replay it. Persistence is
 detached after the response, so a successful Code Mode response is not proof
@@ -1359,7 +1428,7 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
   the verified caller selects the workspace. Operations on the same workspace share
   a lock. Operations on different workspaces can run concurrently when they select
   different locks in the fixed pool. Workspaces enforce virtual path, symlink,
-  quota, archive, and git remote restrictions. The 80 MiB heap, 30 s wall-clock
+  quota, archive, and git remote restrictions. The 80 MiB heap, 5 min default wall-clock
   timeout, and stack limit are enforced per execution.
 - **Bounded pool, one execution per runner.** `N` runners serve `N` concurrent
   executions. When all are busy, an extra request is served by a bounded
@@ -1404,15 +1473,6 @@ reuse, preserving dispatch budgets and response semantics; older/missing proof d
     (default `100`).
   - `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` — cap on simultaneous ephemeral overflow
     runners (default `64`, which is also the maximum).
-
-### Experimental disposable workloads
-
-The optional `codemode-microsandbox` product feature adds
-`codemode.sandbox.run()` for operator-profiled guest workloads. It uses the
-local Rust SDK, inline file projection, bounded resources, and the existing
-unscoped local-provider authorization. This is separate from runner isolation.
-See the [sandbox spike](../design/CODEMODE_SANDBOX_SPIKE.md) for setup, verified
-behavior, and production gaps. It is disabled by default.
 
 ### Microsandbox runner isolation (opt in)
 
@@ -1518,6 +1578,8 @@ serialized. Each write reserves space against the configured store byte budget
 before publishing, including payloads from active runs. Retention can reclaim the caller’s inactive runs.
 All namespace- and tool-scoped runs of one subject share one retention window, apart
 from its unscoped operator runs; sharing it grants no access to their artifacts.
+Runs that hold only automatic copies have a count of their own and are reclaimed
+first, so they never push out what was written on purpose.
 Active runs, other owners’ runs,
 and older runs without an owner marker stay in the store. A write fails when
 these retained payloads leave insufficient space. Setting the store byte budget to zero disables that store

@@ -126,20 +126,23 @@ impl Keeping {
         self.max_bytes
     }
 
-    pub(in crate::host) fn hand_over(&self, waiting: Waiting) {
+    /// Whether the keeper will get it.
+    pub(in crate::host) fn hand_over(&self, waiting: Waiting) -> bool {
         let size = waiting.content.1;
         let before = self.waiting_bytes.fetch_add(size, Ordering::Relaxed);
         if before.saturating_add(size) > self.max_bytes.saturating_mul(QUEUE_OF_LARGEST) {
             self.waiting_bytes.fetch_sub(size, Ordering::Relaxed);
             not_kept(&waiting.about.session, "too many others wait to be saved");
-            return;
+            return false;
         }
         if let Err(error) = self.waiting.try_send(waiting) {
             self.waiting_bytes.fetch_sub(size, Ordering::Relaxed);
             let (mpsc::error::TrySendError::Full(refused)
             | mpsc::error::TrySendError::Closed(refused)) = error;
             not_kept(&refused.about.session, "too many others wait to be saved");
+            return false;
         }
+        true
     }
 }
 

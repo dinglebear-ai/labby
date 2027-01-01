@@ -113,7 +113,9 @@ pub(super) async fn handle_step_begin_event<H: CodeModeHost>(
         step_ordinal: Some(step_ordinal),
         input: None,
         a2ui_client: None,
+        progress: None,
         artifacts: None,
+        labels: crate::labels::RunLabels::default(),
     };
     let decision = match broker.host {
         Some(host) => tokio::time::timeout_at(deadline, host.decide_step(ctx, &name))
@@ -129,7 +131,14 @@ pub(super) async fn handle_step_begin_event<H: CodeModeHost>(
                 replay: Some(value),
             }
         }
-        StepDecision::Execute => CodeModeRunnerInput::StepDecision { seq, replay: None },
+        StepDecision::Execute => {
+            broker.progress.step_started(seq, &name);
+            CodeModeRunnerInput::StepDecision { seq, replay: None }
+        }
+        StepDecision::Refuse(error) => {
+            state.step_ordinals.remove(&seq);
+            CodeModeRunnerInput::ToolError { seq, error }
+        }
         StepDecision::Error { kind, message } => {
             state.step_ordinals.remove(&seq);
             CodeModeRunnerInput::ToolError {
@@ -156,6 +165,7 @@ pub(super) async fn handle_step_result_event<H: CodeModeHost>(
     deadline: tokio::time::Instant,
     state: &mut DriveState,
 ) -> Result<(), CodeModeExecutionError> {
+    broker.progress.step_ended(seq);
     let record = match state.complete_step(seq, &value) {
         Ok((step_ordinal, name)) => {
             let ctx = ExecCtx {
@@ -166,7 +176,9 @@ pub(super) async fn handle_step_result_event<H: CodeModeHost>(
                 step_ordinal: Some(step_ordinal),
                 input: None,
                 a2ui_client: None,
+                progress: None,
                 artifacts: None,
+                labels: crate::labels::RunLabels::default(),
             };
             match broker.host {
                 Some(host) => {

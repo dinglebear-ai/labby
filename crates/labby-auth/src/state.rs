@@ -374,6 +374,13 @@ pub struct AuthState {
     /// semaphore, not a mutex: unrelated documents may still fetch in parallel.
     #[cfg(feature = "http-axum")]
     pub(crate) remote_fetch_permits: Arc<Semaphore>,
+    /// Proofs used at the token endpoint. Apart from the ones below, so that
+    /// callers without a token cannot push those out.
+    #[cfg(feature = "http-axum")]
+    pub(crate) token_proofs: Arc<crate::dpop::ProofReplayCache>,
+    /// Proofs used with an access token.
+    #[cfg(feature = "http-axum")]
+    pub(crate) request_proofs: Arc<crate::dpop::ProofReplayCache>,
     /// Shared by every clone, so a check set after the auth layers were
     /// built still applies to them.
     access_token_check: Arc<std::sync::OnceLock<Arc<dyn AccessTokenCheck>>>,
@@ -658,6 +665,10 @@ impl AuthState {
             inbound_provider: Arc::new(inbound_provider),
             inbound_provider_generation: activation.generation,
             _cleanup_task: cleanup_task,
+            #[cfg(feature = "http-axum")]
+            token_proofs: Arc::default(),
+            #[cfg(feature = "http-axum")]
+            request_proofs: Arc::default(),
             access_token_check: Arc::default(),
             #[cfg(feature = "http-axum")]
             sign_in_gate: Arc::default(),
@@ -957,6 +968,10 @@ impl AuthState {
             inbound_provider: Arc::new(inbound_provider),
             inbound_provider_generation,
             _cleanup_task: cleanup_task,
+            #[cfg(feature = "http-axum")]
+            token_proofs: Arc::default(),
+            #[cfg(feature = "http-axum")]
+            request_proofs: Arc::default(),
             access_token_check: Arc::default(),
             #[cfg(feature = "http-axum")]
             sign_in_gate: Arc::default(),
@@ -1110,6 +1125,8 @@ mod tests {
                 expected_issuer: None,
                 require_issuer: false,
                 requested_scopes: Vec::new(),
+                token_endpoint: None,
+                redirect_uri: None,
                 created_at: now - 20,
                 expires_at: now - 1,
             })

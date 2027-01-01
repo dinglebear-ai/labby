@@ -22,7 +22,6 @@ mod loadout;
 mod migrations;
 pub(crate) mod offline_migration;
 pub(crate) use migrations::MigrationEvidenceSource;
-#[allow(unused_imports)]
 pub(crate) mod owner_link;
 #[cfg(test)]
 pub(crate) mod migration_fixture {
@@ -69,7 +68,6 @@ pub(crate) mod migration_fixture {
     }
 }
 mod read;
-mod resolver;
 mod runtime;
 mod store;
 mod team;
@@ -107,39 +105,35 @@ pub(crate) struct ActiveFileStashPrincipalLease {
     _guards: Vec<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use artifact_distribution::{
-    ArtifactAssignmentDistributionRecord, ArtifactAuthorityRecord, ArtifactAuthorityStatus,
-    ArtifactDestinationPolicy, ArtifactDistributionAuthoritySnapshot, ArtifactDistributionCeiling,
-    ArtifactDistributionGrants, ArtifactPublisherPolicyRecord, ArtifactSourcePolicyRecord,
-    ArtifactSubscriptionUpdatePolicy, ArtifactTransferDenyReason, ArtifactTransferMode,
-    ArtifactTransferOptions, BeginManagedArtifactMirrorUpdate, ManagedArtifactMirror,
-    ManagedArtifactMirrorMode, ManagedArtifactMirrorStatus, ManagedArtifactSubscription,
-    StageArtifactAuthority, StageManagedArtifactMirror,
+    ArtifactAssignmentDistributionRecord, ArtifactDistributionCeiling, ArtifactSourcePolicyRecord,
 };
-#[allow(unused_imports)]
+pub(crate) use artifact_distribution::{
+    ArtifactAuthorityRecord, ArtifactAuthorityStatus, ArtifactDestinationPolicy,
+    ArtifactDistributionAuthoritySnapshot, ArtifactDistributionGrants,
+    ArtifactSubscriptionUpdatePolicy, ArtifactTransferDenyReason, ArtifactTransferMode,
+    BeginManagedArtifactMirrorUpdate, ManagedArtifactMirror, ManagedArtifactMirrorMode,
+    ManagedArtifactMirrorStatus, ManagedArtifactSubscription, StageArtifactAuthority,
+    StageManagedArtifactMirror,
+};
 pub(crate) use authority::{
     ActionAuthoritySpec, AuthorityCeiling, AuthorityRequest, authorize_action,
     refresh_authority_epochs, resolve_personal_owner,
 };
-#[allow(unused_imports)]
 pub(crate) use authorization::{
     AuthorizeProjectInput, LibraryAccessSnapshot, ProjectPermissionSnapshot,
 };
-#[allow(unused_imports)]
 pub(crate) use bootstrap::{BootstrapOutcome, BootstrapOwnerInput};
 pub(crate) use credential_store::{
     ActivateProofInput, ConsumeBootstrapInput, CredentialSnapshot, IssueCredentialInput,
     MutationOutcome,
 };
-#[allow(unused_imports)]
 pub(crate) use credential_verifier::{
-    AccessCredentialAdapter, CredentialGenerationOutOfRange, LiveAuthority, LiveAuthorityError,
-    LiveAuthorityFuture, LiveAuthoritySnapshot, PeriodicRevalidator,
-    ProtectedCredentialRequirements, SecurityAdmission, StoredBinding, VerifiedProductBinding,
-    admit_credential_issue_attempt, credential_generation_sql, scopes_within,
+    AccessCredentialAdapter, LiveAuthority, LiveAuthorityError, LiveAuthorityFuture,
+    LiveAuthoritySnapshot, PeriodicRevalidator, ProtectedCredentialRequirements, SecurityAdmission,
+    StoredBinding, admit_credential_issue_attempt, credential_generation_sql, scopes_within,
 };
-#[allow(unused_imports)]
 pub(crate) use domain::{Permission, ProjectRole, TeamRole};
 pub(crate) use error::AccessStoreError;
 #[cfg(feature = "gateway")]
@@ -149,25 +143,16 @@ pub(crate) use gateway_authority::{
     prepare_gateway_action_params,
 };
 #[cfg(feature = "gateway")]
-#[allow(unused_imports)]
 pub(crate) use gateway_credential::PutTeamCredentialBinding;
 #[cfg(feature = "gateway")]
-#[allow(unused_imports)]
-pub(crate) use gateway_loadout::{GatewayLoadoutAssignmentError, assign_admitted_project_loadout};
-#[cfg(feature = "gateway")]
-#[allow(unused_imports)]
 pub(crate) use gateway_loadout::{
-    ProjectRuntimeLoadoutContext, ProjectRuntimeLoadoutError, ProjectRuntimeMcpCatalogContext,
-    ProjectRuntimeMcpCatalogError, project_runtime_loadout_context,
+    ProjectRuntimeMcpCatalogContext, ProjectRuntimeMcpCatalogError,
     project_runtime_mcp_catalog_context,
 };
 pub(crate) use health::{AccessHealth, AccessHealthStatus, inspect_health, migration_guidance};
 pub(crate) use labby_auth::AllowedUserRole;
-#[allow(unused_imports)]
 pub(crate) use loadout::{AssignProjectLoadoutInput, AssignProjectLoadoutOutcome};
-#[allow(unused_imports)]
-pub(crate) use read::{AccessibleProjectSnapshot, ProjectAccessSnapshot, SessionAuthoritySnapshot};
-#[allow(unused_imports)]
+pub(crate) use read::SessionAuthoritySnapshot;
 pub(crate) use runtime::{
     AccessBlockedReason, AccessRuntime, AccessRuntimeError, AccessRuntimeStatus, AccessSetupReason,
     OwnerBootstrapOffer,
@@ -176,21 +161,16 @@ pub(crate) use runtime::{
     AllowlistProvisionError, AllowlistRevocation, CredentialLifecycleError,
     TeamMemberProvisionError,
 };
-#[allow(unused_imports)]
 pub(crate) use runtime::{FileStashOwnerAuthorization, FileStashPrincipalResolutionError};
-#[allow(unused_imports)]
 pub(crate) use store::AccessStore;
-#[allow(unused_imports)]
 pub(crate) use team::{
     AcceptTeamInvitationInput, AddTeamMemberInput, AssignTeamProjectInput, CreateTeamInput,
-    CreateTeamInvitationInput, EffectiveProjectRoleSnapshot, PlatformAdministratorInput,
-    TeamInvitationSnapshot, TeamMembershipInput, TeamMembershipSnapshot,
-    TeamProjectAssignmentSnapshot, TeamSnapshot,
+    CreateTeamInvitationInput, PlatformAdministratorInput, TeamMembershipInput,
+    TeamMembershipSnapshot, TeamSnapshot,
 };
 pub(crate) use team_provision::{
     AllowlistAdmission, AllowlistRevocationOutcome, TeamMemberProvisionOutcome,
 };
-#[allow(unused_imports)]
 pub(crate) use workflow::{
     OwnerBootstrapCaller, OwnerBootstrapError, bootstrap_owner, owner_bootstrap_admission,
 };

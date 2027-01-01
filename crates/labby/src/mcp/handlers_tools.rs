@@ -535,6 +535,15 @@ impl LabMcpServer {
             gateway_tool_count += 1;
         }
 
+        #[cfg(feature = "gateway")]
+        if peer_contract.openai_tools_visible() {
+            for tool in self.registry.permanent_tools().openai_tools() {
+                advertised_names.insert(tool.name.to_string());
+                descriptors.push(tool);
+                gateway_tool_count += 1;
+            }
+        }
+
         // Merge upstream tools from the published catalog only; the raw-tools
         // path warmed it above, within a bounded budget. The
         // hidden-raw-tools path must never cold-connect upstreams: a single

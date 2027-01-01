@@ -747,6 +747,7 @@ async fn offline_auth_recovery_set_restores_real_schema_ciphertext_and_signing_k
             identity_issuer: Some("https://accounts.google.com".to_string()),
             identity_credential_id: Some("backup-subject".to_string()),
             grant_family: None,
+            cnf: None,
         })
         .unwrap();
 
@@ -2142,6 +2143,7 @@ async fn v15_backfills_google_and_provider_switch_revokes_old_generation() {
             token_endpoint_auth_methods: Vec::new(),
             jwks: None,
             jwks_uri: None,
+            dpop_bound_access_tokens: false,
         })
         .await
         .unwrap();
@@ -2419,6 +2421,7 @@ async fn registered_client_survives_reopen_and_token_cleanup() {
         token_endpoint_auth_methods: Vec::new(),
         jwks: None,
         jwks_uri: None,
+        dpop_bound_access_tokens: false,
     };
     store.register_client(client.clone()).await.unwrap();
     let mut expired = sample_refresh_token(&client.client_id, "expired-client-token");
@@ -2704,6 +2707,7 @@ async fn register_test_client(store: &SqliteStore, client_id: &str) {
             token_endpoint_auth_methods: Vec::new(),
             jwks: None,
             jwks_uri: None,
+            dpop_bound_access_tokens: false,
         })
         .await
         .unwrap();
@@ -2808,6 +2812,8 @@ fn sample_upstream_state() -> UpstreamOauthStateRow {
         expected_issuer: None,
         require_issuer: false,
         requested_scopes: Vec::new(),
+        token_endpoint: None,
+        redirect_uri: None,
         created_at: now,
         expires_at: now + 300,
     }
@@ -2918,6 +2924,8 @@ async fn sqlite_store_cleanup_expired_drops_state() {
         expected_issuer: None,
         require_issuer: false,
         requested_scopes: Vec::new(),
+        token_endpoint: None,
+        redirect_uri: None,
         created_at: now - 400,
         expires_at: now - 10,
     };
@@ -3870,4 +3878,279 @@ async fn opening_a_stopped_gateways_database_keeps_what_expired() {
         started.known_inbound_identities().await.unwrap(),
         Vec::new()
     );
+}
+
+#[cfg(feature = "http-axum")]
+#[tokio::test]
+async fn background_oauth_grant_is_exact_and_revocable() {
+    let store = temp_store().await;
+    register_test_client(&store, "granted-client").await;
+    register_test_client(&store, "other-client").await;
+    let saved = sample_refresh_token("granted-client", "synthetic-event-refresh");
+    store.upsert_refresh_token(saved.clone()).await.unwrap();
+    let provider = store.inbound_provider_state().await.unwrap();
+    let binding = crate::types::ProviderBinding {
+        identity_issuer: provider.issuer,
+        provider_generation: provider.generation,
+    };
+    let check = |client: &str, subject: &str, resource: &str, scope: &str| {
+        store.current_oauth_grant_family(
+            client.to_owned(),
+            subject.to_owned(),
+            resource.to_owned(),
+            scope.to_owned(),
+            binding.clone(),
+            None,
+        )
+    };
+    let family = check(&saved.client_id, &saved.subject, &saved.resource, "lab")
+        .await
+        .unwrap()
+        .expect("current consent");
+    assert!(
+        check("other-client", &saved.subject, &saved.resource, "lab")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        check(&saved.client_id, "other-subject", &saved.resource, "lab")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        check(
+            &saved.client_id,
+            &saved.subject,
+            "https://other.test/mcp",
+            "lab"
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        check(
+            &saved.client_id,
+            &saved.subject,
+            &saved.resource,
+            "lab:admin"
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    let bound = || {
+        store.current_oauth_grant_family(
+            saved.client_id.clone(),
+            saved.subject.clone(),
+            saved.resource.clone(),
+            "lab".into(),
+            binding.clone(),
+            Some(family.clone()),
+        )
+    };
+    let mut rotated = saved.clone();
+    rotated.refresh_token = "rotated-event-refresh".into();
+    store
+        .rotate_refresh_token(&saved.refresh_token, rotated.clone())
+        .await
+        .unwrap()
+        .expect("normal rotation");
+    assert_eq!(bound().await.unwrap().as_deref(), Some(family.as_str()));
+    store
+        .revoke_refresh_token(&rotated.refresh_token)
+        .await
+        .unwrap();
+    assert!(bound().await.unwrap().is_none());
+
+    let mut replacement = saved.clone();
+    replacement.refresh_token = "replacement-event-refresh".into();
+    store.upsert_refresh_token(replacement).await.unwrap();
+    let new_family = check(&saved.client_id, &saved.subject, &saved.resource, "lab")
+        .await
+        .unwrap()
+        .expect("fresh consent can enroll");
+    assert_ne!(family, new_family);
+    assert!(
+        bound().await.unwrap().is_none(),
+        "new consent cannot restore an old enrollment"
+    );
+}
+
+#[tokio::test]
+async fn upstream_oauth_state_return_to_binds_to_one_pending_state() {
+    let store = temp_store().await;
+    store
+        .save_upstream_oauth_state(sample_upstream_state())
+        .await
+        .unwrap();
+    let now = now_unix();
+    let target = "https://vml.tootie.tv/settings";
+    assert_eq!(
+        store
+            .find_upstream_oauth_state_return_to("csrf-1", now)
+            .await
+            .unwrap(),
+        None
+    );
+    for (upstream, subject, csrf) in [
+        ("acme", "mallory", "csrf-1"),
+        ("other", "alice", "csrf-1"),
+        ("acme", "alice", "csrf-2"),
+    ] {
+        assert!(
+            !store
+                .set_upstream_oauth_state_return_to(upstream, subject, csrf, target, now)
+                .await
+                .unwrap(),
+            "{upstream}/{subject}/{csrf} must not match"
+        );
+    }
+    assert!(
+        store
+            .set_upstream_oauth_state_return_to("acme", "alice", "csrf-1", target, now)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .find_upstream_oauth_state_return_to("csrf-1", now)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(target)
+    );
+    assert!(
+        store
+            .find_upstream_oauth_state_return_to("csrf-1", now + 301)
+            .await
+            .unwrap()
+            .is_none(),
+        "an expired state carries no destination"
+    );
+    assert!(
+        store
+            .take_upstream_oauth_state("acme", "alice", "csrf-1", now)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .find_upstream_oauth_state_return_to("csrf-1", now)
+            .await
+            .unwrap(),
+        None,
+        "a consumed state carries no destination"
+    );
+}
+
+#[tokio::test]
+async fn schema_migration_v20_adds_upstream_oauth_return_to() {
+    let path = temp_db_path();
+    let key = TokenEncryptionKey::from_passphrase("sqlite-v20-migration-key");
+    drop(
+        SqliteStore::open_with_key(path.clone(), Some(key.clone()))
+            .await
+            .unwrap(),
+    );
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE upstream_oauth_state DROP COLUMN return_to;
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open_with_key(path.clone(), Some(key))
+        .await
+        .unwrap();
+    store
+        .save_upstream_oauth_state(sample_upstream_state())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .set_upstream_oauth_state_return_to(
+                "acme",
+                "alice",
+                "csrf-1",
+                "https://vml.tootie.tv/",
+                now_unix()
+            )
+            .await
+            .unwrap()
+    );
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn relative_database_path_opens() {
+    // LABBY_AUTH_SQLITE_PATH may be relative, such as data/auth.db.
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let name = dir.path().file_name().unwrap();
+    let store = SqliteStore::open(std::path::Path::new(name).join("auth.db")).await;
+    assert!(store.is_ok(), "{:?}", store.err());
+}
+
+#[tokio::test]
+async fn a_v22_database_gains_the_v23_and_v24_columns_and_keeps_its_sign_ins() {
+    let path = temp_db_path();
+    drop(SqliteStore::open(path.clone()).await.unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE upstream_oauth_state DROP COLUMN token_endpoint;
+             ALTER TABLE upstream_oauth_state DROP COLUMN redirect_uri;
+             ALTER TABLE refresh_tokens DROP COLUMN dpop_jkt;
+             ALTER TABLE registered_clients DROP COLUMN dpop_bound;
+             DROP TABLE dpop_key_bindings;
+             INSERT INTO registered_clients (client_id, redirect_uris, created_at)
+               VALUES ('client', '[]', 1);
+             INSERT INTO refresh_tokens
+               (refresh_token_hash, client_id, subject, scope, created_at, expires_at)
+               VALUES ('hash', 'client', 'person', 'lab', 1, 4102444800);
+             PRAGMA user_version = 22;",
+        )
+        .unwrap();
+    }
+    crate::util::set_restrictive_permissions(&path).unwrap();
+
+    let migrated = SqliteStore::open(path).await.unwrap();
+    let (version, key, always_bound, pending, bindings) = migrated
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version),
+                        token.dpop_jkt, client.dpop_bound,
+                        (SELECT count(*) FROM pragma_table_info('upstream_oauth_state')
+                         WHERE name IN ('token_endpoint', 'redirect_uri')),
+                        (SELECT count(*) FROM dpop_key_bindings)
+                 FROM refresh_tokens token JOIN registered_clients client USING (client_id)",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .map_err(sqlite_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(version, migrations::SCHEMA_VERSION);
+    // A sign-in from before stays a plain one.
+    assert_eq!(key, None);
+    assert!(!always_bound);
+    assert_eq!(pending, 2);
+    assert_eq!(bindings, 0);
 }

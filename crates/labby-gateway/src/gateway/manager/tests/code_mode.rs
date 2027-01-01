@@ -34,6 +34,7 @@ async fn code_mode_host_prompt_rechecks_visibility_before_connecting() {
             },
             CodeModeSurface::Mcp,
             &ToolScope::default(),
+            &|_| {},
         )
         .await
         .expect_err("request must be refused");
@@ -105,7 +106,8 @@ async fn code_mode_resource_discovery_returns_readable_exposed_uris() {
             "lab://upstream/alpha/fixture://skill?revision=1".into(),
             &CodeModeCaller::TrustedLocal,
             CodeModeSurface::Mcp,
-            &blocked
+            &blocked,
+            &|_| {}
         )
         .await
         .unwrap_err()
@@ -132,6 +134,7 @@ async fn code_mode_resource_discovery_returns_readable_exposed_uris() {
         &CodeModeCaller::TrustedLocal,
         CodeModeSurface::Mcp,
         &scope,
+        &|_| {},
     )
     .await
     .expect("use discovered URI unchanged");
@@ -316,6 +319,7 @@ async fn code_mode_oauth_resource_read_rejects_empty_subject_before_connecting()
         },
         CodeModeSurface::Mcp,
         &ToolScope::default(),
+        &|_| {},
     )
     .await
     .expect_err("OAuth resource reads need a non-empty caller subject");
@@ -343,6 +347,7 @@ async fn code_mode_resource_read_rejects_tool_ids_before_connecting() {
         &CodeModeCaller::TrustedLocal,
         CodeModeSurface::Mcp,
         &ToolScope::default(),
+        &|_| {},
     )
     .await
     .expect_err("tool identifiers are not resource URIs");
@@ -376,6 +381,7 @@ async fn code_mode_local_resources_enforce_scope_and_report_limits() {
         &CodeModeCaller::TrustedLocal,
         CodeModeSurface::Mcp,
         &ToolScope::default().read_only(),
+        &|_| {},
     )
     .await
     .expect("local limits");
@@ -398,6 +404,7 @@ async fn code_mode_local_resources_enforce_scope_and_report_limits() {
         &CodeModeCaller::TrustedLocal,
         CodeModeSurface::Mcp,
         &scope,
+        &|_| {},
     )
     .await
     .expect_err("scoped operator reads denied");
@@ -416,6 +423,7 @@ async fn code_mode_host_resource_read_connects_a_cold_upstream() {
         &CodeModeCaller::TrustedLocal,
         CodeModeSurface::Mcp,
         &ToolScope::default(),
+        &|_| {},
     )
     .await
     .expect_err("unreachable fixture must fail connection, not report a missing resource");
@@ -435,6 +443,7 @@ async fn code_mode_host_resource_read_checks_scope_before_connecting() {
         &CodeModeCaller::TrustedLocal,
         CodeModeSurface::Mcp,
         &ToolScope::scoped_namespaces(vec!["beta".to_string()], Vec::new()),
+        &|_| {},
     )
     .await
     .expect_err("out-of-scope resource must be refused");
@@ -956,6 +965,7 @@ async fn annotated_read_only_fixture_is_searchable_describable_and_callable() {
         &caller,
         CodeModeSurface::Mcp,
         &scope,
+        &|_| {},
     )
     .await
     .expect("read proxied fixture resource");
@@ -3104,7 +3114,7 @@ async fn semantic_rank_never_returns_ids_outside_scope_filtered_catalog() {
     // filtered with the same shared discovery visibility predicate the
     // sandbox's own discovery catalog uses — so an id excluded by that scope
     // is structurally never present in the vectors handed to
-    // `rank_by_similarity` in the first place.
+    // `rank_top_k_by_similarity_where` in the first place.
     //
     // This unit test exercises the unconfigured (no TEI) path, which
     // already proves semantic_rank cannot fabricate ids independent of
@@ -4646,6 +4656,7 @@ async fn native_services_stay_listed_when_every_upstream_is_down() {
             _: CallToolRequestParams,
             _: bool,
             _: Option<labby_codemode::file_handles::RunArtifacts>,
+            _: Option<Arc<crate::gateway::code_mode::native::NativeInterception>>,
         ) -> Pin<Box<dyn Future<Output = Result<CallToolResponse, ToolError>> + Send + 'a>>
         {
             Box::pin(async { unreachable!("discovery only") })

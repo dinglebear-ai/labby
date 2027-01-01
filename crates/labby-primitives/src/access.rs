@@ -119,33 +119,6 @@ impl OwnerScope {
     }
 }
 
-/// Publication/discovery state, independent from durable ownership.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum PublicationVisibility {
-    Private,
-    Unlisted,
-    Public,
-}
-
-impl PublicationVisibility {
-    pub const fn as_wire(self) -> &'static str {
-        match self {
-            Self::Private => "private",
-            Self::Unlisted => "unlisted",
-            Self::Public => "public",
-        }
-    }
-
-    pub fn from_wire(value: &str) -> Option<Self> {
-        match value {
-            "private" => Some(Self::Private),
-            "unlisted" => Some(Self::Unlisted),
-            "public" => Some(Self::Public),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CapabilitySchemaVersion(u16);
 
@@ -386,6 +359,7 @@ pub enum ResourceFamily {
     Project,
     Gateway,
     Stash,
+    Memory,
     Agent,
     Task,
 }
@@ -538,16 +512,6 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(published, implemented, "{}", role.registry_key());
         }
-    }
-
-    #[test]
-    fn publication_visibility_is_not_an_owner_kind() {
-        assert_eq!(
-            PublicationVisibility::from_wire("public"),
-            Some(PublicationVisibility::Public)
-        );
-        assert_eq!(PublicationVisibility::Public.as_wire(), "public");
-        assert_eq!(PublicationVisibility::from_wire("team"), None);
     }
 
     #[test]

@@ -108,6 +108,11 @@ pub struct AppState {
     /// startup replaces it after resolving and observing the configured store.
     pub(crate) access_runtime: Arc<crate::access::AccessRuntime>,
     pub(crate) file_stash_runtime: Arc<crate::file_stash::FileStashRuntime>,
+    /// Cancelled when the server stops: streams of news, which never end by
+    /// themselves, end then.
+    pub(crate) stopping: tokio_util::sync::CancellationToken,
+    /// The open streams of `GET /v1/stash/changes`.
+    pub(crate) stash_listeners: Arc<crate::api::services::file_stash::StashListeners>,
     /// Host of the bound HTTP listener, which root `/mcp` accepts beside the
     /// loopback names and configured hosts. Unset without a TCP listener.
     pub(crate) listener_host: Option<String>,
@@ -206,6 +211,8 @@ impl AppState {
             http_bind_host: None,
             access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
             file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
+            stopping: tokio_util::sync::CancellationToken::new(),
+            stash_listeners: Arc::default(),
             listener_host: None,
             #[cfg(feature = "gateway")]
             static_agent_tokens: None,

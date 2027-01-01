@@ -1416,6 +1416,7 @@ impl ChatMapper {
         let noted = self.pending_id.take();
         let own = crate::side_chat::without_context(&body);
         let (own, attached) = crate::side_chat::without_attached(own);
+        let own = crate::remembered::without_block(own);
         let mut message = message_of(&own, self.pending_from);
         if !attached.is_empty() {
             message["attachments"] = json!(attached);
@@ -2023,7 +2024,7 @@ pub(super) fn notification_part(content: &str, acp: &Value) -> Value {
 
 /// An ACP notice as a system notification, with its severity under
 /// `_meta.acp`.
-pub(super) fn notice_part(update: &Value) -> Option<Value> {
+pub(crate) fn notice_part(update: &Value) -> Option<Value> {
     let title = text(update, "title")?;
     let content = match text(update, "description") {
         Some(description) if !description.is_empty() => format!("{title}\n\n{description}"),
