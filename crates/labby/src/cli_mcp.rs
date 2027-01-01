@@ -843,7 +843,7 @@ impl CliMcp {
                 Ok(args) => match ask(preset, on, &args, request) {
                     DestructiveConfirmation::Proceed => self.run(preset, on, &args).await,
                     DestructiveConfirmation::InputRequired(question) => return question.into(),
-                    DestructiveConfirmation::Refused => {
+                    DestructiveConfirmation::Refused | DestructiveConfirmation::NotAsked => {
                         return refuse("Nothing was run: the person did not confirm it.");
                     }
                     DestructiveConfirmation::AtCapacity => {

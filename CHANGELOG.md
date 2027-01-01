@@ -33,6 +33,10 @@ identifiers were removed. Commit links remain the authoritative historical recor
   and turn off links. An agent makes one without a question from Labby, in any app,
   and it ends after 7 days unless the agent says otherwise. See
   [Public links](docs/services/STASH.md#public-links).
+- **stash:** an agent can delete and share from an app that cannot show Labby's
+  question. Labby gives it an address where the person signs in and approves, and
+  the agent makes the same call again. It needs `LABBY_PUBLIC_URL`. See
+  [Operations and metadata](docs/services/STASH.md#operations-and-metadata).
 - **host service:** `labby host service restart` and `install` wait until Labby
   has nothing to do before they restart it (`--wait <MINUTES>`, 30 by default;
   `--now` restarts at once). With `--install-self`, the new version first copies
@@ -140,6 +144,8 @@ identifiers were removed. Commit links remain the authoritative historical recor
 
 ### Fixed
 
+- **mcp:** a person has 5 minutes instead of 2 to answer Labby's own confirmation,
+  and its `confirm` box is no longer a required field, as Claude asks of servers.
 - **stash:** the number of files is no longer limited; bytes bound a Stash, and
   `max_live_files_per_principal` and `max_live_files_per_instance` limit a count
   only if they are set. Each file also counts as 8 KiB, and a save that would
