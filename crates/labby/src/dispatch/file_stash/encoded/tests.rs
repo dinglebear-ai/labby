@@ -11,6 +11,19 @@ fn png() -> Vec<u8> {
 }
 
 #[test]
+fn base64_that_was_cut_is_refused_as_a_file() {
+    for (text, bytes) in [
+        ("YWJj", Some(&b"abc"[..])),
+        ("YWI=", Some(b"ab")),
+        ("YWI", None),
+        ("YWI==", None),
+        ("-_8", Some(b"\xfb\xff")),
+    ] {
+        assert_eq!(decode_given(text).as_deref(), bytes, "{text}");
+    }
+}
+
+#[test]
 fn a_whole_file_is_found_however_it_was_encoded() {
     let png = png();
     let plain = STANDARD.encode(&png);

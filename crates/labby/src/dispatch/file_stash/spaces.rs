@@ -73,38 +73,9 @@ impl FileStashService {
         .await
     }
 
-    /// Whether this folder has a file of this name that stays for good, so that
-    /// a new version of it must not start to run out.
-    #[cfg(feature = "gateway")]
-    pub(crate) async fn stays(
-        &self,
-        principal: &PrincipalId,
-        folder: &str,
-        name: &str,
-    ) -> Result<bool, ToolError> {
-        let key = search_key(name);
-        let mut cursor = None;
-        loop {
-            let page = self
-                .list_in_folder(principal, Some(name), cursor.as_deref(), None, Some(folder))
-                .await?;
-            if let Some(file) = page
-                .files
-                .iter()
-                .find(|file| file.owned && search_key(&file.display_name) == key)
-            {
-                return Ok(file.expires_at.is_none());
-            }
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                return Ok(false);
-            }
-        }
-    }
-
     /// Give each file in `answer` the address that opens it in Labby, for a
     /// person who may see it and signs in.
-    pub(super) fn with_addresses(&self, principal: &PrincipalId, mut answer: Value) -> Value {
+    pub(crate) fn with_addresses(&self, principal: &PrincipalId, mut answer: Value) -> Value {
         let Some(origin) = self.runtime.public_url() else {
             return answer;
         };

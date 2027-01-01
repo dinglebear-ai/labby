@@ -604,3 +604,32 @@ async fn people_are_found_by_an_administrator_only() {
     }
     runtime.shutdown().await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn listed_and_opened_files_carry_the_address_that_opens_them() {
+    use http_body_util::BodyExt as _;
+    let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+    let saved = service
+        .save_text(&principal, "plan.md", "context", None, None)
+        .await
+        .unwrap();
+    let address = format!("https://labby.example/stash/?file={}", saved.file_id);
+    for (path, pointer) in [
+        ("/v1/stash".to_owned(), "/files/0/open_url"),
+        ("/v1/stash?query=plan".to_owned(), "/files/0/open_url"),
+        (format!("/v1/stash/files/{}", saved.file_id), "/open_url"),
+    ] {
+        let request = Request::builder().uri(&path).body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let answer = response.into_body().collect().await.unwrap().to_bytes();
+        let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(
+            answer.pointer(pointer).and_then(|url| url.as_str()),
+            Some(address.as_str()),
+            "{path}: {answer}"
+        );
+    }
+    runtime.shutdown().await;
+}

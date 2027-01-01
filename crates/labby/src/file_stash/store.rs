@@ -1,3 +1,4 @@
+mod places;
 mod public_links;
 mod text;
 pub(super) mod versions;
@@ -132,6 +133,8 @@ pub(crate) enum UploadKind {
     /// The next version of the owner's file of the same name, if there is one
     /// that this reader may save over; otherwise a new file.
     Replace(Reader),
+    /// What an agent made and nobody asked to save: see [`places`].
+    Unasked,
     /// The first or next version of the artifact with this ID.
     Artifact(String),
 }
@@ -702,15 +705,24 @@ impl FileStashStore {
                 &[],
             )?;
             let declared = i64::try_from(declared_bytes).map_err(|_| FileStashStoreError::QuotaExceeded)?;
+            let unasked = matches!(kind, UploadKind::Unasked);
+            let (display_name, collision_key) = if unasked {
+                places::unasked_name(&tx, &owner, &collision_key, &display_name)?
+            } else {
+                (display_name, collision_key)
+            };
             let replaces = match &kind {
                 UploadKind::Replace(reader) => {
                     versions::replaceable_file(&tx, &owner, &collision_key, reader.clone())?
+                }
+                UploadKind::Unasked => {
+                    versions::replaceable_file(&tx, &owner, &collision_key, Reader::Agent)?
                 }
                 UploadKind::New | UploadKind::Artifact(_) => None,
             };
             // The next version of an artifact or a file makes no other file.
             let adds_file = match &kind {
-                UploadKind::New | UploadKind::Replace(_) => replaces.is_none(),
+                UploadKind::New | UploadKind::Replace(_) | UploadKind::Unasked => replaces.is_none(),
                 UploadKind::Artifact(id) => tx
                     .query_row(
                         "SELECT NOT EXISTS(SELECT 1 FROM artifacts WHERE owner_principal_id=?1 AND artifact_id=?2)",
@@ -752,7 +764,7 @@ impl FileStashStore {
             // The file keeps its name while the upload is under way, so the
             // upload claims one that no name can be.
             let pending_key = if replaces.is_some() {
-                versions::replacing_key(&collision_key, &upload_id)
+                versions::replacing_key(&collision_key, &upload_id, unasked)
             } else {
                 collision_key.clone()
             };
@@ -837,7 +849,7 @@ impl FileStashStore {
             if state.as_deref() != Some("blob_published") { return Err(FileStashStoreError::Integrity); }
             let artifact = NewArtifact::of_upload(&tx, &upload_id)?;
             // Delete pending first so its cross-table name claim is released in this transaction.
-            let (owner,name,key,size,folder,content_type,retain_seconds,saved_by,replaces): (String,String,String,i64,String,String,Option<i64>,Option<String>,Option<String>) = tx.query_row(
+            let (owner,mut name,reserved_key,size,folder,content_type,retain_seconds,saved_by,replaces): (String,String,String,i64,String,String,Option<i64>,Option<String>,Option<String>) = tx.query_row(
                 "DELETE FROM pending_uploads WHERE upload_id=?1 RETURNING owner_principal_id,display_name,collision_key,reserved_bytes,folder,content_type,retain_seconds,saved_by,replaces",
                 [&upload_id],
                 |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)),
@@ -847,7 +859,15 @@ impl FileStashStore {
                 tx.commit().map_err(FileStashStoreError::sqlite)?;
                 return Ok(committed);
             }
-            let key = versions::real_key(&key).to_owned();
+            let mut key = versions::real_key(&reserved_key).to_owned();
+            let mut replaces = replaces;
+            if versions::is_unasked(&reserved_key) {
+                // Somebody can have shared the file or kept it meanwhile.
+                let (free_name, free_key) = places::unasked_name(&tx, &owner, &key, &name)?;
+                if free_key != key {
+                    (name, key, replaces) = (free_name, free_key, None);
+                }
+            }
             if let Some(file_id) = replaces {
                 let content = versions::Content {
                     blob_key: &upload_id,

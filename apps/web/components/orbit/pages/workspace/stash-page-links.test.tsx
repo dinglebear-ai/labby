@@ -70,7 +70,7 @@ test('an address that names a file opens it, in a frame of its own when it is a 
   document.body.replaceChildren()
   window.history.replaceState(null, '', '/stash/?file=page')
   const { asked } = serve([], url => {
-    if (url.pathname.endsWith('/files/page/content')) return new Response('<h1>Report</h1>')
+    if (url.pathname.endsWith('/files/page/content')) return new Response('<h1 title="a &amp; b">Report</h1>')
     if (url.pathname.endsWith('/files/page')) return Response.json(file('page', { display_name: 'report.html', content_type: 'text/html', folder: 'agents/claude' }))
   })
   const view = await renderClient(<StashPage />)
@@ -78,7 +78,12 @@ test('an address that names a file opens it, in a frame of its own when it is a 
     await waitFor(() => assert.ok(document.querySelector('[role="dialog"] iframe')))
     const frame = document.querySelector('[role="dialog"] iframe')!
     assert.doesNotMatch(frame.getAttribute('sandbox')!, /allow-same-origin|allow-top-navigation|allow-forms/)
-    assert.match(frame.getAttribute('srcdoc')!, /connect-src 'none'.*<h1>Report<\/h1>$/)
+    // The document around the page holds the policy that its frame is under.
+    assert.match(frame.getAttribute('srcdoc')!, /^<!doctype html><meta [^>]*default-src 'none'[^>]*connect-src 'none'/)
+    const around = new window.DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html')
+    const inner = around.querySelector('iframe')!
+    assert.equal(inner.getAttribute('sandbox'), frame.getAttribute('sandbox'))
+    assert.match(inner.getAttribute('srcdoc')!, /connect-src 'none'.*<h1 title="a &amp; b">Report<\/h1>$/)
     assert.equal(asked.filter(url => url.pathname.endsWith('/files/page')).length, 1)
     await act(async () => button(/^Close$/).click())
     assert.equal(window.location.search, '', 'a reload does not open a closed file again')
@@ -102,6 +107,18 @@ test('a linked file that is gone is said to be, and one in another workspace ope
     assert.ok(!asked.some(url => url.pathname.endsWith('/files/plan')), 'it is not looked for in the wrong Stash')
     await act(async () => button(/Open it there/).click())
     assert.equal(getSessionAuthority()?.activeTeamId, 'team-1')
+  } finally { await view.unmount() }
+})
+
+test('a personal file link opened in a workspace without a Stash offers the switch', async () => {
+  document.body.replaceChildren()
+  __setBrowserSessionStateForTests({ status: 'authenticated', csrfToken: 'csrf', user: { sub: 'me' }, authority: { ...personal, activeOwner: { kind: 'installation', id: 'installation' } } } as never)
+  window.history.replaceState(null, '', '/stash/?file=plan')
+  serve([])
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.match(view.container.textContent || '', /in your personal Stash/))
+    assert.ok(button(/Open it there/))
   } finally { await view.unmount() }
 })
 
@@ -140,6 +157,41 @@ test('a file is hidden from agents and given back, and only its owner has the ch
     await waitFor(() => assert.doesNotMatch(view.container.querySelector('article[aria-label="plan.txt"]')!.textContent || '', /Hidden from agents/))
     assert.deepEqual(actions.map(({ params }) => (params as { allowed: boolean }).allowed), [false, true])
     await assert.rejects(choose('theirs.txt', /agents|Public links/))
+  } finally { await view.unmount() }
+})
+
+test('a file opened beside a link to another workspace leaves that link usable', async () => {
+  document.body.replaceChildren()
+  __setBrowserSessionStateForTests({ status: 'authenticated', csrfToken: 'csrf', user: { sub: 'me' }, authority: personal } as never)
+  window.history.replaceState(null, '', '/stash/?file=plan&team=team-1')
+  serve([file('mine', { content_type: 'text/plain' })], url => url.pathname.endsWith('/content') ? new Response('hello') : undefined)
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.ok(view.container.querySelector('article')))
+    await choose('mine.txt', /^(Open|Preview|View)/)
+    await waitFor(() => assert.ok(document.querySelector('[role="dialog"]')))
+    await act(async () => button(/^Close$/).click())
+    assert.equal(window.location.search, '?file=plan&team=team-1')
+  } finally { await view.unmount() }
+})
+
+test('a public link made while the list loads stays in it', async () => {
+  document.body.replaceChildren()
+  const link = (id: string) => ({ link_id: id, url: `https://labby.test/p/${id}`, file_id: 'plan', display_name: 'plan.txt', created_at: 1, has_password: false, email_domains: [] })
+  let answer!: (response: Response) => void
+  serve([file('plan')], (_, body) => {
+    if (body.action === 'stash.public_links.list') return new Promise<Response>(resolve => { answer = resolve }) as never
+    if (body.action === 'stash.public_links.create') return Response.json(link('new'))
+  })
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.ok(view.container.querySelector('article')))
+    await choose('plan.txt', /Public links/)
+    await waitFor(() => assert.ok(answer))
+    await act(async () => { document.querySelector('[role="dialog"] form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
+    await waitFor(() => assert.match(document.querySelector('[aria-label="Public links"]')?.textContent || '', /p\/new/))
+    await act(async () => answer(Response.json({ links: [link('old')] })))
+    await waitFor(() => assert.match(document.querySelector('[aria-label="Public links"]')!.textContent || '', /p\/new.*p\/old/))
   } finally { await view.unmount() }
 })
 

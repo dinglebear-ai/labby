@@ -39,7 +39,10 @@ export function StashPublicLinksDialog({ file, onClose }: { file: StashFile; onC
     const controller = new AbortController()
     setReadError(undefined)
     api.listPublicLinks(id, controller.signal)
-      .then(found => { if (!controller.signal.aborted) setLinks(found) })
+      .then(found => { if (controller.signal.aborted) return
+        // One made while this list was on its way may not be in it.
+        setLinks(made => [...(made ?? []).filter(link => !found.some(item => item.link_id === link.link_id)), ...found])
+      })
       .catch(error => { if (!controller.signal.aborted) setReadError(error) })
     return () => controller.abort()
   }, [id, read])

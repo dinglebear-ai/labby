@@ -51,6 +51,16 @@ pub(super) fn decode(bare: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+/// The bytes of a file that was given as base64. Its padding must be right, as
+/// that is what shows most texts that were cut; the URL-safe alphabet is often
+/// written without any.
+pub(super) fn decode_given(bare: &str) -> Option<Vec<u8>> {
+    let url_safe = bare.contains(['-', '_']) && !bare.ends_with('=');
+    (url_safe || bare.len().is_multiple_of(4))
+        .then(|| decode(bare))
+        .flatten()
+}
+
 /// The whole file that `text` is the base64 of, if it is one that says what it
 /// is and where it ends. The first part of several is no whole file.
 pub(super) fn whole_file(text: &str) -> Option<Found> {

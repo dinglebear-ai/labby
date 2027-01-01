@@ -8,6 +8,34 @@ use crate::file_stash::{LinkTarget, StashLink, UploadMetadata};
 const LINK_PATH: &str = "/stash-links";
 const DEFAULT_LINK_SECONDS: u64 = 600;
 const MAX_LINK_SECONDS: u64 = 3_600;
+/// How long a small upload may take before it is stored without a look at what
+/// it says.
+const LOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The start of an upload of `declared` bytes: all of it, unless it takes too
+/// long or fails. What is left stays in `reader`.
+async fn first_bytes<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    declared: u64,
+    cancel: &CancellationToken,
+) -> Vec<u8> {
+    use tokio::io::AsyncReadExt as _;
+    let mut start = Vec::new();
+    let mut chunk = vec![0_u8; 16 * 1024];
+    let read_all = async {
+        while (start.len() as u64) < declared {
+            match reader.read(&mut chunk).await {
+                Ok(read) if read > 0 => start.extend_from_slice(&chunk[..read]),
+                _ => break,
+            }
+        }
+    };
+    tokio::select! {
+        () = cancel.cancelled() => {}
+        _ = tokio::time::timeout(LOOK_TIMEOUT, read_all) => {}
+    }
+    start
+}
 
 const VALID_FOR_PARAM: ParamSpec = ParamSpec {
     name: "valid_for_seconds",
@@ -234,7 +262,7 @@ impl FileStashService {
         link: &StashLink,
         header_type: Option<&str>,
         declared: u64,
-        reader: R,
+        mut reader: R,
         cancel: CancellationToken,
     ) -> Result<FileView, ToolError> {
         let LinkTarget::Upload {
@@ -252,6 +280,24 @@ impl FileStashService {
             Some(content_type) => content_type.clone(),
             None => stored_type(uploaded_type(header_type).as_deref(), display_name)?,
         };
+        // Only UTF-8 may be stored as the text that `stash.read_text` pages
+        // through, and only the bytes can show that.
+        let mut start = Vec::new();
+        let document = files::document_type(display_name, declared)
+            .filter(|_| content_type == "application/octet-stream");
+        let content_type = match document {
+            Some(document) => {
+                start = first_bytes(&mut reader, declared, &cancel).await;
+                let whole = start.len() as u64 == declared;
+                if whole && std::str::from_utf8(&start).is_ok() {
+                    document
+                } else {
+                    content_type
+                }
+            }
+            None => content_type,
+        };
+        let reader = tokio::io::AsyncReadExt::chain(std::io::Cursor::new(start), reader);
         let (reservation, admission) = self
             .reserve_document_upload(
                 owner,

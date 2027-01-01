@@ -589,8 +589,11 @@ A caller with a File Stash also gets each written artifact there, in
 `stash: { folder, expires_in_seconds }` chooses the place and keeps the file for good
 unless it has a lifetime, `stash: true` asks for the usual place also where nothing is
 kept by itself, and `stash: false` keeps no copy. The artifact is written first: when the
-copy fails or takes over 10 seconds, `stash` is `{ error: { kind, message } }` and the
-write still succeeds. The copies are ordinary Stash files under its quota.
+copy fails or takes too long (10 seconds when the script asked for it, else 3), `stash`
+is `{ error: { kind, message } }` and the write still succeeds. In a hosted chat, the
+chat keeps what it shows, and `stash` has that item's `artifact_id` with the same fields.
+They are missing, and `message` says how to find the file, while it is still being saved.
+With a `stash` option, the script's own copy is the only one. The copies are ordinary Stash files under its quota.
 
 Unscoped admin/trusted-local callers can also use `codemode.listResources("labby")`
 and `codemode.readResource(uri)` for `lab://gateway/servers`,
