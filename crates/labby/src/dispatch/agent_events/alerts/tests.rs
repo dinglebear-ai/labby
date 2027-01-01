@@ -361,6 +361,9 @@ async fn only_an_agent_that_registered_finds_alerts_in_its_results() {
     events.follow_alerts_in_inbox(&for_ana, ana.clone()).await;
     down().await;
     assert_eq!(offered().await, Some(1));
+    // One that was offered does not come back, though nobody acknowledged it.
+    down().await;
+    assert_eq!(offered().await, Some(1));
 }
 
 #[tokio::test]

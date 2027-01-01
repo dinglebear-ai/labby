@@ -1264,11 +1264,15 @@ fn deliver_at<T>(
             let delay = (30_000_i64 * (1_i64 << notice.delivery_attempt.saturating_sub(1).min(4)))
                 .min(300_000);
             tx.execute(
-                "UPDATE agent_notices SET attempts=?,next_attempt=? WHERE id=?",
+                "UPDATE agent_notices SET attempts=?1,
+                 next_attempt=CASE producer WHEN ?4 THEN ?5 ELSE ?2 END WHERE id=?3",
                 params![
                     notice.delivery_attempt,
                     now.saturating_add(delay),
-                    notice.id
+                    notice.id,
+                    // An alert is news, not a task: it is offered once.
+                    ALERT_PRODUCER,
+                    NEVER
                 ],
             )?;
         }

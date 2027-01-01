@@ -439,6 +439,8 @@ verify the restored store before serving consumers again.
 SQLite transactions durably store registration, idempotent publication, leases,
 and acknowledgments. An unacknowledged notice becomes eligible again after 30
 seconds, with bounded exponential backoff to five minutes, until its TTL expires.
+Alerts about Labby itself are the exception: a Code Mode result or a channel
+shows each of them once.
 Dedupe tombstones remain until expiry. Same producer/inbox/key/payload returns the
 same ID; changed payload is a conflict. Registration refreshes a 30-day address;
 notice TTL is at most 24 hours and cannot outlive the address. Limits are detailed

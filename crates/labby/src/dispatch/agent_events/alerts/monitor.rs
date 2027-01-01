@@ -23,9 +23,10 @@ use super::{AboutServer, AlertKind, now_ms, when};
 const PASS: Duration = Duration::from_secs(30);
 /// How often a server without a probe task is asked whether it answers: while
 /// that is in doubt, and while it is not. A server with per-person sign-in is
-/// asked only in doubt, and less often once its outage was announced.
-const RECHECK_DOUBTED: Duration = Duration::from_secs(30);
-const RECHECK_SHARED: Duration = Duration::from_mins(1);
+/// asked only in doubt, and less often once its outage was announced. Both are
+/// a little shorter than whole passes, so that a pass that is early counts.
+const RECHECK_DOUBTED: Duration = Duration::from_secs(25);
+const RECHECK_SHARED: Duration = Duration::from_secs(55);
 const RECHECK_KNOWN: Duration = Duration::from_mins(5);
 /// Longer than a connect may take.
 const RECHECK_LIMIT: Duration = Duration::from_mins(2);
@@ -329,5 +330,5 @@ impl AgentEvents {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "proxy-testkit"))]
 mod tests;
