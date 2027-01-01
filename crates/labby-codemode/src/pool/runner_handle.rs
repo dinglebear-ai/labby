@@ -234,7 +234,16 @@ impl PooledRunner {
         if let Some(pid) = self.child.id() {
             use nix::sys::signal::Signal;
             use nix::unistd::Pid;
-            if let Err(error) = nix::sys::signal::killpg(Pid::from_raw(pid as i32), Signal::SIGKILL)
+            let group = Pid::from_raw(pid as i32);
+            let mut killed = nix::sys::signal::killpg(group, Signal::SIGKILL);
+            // macOS refuses when all that is left is the exited runner, not yet
+            // reaped. Reap it and look, without a signal, for anything else.
+            if killed == Err(nix::errno::Errno::EPERM)
+                && matches!(self.child.try_wait(), Ok(Some(_)))
+            {
+                killed = nix::sys::signal::killpg(group, None);
+            }
+            if let Err(error) = killed
                 && error != nix::errno::Errno::ESRCH
             {
                 failures.push(format!("killpg failed: {error}"));

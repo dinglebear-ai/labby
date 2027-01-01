@@ -120,11 +120,10 @@ fn validate_manifest(root: &Path, manifest: &Path) -> Result<(), ToolError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn rejects_nonexact_argv_before_resolving_the_manifest() {
         for args in [

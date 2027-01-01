@@ -47,7 +47,7 @@ impl Fixture {
 pub(in super::super) fn shell(directory: &Path, makes: &str) -> PathBuf {
     let path = directory.join("shell");
     let text = format!(
-        "#!/bin/sh\ncat >/dev/null\nshift 2\nd=$(dirname \"$0\")\nfor file; do :; done\necho \"${{*% *}}\" >>\"$d/asked\"\n{makes}\n"
+        "#!/bin/sh\ncat >/dev/null\nshift 2\nd=$(dirname \"$0\")\nfor file; do :; done\nall=\"$*\"\necho \"${{all% *}}\" >>\"$d/asked\"\n{makes}\n"
     );
     // Written by another process, as the stand-in for `ssh` is.
     let done = std::process::Command::new("sh")
