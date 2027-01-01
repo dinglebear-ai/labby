@@ -1,4 +1,4 @@
-use super::action;
+use super::{GENERAL, action, is_general};
 
 fn named(command: &str, name: &str) {
     assert_eq!(action(command).as_deref(), Some(name), "{command}");
@@ -24,21 +24,71 @@ fn a_plain_program_is_named_alone() {
 }
 
 #[test]
-fn another_programs_action_is_part_of_its_name() {
-    named("mytool build", "mytool build");
-    named("mytool build --release src/a.rs", "mytool build");
-    named("cargo test -p made-up", "cargo test");
-    named("pnpm test", "pnpm test");
-    named("just lint", "just lint");
-    named("prettier --check src/a.ts", "prettier");
-    // The program alone would also allow `mytool delete`.
-    nameless(&["mytool --verbose delete", "mytool ./x delete"]);
+fn any_other_command_is_named_by_all_its_words() {
+    for command in [
+        "mytool build",
+        "mytool build --release src/a.rs",
+        "just lint",
+        "make lint deploy",
+        "make deploy.prod",
+        "mix deps.get",
+        "mix ecto.drop",
+        "prettier --check src/a.ts",
+        "xvfb-run npm test",
+        "git push origin x",
+        "git push --dry-run",
+        "git reset HEAD a",
+        "git stash",
+        "gh pr merge 12",
+        "pnpm test --bail",
+        "uniq a b",
+        "cargo test --target-dir x",
+        "go test --coverprofile x",
+        "pip list --log x",
+        "git branch x",
+        "cp a b",
+    ] {
+        named(command, command);
+        assert!(!is_general(command), "{command}");
+    }
+    named("  mytool\t build  x ", "mytool build x");
+    named("cargo test -p made-up --release", "cargo test");
+    named("pnpm test src/a.test.ts", "pnpm test");
 }
 
 #[test]
-fn a_gh_command_is_named_by_three_words() {
+fn a_general_rule_is_named_as_its_own_command_is() {
+    for known in GENERAL {
+        named(known.name, known.name);
+    }
+}
+
+#[test]
+fn a_command_that_deletes_or_stops_something_has_no_name() {
+    nameless(&[
+        "rm a",
+        "rmdir a",
+        "truncate -s0 a",
+        "kill 1",
+        "pkill a",
+        "reboot",
+    ]);
+}
+
+#[test]
+fn a_program_that_a_wrapper_this_list_does_not_know_runs_is_still_refused() {
+    nameless(&[
+        "mywrap sudo ls",
+        "mywrap -q bash x",
+        "mywrap rm a",
+        "mywrap deploy",
+    ]);
+}
+
+#[test]
+fn a_gh_command_is_named_by_its_area_and_action() {
     named("gh pr view 12", "gh pr view");
-    named("gh pr merge 12", "gh pr merge");
+    named("gh pr list --state open -L 5", "gh pr list");
     nameless(&[
         "gh pr",
         "gh api repos/x",
@@ -226,6 +276,12 @@ fn an_option_that_runs_a_program_takes_the_name_away_however_it_is_spelled() {
         "pnpm test --dir x",
         "kubectl get pods --kubeconfig=x",
         "mytool build --exec x",
+        "tree -o x",
+        "sort -o x y",
+        "uv tree --python ./x",
+        "go build --ldflags=-extld=./x",
+        "go build -ldflags=-extld=./x",
+        "cloc --extract-with=./x a",
     ]);
     // These only look like one.
     named("git log --reverse", "git log");
@@ -245,8 +301,25 @@ fn a_git_command_that_throws_work_away_has_no_name() {
         "git push --delete origin x",
         "git push --mirror",
         "git reset --hard",
+        "git reset --merge",
+        "git reset --keep x",
+        "git stash clear",
+        "git stash drop",
+        "git stash -q pop",
+        "git branch -D x",
+        "git branch -rd x",
+        "git branch --delete x",
+        "git branch -M x",
+        "git tag -d x",
+        "git checkout .",
+        "git checkout a.txt",
+        "git checkout -f x",
+        "git checkout -- a",
+        "git switch --discard-changes x",
+        "git restore a",
+        "git rm a",
+        "git worktree remove x",
+        "git worktree prune",
+        "git reflog expire --all",
     ]);
-    named("git push origin x", "git push");
-    named("git push --dry-run", "git push");
-    named("git reset HEAD a", "git reset");
 }

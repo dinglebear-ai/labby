@@ -57,7 +57,7 @@ impl Setup {
             provider: &ProviderKind::Claude,
             modes: &[&json!("default")],
             off_limits: false,
-            cwd: &self.root,
+            cwd: &self.root.join("home/code/app"),
             tool,
             input,
             server: &Value::Null,
@@ -108,6 +108,59 @@ async fn a_saved_rule_answers_its_owner_for_this_call_alone() {
     );
     let mode = std::fs::metadata(s.file()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[tokio::test]
+async fn a_rule_covers_usual_options_only_in_the_chats_own_folder() {
+    let s = setup();
+    for known in ["cat", "grep"] {
+        s.approvals.add_rule(&s.me, rule(known)).await.unwrap();
+    }
+    assert!(s.runs("cat src/a.rs"));
+    assert!(s.runs("grep -rn x ."));
+    for command in [
+        "cat /etc/hosts",
+        "cat ../other/a",
+        "cat ~/code/other/a",
+        "grep -rn x ~",
+        "grep -rn x /",
+        "grep -rn x ../..",
+        "grep --include=/etc/a x",
+    ] {
+        assert!(!s.runs(command), "{command}");
+    }
+    // A command called by all its words says itself where it goes.
+    for known in ["mytool build /etc/x", "mytool pack ~"] {
+        s.approvals.add_rule(&s.me, rule(known)).await.unwrap();
+    }
+    assert!(s.runs("mytool  build /etc/x"));
+    assert!(!s.runs("mytool build /etc/y"));
+    assert!(!s.runs("mytool pack ~"));
+}
+
+#[tokio::test]
+async fn a_rule_turned_off_here_also_stops_the_one_from_the_main_labby() {
+    let s = setup();
+    let saved = s.approvals.add_rule(&s.me, rule("git status")).await;
+    let saved = saved.unwrap();
+    let mains = Rule {
+        id: "main-1".into(),
+        ..saved.clone()
+    };
+    let mains_off = Rule {
+        on: false,
+        matches: "git diff".into(),
+        id: "main-2".into(),
+        ..mains.clone()
+    };
+    let given = vec![mains, mains_off];
+    s.approvals.follow(&s.me, given).await.unwrap();
+    assert!(s.runs("git status"));
+    assert!(!s.runs("git diff"));
+    s.approvals.set_rule(&s.me, &saved.id, false).await.unwrap();
+    assert!(!s.runs("git status"));
+    s.approvals.remove_rule(&s.me, &saved.id).await.unwrap();
+    assert!(s.runs("git status"));
 }
 
 #[tokio::test]
@@ -391,12 +444,13 @@ async fn the_rule_a_question_offers_answers_it() {
         {"optionId": "allow-once", "kind": "allow_once"},
         {"optionId": "allow-with-updates", "kind": "allow_always"},
     ]);
-    let input = json!({"command": "mytool build --fast"});
+    let app = s.root.join("home/code/app");
+    let input = json!({"command": "git log --oneline -3"});
     let question = Question {
         provider: &ProviderKind::Claude,
         modes: &[&json!("default")],
         off_limits: false,
-        cwd: &s.root,
+        cwd: &app,
         tool: "Bash",
         input: &input,
         server: &Value::Null,
@@ -404,7 +458,7 @@ async fn the_rule_a_question_offers_answers_it() {
         reason: None,
     };
     let offered = s.approvals.offer(&question).unwrap();
-    assert_eq!(offered.matches, "mytool build");
+    assert_eq!(offered.matches, "git log");
     s.approvals.add_rule(&s.me, offered).await.unwrap();
     assert!(s.approvals.answer(&s.me, &question).is_some());
 }

@@ -2,6 +2,9 @@
 //!
 //! [`action`] is the only judge: a rule is saved under the name it gives a
 //! command, and answers another command only when that one gets the same name.
+//! Few commands share a name: those in [`GENERAL`], with options that are known
+//! to be harmless. Any other is called by all its words, so its rule covers
+//! nothing else.
 //! So a command that may never have a rule can never match one either, also one
 //! saved before this list knew it.
 //!
@@ -287,91 +290,713 @@ const RUN_OTHERS: &[&str] = &[
     "labby",
 ];
 
-/// Programs without actions of their own, which run nothing: a rule names the
-/// program alone.
-const PLAIN: &[&str] = &[
-    "ls",
-    "eza",
-    "exa",
-    "cat",
-    "head",
-    "tail",
-    "wc",
-    "nl",
-    "tac",
-    "rev",
-    "cut",
-    "tr",
-    "uniq",
-    "comm",
-    "paste",
-    "join",
-    "fold",
-    "column",
-    "grep",
-    "egrep",
-    "fgrep",
-    "zgrep",
-    "diff",
-    "cmp",
-    "stat",
-    "file",
-    "du",
-    "df",
-    "tree",
-    "which",
-    "whereis",
-    "type",
-    "whoami",
-    "id",
-    "groups",
-    "hostname",
-    "uname",
-    "uptime",
-    "date",
-    "cal",
-    "pwd",
-    "echo",
-    "printf",
-    "true",
-    "false",
-    "sleep",
-    "basename",
-    "dirname",
-    "realpath",
-    "readlink",
-    "touch",
-    "mkdir",
-    "rmdir",
-    "cp",
-    "mv",
-    "ln",
-    "rm",
-    "chmod",
-    "jq",
-    "yq",
-    "md5sum",
-    "sha1sum",
-    "sha256sum",
-    "shasum",
-    "cksum",
-    "b3sum",
-    "base64",
-    "xxd",
-    "hexdump",
-    "od",
-    "strings",
-    "ps",
-    "pgrep",
-    "lsof",
-    "free",
-    "nproc",
-    "lscpu",
-    "lsblk",
-    "seq",
-    "test",
-    "tokei",
-    "cloc",
+/// Programs that end or delete what they are given: in another folder, the same
+/// words can be about something else.
+const DESTROY: &[&str] = &[
+    "rm", "rmdir", "unlink", "shred", "truncate", "srm", "trash", "kill", "pkill", "killall",
+    "skill", "shutdown", "reboot", "halt", "poweroff", "mkfs", "fdisk", "parted", "wipefs",
+    "diskutil",
+];
+
+/// A command whose rule also covers its usual options and other words.
+struct General {
+    /// The command as the rule names it.
+    name: &'static str,
+    /// The short options it can have, also several after one dash.
+    short: &'static str,
+    /// The long ones, by their whole names.
+    long: &'static [&'static str],
+    /// It can have other words: files, branches, tests.
+    words: bool,
+}
+
+/// None of these options runs a program, writes a file or loads code. What is
+/// not in the list leaves the command a name of its own.
+const GENERAL: &[General] = &[
+    General {
+        name: "ls",
+        short: "aAbBcCdfFgGhHiklLmnNopqQrRsStTuUvwxXZ1",
+        long: &[
+            "all",
+            "almost-all",
+            "color",
+            "human-readable",
+            "recursive",
+            "size",
+            "sort",
+            "time",
+        ],
+        words: true,
+    },
+    General {
+        name: "cat",
+        short: "AbeEnstTuv",
+        long: &["number", "number-nonblank", "show-all", "squeeze-blank"],
+        words: true,
+    },
+    General {
+        name: "head",
+        short: "cnqv0123456789",
+        long: &["bytes", "lines", "quiet", "verbose"],
+        words: true,
+    },
+    General {
+        name: "tail",
+        short: "cnqv0123456789",
+        long: &["bytes", "lines", "quiet", "verbose"],
+        words: true,
+    },
+    General {
+        name: "wc",
+        short: "cmlLw",
+        long: &["bytes", "chars", "lines", "words"],
+        words: true,
+    },
+    General {
+        name: "grep",
+        short: "aABcCeEFhHiIlLmnoqrsvwx0123456789",
+        long: &[
+            "after-context",
+            "before-context",
+            "color",
+            "context",
+            "count",
+            "exclude",
+            "exclude-dir",
+            "extended-regexp",
+            "files-with-matches",
+            "fixed-strings",
+            "ignore-case",
+            "include",
+            "invert-match",
+            "line-number",
+            "max-count",
+            "only-matching",
+            "recursive",
+            "regexp",
+            "word-regexp",
+        ],
+        words: true,
+    },
+    General {
+        name: "diff",
+        short: "abBdiNqrstuUwy0123456789",
+        long: &[
+            "brief",
+            "ignore-all-space",
+            "recursive",
+            "side-by-side",
+            "stat",
+            "unified",
+        ],
+        words: true,
+    },
+    General {
+        name: "stat",
+        short: "cfLx",
+        long: &["format"],
+        words: true,
+    },
+    General {
+        name: "du",
+        short: "abcdhkmsx0123456789",
+        long: &["human-readable", "max-depth", "summarize"],
+        words: true,
+    },
+    General {
+        name: "df",
+        short: "ahHikmT",
+        long: &["human-readable"],
+        words: true,
+    },
+    General {
+        name: "pwd",
+        short: "LP",
+        long: &[],
+        words: false,
+    },
+    General {
+        name: "whoami",
+        short: "",
+        long: &[],
+        words: false,
+    },
+    General {
+        name: "uname",
+        short: "amnoprsv",
+        long: &[],
+        words: false,
+    },
+    General {
+        name: "which",
+        short: "a",
+        long: &["all"],
+        words: true,
+    },
+    General {
+        name: "basename",
+        short: "as",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "dirname",
+        short: "",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "realpath",
+        short: "ems",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "git status",
+        short: "bsuvz",
+        long: &[
+            "branch",
+            "ignored",
+            "long",
+            "porcelain",
+            "short",
+            "show-stash",
+            "untracked-files",
+            "verbose",
+        ],
+        words: true,
+    },
+    General {
+        name: "git log",
+        short: "cgGiLnpPsSuUw0123456789",
+        long: &[
+            "abbrev-commit",
+            "after",
+            "all",
+            "author",
+            "before",
+            "branches",
+            "cached",
+            "color",
+            "date",
+            "decorate",
+            "diff-filter",
+            "first-parent",
+            "follow",
+            "format",
+            "graph",
+            "grep",
+            "max-count",
+            "merges",
+            "name-only",
+            "name-status",
+            "no-color",
+            "no-decorate",
+            "no-merges",
+            "no-patch",
+            "numstat",
+            "oneline",
+            "patch",
+            "pretty",
+            "remotes",
+            "reverse",
+            "shortstat",
+            "since",
+            "skip",
+            "stat",
+            "tags",
+            "until",
+        ],
+        words: true,
+    },
+    General {
+        name: "git diff",
+        short: "bMpRSuUw0123456789",
+        long: &[
+            "cached",
+            "check",
+            "color",
+            "color-words",
+            "diff-filter",
+            "exit-code",
+            "find-renames",
+            "ignore-all-space",
+            "ignore-space-change",
+            "merge-base",
+            "minimal",
+            "name-only",
+            "name-status",
+            "no-color",
+            "numstat",
+            "patch",
+            "quiet",
+            "shortstat",
+            "staged",
+            "stat",
+            "summary",
+            "unified",
+            "word-diff",
+        ],
+        words: true,
+    },
+    General {
+        name: "git show",
+        short: "bMpsSuUw0123456789",
+        long: &[
+            "abbrev-commit",
+            "color",
+            "format",
+            "name-only",
+            "name-status",
+            "no-color",
+            "no-patch",
+            "numstat",
+            "oneline",
+            "patch",
+            "pretty",
+            "shortstat",
+            "stat",
+            "summary",
+        ],
+        words: true,
+    },
+    General {
+        name: "git blame",
+        short: "ceflLnpswCM0123456789",
+        long: &["date", "porcelain", "show-email"],
+        words: true,
+    },
+    General {
+        name: "git ls-files",
+        short: "cdkmostuz",
+        long: &[
+            "cached",
+            "deleted",
+            "error-unmatch",
+            "exclude-standard",
+            "modified",
+            "others",
+            "stage",
+        ],
+        words: true,
+    },
+    General {
+        name: "git ls-tree",
+        short: "dlrtz",
+        long: &["name-only"],
+        words: true,
+    },
+    General {
+        name: "git rev-parse",
+        short: "q",
+        long: &[
+            "abbrev-ref",
+            "absolute-git-dir",
+            "git-dir",
+            "is-inside-work-tree",
+            "quiet",
+            "short",
+            "show-toplevel",
+            "symbolic-full-name",
+            "verify",
+        ],
+        words: true,
+    },
+    General {
+        name: "git rev-list",
+        short: "n0123456789",
+        long: &["all", "count", "left-right", "max-count", "no-merges"],
+        words: true,
+    },
+    General {
+        name: "git merge-base",
+        short: "a",
+        long: &["all", "fork-point", "is-ancestor"],
+        words: true,
+    },
+    General {
+        name: "git describe",
+        short: "",
+        long: &["all", "always", "dirty", "long", "tags"],
+        words: true,
+    },
+    General {
+        name: "git shortlog",
+        short: "ens",
+        long: &["all", "no-merges", "numbered", "summary"],
+        words: true,
+    },
+    General {
+        name: "git branch",
+        short: "arv",
+        long: &["all", "list", "remotes", "show-current", "verbose"],
+        words: false,
+    },
+    General {
+        name: "git add",
+        short: "Anuv",
+        long: &["all", "dry-run", "intent-to-add", "update", "verbose"],
+        words: true,
+    },
+    General {
+        name: "gh pr view",
+        short: "cqR",
+        long: &["comments", "jq", "json", "repo"],
+        words: true,
+    },
+    General {
+        name: "gh pr list",
+        short: "ABHLqRs",
+        long: &[
+            "author", "base", "head", "jq", "json", "label", "limit", "repo", "search", "state",
+        ],
+        words: true,
+    },
+    General {
+        name: "gh pr diff",
+        short: "R",
+        long: &["color", "name-only", "patch", "repo"],
+        words: true,
+    },
+    General {
+        name: "gh pr checks",
+        short: "qR",
+        long: &["jq", "json", "repo", "required"],
+        words: true,
+    },
+    General {
+        name: "gh pr status",
+        short: "R",
+        long: &["repo"],
+        words: false,
+    },
+    General {
+        name: "gh issue view",
+        short: "cqR",
+        long: &["comments", "jq", "json", "repo"],
+        words: true,
+    },
+    General {
+        name: "gh issue list",
+        short: "aALlqRsS",
+        long: &[
+            "assignee", "author", "jq", "json", "label", "limit", "repo", "search", "state",
+        ],
+        words: true,
+    },
+    General {
+        name: "gh run view",
+        short: "jqRv",
+        long: &[
+            "exit-status",
+            "job",
+            "jq",
+            "json",
+            "log",
+            "log-failed",
+            "repo",
+            "verbose",
+        ],
+        words: true,
+    },
+    General {
+        name: "gh run list",
+        short: "bcLqRsw",
+        long: &[
+            "branch", "commit", "jq", "json", "limit", "repo", "status", "workflow",
+        ],
+        words: true,
+    },
+    General {
+        name: "gh release list",
+        short: "LR",
+        long: &["jq", "json", "limit", "repo"],
+        words: false,
+    },
+    General {
+        name: "gh release view",
+        short: "R",
+        long: &["jq", "json", "repo"],
+        words: true,
+    },
+    General {
+        name: "gh repo view",
+        short: "b",
+        long: &["branch", "jq", "json"],
+        words: true,
+    },
+    General {
+        name: "cargo test",
+        short: "jpqvF",
+        long: &[
+            "all",
+            "all-features",
+            "all-targets",
+            "bin",
+            "bins",
+            "doc",
+            "example",
+            "examples",
+            "exact",
+            "exclude",
+            "features",
+            "frozen",
+            "ignored",
+            "include-ignored",
+            "jobs",
+            "lib",
+            "list",
+            "locked",
+            "no-default-features",
+            "no-fail-fast",
+            "no-run",
+            "nocapture",
+            "offline",
+            "package",
+            "quiet",
+            "release",
+            "skip",
+            "test",
+            "test-threads",
+            "tests",
+            "verbose",
+            "workspace",
+        ],
+        words: true,
+    },
+    General {
+        name: "cargo build",
+        short: "jpqvrF",
+        long: &[
+            "all",
+            "all-features",
+            "all-targets",
+            "bin",
+            "bins",
+            "example",
+            "examples",
+            "exclude",
+            "features",
+            "frozen",
+            "jobs",
+            "lib",
+            "locked",
+            "no-default-features",
+            "offline",
+            "package",
+            "quiet",
+            "release",
+            "test",
+            "tests",
+            "verbose",
+            "workspace",
+        ],
+        words: false,
+    },
+    General {
+        name: "cargo check",
+        short: "jpqvrF",
+        long: &[
+            "all",
+            "all-features",
+            "all-targets",
+            "bin",
+            "bins",
+            "example",
+            "examples",
+            "exclude",
+            "features",
+            "frozen",
+            "jobs",
+            "lib",
+            "locked",
+            "no-default-features",
+            "offline",
+            "package",
+            "quiet",
+            "release",
+            "test",
+            "tests",
+            "verbose",
+            "workspace",
+        ],
+        words: false,
+    },
+    General {
+        name: "cargo clippy",
+        short: "jpqvrFADW",
+        long: &[
+            "all",
+            "all-features",
+            "all-targets",
+            "bin",
+            "bins",
+            "exclude",
+            "features",
+            "frozen",
+            "lib",
+            "locked",
+            "no-default-features",
+            "no-deps",
+            "offline",
+            "package",
+            "quiet",
+            "release",
+            "test",
+            "tests",
+            "verbose",
+            "workspace",
+        ],
+        words: false,
+    },
+    General {
+        name: "cargo fmt",
+        short: "pqv",
+        long: &["all", "check", "package", "quiet", "verbose"],
+        words: false,
+    },
+    General {
+        name: "cargo tree",
+        short: "deip",
+        long: &[
+            "all-features",
+            "depth",
+            "duplicates",
+            "edges",
+            "features",
+            "invert",
+            "no-default-features",
+            "package",
+            "workspace",
+        ],
+        words: false,
+    },
+    General {
+        name: "go test",
+        short: "v",
+        long: &[
+            "bench", "benchmem", "count", "cover", "failfast", "json", "race", "run", "short",
+            "skip", "tags", "timeout",
+        ],
+        words: true,
+    },
+    General {
+        name: "go build",
+        short: "v",
+        long: &["race", "tags"],
+        words: true,
+    },
+    General {
+        name: "go vet",
+        short: "v",
+        long: &["tags"],
+        words: true,
+    },
+    General {
+        name: "go fmt",
+        short: "nx",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "go version",
+        short: "",
+        long: &[],
+        words: false,
+    },
+    General {
+        name: "pytest",
+        short: "klmqsvx",
+        long: &[
+            "durations",
+            "exitfirst",
+            "failed-first",
+            "last-failed",
+            "maxfail",
+            "quiet",
+            "tb",
+            "verbose",
+        ],
+        words: true,
+    },
+    General {
+        name: "mix test",
+        short: "",
+        long: &[
+            "cover",
+            "exclude",
+            "failed",
+            "max-failures",
+            "only",
+            "seed",
+            "slowest",
+            "stale",
+            "trace",
+        ],
+        words: true,
+    },
+    General {
+        name: "mix format",
+        short: "",
+        long: &["check-formatted", "dry-run"],
+        words: true,
+    },
+    General {
+        name: "mix compile",
+        short: "",
+        long: &["force", "warnings-as-errors"],
+        words: false,
+    },
+    General {
+        name: "pnpm test",
+        short: "",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "npm test",
+        short: "",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "yarn test",
+        short: "",
+        long: &[],
+        words: true,
+    },
+    General {
+        name: "docker ps",
+        short: "aflnqs",
+        long: &[
+            "all", "filter", "format", "last", "latest", "no-trunc", "quiet", "size",
+        ],
+        words: false,
+    },
+    General {
+        name: "docker images",
+        short: "afq",
+        long: &["all", "digests", "filter", "format", "quiet"],
+        words: true,
+    },
+    General {
+        name: "docker logs",
+        short: "fnt",
+        long: &["details", "follow", "since", "tail", "timestamps", "until"],
+        words: true,
+    },
+    General {
+        name: "pip list",
+        short: "",
+        long: &["format", "outdated"],
+        words: false,
+    },
+    General {
+        name: "pip show",
+        short: "f",
+        long: &["files"],
+        words: true,
+    },
 ];
 
 /// Programs whose second word is the action, with the actions that run nothing
@@ -601,9 +1226,18 @@ const RUN_OPTIONS_ELSEWHERE: &[&str] = &[
     "server",
     "reporter",
     "env-file",
+    "python",
+    "ldflags",
+    "gcflags",
+    "asmflags",
+    "gccgoflags",
+    "extract-with",
+    "project",
+    "directory",
 ];
 
-const MAX_COMMAND: usize = 4096;
+/// A rule's name can be as long.
+pub(super) const MAX_COMMAND: usize = 500;
 
 /// A word that can be an action, as in `cargo test`.
 fn is_action(word: &str) -> bool {
@@ -650,24 +1284,91 @@ fn is_risky(program: &str, word: &str) -> bool {
     !option.starts_with('-') && option.contains(|c| short.contains(c))
 }
 
-/// Whether a `git` command throws away work, which its action alone does not
-/// say.
-fn is_forced(action: &str, word: &str) -> bool {
+/// Whether a `git` command throws away work.
+fn is_forced(action: &str, words: &[&str]) -> bool {
+    let first = words.iter().find(|word| !word.starts_with('-')).copied();
+    let long = |starts: &[&str]| {
+        let starts = |word: &&str| starts.iter().any(|start| word.starts_with(start));
+        words.iter().any(starts)
+    };
+    let short = |of: &[char]| {
+        let has =
+            |word: &&str| word.starts_with('-') && !word.starts_with("--") && word.contains(of);
+        words.iter().any(has)
+    };
     match action {
         "push" => {
-            word.starts_with(['+', ':'])
-                || ["--f", "--d", "--mi", "--pru"]
-                    .iter()
-                    .any(|start| word.starts_with(start) && !word.starts_with("--dry"))
-                || (word.starts_with('-') && !word.starts_with("--") && word.contains(['f', 'd']))
+            let cuts = |word: &&str| {
+                word.starts_with(['+', ':'])
+                    || (!word.starts_with("--dry")
+                        && ["--f", "--d", "--mi", "--pru"]
+                            .iter()
+                            .any(|start| word.starts_with(start)))
+            };
+            words.iter().any(cuts) || short(&['f', 'd'])
         }
-        "reset" => word.starts_with("--h"),
+        "reset" => long(&["--h", "--me", "--k"]),
+        "branch" | "tag" => long(&["--d", "--f", "--mo"]) || short(&['d', 'D', 'f', 'M', 'C']),
+        // `git checkout a.txt` takes back what was changed in the file.
+        "checkout" | "switch" => {
+            long(&["--", "-"])
+                || words.iter().any(|word| word.contains('.'))
+                || short(&['f', 'B', 'C'])
+        }
+        "restore" | "rm" => true,
+        "stash" => !matches!(
+            first,
+            None | Some("push" | "save" | "list" | "show" | "apply")
+        ),
+        "worktree" => {
+            !matches!(first, Some("list" | "add")) || long(&["--f"]) || short(&['f', 'B'])
+        }
+        "reflog" => !matches!(first, None | Some("show" | "exists")),
         _ => false,
     }
 }
 
-/// The name a rule has for `command`: its program, and the action where it has
-/// one. `None` where no rule may answer it.
+/// The rule that covers `words` with its usual options, if there is one.
+fn general(words: &[&str]) -> Option<&'static str> {
+    let known = GENERAL.iter().find(|known| {
+        let name = known.name.split(' ');
+        let count = name.clone().count();
+        words.len() >= count && name.eq(words[..count].iter().copied())
+    })?;
+    let rest = &words[known.name.split(' ').count()..];
+    let covered = rest.iter().enumerate().all(|(at, word)| {
+        let Some(option) = word.strip_prefix('-') else {
+            let after_option = at > 0 && rest[at - 1].starts_with('-');
+            return known.words || (after_option && is_value(word));
+        };
+        if option.is_empty() || option == "-" {
+            return !option.is_empty();
+        }
+        let double = option.strip_prefix('-');
+        let name = double.unwrap_or(option);
+        let name = name.split('=').next().unwrap_or_default();
+        // Go takes a long option after one dash.
+        let long = double.is_some() || known.name.starts_with("go ");
+        (long && known.long.contains(&name))
+            || (double.is_none() && option.chars().all(|c| known.short.contains(c)))
+    });
+    covered.then_some(known.name)
+}
+
+/// A word that can only be an option's value where no other word can be.
+fn is_value(word: &str) -> bool {
+    word.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ',' | ':'))
+}
+
+/// Whether the rule `name` covers more than that very command.
+pub(super) fn is_general(name: &str) -> bool {
+    GENERAL.iter().any(|known| known.name == name)
+}
+
+/// The name a rule has for `command`: for one in [`GENERAL`] with its usual
+/// options, what it is called there, and for any other the whole command, so
+/// that the rule covers no other. `None` where no rule may answer it.
 pub(super) fn action(command: &str) -> Option<String> {
     let command = command.trim_matches([' ', '\t']);
     let odd = |c: char| SHELL.contains(&c) || (c != '\t' && (c.is_control() || !c.is_ascii()));
@@ -684,11 +1385,15 @@ pub(super) fn action(command: &str) -> Option<String> {
             c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | '+')
         });
     let script = [".exe", ".cmd", ".bat", ".com", ".sh", ".ps1"];
-    if !plain_name || script.iter().any(|end| program.ends_with(end)) || runs_others(program) {
+    let refused = runs_others(program) || DESTROY.contains(&program);
+    if !plain_name || script.iter().any(|end| program.ends_with(end)) || refused {
         return None;
     }
-    if PLAIN.contains(&program) {
-        return Some(program.to_owned());
+    let all: Vec<&str> = std::iter::once(program)
+        .chain(words.iter().copied())
+        .collect();
+    if let Some(name) = general(&all) {
+        return Some(name.to_owned());
     }
     if words.iter().any(|word| is_risky(program, word)) {
         return None;
@@ -696,26 +1401,24 @@ pub(super) fn action(command: &str) -> Option<String> {
     let second = words.first().copied();
     if program == "gh" {
         let (area, act) = (second?, words.get(1).copied()?);
-        let known = GH.contains(&area) && is_action(act);
-        return known.then(|| format!("gh {area} {act}"));
-    }
-    if let Some((_, actions)) = KNOWN_ACTIONS
+        if !GH.contains(&area) || !is_action(act) {
+            return None;
+        }
+    } else if let Some((_, actions)) = KNOWN_ACTIONS
         .iter()
         .find(|(known, _)| *known == program || *known == unversioned(program))
     {
         let act = second.filter(|act| actions.contains(act))?;
-        let forced = program == "git" && words.iter().any(|word| is_forced(act, word));
-        return (!forced).then(|| format!("{program} {act}"));
-    }
-    match second {
-        Some(act) if is_action(act) => {
-            let runs = RUN_ACTIONS.contains(&act) || runs_others(act);
-            (!runs).then(|| format!("{program} {act}"))
+        if program == "git" && is_forced(act, &words[1..]) {
+            return None;
         }
-        // An action later on is one the program's name alone does not say.
-        _ if words.iter().any(|word| is_action(word)) => None,
-        _ => Some(program.to_owned()),
+    } else if let Some(act) = words.iter().find(|word| !word.starts_with('-')) {
+        // `xvfb-run sudo x` is as little as `sudo x`.
+        if RUN_ACTIONS.contains(act) || runs_others(act) || DESTROY.contains(act) {
+            return None;
+        }
     }
+    Some(all.join(" "))
 }
 
 /// The words of a command that can name a file, for [`super::folder`] to judge.

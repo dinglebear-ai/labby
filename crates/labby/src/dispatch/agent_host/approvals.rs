@@ -38,8 +38,16 @@ pub(super) fn at(root: &std::path::Path) -> Approvals {
 }
 
 #[derive(Serialize)]
+struct ShownRule {
+    #[serde(flatten)]
+    rule: Rule,
+    /// It covers only that very command.
+    exact: bool,
+}
+
+#[derive(Serialize)]
 struct Shown {
-    rules: Vec<Rule>,
+    rules: Vec<ShownRule>,
     folders: Vec<Folder>,
     /// The agents whose questions rules answer.
     agents: &'static [&'static str],
@@ -158,7 +166,12 @@ async fn list(
         .filter(|(follower, _)| followed && follower == owner)
         .map(|(_, labby)| labby);
     to_json(Shown {
-        rules: list.rules,
+        rules: (list.rules.into_iter())
+            .map(|rule| ShownRule {
+                exact: rule.is_exact(),
+                rule,
+            })
+            .collect(),
         folders: list.folders,
         agents: &["claude"],
         from,

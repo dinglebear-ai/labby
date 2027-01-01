@@ -41,32 +41,52 @@ const SPECIAL: &[&str] = &[
     "ask rule",
     "suspicious",
 ];
-/// What an MCP tool that runs commands or writes files is called: a rule for
-/// the tool would allow everything it can run.
+/// Labby's own tool that runs scripts which only read.
+const CODE_MODE_READ: &str = "mcp__labby__codemode_read";
+/// What the name of an MCP tool that only looks begins with.
+const READS: &[&str] = &[
+    "get", "list", "search", "read", "find", "fetch", "view", "show",
+];
+/// Parts of the name of an MCP tool that runs what it is given: a rule for the
+/// tool would allow everything it can run.
 const RUNS: &[&str] = &[
-    "bash",
-    "sh",
-    "shell",
-    "exec",
-    "execute",
-    "exec_command",
-    "execute_command",
-    "run_command",
-    "run_shell_command",
-    "shell_command",
-    "command",
     "run",
-    "terminal",
-    "powershell",
+    "sh",
     "ssh",
-    "write_stdin",
+    "code",
+    "sql",
+    "cmd",
+    "js",
+    "repl",
     "edit",
     "multiedit",
     "write",
-    "write_file",
-    "edit_file",
-    "notebookedit",
-    "apply_patch",
+    "patch",
+    "stdin",
+    "batch",
+    "invoke",
+    "call",
+    "launch",
+    "spawn",
+    "start",
+];
+/// The same, wherever they are in it.
+const RUNS_ANYWHERE: &[&str] = &["exec", "eval", "codemode", "runcode"];
+const RUNS_UNLESS_READ: &[&str] = &[
+    "bash",
+    "shell",
+    "script",
+    "command",
+    "terminal",
+    "python",
+    "notebook",
+    "subprocess",
+];
+/// Parts of the name of one that changes files.
+const FILES: &[&str] = &["file", "folder", "director", "path", "document", "text"];
+const CHANGES: &[&str] = &[
+    "write", "edit", "delete", "remove", "move", "rename", "create", "update", "append", "insert",
+    "replace", "copy", "save", "put", "upload", "patch", "set",
 ];
 /// What a `Bash` call can have. Anything else may change what it does.
 const BASH_INPUT: &[&str] = &[
@@ -122,8 +142,44 @@ pub(super) fn is_mcp_rule(tool: &str) -> bool {
     // A server's name can have `__` in it too, so look at every end.
     let runs = tool
         .match_indices("__")
-        .any(|(at, _)| RUNS.contains(&tool[at + 2..].trim_matches('_').to_lowercase().as_str()));
-    plain(server) && plain(name) && !runs
+        .skip(1)
+        .any(|(at, _)| runs_or_writes(tool[at + 2..].trim_matches(['_', '-'])));
+    plain(server) && plain(name) && (!runs || tool == CODE_MODE_READ)
+}
+
+/// The parts of a name such as `run_code`, `run-code` or `runCode`.
+fn parts(name: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut before = ' ';
+    for c in name.chars() {
+        let starts =
+            matches!(c, '_' | '-') || (c.is_ascii_uppercase() && before.is_ascii_lowercase());
+        before = c;
+        if starts {
+            parts.push(String::new());
+        }
+        if let Some(part) = parts.last_mut().filter(|_| !matches!(c, '_' | '-')) {
+            part.push(c.to_ascii_lowercase());
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
+/// Whether a tool of this name seems to run what it is given, or to change
+/// files anywhere.
+fn runs_or_writes(name: &str) -> bool {
+    let parts = parts(name);
+    let has = |of: &[&str]| parts.iter().any(|part| of.contains(&part.as_str()));
+    let whole = parts.concat();
+    let holds = |of: &[&str]| of.iter().any(|one| whole.contains(one));
+    let reads = parts
+        .first()
+        .is_some_and(|first| READS.contains(&first.as_str()));
+    parts.is_empty()
+        || holds(RUNS_ANYWHERE)
+        || (!reads && (has(RUNS) || holds(RUNS_UNLESS_READ)))
+        || (holds(FILES) && holds(CHANGES))
 }
 
 /// An MCP server's name as it is in the names of its tools.
@@ -202,7 +258,15 @@ impl<'a> Question<'a> {
             return None;
         }
         let action = command::action(command)?;
-        (!sensitive()).then_some(Subject::Rule("Bash", action))
+        if sensitive() {
+            return None;
+        }
+        // What is usual in the chat's folder is not elsewhere.
+        let leaves = || command::paths(command).any(|word| machine.leaves(self.cwd, word));
+        if command::is_general(&action) && leaves() {
+            return None;
+        }
+        Some(Subject::Rule("Bash", action))
     }
 
     fn file(&self, key: &str) -> Option<Subject<'a>> {

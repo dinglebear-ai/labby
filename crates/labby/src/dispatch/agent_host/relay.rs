@@ -677,6 +677,10 @@ impl Relay {
 
     async fn choose_settings(&self, owner: &OwnerId, follow: bool) -> Result<(), ToolError> {
         let _held = self.settings.hold().await;
+        // First, so that none is left where this fails.
+        if !follow {
+            self.settings.take_rules(owner, None).await?;
+        }
         let labby = self
             .accounts
             .follow_settings(owner, follow)
@@ -689,9 +693,6 @@ impl Relay {
             follow,
             "where this Labby takes its settings from was chosen"
         );
-        if !follow {
-            self.settings.take_rules(owner, None).await;
-        }
         self.settings.say_followed(&self.accounts).await;
         Ok(())
     }
@@ -728,11 +729,11 @@ impl Relay {
             None => false,
         };
         let _held = self.settings.hold().await;
+        self.settings.take_rules(owner, None).await?;
         self.accounts
             .forget_joined(owner)
             .await
             .map_err(tool_error)?;
-        self.settings.take_rules(owner, None).await;
         self.settings.say_followed(&self.accounts).await;
         tracing::info!(
             service = SERVICE,

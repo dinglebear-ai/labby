@@ -340,10 +340,34 @@ fn an_mcp_tool_that_runs_commands_has_no_rule() {
         "Bash",
         "WebFetch",
         "mcp__x__a b",
+        "mcp__labby__codemode",
+        "mcp__x__run_code",
+        "mcp__x__runCode",
+        "mcp__x__run-command",
+        "mcp__x__runcommand",
+        "mcp__x__eval",
+        "mcp__x__execute_sql",
+        "mcp__x__browser_evaluate",
+        "mcp__x__write_text_file",
+        "mcp__x__create_or_update_file",
+        "mcp__x__delete_file",
+        "mcp__x__move_file",
+        "mcp__x__read_and_write_file",
+        "mcp__x__get_eval",
     ] {
         assert!(!is_mcp_rule(tool), "{tool}");
     }
-    assert!(is_mcp_rule("mcp__made-up__look"));
+    for tool in [
+        "mcp__made-up__look",
+        "mcp__x__search_code",
+        "mcp__x__get_file_contents",
+        "mcp__x__list_runs",
+        "mcp__x__get_transcript",
+        "mcp__x__create_issue",
+        "mcp__labby__codemode_read",
+    ] {
+        assert!(is_mcp_rule(tool), "{tool}");
+    }
     assert!(!mcp("mcp__made-up__exec", "user").answerable());
 }
 

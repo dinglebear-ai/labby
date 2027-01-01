@@ -151,6 +151,8 @@ struct Call {
     exit: Option<String>,
     /// Claude's adapter reports it.
     claudes: bool,
+    /// A subagent made it, which has no chat of its own.
+    of_subagent: bool,
 }
 
 impl Call {
@@ -1088,6 +1090,13 @@ impl ChatMapper {
         self.turn.as_ref()?.calls.get(call)?.mcp_tool.as_deref()
     }
 
+    /// Whether the agent reported the call as one of this conversation itself.
+    pub(super) fn is_own(&self, tool_call_id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.and_then(|turn| turn.calls.get(tool_call_id))
+            .is_some_and(|call| !call.of_subagent)
+    }
+
     /// Whether the turn has no such call yet, or one that nobody was asked about
     /// and that no client runs.
     pub(super) fn is_unasked(&self, tool_call_id: &str) -> bool {
@@ -1763,6 +1772,7 @@ impl ChatMapper {
             exit_note(text(exit, "signal"), code)
         });
         call.claudes |= meta.get("claudeCode").is_some();
+        call.of_subagent |= !field(field(meta, "claudeCode"), "parentToolUseId").is_null();
         let exited = exit.as_ref().is_some_and(|exit| call.exit != *exit);
         call.exit = exit.unwrap_or_else(|| call.exit.take());
         if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {

@@ -1582,8 +1582,10 @@ holds in every app that shows their chats, and with no app connected. Each owner
 has one list, under Settings › Approvals or through the
 [`agent_host.approvals` actions](#account-actions):
 
-- **A rule** allows a command by its program and action, such as `git status` or
-  `cargo test`, or one tool of an MCP server.
+- **A rule** allows a command, or one tool of an MCP server. For a few commands
+  that read, build or test, such as `git status` and `cargo test`, it also covers
+  their usual options, as long as everything they name is in the chat's folder.
+  For any other it covers that very command, word for word.
 - **A trusted folder** lets Claude read and change the files in it. Folders are
   this machine's own.
 
@@ -1599,15 +1601,23 @@ What no rule answers goes to the person, as before:
   some other tools either way, so they can have no rule;
 - any question in plan mode, in a session that only reads, or about a tool that a
   client runs;
+- a question of a subagent whose mode Claude has not told. Claude shows some,
+  such as those of a workflow, in the chat itself: a question counts as the
+  chat's own only when Claude reported its call there first and named no subagent;
 - a command that can do more than its name says: one with `&&`, a pipe, a
   redirect, quotes, a variable or a pattern in it, one that runs another command
-  (`sudo`, `env`, `xargs`, `bash -c`) or runs one later, and one with an option
-  that makes it do so;
-- an MCP tool that runs commands or writes files, and a tool of a server that
-  comes from a repository or a plugin;
+  (`sudo`, `env`, `xargs`, `bash -c`) or runs one later, one with an option
+  that makes it do so, and one that deletes or throws work away (`rm`,
+  `git push --force`);
+- a command that names settings or keys, or a folder that holds them;
+- an MCP tool whose name says that it runs something or changes files, such as
+  Labby's own `codemode`, and a tool of a server that comes from a repository or
+  a plugin;
 - files outside the trusted folders. The home folder, the root folder, Labby's
   own folder and what holds them can't be trusted. In a trusted folder, Claude
-  still asks about `.git`, `.claude`, `.codex`, `.vscode` and files that hold keys;
+  still asks about `.git`, `.claude`, `.codex`, `.vscode`, `.env` and other files
+  that are known to hold settings or keys. A search of the whole folder can show
+  lines of them;
 - everything, while the rules can't be read.
 
 A rule answers one call with the agent's `allow_once`. The agent never gets a
@@ -1622,7 +1632,8 @@ files, as it can every file of that user (see [Contract](#contract)).
 
 A machine that [takes its settings](#share-accounts-with-your-other-machines) from
 the main Labby also takes the rules that are on there. They are shown apart and
-are changed on the main Labby. A change reaches the machine with the next sync;
+are changed on the main Labby, but one that is turned off on the machine stays
+off there. A change reaches the machine with the next sync;
 while the main Labby is away, the machine goes on with those it has. Ending it
 drops them, and the machine's own stay.
 

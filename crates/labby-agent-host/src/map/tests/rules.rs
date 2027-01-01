@@ -84,7 +84,17 @@ fn question(call: &str, command: &str) -> Value {
     ]})
 }
 
+/// As the agent does: it reports the call, then asks.
 async fn asks(f: &Fixture, id: i64, params: Value) {
+    let mut call = params["toolCall"].clone();
+    call["sessionUpdate"] = json!("tool_call");
+    let on = &params["sessionId"];
+    f.notify("session/update", json!({"sessionId": on, "update": call}))
+        .await;
+    asks_only(f, id, params).await;
+}
+
+async fn asks_only(f: &Fixture, id: i64, params: Value) {
     f.ask(id, "session/request_permission", params).await;
 }
 
@@ -262,6 +272,21 @@ async fn a_subagents_question_goes_by_its_own_mode() {
 }
 
 #[tokio::test]
+async fn a_question_about_a_call_the_agent_did_not_report_goes_to_the_person() {
+    let (f, _rules) = usual().await;
+    // So does a subagent's come that the agent has not announced.
+    asks_only(&f, 1, question("c", "git status")).await;
+    waits(&f);
+    // The report names the subagent, and the question does not.
+    let mut call = question("d", "git status")["toolCall"].clone();
+    call["sessionUpdate"] = json!("tool_call");
+    call["_meta"] = json!({"claudeCode": {"toolName": "Bash", "parentToolUseId": "p"}});
+    f.update(call).await;
+    asks_only(&f, 2, question("d", "git status")).await;
+    waits(&f);
+}
+
+#[tokio::test]
 async fn a_question_with_no_lasting_yes_or_a_special_reason_goes_to_the_person() {
     let (f, _rules) = usual().await;
     let mut asked = question("c1", "git status");
@@ -285,7 +310,7 @@ async fn a_second_question_about_a_call_goes_to_the_person() {
     let (f, _rules) = usual().await;
     asks(&f, 1, question("c", "git status")).await;
     assert_eq!(f.adapter.calls("respond"), [once(1)]);
-    asks(&f, 2, question("c", "git status")).await;
+    asks_only(&f, 2, question("c", "git status")).await;
     assert_eq!(f.adapter.calls("respond"), [once(1)]);
     let call = calls_in(&f.chat_state()).remove(0);
     assert_eq!(call["status"], "pending-confirmation");

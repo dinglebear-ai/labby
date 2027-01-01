@@ -67,10 +67,11 @@ test('without rules the page says how to get one, and that Codex always asks', a
 
 test('a rule and a folder are switched and removed by what names them', async () => {
   const page = await open({
-    rules: [rule('r1', 'git status', { made_in: 'made-up app' }), rule('r2', '', { tool: 'mcp__docs__search' })],
+    rules: [rule('r1', 'git status', { made_in: 'made-up app' }), rule('r2', '', { tool: 'mcp__docs__search' }), rule('r3', 'just lint', { exact: true })],
     folders: [{ path: '/work/app', on: false, made_at: 1_798_000_000_000 }],
   })
-  assert.match(page.text(), /Command · added in made-up app, /)
+  assert.match(page.text(), /Command with its usual options · added in made-up app, /)
+  assert.match(page.text(), /Exactly this command · added /)
   assert.match(page.text(), /search from docs/)
   await page.click(document.getElementById('approval-r1'))
   await page.click(document.getElementById('approval-/work/app'))

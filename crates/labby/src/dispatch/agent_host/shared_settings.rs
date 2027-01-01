@@ -93,11 +93,16 @@ impl SharedSettings {
 
     /// Use the approval rules `given` by the Labby that `owner` follows, and no
     /// others of it. `None` when it follows none any more.
-    pub(super) async fn take_rules(&self, owner: &OwnerId, given: Option<Vec<Rule>>) {
-        if let Some(approvals) = &self.approvals {
-            let taken = approvals.follow(owner, given.unwrap_or_default()).await;
-            drop(taken.inspect_err(rules_failed));
-        }
+    pub(super) async fn take_rules(
+        &self,
+        owner: &OwnerId,
+        given: Option<Vec<Rule>>,
+    ) -> Result<(), crate::dispatch::error::ToolError> {
+        let Some(approvals) = &self.approvals else {
+            return Ok(());
+        };
+        let taken = approvals.follow(owner, given.unwrap_or_default()).await;
+        taken.inspect_err(rules_failed).map_err(super::tool_error)
     }
 
     /// Say whose settings are taken here, after that can have changed.

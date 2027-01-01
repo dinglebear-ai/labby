@@ -6,6 +6,7 @@
 //! shows that option, and none has to know of rules.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ahp_types::state::ToolCallPendingConfirmationState;
 use serde_json::{Value, json};
@@ -27,6 +28,18 @@ pub(crate) struct Asker {
     pub(crate) read_only: bool,
     /// The folder its agent runs in.
     pub(crate) folder: PathBuf,
+}
+
+/// The longest a question waits for the rules before the person is asked.
+const JUDGE_LIMIT: Duration = Duration::from_secs(2);
+
+/// What a question's conversation is like.
+#[derive(Debug, Clone, PartialEq)]
+struct Facts {
+    modes: Vec<Value>,
+    /// A subagent's own folder.
+    folder: Option<PathBuf>,
+    off_limits: bool,
 }
 
 /// What the rules say of a question.
@@ -63,65 +76,94 @@ fn tool(call: &Value) -> Option<&str> {
 
 impl AcpMapper {
     /// Hold a permission question against what its owner allowed for good.
-    pub(super) fn rule(
+    pub(super) async fn rule(
         &self,
         dispatcher: &Dispatcher,
-        approvals: &Approvals,
+        approvals: Approvals,
         session: &SessionId,
         child: Option<&str>,
         params: &Value,
     ) -> Option<Ruled> {
         let asker = dispatcher.asker(session)?;
+        let facts = self.facts(dispatcher, session, child, params)?;
+        let (owner, provider, folder) = (asker.owner, asker.provider, asker.folder);
+        let (known, asked) = (facts.clone(), params.clone());
+        // It reads the disk, and a path can be on one that hangs.
+        let judged = tokio::task::spawn_blocking(move || {
+            let call = field(&asked, "toolCall");
+            let modes: Vec<&Value> = known.modes.iter().collect();
+            let options = field(&asked, "options").as_array()?;
+            let question = Question {
+                provider: &provider,
+                modes: &modes,
+                off_limits: known.off_limits,
+                cwd: known.folder.as_deref().unwrap_or(&folder),
+                tool: tool(call)?,
+                input: field(call, "rawInput"),
+                server: field(field(field(call, "_meta"), "claudeCode"), "mcpServer"),
+                options,
+                reason: reason(&asked),
+            };
+            let answer = approvals.answer(&owner, &question);
+            let taken = |option: &Value| text(option, "optionId") == Some(ALWAYS);
+            let offer = (answer.is_none() && !options.iter().any(taken))
+                .then(|| approvals.offer(&question))
+                .flatten();
+            Some(Ruled { answer, offer })
+        });
+        let Ok(judged) = tokio::time::timeout(JUDGE_LIMIT, judged).await else {
+            tracing::warn!(surface = "agent_host", %session,
+                "the approval rules took too long to look at, so the person is asked");
+            return None;
+        };
+        // The person can have changed the mode meanwhile.
+        let same = self.facts(dispatcher, session, child, params)? == facts;
+        judged.ok()?.filter(|_| same)
+    }
+
+    /// What the host knows of a question and the conversation it came in.
+    /// `None` where that says too little for a rule.
+    fn facts(
+        &self,
+        dispatcher: &Dispatcher,
+        session: &SessionId,
+        child: Option<&str>,
+        params: &Value,
+    ) -> Option<Facts> {
         let call = field(params, "toolCall");
         let call_id = text(call, "toolCallId")?;
-        let claudes = field(field(call, "_meta"), "claudeCode");
+        let parent = field(field(field(call, "_meta"), "claudeCode"), "parentToolUseId");
         // A client's change is there before the session's queue gets to it.
         let uri = dispatcher.session_uri(session);
         let shown = dispatcher.session_state(&uri)?.config?.values;
         let (modes, folder, fresh) = self.with(session, |live| {
             let mut modes = live.modes(&shown)?;
             let mut folder = None;
-            match child {
+            if let Some(child) = child {
                 // The agent says its mode before the subagent's first tool.
-                Some(child) => {
-                    modes.push(live.children.get(child)?.mode.clone()?);
-                    folder = live.children.folder(child).map(PathBuf::from);
-                }
-                // A subagent's that has no chat of its own: its mode is not
-                // known.
-                None if !field(claudes, "parentToolUseId").is_null() => return None,
-                None => {}
+                modes.push(live.children.get(child)?.mode.clone()?);
+                folder = live.children.folder(child).map(PathBuf::from);
             }
             let lane = live.lane(child)?;
+            // The agent reports each call of its own before it asks. One that
+            // comes without can be a subagent's that is not announced, whose
+            // mode nobody knows.
+            let own = child.is_some() || (parent.is_null() && lane.mapper().is_own(call_id));
             let fresh = !lane.parked.contains_key(call_id) && lane.mapper().is_unasked(call_id);
-            Some((modes, folder, fresh))
+            own.then_some((modes, folder, fresh))
         })?;
         let lent = crate::client_tools::called(call)
             .and_then(|name| super::client_tools::lent(dispatcher, session, name));
-        let off_limits = asker.read_only
+        let off_limits = dispatcher.asker(session)?.read_only
             || !fresh
             || lent.is_some()
             || field(field(params, MARK), "standalone") == true
             || self.is_over(dispatcher, session, child, call_id);
-        let modes: Vec<&Value> = modes.iter().collect();
-        let options = field(params, "options").as_array()?;
-        let question = Question {
-            provider: &asker.provider,
-            modes: &modes,
+        Some(Facts {
+            modes,
+            folder,
             off_limits,
-            cwd: folder.as_deref().unwrap_or(&asker.folder),
-            tool: tool(call)?,
-            input: field(call, "rawInput"),
-            server: field(claudes, "mcpServer"),
-            options,
-            reason: reason(params),
-        };
-        let answer = approvals.answer(&asker.owner, &question);
-        let taken = |option: &Value| text(option, "optionId") == Some(ALWAYS);
-        let offer = (answer.is_none() && !options.iter().any(taken))
-            .then(|| approvals.offer(&question))
-            .flatten();
-        Some(Ruled { answer, offer })
+        })
     }
 
     /// Confirm the call that a rule answers. Returns the agent's answer, or

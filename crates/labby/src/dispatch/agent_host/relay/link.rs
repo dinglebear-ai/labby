@@ -841,7 +841,7 @@ impl Link {
                     "the Labby this machine joined does not take it any more; its accounts are withdrawn"
                 );
                 let _held = self.settings.hold().await;
-                self.settings.take_rules(&self.joined.owner, None).await;
+                drop(self.settings.take_rules(&self.joined.owner, None).await);
             }
             Err(error) => tracing::error!(
                 service = SERVICE,
@@ -1415,7 +1415,7 @@ impl Link {
         match self.accounts.settings_from().await {
             Ok(Some((follower, _))) if follower == *owner => {}
             Ok(_) => {
-                self.settings.take_rules(owner, None).await;
+                drop(self.settings.take_rules(owner, None).await);
                 self.state().settings = Settings::default();
                 return;
             }
@@ -1423,7 +1423,7 @@ impl Link {
         }
         match rules.map(serde_json::from_value).transpose() {
             Ok(None) => {}
-            Ok(rules) => self.settings.take_rules(owner, rules).await,
+            Ok(rules) => drop(self.settings.take_rules(owner, rules).await),
             Err(error) => tracing::warn!(
                 service = SERVICE,
                 event = "relay.approvals",

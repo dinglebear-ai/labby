@@ -361,6 +361,15 @@ fn is_withdrawable(auth: &AuthContext, identity: Option<&VerifiedIdentity>) -> b
         || (auth.via_session && made_by(identity).is_none())
 }
 
+/// Whether the caller may answer an agent's question for good.
+fn rights(auth: &AuthContext, identity: Option<&VerifiedIdentity>) -> Rights {
+    if is_withdrawable(auth, identity) {
+        Rights::Once
+    } else {
+        Rights::ForGood
+    }
+}
+
 /// Whether a browser `Origin`, when sent, names the host the request came to.
 fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
@@ -601,11 +610,7 @@ async fn upgrade(
         }));
     }
     let identity = identity.map(|Extension(identity)| identity);
-    let rights = if is_withdrawable(&auth, identity.as_ref()) {
-        Rights::Once
-    } else {
-        Rights::ForGood
-    };
+    let rights = rights(&auth, identity.as_ref());
     let owner = agent_owner(&state.access_runtime, &auth.sub, identity).await?;
     signed_in.admit().await?;
     let (host, tokens) = host(&state).await.map_err(ApiError::new)?;

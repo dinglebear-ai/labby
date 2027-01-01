@@ -136,6 +136,15 @@ fn a_trusted_folder_never_covers_settings_in_it() {
         ".bashrc",
         "deep/er/.git/config",
         ".envrc",
+        ".env",
+        ".env.local",
+        "deep/id_rsa",
+        "server.pem",
+        "tls.key",
+        ".kube/config",
+        ".docker/config.json",
+        ".config/gh/hosts.yml",
+        ".v\u{17f}code/tasks.json",
     ] {
         assert!(!disk.covers(&format!("home/me/code/app/{file}")), "{file}");
     }
@@ -170,6 +179,16 @@ fn a_trusted_folder_that_became_a_link_to_home_covers_nothing() {
 }
 
 #[test]
+fn a_trusted_folder_that_became_a_link_elsewhere_covers_nothing() {
+    let disk = disk();
+    let app = disk.at("home/me/code/app");
+    std::fs::rename(&app, disk.at("home/me/code/app2")).unwrap();
+    symlink(disk.at("away"), &app).unwrap();
+    assert!(!disk.covers("home/me/code/app/a.txt"));
+    assert!(!disk.machine.covers(&app, &disk.at("away/a.txt")));
+}
+
+#[test]
 fn a_word_of_a_command_is_judged_where_it_leads() {
     let disk = disk();
     let app = disk.at("home/me/code/app");
@@ -182,6 +201,15 @@ fn a_word_of_a_command_is_judged_where_it_leads() {
         "~/.bashrc",
         "../../.labby/x",
         "src/../.claude/a",
+        "~",
+        "../..",
+        "/",
+        "~/.config/gh/hosts.yml",
+        "~/.kube/config",
+        "~/.docker/config.json",
+        "~/.git-credentials",
+        "~me/.labby/x",
+        ".env",
     ] {
         assert!(disk.machine.is_sensitive(&app, word), "{word}");
     }
@@ -215,6 +243,10 @@ fn a_pattern_stays_in_its_folder() {
         ".?it/*",
         "~/x",
         ".{git,x}/*",
+        "?git/config",
+        "*git/config",
+        "[!a]git/config",
+        "src/?claude/*",
     ] {
         assert!(!is_tame(pattern), "{pattern}");
     }

@@ -31,7 +31,10 @@ function ruleName(rule: ApprovalRule): string {
 }
 
 /** An MCP tool can only be allowed from its question, which knows the tool's server. */
-const kind = (rule: ApprovalRule): string => rule.tool === 'Bash' ? 'Command' : 'MCP tool'
+function kind(rule: ApprovalRule): string {
+  if (rule.tool !== 'Bash') return 'MCP tool'
+  return rule.exact ? 'Exactly this command' : 'Command with its usual options'
+}
 
 function loadFailure(reason: unknown): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
@@ -171,7 +174,7 @@ export function ApprovalsSettingsPage(): React.ReactElement {
               />
             ))}
             {own.length ? null : <p className="hs-card-desc" style={{ paddingBottom: 14 }}>No rules yet. Choose “Always allow” on a question in a chat, or add a command here.</p>}
-            <AddForm label="Allow a command" hint="Its program and action, such as git status. Anything after them is allowed too." placeholder="git status" action="Add command" add={(match) => add(() => allowCommand(match))} />
+            <AddForm label="Allow a command" hint="Common ones such as git status come with their usual options. Any other is allowed only in exactly these words." placeholder="git status" action="Add command" add={(match) => add(() => allowCommand(match))} />
           </SettingsCard>
           {followed.length ? (
             <SettingsCard title={`From ${from}`}>

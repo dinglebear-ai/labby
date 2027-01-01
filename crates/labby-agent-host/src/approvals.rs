@@ -74,6 +74,12 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Whether it covers only that very command, and not its usual options.
+    #[must_use]
+    pub fn is_exact(&self) -> bool {
+        self.tool == "Bash" && !command::is_general(&self.matches)
+    }
+
     /// How the rule is shown: what it allows.
     #[must_use]
     pub fn label(&self) -> String {
@@ -118,7 +124,8 @@ impl NewRule {
         let tool = self.tool.strip_prefix("mcp__");
         match tool.and_then(|tool| tool.split_once("__")) {
             Some((server, tool)) => format!("{tool} from {server}"),
-            None => self.matches.clone(),
+            None if command::is_general(&self.matches) => self.matches.clone(),
+            None => format!("exactly \u{201c}{}\u{201d}", self.matches),
         }
     }
 }
@@ -199,7 +206,7 @@ fn checked(new: NewRule) -> Result<Rule> {
             "rules answer Claude only, so one for {agent:?} would do nothing"
         )));
     }
-    if !is_name(&new.tool) || new.matches.len() > MAX_NAME {
+    if !is_name(&new.tool) || new.matches.len() > command::MAX_COMMAND {
         return Err(invalid("a rule needs the tool it allows"));
     }
     if new.tool == "Bash" {
@@ -569,9 +576,14 @@ impl Approvals {
         let by = match subject {
             Subject::Rule(tool, action) => {
                 let covers = |rule: &&Rule| {
-                    rule.on && rule.agent == CLAUDE && rule.tool == tool && rule.matches == action
+                    rule.agent == CLAUDE && rule.tool == tool && rule.matches == action
                 };
-                let rule = rules.iter().find(covers)?;
+                let all: Vec<&Rule> = rules.iter().filter(covers).collect();
+                // One that was turned off here also stops the main Labby's.
+                if all.iter().any(|rule| !rule.followed && !rule.on) {
+                    return None;
+                }
+                let rule = all.into_iter().find(|rule| rule.on)?;
                 By::Rule {
                     id: rule.id.clone(),
                     label: rule.label(),

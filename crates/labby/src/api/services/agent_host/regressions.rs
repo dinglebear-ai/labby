@@ -461,3 +461,29 @@ async fn approval_rules_are_changed_by_a_person_who_signed_in() {
     let list = ask("list", "lab:admin", false, Some(credential())).await;
     assert!(list.err().is_none_or(|refused| !refused.contains(REFUSED)));
 }
+
+#[test]
+fn only_a_person_who_signed_in_answers_an_agent_for_good() {
+    use labby_agent_host::host::Rights;
+    let credential =
+        VerifiedIdentity::local_credential(Authenticator::ProductCredential, "made-up").unwrap();
+    let token = VerifiedIdentity::local_credential(Authenticator::StaticBearer, "made-up").unwrap();
+    let caller = |via_session: bool| AuthContext {
+        via_session,
+        ..admin()
+    };
+    for (session, who, may) in [
+        (false, Some(&credential), Rights::Once),
+        // A browser's session that came from one.
+        (true, None, Rights::Once),
+        (true, Some(&credential), Rights::Once),
+        // This Labby's own token.
+        (false, Some(&token), Rights::ForGood),
+    ] {
+        assert_eq!(
+            super::rights(&caller(session), who),
+            may,
+            "{session} {who:?}"
+        );
+    }
+}

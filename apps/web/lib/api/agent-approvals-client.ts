@@ -1,16 +1,18 @@
 import { agentHostAction } from './agent-accounts-client.ts'
 
-/** What an agent may do without asking: a command by its program and action, or an MCP tool. */
+/** What an agent may do without asking: a command, or an MCP tool. */
 export interface ApprovalRule {
   id: string
   /** `Bash`, or an MCP tool as the agent names it. */
   tool: string
-  /** The command's program and action, and empty for an MCP tool. */
+  /** The command, and empty for an MCP tool. */
   match: string
   on: boolean
   agent: string
   /** In milliseconds since 1970. */
   made_at: number
+  /** It covers only that very command, and not its usual options. */
+  exact?: boolean
   /** The app it was made in. */
   made_in?: string
   /** It comes from the Labby this one follows, and is changed there. */
@@ -41,7 +43,7 @@ const mocked = process.env.NEXT_PUBLIC_MOCK_DATA === 'true'
 const MOCK_APPROVALS: Approvals = {
   rules: [
     { id: 'r1', tool: 'Bash', match: 'git status', on: true, agent: 'claude', made_at: Date.parse('2026-12-28T09:00:00Z'), made_in: 'Labby web' },
-    { id: 'r2', tool: 'Bash', match: 'cargo test', on: false, agent: 'claude', made_at: Date.parse('2026-12-29T09:00:00Z') },
+    { id: 'r2', tool: 'Bash', match: 'just lint --fast', exact: true, on: false, agent: 'claude', made_at: Date.parse('2026-12-29T09:00:00Z') },
     { id: 'r3', tool: 'mcp__docs__search', match: '', on: true, agent: 'claude', made_at: Date.parse('2026-12-30T09:00:00Z'), made_in: 'Labby web' },
     { id: 'r4', tool: 'Bash', match: 'gh pr view', on: true, agent: 'claude', made_at: Date.parse('2026-12-30T10:00:00Z'), followed: true },
   ],
@@ -55,7 +57,7 @@ export async function readApprovals(signal?: AbortSignal): Promise<Approvals> {
   return agentHostAction<Approvals>('approvals.list', {}, { signal })
 }
 
-/** Let Claude run a command from now on, named by its program and action. */
+/** Let Claude run a command from now on. */
 export function allowCommand(match: string): Promise<ApprovalRule> {
   return agentHostAction('approvals.add', { tool: 'Bash', match, made_in: 'Labby web' })
 }

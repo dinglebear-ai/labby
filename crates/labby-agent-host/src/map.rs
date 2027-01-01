@@ -2783,7 +2783,9 @@ impl AcpMapper {
         if method == "session/request_permission"
             && !cancelled
             && let Some(approvals) = dispatcher.approvals()
-            && let Some(ruled) = self.rule(dispatcher, &approvals, session, child, &params)
+            && let Some(ruled) = self
+                .rule(dispatcher, approvals, session, child, &params)
+                .await
         {
             if let Some(by) = ruled.answer
                 && let Some(answer) = self.allow_by_rule(dispatcher, session, child, &params, &by)

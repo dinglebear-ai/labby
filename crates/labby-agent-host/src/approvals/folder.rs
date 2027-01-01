@@ -21,6 +21,12 @@ const SETTINGS_FOLDERS: &[&str] = &[
     ".gnupg",
     ".aws",
     ".devcontainer",
+    ".config",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".password-store",
+    ".terraform.d",
 ];
 /// Files that do, wherever they are.
 const SETTINGS_FILES: &[&str] = &[
@@ -48,6 +54,11 @@ const SETTINGS_FILES: &[&str] = &[
     ".ripgreprc",
     ".netrc",
     ".pypirc",
+    ".git-credentials",
+    ".credentials.json",
+    ".pgpass",
+    ".my.cnf",
+    ".vault-token",
 ];
 /// Folders of the system: too wide, though not the root folder.
 const SYSTEM_FOLDERS: &[&str] = &[
@@ -95,7 +106,14 @@ fn name(part: Component<'_>) -> String {
 }
 
 fn is_settings(name: &str) -> bool {
-    SETTINGS_FOLDERS.contains(&name) || SETTINGS_FILES.contains(&name)
+    let keys = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    let key_files = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"];
+    SETTINGS_FOLDERS.contains(&name)
+        || SETTINGS_FILES.contains(&name)
+        || keys.iter().any(|start| name.starts_with(start))
+        || key_files.iter().any(|end| name.ends_with(end))
+        // Some disks take a letter of another alphabet for a plain one.
+        || (name.starts_with('.') && !name.is_ascii())
 }
 
 fn lower(path: &Path) -> PathBuf {
@@ -205,9 +223,11 @@ impl Machine {
         if path.components().any(|part| part == Component::ParentDir) {
             return false;
         }
-        let (Ok(folder), Some(at)) = (self.trustable(folder), real(path)) else {
+        let (Ok(_), Some(at)) = (self.trustable(folder), real(path)) else {
             return false;
         };
+        // By the path it was trusted under, which was no link then. Where it is
+        // one now, nothing really is below it.
         let Ok(below) = lower(&at).strip_prefix(lower(&folder)).map(Path::to_owned) else {
             return false;
         };
@@ -221,6 +241,8 @@ impl Machine {
             (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
                 home.join(rest.trim_start_matches('/'))
             }
+            // Somebody else's home folder, or one of the shell's own names.
+            (Some(_), _) => return true,
             _ => cwd.join(word),
         };
         let named = |path: &Path| path.components().any(|part| is_settings(&name(part)));
@@ -233,12 +255,36 @@ impl Machine {
         // What the chat's own folder is called says nothing about the word.
         let own = real(cwd).unwrap_or_default();
         let below = at.strip_prefix(&own).unwrap_or(&at);
+        // What holds the home folder or Labby's holds the keys in them.
+        let holds = |inner: &Option<PathBuf>| {
+            let inner = inner.as_deref().and_then(real);
+            inner.is_some_and(|inner| is_inside(&inner, &at))
+        };
+        if holds(&self.home) || holds(&self.private) {
+            return true;
+        }
         let labbys = self
             .private
             .as_deref()
             .is_some_and(|private| real(private).is_none_or(|own| is_inside(&at, &own)));
         // Labby keeps the folders of chats without one in its own.
         named(below) || (labbys && !(own.parent().is_some() && is_inside(&at, &own)))
+    }
+}
+
+impl Machine {
+    /// Whether `word` of a command run in `cwd` is somewhere else, or the chat
+    /// has no folder of its own.
+    pub(super) fn leaves(&self, cwd: &Path, word: &str) -> bool {
+        let Some(own) = real(cwd) else {
+            return true;
+        };
+        let home = self.home.as_deref().and_then(real);
+        if home.is_none_or(|home| is_inside(&home, &own)) {
+            return true;
+        }
+        // `~` leads out of any project.
+        word.starts_with('~') || real(&own.join(word)).is_none_or(|at| !at.starts_with(&own))
     }
 }
 
@@ -257,7 +303,27 @@ pub(super) fn is_tame(pattern: &str) -> bool {
         .iter()
         .any(|odd| lower.contains(odd) && lower.split('/').any(|part| part.starts_with(odd)))
         || lower.contains("[.");
-    !(climbs || absolute || named || hidden)
+    // `?git` and `[!a]git` can be `.git`.
+    let could_be = lower.split('/').any(|part| {
+        let mut depth = 0;
+        let bare: String = part
+            .chars()
+            .filter(|c| {
+                match c {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        return false;
+                    }
+                    _ => {}
+                }
+                depth == 0 && !matches!(c, '*' | '?')
+            })
+            .collect();
+        part.starts_with(['*', '?', '['])
+            && is_settings(&format!(".{}", bare.trim_start_matches('.')))
+    });
+    !(climbs || absolute || named || hidden || could_be)
 }
 
 #[cfg(test)]
