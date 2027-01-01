@@ -267,7 +267,10 @@ impl Drop for Unsent<'_> {
 }
 
 /// An in-flight operation on a process; dropping it ends the lease.
-pub(super) struct Lease(Arc<AdapterProcess>);
+pub(super) struct Lease(
+    Arc<AdapterProcess>,
+    #[expect(dead_code)] labby_runtime::work::Work,
+);
 
 impl Lease {
     pub(super) fn process(&self) -> &Arc<AdapterProcess> {
@@ -750,7 +753,9 @@ impl AdapterProcess {
             return None;
         }
         *leases += 1;
-        Some(Lease(Arc::clone(self)))
+        // An update of Labby waits until the operation is over.
+        let work = labby_runtime::work::begin(labby_runtime::work::Kind::Agent);
+        Some(Lease(Arc::clone(self), work))
     }
 
     /// No sessions routed and no operation in flight.

@@ -519,6 +519,19 @@ async fn run_server(
                 error
             }
         })?;
+    // Before anything in the installation is opened: an update has its state
+    // copied first, and has this process wait to be released.
+    #[cfg(target_os = "linux")]
+    let (door, update_control) = if stdio_mode {
+        (crate::in_place::door::Door::open(), None)
+    } else {
+        let elsewhere = state_outside_installation(config, &installation_paths);
+        let crate::in_place::Startup { door, control } =
+            crate::in_place::start(installation_paths.root(), elsewhere).await?;
+        (door, control)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let door = crate::in_place::door::Door::open();
     remove_abandoned_temporary_files(installation_paths.root());
     crate::dispatch::setup::access_bootstrap::reconcile_daemon_prepares(&installation_paths)
         .await
@@ -1254,6 +1267,9 @@ async fn run_server(
         unix_listener_config,
         peer_auth_enabled,
         args.auto_update,
+        door,
+        #[cfg(target_os = "linux")]
+        update_control,
     )
     .await;
     file_stash_runtime.shutdown().await;
@@ -1555,6 +1571,8 @@ async fn run_http(
     unix_listener_config: Option<HostedUnixConfig>,
     peer_auth_enabled: bool,
     auto_update: bool,
+    door: Arc<crate::in_place::door::Door>,
+    #[cfg(target_os = "linux")] update_control: Option<crate::in_place::control::Control>,
 ) -> Result<ExitCode> {
     #[cfg(feature = "gateway")]
     let code_mode_shutdown = state.gateway_manager.clone();
@@ -1683,18 +1701,37 @@ async fn run_http(
     if state.trusted_host_verifier.is_none()
         && let Some(installation) = state.installation_id.as_deref()
     {
-        crate::dispatch::agent_host::relay::start(
-            state.config.agent_host.clone(),
-            agent_tokens.clone(),
-            crate::dispatch::agent_host::automations::AdministratorGate::new(
-                Arc::clone(&state.access_runtime),
-                agent_host_auth.clone(),
-                bearer_token_configured,
-            )
-            .with_stash(Arc::clone(&state.file_stash_runtime)),
-            installation.to_owned(),
-            state.config.public_urls().app,
-        );
+        // A chat over the relay never comes to the door, so it waits here.
+        let door = Arc::clone(&door);
+        let config = state.config.agent_host.clone();
+        let agent_tokens = agent_tokens.clone();
+        let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
+            Arc::clone(&state.access_runtime),
+            agent_host_auth.clone(),
+            bearer_token_configured,
+        )
+        .with_stash(Arc::clone(&state.file_stash_runtime));
+        let installation = installation.to_owned();
+        let app = state.config.public_urls().app;
+        tokio::spawn(async move {
+            door.released().await;
+            crate::dispatch::agent_host::relay::start(
+                config,
+                agent_tokens,
+                gate,
+                installation,
+                app,
+            );
+        });
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(control) = &update_control {
+        // The same answer as `/ready`, which waits with every other request.
+        let state = state.clone();
+        control.ready_when(move || {
+            let state = state.clone();
+            Box::pin(async move { crate::api::health::readiness(&state).await.0.is_success() })
+        });
     }
     let mut effective_mcp_config = mcp_config.clone();
     effective_mcp_config.host = Some(host.to_string());
@@ -1728,6 +1765,7 @@ async fn run_http(
         "http router ready"
     );
     let listener_status = HostedListenerStatus {
+        door: Arc::clone(&door),
         #[cfg(unix)]
         stopping,
         auto_update,
@@ -1747,12 +1785,25 @@ async fn run_http(
             bearer_token_configured,
         )
         .with_stash(stash);
-        crate::dispatch::agent_host::resume_installation_host(
-            &config.agent_host,
-            agent_tokens,
-            gate,
-        )
-        .await;
+        let resuming = async move {
+            crate::dispatch::agent_host::resume_installation_host(
+                &config.agent_host,
+                agent_tokens,
+                gate,
+            )
+            .await;
+        };
+        if door.is_released() {
+            resuming.await;
+        } else {
+            // Its automations act by themselves, and this process may yet be
+            // replaced by the version from before the update.
+            let door = Arc::clone(&door);
+            tokio::spawn(async move {
+                door.released().await;
+                resuming.await;
+            });
+        }
     }
     let hosted_listener = async move {
         match transport {
@@ -1779,7 +1830,15 @@ async fn run_http(
         .map(|events| {
             let cancel = tokio_util::sync::CancellationToken::new();
             let guard = cancel.clone().drop_guard();
-            (guard, tokio::spawn(events.run(cancel)))
+            let door = Arc::clone(&door);
+            let worker = tokio::spawn(async move {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = door.released() => {}
+                }
+                events.run(cancel).await;
+            });
+            (guard, worker)
         });
     let hosted_result = if let Some(registry) = resource_registry {
         tokio::select! {
@@ -1825,6 +1884,40 @@ async fn run_http(
     crate::dispatch::agent_host::shutdown_installation_host().await;
     hosted_result?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Where this configuration keeps state that is not in the installation's
+/// folder. An update copies that as well.
+#[cfg(target_os = "linux")]
+fn state_outside_installation(
+    config: &LabConfig,
+    paths: &crate::installation::InstallationPaths,
+) -> Vec<PathBuf> {
+    // Where a link leads counts as well: the copy itself follows none. A
+    // relative path is relative to where the service runs, as it is for those
+    // who open it.
+    let places = |path: PathBuf| {
+        let target = std::fs::canonicalize(&path).ok();
+        std::path::absolute(path).ok().into_iter().chain(target)
+    };
+    let mut elsewhere: Vec<PathBuf> = crate::config::file_stash_root_path(config)
+        .into_iter()
+        .flat_map(places)
+        .collect();
+    if let Ok(auth) = resolve_auth_for_config(config) {
+        elsewhere.extend(places(auth.key_path));
+        for database in places(auth.sqlite_path) {
+            for end in ["", "-wal", "-shm", "-journal"] {
+                let mut name = database.clone().into_os_string();
+                name.push(end);
+                elsewhere.push(name.into());
+            }
+        }
+    }
+    elsewhere.retain(|path| !path.starts_with(paths.root()));
+    elsewhere.sort();
+    elsewhere.dedup();
+    elsewhere
 }
 
 /// Time a stopping server gives to calls and scripts that still run.
@@ -1881,6 +1974,7 @@ async fn prune_resource_leases(
 
 #[derive(Debug, Clone)]
 struct HostedListenerStatus {
+    door: Arc<crate::in_place::door::Door>,
     #[cfg(unix)]
     stopping: tokio_util::sync::CancellationToken,
     auto_update: bool,
@@ -2439,7 +2533,7 @@ async fn serve_tcp_listener(
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (gate, listener) = stop_gate::gate(listener);
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let server = axum::serve(listener, bounded_service(router))
+        let server = axum::serve(listener, bounded_service(router, Arc::clone(&status.door)))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
                 gate.close(FIRST_REQUEST_GRACE).await;
@@ -2458,7 +2552,7 @@ async fn serve_tcp_listener(
     {
         let _ = status.auto_update;
         let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-        let service = bounded_service(router);
+        let service = bounded_service(router, Arc::clone(&status.door));
         axum::serve(listener, service).await?;
     }
     Ok(())
@@ -2547,7 +2641,7 @@ async fn serve_unix_listener(
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let (gate, listener) = stop_gate::gate(listener);
     let listener = BoundedListener::new(listener, ConnectionLimits::for_process());
-    let server = axum::serve(listener, bounded_service(router))
+    let server = axum::serve(listener, bounded_service(router, Arc::clone(&status.door)))
         .with_graceful_shutdown(async {
             let _ = stopped.await;
             gate.close(FIRST_REQUEST_GRACE).await;

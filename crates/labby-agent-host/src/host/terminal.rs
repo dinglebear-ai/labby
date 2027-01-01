@@ -148,6 +148,8 @@ mod unix {
     /// What follows a shell until it has stopped.
     pub(in crate::host) struct Follower {
         shell: Running,
+        /// What was started as the shell.
+        program: PathBuf,
         output: OwnedReadPty,
         keyboard: OwnedWritePty,
         input: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -220,6 +222,7 @@ mod unix {
             };
             let follower = Follower {
                 shell: Running { child, leader },
+                program: login.program.clone(),
                 output,
                 keyboard,
                 input: typed,
@@ -305,6 +308,7 @@ mod unix {
         ) {
             let Self {
                 mut shell,
+                program,
                 mut output,
                 keyboard,
                 input,
@@ -314,6 +318,11 @@ mod unix {
                 integration,
             } = self;
             let typing = tokio::spawn(type_all(keyboard, input, unread));
+            // An update of Labby waits for the command that runs in it.
+            let leader = shell.leader;
+            let watched = labby_runtime::work::watch(move || {
+                leader.is_some_and(|leader| runs_a_command(leader, &program))
+            });
             tokio::spawn(async move {
                 let exited = tokio::select! {
                     _ = closed => None,
@@ -326,6 +335,7 @@ mod unix {
                     dispatcher.lock().terminal_exited(&uri, inc, code);
                 }
                 shell.stop().await;
+                drop(watched);
                 drop(integration);
                 drop(open);
             });
@@ -493,6 +503,41 @@ mod unix {
             }
             std::thread::sleep(LOOK);
         }
+    }
+
+    /// Whether something other than the shell itself is in the foreground of its
+    /// terminal, or has taken the place of the shell, which was `program`. A shell waiting at its prompt is there itself, and what it
+    /// runs in the background does not count: some prompts always keep a helper.
+    #[cfg(target_os = "linux")]
+    fn runs_a_command(leader: Pid, program: &Path) -> bool {
+        // As the system cuts names.
+        const LONGEST: usize = 15;
+        const SHELLS: [&str; 12] = [
+            "ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "mksh", "nu", "sh", "tcsh",
+            "zsh",
+        ];
+        let is_shell = |name: &str| {
+            let started = program.file_name().unwrap_or_default();
+            let started = started.as_encoded_bytes();
+            SHELLS.contains(&name) || name.as_bytes() == started.get(..LONGEST).unwrap_or(started)
+        };
+        std::fs::read(format!("/proc/{leader}/stat")).is_ok_and(|stat| {
+            let stat = String::from_utf8_lossy(&stat);
+            // The name, in brackets, can hold anything. After it come the
+            // state, the parent, the process group, the session, the terminal
+            // and the group in the terminal's foreground.
+            let (start, rest) = stat.rsplit_once(')').unwrap_or_default();
+            let name = start.split_once('(').map_or("", |(_, name)| name);
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            matches!(fields.as_slice(), [_, _, group, _, _, foreground, ..]
+                if *foreground != "-1" && (group != foreground || !is_shell(name)))
+        })
+    }
+
+    /// Updates that wait exist on Linux only.
+    #[cfg(not(target_os = "linux"))]
+    fn runs_a_command(_: Pid, _: &Path) -> bool {
+        false
     }
 
     /// The live processes of the session that `leader` leads. `None` when the
