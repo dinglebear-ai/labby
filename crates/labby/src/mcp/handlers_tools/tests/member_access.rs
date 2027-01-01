@@ -51,8 +51,13 @@ impl ServerHandler for Named {
     ) -> Result<ListToolsResult, ErrorData> {
         let schema = json!({"type": "object"}).as_object().unwrap().clone();
         Ok(ListToolsResult::with_all_items(vec![
-            Tool::new(format!("{}_tool", self.0), "Answers", Arc::new(schema))
-                .with_annotations(ToolAnnotations::new().read_only(true)),
+            Tool::new(
+                format!("{}_tool", self.0),
+                "Answers",
+                Arc::new(schema.clone()),
+            )
+            .with_annotations(ToolAnnotations::new().read_only(true)),
+            Tool::new(format!("{}_change", self.0), "Changes", Arc::new(schema)),
         ]))
     }
 
@@ -146,13 +151,13 @@ async fn serve(name: &'static str) -> String {
     format!("http://{address}/mcp")
 }
 
-struct Gateway {
-    running: RunningService<RoleServer, LabMcpServer>,
+pub(super) struct Gateway {
+    pub(super) running: RunningService<RoleServer, LabMcpServer>,
     manager: Arc<crate::dispatch::gateway::manager::GatewayManager>,
     _client: tokio::io::DuplexStream,
 }
 
-async fn gateway(code_mode: bool, route: McpRouteScope) -> Gateway {
+pub(super) async fn gateway(code_mode: bool, route: McpRouteScope) -> Gateway {
     gateway_with(completion_test_registry(), code_mode, route).await
 }
 
@@ -214,7 +219,7 @@ async fn cold_gateway(
 
 impl Gateway {
     /// `None` is a caller without an `AuthContext`, as on local stdio.
-    fn context(&self, scopes: Option<&[&str]>) -> RequestContext<RoleServer> {
+    pub(super) fn context(&self, scopes: Option<&[&str]>) -> RequestContext<RoleServer> {
         let peer = self.running.peer().clone();
         match scopes {
             Some(scopes) => scoped_context(peer, scopes),

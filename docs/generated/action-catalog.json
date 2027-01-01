@@ -3107,7 +3107,7 @@
   {
     "service": "gateway",
     "action": "gateway.loadout.add",
-    "description": "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode",
+    "description": "Add a reusable gateway loadout that narrows upstreams, services, Tools, Resources, Prompts, Skills, and Code Mode, or holds single skills, snippets, and files",
     "destructive": false,
     "requires_admin": false,
     "required_scopes": [],
@@ -3231,7 +3231,7 @@
         "name": "patch",
         "ty": "json",
         "required": true,
-        "description": "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections"
+        "description": "Partial loadout fields to update; null description clears it and empty upstream/service arrays clear those selections. skills (skill:// SKILL.md URIs), snippets (names) and files (File Stash IDs) each hold exactly the listed items; [] holds none, null goes back to no list"
       }
     ],
     "returns": "GatewayLoadoutConfig",
@@ -5146,6 +5146,306 @@
     "builtin": false
   },
   {
+    "service": "oauth_relay",
+    "action": "help",
+    "description": "Show this action catalog",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "Catalog",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.add",
+    "description": "Add a machine to the public relay registry; a name that is already registered is refused",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      },
+      {
+        "name": "target",
+        "ty": "string",
+        "required": true,
+        "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+      },
+      {
+        "name": "description",
+        "ty": "string",
+        "required": false,
+        "description": "Note shown beside the machine"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.check",
+    "description": "Try to connect to one relay machine's target and say whether it answers; no callback is sent",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      },
+      {
+        "name": "source",
+        "ty": "string",
+        "required": false,
+        "description": "Where the machine is set: registry or config; without it the registry is looked at first"
+      }
+    ],
+    "returns": "OauthRelayCheck",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.disable",
+    "description": "Turn a registered relay machine off and keep it; callbacks for it are refused",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.enable",
+    "description": "Turn a registered relay machine on",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.list",
+    "description": "List OAuth relay machines from the public registry and config.toml, with the callback address, target, and whether each is on",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.remove",
+    "description": "Remove a machine from the public relay registry",
+    "destructive": true,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "oauth_relay.update",
+    "description": "Change a registered machine's target or description; whether it is on stays as it is",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "machine_id",
+        "ty": "string",
+        "required": true,
+        "description": "Relay machine name: letters, digits, '-' and '_', at most 64"
+      },
+      {
+        "name": "target",
+        "ty": "string",
+        "required": false,
+        "description": "The machine's Tailscale IP, such as 100.99.0.1; Labby fills in port 38935 and the callback path. A full http://<ip>:38935/callback/<machine_id> URL is accepted too"
+      },
+      {
+        "name": "description",
+        "ty": "string",
+        "required": false,
+        "description": "Note shown beside the machine; an empty one clears it"
+      }
+    ],
+    "returns": "OauthRelayList",
+    "surface_availability": {
+      "cli": true,
+      "mcp": true,
+      "api": true,
+      "web_ui": true
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "oauth_relay",
+    "action": "schema",
+    "description": "Return the parameter schema for a named action",
+    "destructive": false,
+    "requires_admin": false,
+    "required_scopes": [],
+    "authorization_boundary": "transport",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "action",
+        "ty": "string",
+        "required": true,
+        "description": "Action name to describe"
+      }
+    ],
+    "returns": "Schema",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "uses the selected transport auth and gateway visibility policy",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
     "service": "server_logs",
     "action": "help",
     "description": "Show this action catalog",
@@ -6156,16 +6456,134 @@
         "description": "Branch, tag, or commit to follow; default is the remote's default branch"
       },
       {
+        "name": "root",
+        "ty": "string",
+        "required": false,
+        "description": "The one folder of the repository to use, such as a plugin that a marketplace lists from it; omit for the whole repository"
+      },
+      {
         "name": "path",
         "ty": "string",
         "required": false,
-        "description": "Directory in the repository holding one folder per skill; omit for skills/ when present, else the root; an empty string always scans the root"
+        "description": "The one directory to serve, holding one folder per skill; omit to find every skill folder (skills/, plugins, .agents, .claude, and other tools) and serve each skill once; an empty string scans only the root"
       },
       {
         "name": "interval_secs",
         "ty": "integer",
         "required": false,
         "description": "Seconds between fetches, at least 30; default 300"
+      },
+      {
+        "name": "expose_skills",
+        "ty": "string[]",
+        "required": false,
+        "description": "Skills that clients list, each `name` or `plugin:name`, `*` for any text; omit to keep the current choice, which is every skill for a new source"
+      },
+      {
+        "name": "expose_agents",
+        "ty": "string[]",
+        "required": false,
+        "description": "Subagents to give to chats that Labby starts, in the same form; omit to keep the current choice, which is none for a new source"
+      },
+      {
+        "name": "create",
+        "ty": "boolean",
+        "required": false,
+        "description": "Refuse with `conflict` when a source has that name, instead of updating it"
+      }
+    ],
+    "returns": "SkillSourceList",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "skill_sources",
+    "action": "skill_sources.expose",
+    "description": "Choose which skills and subagents of a git skill source are given out",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Source name: lowercase letters, digits, and '-'"
+      },
+      {
+        "name": "skills",
+        "ty": "string[]",
+        "required": false,
+        "description": "Skills that clients list, each `name` or `plugin:name`, `*` for any text; the others are found only through Code Mode. null lists every skill, omit to change nothing"
+      },
+      {
+        "name": "agents",
+        "ty": "string[]",
+        "required": false,
+        "description": "Subagents to give to chats that Labby starts, in the same form; an empty list or null gives none, omit to change nothing"
+      }
+    ],
+    "returns": "SkillSourceList",
+    "surface_availability": {
+      "cli": false,
+      "mcp": true,
+      "api": true,
+      "web_ui": false
+    },
+    "requires_http_subject": false,
+    "auth_posture": "requires lab:admin in addition to the selected transport authentication",
+    "inventory_scope": "global_inventory_not_active_runtime_exposure",
+    "builtin": false
+  },
+  {
+    "service": "skill_sources",
+    "action": "skill_sources.keep_server",
+    "description": "Copy the plugin files that one MCP server runs, before its `spec` goes to `gateway.add` or `gateway.update`; it starts nothing",
+    "destructive": false,
+    "requires_admin": true,
+    "required_scopes": [
+      "lab:admin"
+    ],
+    "authorization_boundary": "transport_admin",
+    "required_capability": null,
+    "resource_family": null,
+    "params": [
+      {
+        "name": "name",
+        "ty": "string",
+        "required": true,
+        "description": "Source name: lowercase letters, digits, and '-'"
+      },
+      {
+        "name": "plugin",
+        "ty": "string",
+        "required": true,
+        "description": "`plugin` of the server in `skill_sources.list`"
+      },
+      {
+        "name": "server",
+        "ty": "string",
+        "required": true,
+        "description": "`name` of the server in `skill_sources.list`"
+      },
+      {
+        "name": "files",
+        "ty": "string",
+        "required": false,
+        "description": "`files` of the server in `skill_sources.list`, if it has one; refused with `conflict` when the plugin has changed since"
       }
     ],
     "returns": "SkillSourceList",
@@ -6183,7 +6601,7 @@
   {
     "service": "skill_sources",
     "action": "skill_sources.list",
-    "description": "List git skill sources with the commit, skills, and sync status of each",
+    "description": "List git skill sources with the commit, skill folders, skills, skipped copies, subagents, plugins listed from other repositories, MCP servers of its plugins with what `gateway.add` takes for each once `skill_sources.keep_server` copied its files, and sync status of each",
     "destructive": false,
     "requires_admin": true,
     "required_scopes": [

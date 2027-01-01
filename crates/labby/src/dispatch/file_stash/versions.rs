@@ -56,7 +56,7 @@ impl FileStashService {
             .mutate_metadata_checked(
                 owner.as_str().to_owned(),
                 file_id.to_owned(),
-                self.reader,
+                self.reader.clone(),
                 crate::file_stash::MetadataMutation::RestoreVersion { version },
                 || Ok::<(), ToolError>(()),
             )

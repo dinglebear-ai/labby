@@ -31,6 +31,10 @@ export function skillSourcesActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/skill_sources`
 }
 
+export function oauthRelayActionUrl(baseUrl?: string): string {
+  return `${normalizeGatewayApiBase(baseUrl)}/oauth_relay`
+}
+
 export function agentHostActionUrl(baseUrl?: string): string {
   return `${normalizeGatewayApiBase(baseUrl)}/agent-host`
 }

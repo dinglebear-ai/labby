@@ -58,7 +58,8 @@ pub use lending::{
     NextAccount, Renewed, SharedAccount, SharedPool, is_relay_key,
 };
 pub(crate) use login::login_refused;
-pub(crate) use machine::{OTHER_LOGIN_ENV, is as is_machine_login};
+pub(crate) use machine::OTHER_LOGIN_ENV;
+pub use machine::is as is_machine_login;
 pub use pools::{Pool, PoolChange};
 pub use sign_in::{SignIn, SignInFor, SignInStatus};
 pub(crate) use usage::refused_at_limit;
@@ -588,13 +589,12 @@ impl Accounts {
         }
         let mut choices: Vec<_> = accounts
             .iter()
-            .map(|account| {
-                let label = match &account.borrowed {
-                    Some(from) => format!("{}, shared by {}", account.label, from.name),
-                    None => account.label.clone(),
-                };
-                (account.id.as_str().into(), label)
-            })
+            .map(|account| (account.id.as_str().into(), shown_label(account)))
+            .collect();
+        // What is known without asking anyone.
+        let mut abouts: Vec<_> = accounts
+            .iter()
+            .map(|account| self.claude_reports.used_up(&account.id).unwrap_or_default())
             .collect();
         for pool in self.pools(owner).await? {
             // An empty one could only fail.
@@ -606,6 +606,7 @@ impl Accounts {
             };
             let label = format!("{} (pool, now {})", pool.label, active.label);
             choices.push((pool.id.as_str().into(), label));
+            abouts.push(String::new());
         }
         let (values, labels) = choices.into_iter().unzip();
         Ok(Some(SessionConfigPropertySchema {
@@ -618,7 +619,10 @@ impl Accounts {
             default,
             r#enum: Some(values),
             enum_labels: Some(labels),
-            enum_descriptions: None,
+            enum_descriptions: abouts
+                .iter()
+                .any(|about| !about.is_empty())
+                .then_some(abouts),
             read_only: None,
             items: None,
             min_items: None,
@@ -852,6 +856,11 @@ impl AccountResolver for Accounts {
         copied
     }
 
+    async fn label_of(&self, owner: &OwnerId, account: &AccountId) -> Option<String> {
+        let account = self.owned(owner, account).await.ok()?.account;
+        Some(shown_label(&account))
+    }
+
     async fn login_refused(
         &self,
         owner: &OwnerId,
@@ -1045,6 +1054,14 @@ impl Accounts {
         }
         let home = codex::home(&self.codex_root, &record.account.id)?;
         Ok(codex_launch(record.account.id, &home))
+    }
+}
+
+/// The owner's name for `account`, with where it is from.
+fn shown_label(account: &Account) -> String {
+    match &account.borrowed {
+        Some(from) => format!("{}, shared by {}", account.label, from.name),
+        None => account.label.clone(),
     }
 }
 

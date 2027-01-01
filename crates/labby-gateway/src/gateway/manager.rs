@@ -99,6 +99,7 @@ mod core;
 mod enrichment;
 mod import_matchers;
 mod imports;
+pub(crate) mod linked;
 mod loadouts;
 mod oauth_resources;
 mod persist;

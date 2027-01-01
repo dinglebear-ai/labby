@@ -38,7 +38,7 @@ impl LabMcpServer {
                 upstreams
                     .iter()
                     .map(|u| (u.name.as_str(), u.enabled, u.proxy_skills)),
-                |name| self.route_scope.allows_upstream(name),
+                |name| self.route_scope.allows_skills_of(name),
             );
         }
         true
@@ -56,7 +56,7 @@ impl LabMcpServer {
                     .upstream
                     .iter()
                     .map(|u| (u.name.as_str(), u.enabled, u.proxy_skills)),
-                |name| self.route_scope.allows_upstream(name),
+                |name| self.route_scope.allows_skills_of(name),
             );
         }
         true

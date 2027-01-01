@@ -62,6 +62,7 @@ pub(crate) fn register_code_mode_skill_context(
     context: SkillRegistryContext,
 ) -> CodeModeSkillContextGuard {
     let token = format!("skillctx_{}", ulid::Ulid::new());
+    let context = context.with_unlisted();
     CODE_MODE_SKILL_CONTEXTS.insert(token.clone(), Arc::new(context));
     CodeModeSkillContextGuard { token }
 }
@@ -83,7 +84,9 @@ pub(crate) fn code_mode_caller_skill_context(
     match caller.without_authority() {
         CodeModeCaller::TrustedLocal => match scope.request_skill_context() {
             Some(token) => token.and_then(code_mode_skill_context),
-            None => Some(Arc::new(SkillRegistryContext::first_party_only())),
+            None => Some(Arc::new(
+                SkillRegistryContext::first_party_only().with_unlisted(),
+            )),
         },
         CodeModeCaller::Scoped { host_context, .. } => host_context
             .skill_context_token
@@ -100,6 +103,11 @@ pub(crate) fn code_mode_caller_skill_context(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SkillCallerScope {
     allowed_upstreams: Option<BTreeSet<String>>,
+    /// The only skills there are for this caller, by URI. Their servers are
+    /// reachable for them alone, whatever `allowed_upstreams` was.
+    only_skills: Option<BTreeSet<String>>,
+    /// Servers in reach only for a listed skill, whose tools are not.
+    skill_only_servers: BTreeSet<String>,
     subject: Option<String>,
     tool_access: ToolAccess,
 }
@@ -115,6 +123,8 @@ impl SkillCallerScope {
     pub(crate) fn first_party_only() -> Self {
         Self {
             allowed_upstreams: Some(BTreeSet::new()),
+            only_skills: None,
+            skill_only_servers: BTreeSet::new(),
             subject: None,
             tool_access: ToolAccess::Direct,
         }
@@ -124,6 +134,8 @@ impl SkillCallerScope {
     pub(crate) fn root(subject: Option<String>, tool_access: ToolAccess) -> Self {
         Self {
             allowed_upstreams: None,
+            only_skills: None,
+            skill_only_servers: BTreeSet::new(),
             subject,
             tool_access,
         }
@@ -137,9 +149,45 @@ impl SkillCallerScope {
     ) -> Self {
         Self {
             allowed_upstreams: Some(allowed_upstreams.into_iter().collect()),
+            only_skills: None,
+            skill_only_servers: BTreeSet::new(),
             subject,
             tool_access,
         }
+    }
+
+    /// Hold exactly these skills, when the route lists them.
+    #[must_use]
+    pub(crate) fn with_only_skills(mut self, only: Option<BTreeSet<String>>) -> Self {
+        if let Some(only) = &only {
+            let servers = only
+                .iter()
+                .filter_map(|uri| parse_skill_uri(uri).ok())
+                .map(|uri| uri.origin().to_owned())
+                .collect::<BTreeSet<_>>();
+            self.skill_only_servers = servers
+                .iter()
+                .filter(|name| !self.allows_upstream(name))
+                .cloned()
+                .collect();
+            self.allowed_upstreams = Some(servers);
+        }
+        self.only_skills = only;
+        self
+    }
+
+    /// Whether the route leaves room for the skill with this URI.
+    #[must_use]
+    pub(crate) fn allows_skill(&self, uri: &str) -> bool {
+        self.only_skills
+            .as_ref()
+            .is_none_or(|only| only.contains(uri))
+    }
+
+    #[cfg(feature = "gateway")]
+    fn held(&self, mut entries: Vec<SkillEntry>) -> Vec<SkillEntry> {
+        entries.retain(|entry| self.allows_skill(&entry.uri));
+        entries
     }
 
     #[must_use]
@@ -172,6 +220,9 @@ pub(crate) struct SkillRegistryContext {
     manager: Option<Arc<GatewayManager>>,
     scope: SkillCallerScope,
     artifact_access: Option<ArtifactAccessSnapshot>,
+    /// Whether skills that no client lists are among the results: only in Code
+    /// Mode, which is how an agent finds them.
+    unlisted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -242,7 +293,7 @@ impl SkillRegistryContext {
             .providers
             .discover()
             .iter()
-            .filter(|entry| self.permits_first_party_entry(entry))
+            .filter(|entry| self.lists_first_party_entry(entry))
             .map(|entry| entry.validated().entry.uri.clone())
             .collect::<Vec<_>>();
         visible_uris.sort_unstable();
@@ -250,6 +301,7 @@ impl SkillRegistryContext {
         let view = serde_json::json!({
             "visibleFirstPartyUris": visible_uris,
             "allowedUpstreams": self.scope.allowed_upstreams,
+            "onlySkills": self.scope.only_skills,
             "subject": self.scope.subject,
             "toolAccess": format!("{:?}", self.scope.tool_access),
             "artifactAccess": access,
@@ -265,6 +317,7 @@ impl SkillRegistryContext {
             manager: None,
             scope: SkillCallerScope::first_party_only(),
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -276,6 +329,7 @@ impl SkillRegistryContext {
             manager: Some(manager),
             scope,
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -288,6 +342,7 @@ impl SkillRegistryContext {
             manager: None,
             scope: SkillCallerScope::first_party_only(),
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -303,6 +358,7 @@ impl SkillRegistryContext {
             manager: Some(manager),
             scope,
             artifact_access: None,
+            unlisted: false,
         }
     }
 
@@ -312,7 +368,11 @@ impl SkillRegistryContext {
     #[cfg(any(all(feature = "gateway", feature = "skills"), test))]
     pub(crate) fn narrowed_to_upstreams(&self, allowed: Option<&BTreeSet<String>>) -> Self {
         let mut narrowed = self.clone();
-        if let Some(allowed) = allowed {
+        // A route's own list of skills is already exact, and it can name a skill
+        // of a server whose tools the run may not use.
+        if let Some(allowed) = allowed
+            && self.scope.only_skills.is_none()
+        {
             narrowed.scope.allowed_upstreams = Some(
                 allowed
                     .iter()
@@ -322,6 +382,20 @@ impl SkillRegistryContext {
             );
         }
         narrowed
+    }
+
+    /// Hold exactly these skills, when the route lists them.
+    #[must_use]
+    pub(crate) fn with_only_skills(mut self, only: Option<BTreeSet<String>>) -> Self {
+        self.scope = self.scope.with_only_skills(only);
+        self
+    }
+
+    /// Whether the route lists its skills one by one.
+    #[must_use]
+    #[cfg(all(feature = "gateway", feature = "skills"))]
+    pub(crate) fn lists_skills(&self) -> bool {
+        self.scope.only_skills.is_some()
     }
 
     #[must_use]
@@ -339,6 +413,12 @@ impl SkillRegistryContext {
         self
     }
 
+    /// The same view with the skills that no client lists, for Code Mode.
+    fn with_unlisted(mut self) -> Self {
+        self.unlisted = true;
+        self
+    }
+
     fn permits_first_party_uri(&self, uri: &str) -> bool {
         let Some(metadata) = self.first_party.providers.artifact_access(uri) else {
             return true;
@@ -350,8 +430,17 @@ impl SkillRegistryContext {
         })
     }
 
+    /// Whether a listing or a search shows this skill. One that it leaves out can
+    /// still be read by its URI.
+    fn lists_first_party_entry(&self, entry: &SkillProviderEntry) -> bool {
+        let manifest = entry.descriptor().id.source_id();
+        (self.unlisted || !self.first_party.providers.is_unlisted(manifest))
+            && self.permits_first_party_entry(entry)
+    }
+
     fn permits_first_party_entry(&self, entry: &SkillProviderEntry) -> bool {
-        self.permits_first_party_uri(entry.descriptor().id.source_id())
+        self.scope.allows_skill(&entry.validated().entry.uri)
+            && self.permits_first_party_uri(entry.descriptor().id.source_id())
             && entry
                 .resources()
                 .all(|resource| self.permits_first_party_uri(&resource.source_id))
@@ -405,13 +494,13 @@ pub(crate) async fn list_visible_skills(context: &SkillRegistryContext) -> Skill
 /// This snapshot-only seam never consults an upstream or the live pool.
 pub(crate) fn first_party_skill_listing(context: &SkillRegistryContext) -> SkillsListResult {
     let discovered = context.first_party.providers.discover();
-    let mut artifact_entries_filtered = 0usize;
+    let mut entries_filtered = 0usize;
     let mut first_party_skills = Vec::with_capacity(discovered.len());
     for entry in discovered {
-        if context.permits_first_party_entry(entry) {
+        if context.lists_first_party_entry(entry) {
             first_party_skills.push(provider_entry_to_wire(entry.clone()));
         } else {
-            artifact_entries_filtered += 1;
+            entries_filtered += 1;
         }
     }
     let listing = SkillsListResult {
@@ -434,10 +523,7 @@ pub(crate) fn first_party_skill_listing(context: &SkillRegistryContext) -> Skill
         ),
         meta: None,
     };
-    tracing::debug!(
-        artifact_entries_filtered,
-        "filtered first-party Artifact Skills"
-    );
+    tracing::debug!(entries_filtered, "filtered first-party Skills");
 
     listing
 }
@@ -768,8 +854,7 @@ async fn native_catalog_identity(context: &SkillRegistryContext) -> Option<Nativ
                             SepSkillProvider::new(Arc::clone(&pool), config.clone(), subject);
                         let (revision, remaining) =
                             provider.catalog_revision().await.unwrap_or_default();
-                        let origin =
-                            origin_meta(&config.name, &pool, context.scope.tool_access()).await;
+                        let origin = origin_meta(&config.name, &pool, &context.scope).await;
                         let config_digest =
                             labby_runtime::artifacts::canonical_json::digest(&config).ok()?;
                         Some((config.name, revision, remaining, config_digest, origin))
@@ -1085,6 +1170,14 @@ async fn resolve_visible_skill_unrecorded(
     context: &SkillRegistryContext,
     uri: &str,
 ) -> Result<Option<SkillEntry>, ToolError> {
+    let owner = resolve_skill_owner(context, uri).await?;
+    Ok(owner.filter(|entry| context.scope.allows_skill(&entry.uri)))
+}
+
+async fn resolve_skill_owner(
+    context: &SkillRegistryContext,
+    uri: &str,
+) -> Result<Option<SkillEntry>, ToolError> {
     if let Some(entry) = context.first_party.providers.find(uri) {
         return Ok(context
             .permits_first_party_entry(entry)
@@ -1141,7 +1234,7 @@ async fn resolve_visible_skill_unrecorded(
                 Err(SkillProviderError::SkillNotFound) => return Ok(None),
                 Err(error) => return Err(provider_error_to_tool(error)),
             };
-            let meta = origin_meta(&origin, &pool, context.scope.tool_access()).await;
+            let meta = origin_meta(&origin, &pool, &context.scope).await;
             let candidate =
                 aggregate::mint_proxied_entry(&config.name, fetched.skill.validated(), Some(&meta));
             return Ok(candidate.filter(|entry| entry.uri == uri));
@@ -1156,7 +1249,7 @@ async fn resolve_visible_skill_unrecorded(
             .into_iter()
             .map(SkillProviderEntry::into_validated)
             .collect::<Vec<_>>();
-        let meta = origin_meta(&origin, &pool, context.scope.tool_access()).await;
+        let meta = origin_meta(&origin, &pool, &context.scope).await;
         let minted = aggregate::mint_proxied_entries(&config, &validated, Some(&meta));
         if let Some(entry) = minted.entries.iter().find(|entry| entry.uri == uri) {
             return Ok(Some(entry.clone()));
@@ -1233,7 +1326,12 @@ async fn read_visible_skill_file_unrecorded(
     context: &SkillRegistryContext,
     uri: &str,
 ) -> Result<VisibleSkillFile, ToolError> {
-    let first_party_owners = context.first_party.providers.find_all(uri);
+    let mut first_party_owners = context.first_party.providers.find_all(uri);
+    let known = !first_party_owners.is_empty();
+    first_party_owners.retain(|owner| context.scope.allows_skill(&owner.validated().entry.uri));
+    if known && first_party_owners.is_empty() {
+        return Err(unknown_file(uri));
+    }
     if let Some(provider_entry) = first_party_owners.first().copied() {
         if !context.permits_first_party_uri(uri) {
             return Err(unknown_file(uri));
@@ -1384,6 +1482,7 @@ async fn read_visible_skill_file_unrecorded(
             }
         }
 
+        owners.retain(|owner| context.scope.allows_skill(&owner.uri));
         let entry = owners.first().cloned().ok_or_else(|| unknown_file(uri))?;
         let expected_resource = entry
             .resources
@@ -1560,6 +1659,8 @@ async fn proxied_skill_entries(
         return unavailable_proxied_skills(configs.len());
     };
 
+    // A cap must not be spent on skills that the route's list leaves out.
+    let provider_max_items = provider_max_items.filter(|_| context.scope.only_skills.is_none());
     let subject = context.scope.subject().map(str::to_string);
     let mut results = stream::iter(configs)
         .map(|config| {
@@ -1596,7 +1697,7 @@ async fn proxied_skill_entries(
                     .ttl
                     .and_then(|ttl| u64::try_from(ttl.as_millis()).ok());
                 aggregated.ttl_ms = min_ttl(aggregated.ttl_ms, ttl_ms);
-                let mut meta = origin_meta(&config.name, &pool, context.scope.tool_access()).await;
+                let mut meta = origin_meta(&config.name, &pool, &context.scope).await;
                 aggregated.take_origin_tools(&config.name, &mut meta);
                 let validated = discovered
                     .skills
@@ -1606,7 +1707,9 @@ async fn proxied_skill_entries(
                 let minted = aggregate::mint_proxied_entries(&config, &validated, Some(&meta));
                 aggregated.excluded_count += minted.excluded_count;
                 aggregated.excluded_uris.extend(minted.excluded_uris);
-                aggregated.entries.extend(minted.entries);
+                aggregated
+                    .entries
+                    .extend(context.scope.held(minted.entries));
             }
             Err(error) => {
                 aggregated.unreachable_upstreams += 1;
@@ -1643,6 +1746,11 @@ async fn proxied_skill_search(
         return unavailable_proxied_skills(configs.len());
     };
     let subject = context.scope.subject().map(str::to_string);
+    let provider_limit = if context.scope.only_skills.is_some() {
+        limits::MAX_SKILLS_PER_UPSTREAM
+    } else {
+        limit
+    };
     let has_upstreams = !configs.is_empty();
     let mut results = stream::iter(configs)
         .map(|config| {
@@ -1650,7 +1758,7 @@ async fn proxied_skill_search(
             let subject = subject.clone();
             async move {
                 let provider = SepSkillProvider::new(Arc::clone(&pool), config.clone(), subject);
-                (config, provider.search(query, limit).await)
+                (config, provider.search(query, provider_limit).await)
             }
         })
         .buffer_unordered(8);
@@ -1664,7 +1772,7 @@ async fn proxied_skill_search(
         match result {
             Ok(entries) => {
                 aggregated.incomplete_search_upstreams += usize::from(entries.incomplete);
-                let mut meta = origin_meta(&config.name, &pool, context.scope.tool_access()).await;
+                let mut meta = origin_meta(&config.name, &pool, &context.scope).await;
                 aggregated.take_origin_tools(&config.name, &mut meta);
                 let validated = entries
                     .skills
@@ -1674,7 +1782,7 @@ async fn proxied_skill_search(
                 let minted = aggregate::mint_proxied_entries(&config, &validated, Some(&meta));
                 aggregated.excluded_count += minted.excluded_count;
                 aggregated.excluded_uris.extend(minted.excluded_uris);
-                completed.insert(config.name.clone(), minted.entries);
+                completed.insert(config.name.clone(), context.scope.held(minted.entries));
             }
             Err(error) => {
                 aggregated.unreachable_upstreams += 1;
@@ -1702,9 +1810,10 @@ fn provider_error_to_tool(error: SkillProviderError) -> ToolError {
 async fn origin_meta(
     origin: &str,
     pool: &UpstreamPool,
-    access: ToolAccess,
+    scope: &SkillCallerScope,
 ) -> serde_json::Map<String, serde_json::Value> {
-    let reachable = if access == ToolAccess::Direct {
+    let access = scope.tool_access();
+    let reachable = if access == ToolAccess::Direct && !scope.skill_only_servers.contains(origin) {
         pool.healthy_tool_names_for_upstream(origin).await
     } else {
         Vec::new()

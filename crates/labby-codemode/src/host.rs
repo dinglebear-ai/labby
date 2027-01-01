@@ -426,6 +426,20 @@ pub trait CodeModeHost: Send + Sync {
         input: Value,
     ) -> impl Future<Output = Result<ResolvedSnippet, ToolError>> + Send;
 
+    /// [`Self::resolve_snippet`] for one run, for hosts where who asks decides
+    /// what is found. The default ignores the caller.
+    fn resolve_snippet_for(
+        &self,
+        name: &str,
+        input: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> impl Future<Output = Result<ResolvedSnippet, ToolError>> + Send {
+        let _ = (caller, surface, scope);
+        self.resolve_snippet(name, input)
+    }
+
     /// Count one `codemode.run(name)` call after the runner has settled its
     /// outcome, including a budget refusal of the resolved code. `name` is the
     /// resolved snippet name, or `None` when nothing resolved. The elapsed time

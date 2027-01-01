@@ -676,6 +676,7 @@ impl UpstreamPool {
     }
 
     pub(super) async fn invalidate_skills_for_subject(&self, name: &str, subject: Option<&str>) {
+        self.linked.forget(name, subject);
         // Advance the epoch before touching the cache. Any refresh that captured
         // the previous value is prevented from publishing after this point.
         {
@@ -701,6 +702,7 @@ impl UpstreamPool {
     /// connection and a config; when both are replaced wholesale, so is the
     /// cache.
     pub async fn clear_all_cached_skills(&self) {
+        self.linked.clear();
         {
             let mut epochs = self.skills_cache_epochs.write().await;
             for epoch in epochs.values_mut() {

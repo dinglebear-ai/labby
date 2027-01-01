@@ -23,12 +23,19 @@ identifiers were removed. Commit links remain the authoritative historical recor
   finding first, the drawing that fits the data, and a script that draws the page as a
   picture without a browser and names its faults.
 
+- **cli:** one manifest of `labby cli serve` can run its tools on several machines
+  over SSH: each tool takes a `device`, and one that only reads takes `all`. Tools can
+  look a command up by name, take values that the device itself lists, and change
+  things. One that loses data asks the person each time through MCP elicitation, and is
+  refused where the client can't show the question. `docker`, `zfs`, `zpool` and
+  `systemctl` are limited to a fixed set of subcommands.
 - **agent host/file stash:** Labby saves what a hosted agent shows in its chat to
   the owner's File Stash by itself, also with no client connected. A new version
   stays under the same item, which keeps its last 10 (`stash.versions`, download
   `?version=N`). Items name their session and chat, and a canvas's `instanceId`
   finds its item. They start off for agents: MCP callers do not see them until the
-  owner allows it with `stash.set_agent_access`.
+  owner allows it with `stash.set_agent_access`. The owner can save over one in
+  Labby's own pages and apps, which adds a version; other agents still cannot.
 - **stash:** a Code Mode script hands a stash file to any tool by its ID:
   `{ stash: id }` where the tool takes a file, and
   `{ stash: id, as: "base64" | "text" }` where it takes the contents as a string,

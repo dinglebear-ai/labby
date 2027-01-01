@@ -482,6 +482,27 @@ impl Relay {
         }
     }
 
+    /// Refuse NAME, which a linked server has, when a machine that joined this
+    /// Labby has it too. One that only borrows accounts opens no chats, and what
+    /// is reached through the Labby this one joined does not count: the link may
+    /// lead to that Labby itself (`join --main-upstream`).
+    pub async fn refuse_twice(&self, owner: &OwnerId, name: &str) -> Result<(), ToolError> {
+        // The link does not depend on the accounts.
+        let machines = self.accounts.machines(owner).await.unwrap_or_default();
+        if machines
+            .iter()
+            .any(|machine| machine.name == name && !machine.accounts_only)
+        {
+            return Err(ToolError::Conflict {
+                message: format!(
+                    "`{name}` is both a machine that joined this Labby and a linked server: remove one of them"
+                ),
+                existing_id: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// The agent host `machine` asks for by name: this Labby's own, or that of
     /// another machine of the same owner that joined it. Never one this Labby
     /// reaches through a Labby it joined itself.

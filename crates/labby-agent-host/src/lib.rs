@@ -17,6 +17,7 @@
 
 pub mod accounts;
 pub mod host;
+pub mod library;
 pub mod map;
 pub mod mcp_token;
 pub mod provider;

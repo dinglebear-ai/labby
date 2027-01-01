@@ -179,8 +179,14 @@ function commandEnd({ content }: ToolCall): { code?: number; output: string } | 
 
 const FINISHED = new Set(['completed', 'cancelled'])
 
+/**
+ * What an app adds for the agent behind the words of a message, under a line
+ * of its own that says so. It goes up to the line that ends it, or to the end.
+ */
+const ADDED_CONTEXT = /\n\n(?:Earlier conversation \(context only\):|Context for this turn, from [^\n(]+ \(not the person's words\):)\n[\s\S]*?(?:\n\nEnd of the context from [^\n]+\.(?=\n|$)|$)/g
+
 function userText(turn: TurnLike): string {
-  const said = turn.message.text?.trim() ?? ''
+  const said = turn.message.text?.replace(ADDED_CONTEXT, '').trim() ?? ''
   const labels = (turn.message.attachments ?? []).map((attachment) => attachment.label).filter(Boolean)
   if (said) return said
   return labels.length ? `Attached: ${labels.join(', ')}` : ''

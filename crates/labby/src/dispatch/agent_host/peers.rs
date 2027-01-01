@@ -262,6 +262,11 @@ impl Links {
         self.manager.upstream_config(name).await.is_some()
     }
 
+    /// The address of upstream NAME.
+    pub async fn url(&self, name: &str) -> Option<String> {
+        self.manager.upstream_config(name).await?.url
+    }
+
     /// The linked Labbys that this person is signed in to.
     pub async fn signed_in_to(&self) -> Result<Vec<String>, ToolError> {
         let LinkCaller::Person(person) = &self.caller else {

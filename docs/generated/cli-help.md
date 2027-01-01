@@ -1213,7 +1213,8 @@ Manage the public OAuth callback relay sidecar registry
 Usage: labby auth relay registry [OPTIONS] <COMMAND>
 
 Commands:
-  list      List registered public callback relay machines
+  list      List public callback relay machines and the ones set in config.toml
+  check     Check whether a callback relay machine's target answers
   import    Import a standalone callback-relay registry JSON file
   register  Register or update a public callback relay machine
   remove    Remove a public callback relay machine
@@ -1255,7 +1256,7 @@ Options:
 ## `labby auth relay registry list`
 
 ```text
-List registered public callback relay machines
+List public callback relay machines and the ones set in config.toml
 
 Usage: labby auth relay registry list [OPTIONS]
 
@@ -1289,6 +1290,53 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `labby auth relay registry check`
+
+```text
+Check whether a callback relay machine's target answers.
+
+Only opens a connection; no callback is sent. A target listens while a sign-in is waiting there, so one that does not is often fine.
+
+Usage: labby auth relay registry check [OPTIONS] --machine <MACHINE>
+
+Options:
+      --json
+          Emit machine-readable JSON. Diagnostics never enter stdout
+
+      --machine <MACHINE>
+
+
+      --color <COLOR>
+          Control human-readable CLI styling
+
+          [default: auto]
+          [possible values: auto, plain, color]
+
+      --config
+          Check a machine from `[oauth.machines]` in config.toml
+
+  -v, --verbose...
+          Include diagnostic events on stderr. Repeat for trace-level detail
+
+  -q, --quiet
+          Suppress console logs, but always report command errors
+
+      --no-input
+          Never prompt for missing input or confirmation
+
+      --context <CONTEXT>
+          Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `labby auth relay registry import`
@@ -5090,20 +5138,35 @@ Options:
   -v, --verbose...
           Include diagnostic events on stderr. Repeat for trace-level detail
 
-      --no-tools
-          Hide direct MCP Tools on this Loadout
-
   -q, --quiet
           Suppress console logs, but always report command errors
+
+      --skill <SKILLS>
+          Hold only this skill, by `skill://` URI. Repeat or comma-separate
 
       --no-input
           Never prompt for missing input or confirmation
 
-      --no-resources
-          Hide MCP Resources on this Loadout. Skills require Resources
+      --snippet <SNIPPETS>
+          Hold only this snippet, by name. Repeat or comma-separate
 
       --context <CONTEXT>
           Select a saved destination for a daemon-backed command. Never falls back locally
+
+      --file <FILES>
+          Hold only this File Stash file, by ID. Repeat or comma-separate
+
+      --no-tools
+          Hide direct MCP Tools on this Loadout
+
+      --server <SERVER>
+          Explicit Labby server URL; uses credentials bound to that destination
+
+      --no-resources
+          Hide MCP Resources on this Loadout. Skills require Resources
+
+      --team-id <TEAM_ID>
+          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
       --no-prompts
           Hide MCP Prompts on this Loadout
@@ -5111,14 +5174,8 @@ Options:
       --no-skills
           Hide Agent Skills on this Loadout
 
-      --server <SERVER>
-          Explicit Labby server URL; uses credentials bound to that destination
-
       --code-mode
           Expose Code Mode on this Loadout
-
-      --team-id <TEAM_ID>
-          Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
 
   -h, --help
           Print help
@@ -5181,11 +5238,29 @@ Options:
       --server <SERVER>
           Explicit Labby server URL; uses credentials bound to that destination
 
-      --expose-tools <EXPOSE_TOOLS>
-          [possible values: true, false]
+      --skill <SKILLS>
+          Replace the skills this Loadout holds. Repeat or comma-separate
 
       --team-id <TEAM_ID>
           Select the Team authority context for team-scoped actions (sent as the x-labby-team-id header to the Labby daemon)
+
+      --clear-skill-list
+          Drop the skill list: every skill of the selection is held again
+
+      --snippet <SNIPPETS>
+          Replace the snippets this Loadout holds. Repeat or comma-separate
+
+      --clear-snippet-list
+          Drop the snippet list: no saved snippet is held
+
+      --file <FILES>
+          Replace the File Stash files this Loadout holds. Repeat or comma-separate
+
+      --clear-file-list
+          Drop the file list: no Stash file is held, unless the `stash` service is selected
+
+      --expose-tools <EXPOSE_TOOLS>
+          [possible values: true, false]
 
       --expose-resources <EXPOSE_RESOURCES>
           [possible values: true, false]

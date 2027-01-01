@@ -47,6 +47,7 @@ use super::helpers::{
     classify_upstream_error, max_response_bytes, rewrite_resource_uri, upstream_discovery_timeout,
     upstream_transport,
 };
+use super::linked::{linked_instance, may_ask};
 use super::logging::{
     UpstreamRequestLog, is_capability_unsupported, log_upstream_capability_skipped,
     log_upstream_request_error, log_upstream_request_finish, log_upstream_request_start,
@@ -612,6 +613,7 @@ impl UpstreamPool {
                             &peer,
                             request_timeout,
                             MAX_UPSTREAM_RESOURCES,
+                            &[],
                         )
                         .await
                         {
@@ -759,18 +761,23 @@ impl UpstreamPool {
         &self,
         allowed: Option<&BTreeSet<String>>,
     ) -> Vec<ResourceTemplate> {
-        self.list_upstream_resource_templates_with_provenance_allowed(allowed)
+        self.list_upstream_resource_templates_with_provenance_allowed(allowed, &[])
             .await
             .into_iter()
             .map(|listed| listed.template)
             .collect()
     }
 
+    /// VIA are the linked Labbys this is an answer for. Links are asked too, as
+    /// nothing keeps their templates current, but none that is in VIA: so the
+    /// question ends after each Labby had it once.
     pub async fn list_upstream_resource_templates_with_provenance_allowed(
         &self,
         allowed: Option<&BTreeSet<String>>,
+        via: &[String],
     ) -> Vec<ListedUpstreamResourceTemplate> {
-        let observed_peers = self.observe_routable_resource_connections(allowed).await;
+        let mut observed_peers = self.observe_routable_resource_connections(allowed).await;
+        observed_peers.retain(|observed| may_ask(&observed.peer, via));
         if observed_peers.is_empty() {
             return Vec::new();
         }
@@ -798,6 +805,7 @@ impl UpstreamPool {
                         &observed.peer,
                         remaining,
                         MAX_UPSTREAM_RESOURCES,
+                        via,
                         budget,
                     )
                     .await
@@ -823,9 +831,15 @@ impl UpstreamPool {
             let name = observed.upstream().to_string();
             match result {
                 Ok(upstream_templates) => {
-                    if !self
-                        .apply_observed_resource_template_success(&observed, &upstream_templates)
-                        .await
+                    // What a link leaves out for the Labbys in VIA is still there.
+                    let narrowed = !via.is_empty() && linked_instance(&observed.peer).is_some();
+                    if !narrowed
+                        && !self
+                            .apply_observed_resource_template_success(
+                                &observed,
+                                &upstream_templates,
+                            )
+                            .await
                     {
                         tracing::debug!(upstream = %name, "discarding stale resources/templates/list success");
                         continue;
@@ -908,6 +922,17 @@ impl UpstreamPool {
         configs: &[UpstreamConfig],
         subject: &str,
     ) -> Vec<Resource> {
+        self.subject_scoped_resources_for(configs, subject, &[])
+            .await
+    }
+
+    /// The same as an answer for the linked Labbys in VIA, none of which is asked.
+    pub async fn subject_scoped_resources_for(
+        &self,
+        configs: &[UpstreamConfig],
+        subject: &str,
+        via: &[String],
+    ) -> Vec<Resource> {
         let configs = configs
             .iter()
             .filter(|config| config.oauth.is_some() && config.proxy_resources)
@@ -967,6 +992,7 @@ impl UpstreamPool {
                                     std::slice::from_ref(&config),
                                     &subject,
                                     Some(&bound_peer),
+                                    &[],
                                 )
                                 .await;
                             }
@@ -978,7 +1004,9 @@ impl UpstreamPool {
                 cold.push(config.clone());
             }
         }
-        let mut results = self.subject_resource_results(&cold, subject, None).await;
+        let mut results = self
+            .subject_resource_results(&cold, subject, None, via)
+            .await;
         let _publication = self.oauth_invalidation_barrier.read().await;
         let cache = self.subject_connections.read().await;
         for (key, config, policy, observed, epoch, lifecycle) in warm {
@@ -1015,7 +1043,7 @@ impl UpstreamPool {
         subject: &str,
     ) -> Result<Vec<Resource>, String> {
         let results = self
-            .subject_resource_results(std::slice::from_ref(config), subject, None)
+            .subject_resource_results(std::slice::from_ref(config), subject, None, &[])
             .await;
         if let Some((_, _, Err(error))) = results.first() {
             return Err(error.clone());
@@ -1032,6 +1060,7 @@ impl UpstreamPool {
         configs: &[UpstreamConfig],
         subject: &str,
         bound_peer: Option<&rmcp::service::Peer<rmcp::RoleClient>>,
+        via: &[String],
     ) -> Vec<SubjectResourceResult> {
         let request_timeout = catalog_listing_timeout(self.request_timeout);
         let deadline = tokio::time::Instant::now() + request_timeout;
@@ -1127,6 +1156,10 @@ impl UpstreamPool {
                         return (config.name, policy, Err(error));
                     }
                 };
+                // Before the gate, which a list from that Labby may be holding.
+                if !may_ask(&peer, via) {
+                    return (config.name, policy, Ok(Vec::new()));
+                }
                 // A connected peer no longer holds its acquisition gate. Reuse it
                 // to share one optional-resource refresh with concurrent listings.
                 let Ok(_turn) = tokio::time::timeout_at(deadline,
@@ -1188,6 +1221,7 @@ impl UpstreamPool {
                             &peer,
                             request_timeout,
                             MAX_UPSTREAM_RESOURCES,
+                            via,
                         )
                         .await
                         {
@@ -1219,6 +1253,7 @@ impl UpstreamPool {
                     return (config.name, policy, Err("subject resource credentials changed".into()));
                 };
                 if let Ok(resources) = &result {
+                    if via.is_empty() || linked_instance(&peer).is_none() {
                     pool.record_subject_optional_catalog(
                         &config.name,
                         &subject,
@@ -1227,6 +1262,7 @@ impl UpstreamPool {
                         None,
                     )
                     .await;
+                    }
                 } else if let Err(error) = &result {
                     pool.record_subject_optional_failure(&config.name, &subject, &peer, true, error).await;
                 }
@@ -1750,7 +1786,7 @@ mod tests {
         let pool = catalog_pool_with_server("paged", server).await;
 
         let templates = pool
-            .list_upstream_resource_templates_with_provenance_allowed(None)
+            .list_upstream_resource_templates_with_provenance_allowed(None, &[])
             .await;
         assert_eq!(templates[0].upstream_name, "paged");
         assert_eq!(templates[0].native_uri_template, "file:///{path}");

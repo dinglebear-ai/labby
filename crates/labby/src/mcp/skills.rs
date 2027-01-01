@@ -303,7 +303,8 @@ impl LabMcpServer {
         #[cfg(feature = "gateway")]
         {
             let Some(manager) = self.gateway_manager.as_ref() else {
-                return Ok(SkillRegistryContext::first_party_only());
+                return Ok(SkillRegistryContext::first_party_only()
+                    .with_only_skills(self.route_scope.only_skills().cloned()));
             };
             let access = if manager.code_mode_enabled().await {
                 ToolAccess::CodeModeOnly
@@ -331,7 +332,8 @@ impl LabMcpServer {
                 }
             };
             let registry =
-                SkillRegistryContext::with_manager(std::sync::Arc::clone(manager), scope);
+                SkillRegistryContext::with_manager(std::sync::Arc::clone(manager), scope)
+                    .with_only_skills(self.route_scope.only_skills().cloned());
             return Ok(match self.artifact_access_for_request(context).await? {
                 Some(access) => registry.with_artifact_access(access),
                 None => registry,
@@ -340,7 +342,8 @@ impl LabMcpServer {
 
         #[cfg(not(feature = "gateway"))]
         {
-            let registry = SkillRegistryContext::first_party_only();
+            let registry = SkillRegistryContext::first_party_only()
+                .with_only_skills(self.route_scope.only_skills().cloned());
             Ok(match self.artifact_access_for_request(context).await? {
                 Some(access) => registry.with_artifact_access(access),
                 None => registry,
@@ -458,10 +461,25 @@ impl LabMcpServer {
             .map_err(|error| ErrorData::internal_error(error.to_string(), None));
         }
 
-        let registry = self
+        #[allow(unused_mut, reason = "only a gateway answers linked Labbys")]
+        let mut registry = self
             .skill_registry_context(context)
             .await
             .map_err(skill_read_error)?;
+        // A linked Labby that waits for this list is not asked for its own.
+        #[cfg(feature = "gateway")]
+        {
+            let via = labby_gateway::upstream::pool::linked_wire::marked_via(Some(&context.meta));
+            if !via.is_empty()
+                && let Some(pool) = self.current_upstream_pool().await
+            {
+                let (mut names, links) = pool
+                    .split_links(self.route_scope.allowed_upstreams(), &via)
+                    .await;
+                names.extend(links);
+                registry = registry.narrowed_to_upstreams(Some(&names));
+            }
+        }
         tracing::debug!(
             surface = "mcp",
             service = "labby",

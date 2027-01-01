@@ -1227,6 +1227,15 @@ pub trait AccountResolver: Send + Sync {
         async { Ok(None) }
     }
 
+    /// What `owner` calls `account`, or `None` when that is not known.
+    fn label_of(
+        &self,
+        _owner: &OwnerId,
+        _account: &AccountId,
+    ) -> impl Future<Output = Option<String>> + Send {
+        async { None }
+    }
+
     /// The provider did not take the login of `account`; `why` is the agent's
     /// reason, if it gave one. Answers with what to tell `owner`; `None` keeps
     /// the agent's own words.
@@ -1321,6 +1330,14 @@ impl<T: AccountResolver + ?Sized> AccountResolver for std::sync::Arc<T> {
         began: Instant,
     ) -> impl Future<Output = Result<Option<LimitReached>>> + Send {
         (**self).after_limit(owner, account, began)
+    }
+
+    fn label_of(
+        &self,
+        owner: &OwnerId,
+        account: &AccountId,
+    ) -> impl Future<Output = Option<String>> + Send {
+        (**self).label_of(owner, account)
     }
 
     fn login_refused(

@@ -132,6 +132,7 @@ impl TrustedOriginOAuthHttpClient {
                     let addresses = resolve_addresses(&self.trusted_origin).await?;
                     for address in &addresses {
                         check_connectable(address.ip())?;
+                        check_plain_http_stays_here(&self.trusted_origin, address.ip())?;
                     }
                     Ok::<_, OAuthEgressError>(addresses)
                 })
@@ -471,6 +472,16 @@ fn check_connectable(ip: IpAddr) -> Result<(), OAuthEgressError> {
     Ok(())
 }
 
+/// `localhost` is a name, and a name can resolve to anywhere.
+fn check_plain_http_stays_here(url: &Url, ip: IpAddr) -> Result<(), OAuthEgressError> {
+    if url.scheme() == "http" && !ip.is_loopback() {
+        return Err(OAuthEgressError::SsrfBlocked(format!(
+            "plain http would leave this computer for {ip}"
+        )));
+    }
+    Ok(())
+}
+
 fn is_loopback_url(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -514,6 +525,9 @@ fn same_origin_redirect_policy(origin: &Url) -> reqwest::redirect::Policy {
         }
     })
 }
+
+#[cfg(test)]
+mod loopback_tests;
 
 #[cfg(test)]
 mod tests {

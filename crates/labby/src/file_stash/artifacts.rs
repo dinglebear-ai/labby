@@ -301,13 +301,13 @@ impl FileStashStore {
         self.with_read_connection(move |connection| {
             let mut statement = connection
                 .prepare(&format!(
-                    "SELECT {CURRENT_VERSION},f.size_bytes,f.content_type,{CURRENT_SAVED_AT},f.blob_key,f.saved_by FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) \
-                     UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key,v.saved_by FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND (?3=0 OR f.agent_access=1) ORDER BY 1 DESC",
+                    "SELECT {CURRENT_VERSION},f.size_bytes,f.content_type,{CURRENT_SAVED_AT},f.blob_key,f.saved_by FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND {visible_f} \
+                     UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key,v.saved_by FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND {visible_f} ORDER BY 1 DESC",visible_f=super::store::visible_to("f.",3),
                 ))
                 .map_err(FileStashStoreError::sqlite)?;
             let rows = statement
                 .query_map(
-                    params![owner, file_id, reader == super::Reader::Agent],
+                    params![owner, file_id, reader.filter()],
                     |row| {
                         Ok(StashVersion {
                             version: row.get(0)?,

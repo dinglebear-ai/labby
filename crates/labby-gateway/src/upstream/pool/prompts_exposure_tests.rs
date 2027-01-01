@@ -429,7 +429,13 @@ async fn subject_prompt_listing_waits_for_global_catalog_fanout_permit() {
     let deadline_at = tokio::time::Instant::now() + std::time::Duration::from_millis(25);
 
     let prompts = pool
-        .subject_scoped_prompts_until(std::slice::from_ref(&config), "alice", &[], deadline_at)
+        .subject_scoped_prompts_until(
+            std::slice::from_ref(&config),
+            "alice",
+            &[],
+            deadline_at,
+            &[],
+        )
         .await;
 
     assert_eq!(prompts, Vec::<rmcp::model::Prompt>::new());
@@ -466,7 +472,7 @@ async fn subject_prompt_listing_does_not_wait_on_a_granted_sibling_acquisition()
         let pool = pool.clone();
         async move {
             let deadline_at = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-            pool.subject_scoped_prompts_until(&configs, "alice", &[], deadline_at)
+            pool.subject_scoped_prompts_until(&configs, "alice", &[], deadline_at, &[])
                 .await
         }
     });

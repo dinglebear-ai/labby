@@ -296,6 +296,10 @@ pub(crate) fn update_upstream(
         cfg.upstream[index].url = url;
     }
     if let Some(command) = patch.command {
+        if command.is_none() {
+            // Only a launched server has these.
+            cfg.upstream[index].secret_env.clear();
+        }
         cfg.upstream[index].command = command;
     }
     if let Some(args) = patch.args {
@@ -306,6 +310,16 @@ pub(crate) fn update_upstream(
     }
     if let Some(headers_env) = patch.headers_env {
         cfg.upstream[index].headers_env = headers_env;
+    }
+    if let Some(env) = patch.env {
+        let upstream = &mut cfg.upstream[index];
+        upstream
+            .secret_env
+            .retain(|name, _| !env.contains_key(name));
+        upstream.env = env;
+    }
+    if let Some(headers) = patch.headers {
+        cfg.upstream[index].headers = headers;
     }
     if let Some(agent_host_url) = patch.agent_host_url {
         cfg.upstream[index].agent_host_url = agent_host_url;
@@ -809,6 +823,15 @@ fn normalize_loadout(loadout: &mut GatewayLoadoutConfig) -> Result<(), ToolError
         .filter(|value| !value.is_empty());
     loadout.upstreams = normalize_name_list(std::mem::take(&mut loadout.upstreams), "upstreams")?;
     loadout.services = normalize_name_list(std::mem::take(&mut loadout.services), "services")?;
+    for (items, param) in [
+        (&mut loadout.skills, "skills"),
+        (&mut loadout.snippets, "snippets"),
+        (&mut loadout.files, "files"),
+    ] {
+        if let Some(list) = items.take() {
+            *items = Some(normalize_name_list(list, param)?);
+        }
+    }
     for binding in &mut loadout.credential_bindings {
         binding.upstream_name = binding.upstream_name.trim().to_owned();
         binding.binding_id = binding.binding_id.trim().to_owned();
@@ -818,6 +841,84 @@ fn normalize_loadout(loadout: &mut GatewayLoadoutConfig) -> Result<(), ToolError
             .cmp(&right.upstream_name)
             .then_with(|| left.binding_id.cmp(&right.binding_id))
     });
+    Ok(())
+}
+
+/// Most single items of one kind in one Loadout.
+const MAX_LOADOUT_ITEMS: usize = 1_024;
+
+/// Check the shape of the single items. Whether one exists is not checked: it
+/// can be turned off or come back later, and until then it is not reachable.
+fn validate_loadout_items(loadout: &GatewayLoadoutConfig) -> Result<(), ToolError> {
+    let invalid = |param: &str, message: String| ToolError::InvalidParam {
+        message: format!("loadout `{}` {message}", loadout.name),
+        param: param.to_string(),
+    };
+    for (items, param) in [
+        (&loadout.skills, "skills"),
+        (&loadout.snippets, "snippets"),
+        (&loadout.files, "files"),
+    ] {
+        if items
+            .as_ref()
+            .is_some_and(|items| items.len() > MAX_LOADOUT_ITEMS)
+        {
+            return Err(invalid(
+                param,
+                format!("lists more than {MAX_LOADOUT_ITEMS} {param}"),
+            ));
+        }
+    }
+    for uri in loadout.skills.iter().flatten() {
+        if !labby_runtime::skills::parse_skill_uri(uri).is_ok_and(|uri| uri.is_skill_md()) {
+            return Err(invalid(
+                "skills",
+                format!(
+                    "lists `{uri}`, which is not a skill URI such as `skill://labby/using-labby/SKILL.md`"
+                ),
+            ));
+        }
+    }
+    for name in loadout.snippets.iter().flatten() {
+        if labby_codemode::snippet::store::validate_snippet_name(name).is_err() {
+            return Err(invalid(
+                "snippets",
+                format!("lists `{name}`, which is not a snippet name"),
+            ));
+        }
+    }
+    for id in loadout.files.iter().flatten() {
+        if id.len() != 26 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Err(invalid(
+                "files",
+                format!("lists `{id}`, which is not a File Stash file ID"),
+            ));
+        }
+    }
+    // An item that nothing on the route can reach is a mistake worth naming.
+    let holds = |items: &Option<Vec<String>>| items.as_ref().is_some_and(|items| !items.is_empty());
+    let runs_snippets =
+        loadout.expose_code_mode || loadout.services.iter().any(|service| service == "snippets");
+    if holds(&loadout.snippets) && !runs_snippets {
+        return Err(invalid(
+            "snippets",
+            "lists snippets but disables Code Mode, which runs them; enable it or clear the list"
+                .to_string(),
+        ));
+    }
+    if holds(&loadout.files) && !loadout.expose_resources && !loadout.expose_tools {
+        return Err(invalid(
+            "files",
+            "lists files but disables Resources and Tools; enable one of them or clear the list"
+                .to_string(),
+        ));
+    }
+    if !loadout.expose_skills && holds(&loadout.skills) {
+        return Err(invalid(
+            "skills",
+            "lists skills but disables Agent Skills; enable them or clear the list".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -846,6 +947,7 @@ fn validate_loadouts(cfg: &GatewayConfig) -> Result<(), ToolError> {
                 param: "name".to_string(),
             });
         }
+        validate_loadout_items(loadout)?;
         if loadout.expose_skills && !loadout.expose_resources {
             return Err(ToolError::InvalidParam {
                 message: format!(

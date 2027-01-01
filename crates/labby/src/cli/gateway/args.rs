@@ -115,6 +115,15 @@ pub struct GatewayLoadoutCreateArgs {
     /// Built-in Labby services selected by this Loadout. Repeat or comma-separate.
     #[arg(long = "service", value_delimiter = ',')]
     pub services: Vec<String>,
+    /// Hold only this skill, by `skill://` URI. Repeat or comma-separate.
+    #[arg(long = "skill", value_delimiter = ',', conflicts_with = "no_skills")]
+    pub skills: Vec<String>,
+    /// Hold only this snippet, by name. Repeat or comma-separate.
+    #[arg(long = "snippet", value_delimiter = ',')]
+    pub snippets: Vec<String>,
+    /// Hold only this File Stash file, by ID. Repeat or comma-separate.
+    #[arg(long = "file", value_delimiter = ',')]
+    pub files: Vec<String>,
     /// Hide direct MCP Tools on this Loadout.
     #[arg(long)]
     pub no_tools: bool,
@@ -161,6 +170,36 @@ pub struct GatewayLoadoutUpdateArgs {
     /// Clear all selected built-in services.
     #[arg(long, conflicts_with = "services")]
     pub clear_services: bool,
+    /// Replace the skills this Loadout holds. Repeat or comma-separate.
+    #[arg(
+        long = "skill",
+        value_delimiter = ',',
+        conflicts_with = "clear_skill_list"
+    )]
+    pub skills: Vec<String>,
+    /// Drop the skill list: every skill of the selection is held again.
+    #[arg(long)]
+    pub clear_skill_list: bool,
+    /// Replace the snippets this Loadout holds. Repeat or comma-separate.
+    #[arg(
+        long = "snippet",
+        value_delimiter = ',',
+        conflicts_with = "clear_snippet_list"
+    )]
+    pub snippets: Vec<String>,
+    /// Drop the snippet list: no saved snippet is held.
+    #[arg(long)]
+    pub clear_snippet_list: bool,
+    /// Replace the File Stash files this Loadout holds. Repeat or comma-separate.
+    #[arg(
+        long = "file",
+        value_delimiter = ',',
+        conflicts_with = "clear_file_list"
+    )]
+    pub files: Vec<String>,
+    /// Drop the file list: no Stash file is held, unless the `stash` service is selected.
+    #[arg(long)]
+    pub clear_file_list: bool,
     #[arg(long, action = clap::ArgAction::Set)]
     pub expose_tools: Option<bool>,
     #[arg(long, action = clap::ArgAction::Set)]

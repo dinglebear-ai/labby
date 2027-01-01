@@ -1202,6 +1202,31 @@ pub struct PublicUrlsConfig {
 
 // `ResolvedPublicUrls` moved to `labby_runtime::gateway_config`; re-exported above.
 
+/// Host-only opt-in admission for new, individually allowlisted MCP Team members.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpTeamOnboarding {
+    pub team_id: String,
+    pub role: String,
+}
+
+impl McpTeamOnboarding {
+    pub(crate) fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.role == "member",
+            "auth.mcp_team_onboarding.role must be member"
+        );
+        anyhow::ensure!(
+            !self.team_id.is_empty()
+                && self.team_id.len() <= 128
+                && self.team_id.trim() == self.team_id
+                && !self.team_id.chars().any(char::is_control),
+            "auth.mcp_team_onboarding.team_id must be an exact local Team ID"
+        );
+        Ok(())
+    }
+}
+
 /// File-backed auth preferences merged with environment variables at startup.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1263,6 +1288,10 @@ pub struct AuthFileConfig {
     /// Exact trusted HTTPS worker OAuth issuer; independent of the MCP endpoint.
     #[serde(default)]
     pub mcp_team_issuer_url: Option<String>,
+    /// Explicit host-selected local Team for new allowlisted MCP Team members.
+    /// Absent preserves ordinary admission. No environment or request override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_team_onboarding: Option<McpTeamOnboarding>,
     /// Issuer URL of an OpenID Connect login that takes public clients.
     #[serde(default)]
     pub oidc_issuer_url: Option<String>,
@@ -1890,6 +1919,13 @@ pub(crate) fn resolve_auth_with_env(
     let resolved = builder
         .build_from_sources(merged)
         .map_err(anyhow::Error::from)?;
+    if let Some(onboarding) = config.and_then(|file| file.mcp_team_onboarding.as_ref()) {
+        onboarding.validate()?;
+        anyhow::ensure!(
+            resolved.inbound_provider == Some(labby_auth::config::InboundProviderKind::McpTeam),
+            "auth.mcp_team_onboarding requires the effective mcp_team provider"
+        );
+    }
     if !resolved.viewer_email_domains.is_empty()
         && config
             .and_then(|config| config.viewer_project_id.as_deref())
@@ -2063,6 +2099,12 @@ pub struct AgentHostPreferences {
     /// no client is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<NonZeroU32>,
+    /// How Claude's chats find the skills that Labby serves.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub claude_skills: ChatSkills,
+    /// How Codex's chats find them.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub codex_skills: ChatSkills,
     /// Launch for Claude sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<labby_agent_host::provider::LaunchSpec>,
@@ -2072,6 +2114,24 @@ pub struct AgentHostPreferences {
     /// Other ACP agents, by provider name. They bring their own login.
     #[serde(flatten)]
     pub agents: BTreeMap<labby_agent_host::ProviderKind, CustomAgentPreferences>,
+}
+
+/// How the chats that Labby starts find the skills it serves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatSkills {
+    /// None is listed, and the agent is told to search them through Code Mode
+    /// before anything else. This takes the same room however many there are.
+    #[default]
+    Search,
+    /// The agent lists each one, as it does its own.
+    List,
+    /// None is listed and the agent is told nothing of them.
+    Off,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Default for AgentHostPreferences {
@@ -4841,6 +4901,7 @@ future = "keep"
             linear_mcp_upstream: None,
             mcp_team_upstream: None,
             mcp_team_issuer_url: None,
+            mcp_team_onboarding: None,
             oidc_issuer_url: None,
             oidc_client_id: None,
             authelia_issuer_url: None,
@@ -6846,3 +6907,7 @@ mod gateway_bearer_reload_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "config/mcp_team_onboarding_tests.rs"]
+mod mcp_team_onboarding_tests;
