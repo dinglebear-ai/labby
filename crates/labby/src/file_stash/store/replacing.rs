@@ -711,8 +711,13 @@ async fn a_file_that_is_shared_during_an_unasked_save_keeps_its_content() {
     let shared = store.commit(first.unwrap()).await.unwrap().file_id;
     let mut copy = None;
     // Until then, the next save is its next version. After that, each goes to
-    // the same copy beside it, which the last one finds there already.
-    for (grant, same) in [(false, true), (true, false), (true, false)] {
+    // the same copy beside it, until that expires while one is being saved.
+    for (grant, same, expires) in [
+        (false, true, false),
+        (true, false, false),
+        (true, false, false),
+        (true, false, true),
+    ] {
         if copy.is_some() {
             store
                 .with_connection(|connection| {
@@ -754,8 +759,13 @@ async fn a_file_that_is_shared_during_an_unasked_save_keeps_its_content() {
                 .await
                 .unwrap();
         }
+        let gone = if expires { copy.take() } else { None };
+        if let Some(gone) = &gone {
+            store.expire_file_now(String::clone(gone)).await;
+        }
         let saved = store.commit(id).await.unwrap().file_id;
         assert_eq!(saved == shared, same, "shared meanwhile: {grant}");
+        assert_ne!(Some(&saved), gone.as_ref());
         if grant {
             assert_eq!(copy.get_or_insert_with(|| saved.clone()), &saved);
         }

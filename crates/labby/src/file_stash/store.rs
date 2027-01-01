@@ -864,7 +864,9 @@ impl FileStashStore {
             let mut key = versions::real_key(&reserved_key).to_owned();
             let mut replaces = replaces;
             if versions::is_unasked(&reserved_key) {
-                // Somebody can have shared the file or kept it meanwhile.
+                // Somebody can have shared the file or kept it meanwhile. An
+                // expired copy's name counts as free, so it must be.
+                release_expired_names(&tx, &owner)?;
                 let (free_name, free_key) = places::unasked_name(&tx, &owner, &key, &name)?;
                 if free_key != key {
                     // That name can be an automatic copy's, which then gets this.
