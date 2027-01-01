@@ -34,8 +34,8 @@ pub use env_writer::{EnvCredential, write_env_pairs, write_service_creds};
 use paths::resolve_usage_telemetry_enabled;
 pub(crate) use paths::{access_db_path, file_stash_root_path, home_dir};
 pub use paths::{
-    codemode_journal_db_path, codemode_journal_enabled, config_toml_path, dotenv_path,
-    task_routes_db_path, toml_candidates, usage_db_path, usage_telemetry_enabled,
+    codemode_journal_db_path, codemode_journal_enabled, codemode_runs_db_path, config_toml_path,
+    dotenv_path, task_routes_db_path, toml_candidates, usage_db_path, usage_telemetry_enabled,
 };
 pub use secret_files::heal_env_file_permissions;
 

@@ -291,6 +291,7 @@ impl GatewayManager {
             usage_store: None,
             task_route_store: None,
             header_recovery_metrics_store: HeaderRecoveryMetricsStore::default(),
+            code_mode_runs: None,
             step_journal: None,
             step_buffers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             protected_route_index: Arc::new(RwLock::new(ProtectedRouteIndex::default())),

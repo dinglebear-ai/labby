@@ -25,6 +25,7 @@ use super::super::types::UpstreamCapability;
 use super::UpstreamPool;
 use super::capability_call::{CapabilityCallError, timed_capability_call};
 pub(crate) use super::code_mode_files::FilesCall;
+use super::code_mode_tasks;
 use super::helpers::estimate_call_tool_response_size;
 use super::logging::UpstreamRequestLog;
 use super::pooled_progress::ProgressRoute;
@@ -56,6 +57,9 @@ pub(crate) enum InputCallError {
     InputUnsupported,
     /// The upstream refused the credential after it had answered the call once.
     SignInLapsed(CapabilityCallError),
+    /// The server had taken the call as a task before this happened, so the
+    /// tool may have done part of its work.
+    AfterTask(Box<InputCallError>),
 }
 
 /// Request options that advertise the elicitation modes the broker can
@@ -264,6 +268,12 @@ pub(super) async fn call_tool_with_input(
         input.and_then(|(input, _)| request_meta(input)),
         files.map(|files| files.files),
     );
+    let takes_task = code_mode_tasks::offers_tasks(peer);
+    let meta = if takes_task {
+        Some(code_mode_tasks::with_tasks_declaration(meta))
+    } else {
+        meta
+    };
     let timeout_ms = pool.request_timeout.as_millis();
     let mut state_only_rounds = 0_usize;
     // A Labby behind this one answers in state-only rounds while the person
@@ -306,6 +316,16 @@ pub(super) async fn call_tool_with_input(
                 return Err(InputCallError::SignInLapsed(error));
             }
             Err(error) => return Err(InputCallError::Capability(error)),
+        };
+        let response = match response {
+            CallToolResponse::Task(created) if takes_task => {
+                let result =
+                    code_mode_tasks::finish_task(pool, upstream_name, peer, created, input)
+                        .await
+                        .map_err(|error| InputCallError::AfterTask(Box::new(error)))?;
+                links.tool_response(CallToolResponse::Complete(result))
+            }
+            response => response,
         };
         let (required, input, key_prefix) = match (response, input) {
             (CallToolResponse::Complete(mut result), _) => {

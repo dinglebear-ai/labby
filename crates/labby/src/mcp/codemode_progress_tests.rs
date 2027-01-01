@@ -148,6 +148,7 @@ async fn a_promoted_run_shows_its_step_in_the_task_status() {
                     Duration::from_secs(2),
                     run,
                     None,
+                    None,
                 )
                 .await
         }
@@ -189,6 +190,7 @@ async fn a_promoted_run_that_ends_in_an_error_does_not_say_finished() {
             CancellationToken::new(),
             Duration::from_secs(2),
             run,
+            None,
             None,
         )
         .await

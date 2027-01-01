@@ -194,6 +194,7 @@ pub(super) async fn handle_completed_tool_call(
             // uncaught, the runner returns the same object to the parent.
             let error = err.with_tool(id.clone());
             let kind = error.kind.clone();
+            state.calls.note_failure(seq, &error);
             // This error settles the seq's promise in-sandbox; do NOT also send
             // a ToolResult for the same seq.
             write_runner_input_by_deadline(

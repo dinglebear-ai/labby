@@ -45,6 +45,7 @@ mod catalog_publication;
 mod checked_call;
 mod checked_call_input;
 mod code_mode_files;
+mod code_mode_tasks;
 mod completion;
 mod connect;
 pub use connect::configured_custom_headers;
@@ -216,6 +217,7 @@ pub(crate) use checked_call_input::{
     MAX_CODE_MODE_INPUT_ROUNDS, STATE_ONLY_BACKOFF,
     namespaced_requests as namespaced_input_requests, restore_keys as restore_input_keys,
 };
+pub use code_mode_tasks::LeftTask;
 pub use completion::CompletionCatalogGeneration;
 pub(crate) use connect_stdio::connect_direct_stdio;
 pub(crate) use health::CatalogKnowledge;

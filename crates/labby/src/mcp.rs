@@ -38,6 +38,8 @@ pub(crate) mod codemode_input_inline;
 pub(crate) mod codemode_native;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_progress;
+#[cfg(feature = "gateway")]
+pub(crate) mod codemode_record;
 pub mod completion;
 pub mod context;
 pub mod elicitation;

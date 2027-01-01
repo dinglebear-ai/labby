@@ -866,11 +866,16 @@ from `codemode` instead of a `CallToolResult`:
   prompts the run forwarded (see
   [Upstream input requests](#upstream-input-requests)).
 - Handles are bound to the creating credential and route, advertise a
-  10-minute TTL with a one-second poll interval, and live only in the gateway
-  process: a restart drops them. They are not listed by `tasks/list`.
-- One owner may hold four promoted runs at once; further slow runs complete
-  inline. Unauthenticated stateless HTTP runs always complete inline, because
-  no later request could prove ownership of the handle.
+  10-minute TTL with a one-second poll interval. They are not listed by
+  `tasks/list`. See [After a restart](#after-a-restart) for what outlives the
+  gateway process.
+- One owner may hold 16 promoted runs at once; further slow runs complete
+  inline. All agents of one person share a credential and so count together,
+  and a run that waits for an answer holds its place for up to half an hour.
+  Runners have a limit of their own (66 runs, shared fairly between callers);
+  16 keeps one owner to a quarter of it. Unauthenticated stateless HTTP runs
+  always complete inline, because no later request could prove ownership of
+  the handle.
 - The caller's route Team credential and project transport binding are
   checked again at promotion; a lapsed caller gets a `forbidden` result and
   the run is cancelled.
@@ -915,6 +920,61 @@ progress. Snippets run with `codemode.run` are part of the same run, so their
 steps show. A linked Labby reports the run inside it as that call's progress.
 The HTTP API and the CLI do not report progress.
 
+## After a restart
+
+A script runs in one gateway process and cannot continue in another: its
+JavaScript state is gone. Labby also never runs it, or one of its calls, a
+second time. What outlives the process is the record of each run whose caller
+holds a handle, a task id or a `requestState`, in
+`$LABBY_HOME/code-mode-runs.db` (readable only by Labby's account):
+
+- **The run had finished:** the handle returns its result as before. The result
+  is on disk before the task shows `completed`.
+- **The run was cut off:** `tasks/get` returns `completed` with an
+  `isError: true` result of kind `run_interrupted`. Its `run` field lists
+  `finished_calls` (with small answers, or the `artifact_id` of a large one),
+  `uncertain_calls` (sent, outcome unknown), `unanswered_calls` (a person was
+  asked and had not answered) and `unfinished_reads`. Arguments and answers in
+  it are redacted and bounded, and a long report drops answers first and
+  uncertain calls last. `recovery` says that running the script again is safe
+  only when no call could have changed anything. A tool that ran and reported a
+  failure counts as one that could.
+- **A call was a task of a connected server:** that server may still work on it.
+  The handle stays `working` until the server is done, and the report then has
+  the call's real outcome. `tasks/cancel` asks the server to
+  stop; the report then no longer waits for it.
+- A question that was open is not asked again by itself, since the script that
+  would use the answer is gone. An answer that arrives late is ignored.
+
+Before a call that is not marked as read-only is sent, its record is on disk, so
+a call that may have happened is not missing from the report. When that record
+cannot be written, for example on a full disk, the call is not sent and fails
+with `unavailable`. Runs that end before they get a handle write nothing.
+
+Finished results are kept as the run returned them, for twice the task's TTL,
+reports of interrupted runs for 24 hours. Only the signed-in owner can read
+either, on the same route; a caller without sign-in (local stdio included) has no identity that lasts past
+the process, so nothing is kept for it. A graceful stop first gives running
+scripts 30 seconds to end. `LABBY_CODE_MODE_JOURNAL_DISABLED=1` turns the record
+off together with the step journal.
+
+## Tasks of connected servers
+
+A connected server on MCP `2026-07-28` or later that has the
+`io.modelcontextprotocol/tasks` extension may answer a script's call with a task
+of its own. Labby declares the extension on such calls, waits for the task, and
+gives the script the ordinary result; the script does not see a difference.
+
+- Labby polls at the server's `pollIntervalMs` (default 1 s, kept within 0.1 to
+  60 s). The wait counts against `code_mode.timeout_ms`, like any call.
+- Questions of the task are forwarded as in
+  [Upstream input requests](#upstream-input-requests), and each is asked once.
+- When the run ends first, Labby sends `tasks/cancel`.
+- After five lost polls in a row, or when the server no longer knows the task,
+  the call fails with an error that leaves its outcome open. Labby never sends
+  the call again. Any failure after the server took the task counts as one that
+  may have changed something.
+
 ## Upstream input requests
 
 An upstream tool called from a Code Mode script may answer with an MRTR
@@ -942,13 +1002,15 @@ its own for an upstream call in one case only, off by default: the call is
   `requestState` is single use, bound to the creating owner and the exact
   call arguments, and expires after `input_wait_ms`; a presentation by anyone
   else cancels the run, and so does leaving a prompt unanswered past
-  `input_wait_ms`. Parked runs live in process memory (two per owner,
-  64 in total) and a restart drops them.
+  `input_wait_ms`. Parked runs live in process memory (16 per owner,
+  64 in total). After a restart the retry gets the run's result or the report
+  that [After a restart](#after-a-restart) describes.
 - **Who can be asked.** The caller must use protocol `2026-07-28` or later,
   declare form elicitation, and be an owner a later request can be matched to
   (an authenticated HTTP caller, or stdio). Otherwise an upstream prompt fails
   the call with `input_required_unsupported`; the script can catch it.
-- Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`),
+- Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`, or
+  `cm<seq>.t.<key>` for a question of a server's task),
   so parallel calls cannot collide and each key is used once per task. Labby's
   own question is `labby.cm<seq>.undo`.
 - Client limits to keep in mind: Claude Code allows 10 inline rounds and 16

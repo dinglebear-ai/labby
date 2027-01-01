@@ -1594,8 +1594,9 @@ impl ServerHandler for LabMcpServer {
     ) -> Result<GetTaskResult, ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
-            return self
+            return caller_view
                 .get_tool_task(&request.task_id, &context)
+                .await
                 .map(provenance::stamp_get_task_result);
         }
         #[cfg(feature = "gateway")]
@@ -1641,11 +1642,9 @@ impl ServerHandler for LabMcpServer {
     ) -> Result<(), ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
-            return self.update_tool_task(
-                &request.task_id,
-                request.input_responses.clone(),
-                &context,
-            );
+            return caller_view
+                .update_tool_task(&request.task_id, request.input_responses.clone(), &context)
+                .await;
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]
@@ -1678,7 +1677,9 @@ impl ServerHandler for LabMcpServer {
     ) -> Result<(), ErrorData> {
         let caller_view = self.for_caller(&context.extensions).await;
         if is_tool_task(&request.task_id) {
-            return self.cancel_tool_task(&request.task_id, &context);
+            return caller_view
+                .cancel_tool_task(&request.task_id, &context)
+                .await;
         }
         let gateway_task_id = request.task_id.clone();
         #[cfg(feature = "gateway")]

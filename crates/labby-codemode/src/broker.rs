@@ -37,6 +37,8 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     pub(crate) artifact_saved: Option<ArtifactSaved>,
     /// Labels this execution touched.
     pub(crate) labels: crate::labels::RunLabels,
+    /// Told of each tool call before it is sent and when it ends.
+    pub(crate) recorder: Option<std::sync::Arc<dyn crate::recorder::CodeModeRunRecorder>>,
 }
 
 /// Takes the folder of the run, the artifact's path in it, its media type, and
@@ -58,6 +60,7 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
             progress: crate::progress::RunProgress::default(),
             artifact_saved: None,
             labels: crate::labels::RunLabels::default(),
+            recorder: None,
         }
     }
 
@@ -66,6 +69,24 @@ impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
     #[must_use]
     pub fn labels(&self) -> crate::labels::RunLabels {
         self.labels.clone()
+    }
+
+    /// Tell `recorder` of each tool call before it is sent and when it ends.
+    #[must_use]
+    pub fn with_recorder(
+        mut self,
+        recorder: std::sync::Arc<dyn crate::recorder::CodeModeRunRecorder>,
+    ) -> Self {
+        self.recorder = Some(recorder);
+        self
+    }
+
+    /// The recorder for a call, unless it is one of discovery's own.
+    pub(crate) fn recorder_for(
+        &self,
+        internal: bool,
+    ) -> Option<std::sync::Arc<dyn crate::recorder::CodeModeRunRecorder>> {
+        self.recorder.clone().filter(|_| !internal)
     }
 
     /// Call `saved` for each artifact that this execution saves.
