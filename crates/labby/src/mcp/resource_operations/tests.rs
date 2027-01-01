@@ -449,6 +449,9 @@ async fn a_route_without_tools_takes_no_write() {
     let write = json!({"uri": uri, "contents": {"text": "x"}, "ifNoneMatch": "*"});
     let error = stash.call("resources/write", write).await.unwrap_err();
     assert_eq!(reason(&error), (-32011, "notSupported"));
+    let delete = json!({"uri": uri, "ifMatch": "1"});
+    let error = stash.call("resources/delete", delete).await.unwrap_err();
+    assert_eq!(reason(&error), (-32011, "notSupported"));
     stash
         .call("resources/stat", json!({"uri": "stash://me/tree"}))
         .await

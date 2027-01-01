@@ -219,7 +219,7 @@ fn joined(folder: &str, name: &str) -> String {
     }
 }
 
-fn split_path(path: &str) -> (&str, &str) {
+pub(super) fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 

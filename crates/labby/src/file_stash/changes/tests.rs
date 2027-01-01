@@ -238,12 +238,9 @@ async fn a_change_that_is_not_made_is_not_told() {
         .await;
     let refused = stash
         .store
-        .delete_files_checked(
-            "owner".into(),
-            vec![(id, None)],
-            Reader::Person,
-            || Err::<(), _>(()),
-        )
+        .delete_files_checked("owner".into(), vec![(id, None)], Reader::Person, || {
+            Err::<(), _>(())
+        })
         .await
         .unwrap();
     assert!(refused.is_err());

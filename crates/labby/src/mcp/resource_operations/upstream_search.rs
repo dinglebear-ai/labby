@@ -97,8 +97,15 @@ impl Place {
 /// Where `uri` is below `root`, for the pattern. A server whose addresses do not
 /// nest gives each file by its name alone.
 fn relative(root: &str, uri: &str, name: &str) -> String {
-    uri.strip_prefix(root.trim_end_matches('/'))
-        .and_then(|rest| rest.strip_prefix('/'))
+    uri.strip_prefix(root)
+        // A root such as `file:///` ends with the slash that others need.
+        .and_then(|rest| {
+            if root.ends_with('/') {
+                Some(rest)
+            } else {
+                rest.strip_prefix('/')
+            }
+        })
         .filter(|rest| !rest.is_empty())
         .map_or_else(
             || name.to_owned(),
@@ -213,13 +220,15 @@ impl LabMcpServer {
         let started = Instant::now();
         let (mut requests, mut unreadable) = (0, 0_usize);
         let mut found = Vec::new();
+        // The cursor does not hold the page that was listed last, so stopping
+        // right after a slow listing would lead back to the same place.
+        let mut just_listed = false;
         while let Some(place) = places.last_mut() {
-            if found.len() >= MAX_RESULTS
-                || requests >= MAX_REQUESTS
-                || started.elapsed() >= MAX_TIME
-            {
+            let spent = requests >= MAX_REQUESTS || started.elapsed() >= MAX_TIME;
+            if found.len() >= MAX_RESULTS || (spent && !just_listed) {
                 break;
             }
+            just_listed = false;
             let mut entry = match place.step() {
                 Step::Entry(entry) => entry,
                 Step::Leave => {
@@ -248,6 +257,7 @@ impl LabMcpServer {
                                 },
                                 next: listed["nextCursor"].as_str().map(str::to_owned),
                             });
+                            just_listed = true;
                         }
                         Err(error) if places.len() > 1 && says_no(&error) => {
                             unreadable += 1;
@@ -290,6 +300,17 @@ impl LabMcpServer {
                     .await;
                 let contents = match read {
                     Ok(ReadResourceResponse::Complete(read)) => read.contents,
+                    Err(error) if !says_no(&error) => {
+                        // The server is failing, so the files that are left
+                        // are not passed over: go on from this one later.
+                        if found.is_empty() {
+                            return Err(error);
+                        }
+                        if let Some(place) = places.last_mut() {
+                            place.done -= 1;
+                        }
+                        break;
+                    }
                     _ => {
                         unreadable += 1;
                         continue;

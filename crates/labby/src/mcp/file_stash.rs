@@ -750,7 +750,7 @@ async fn checked_stash_action(
 
 /// Parse the optional `_meta` owner selection into `(owner_kind, owner_id)`
 /// strings. Malformed selections are rejected before any authority lookup.
-fn selected_stash_owner(
+pub(super) fn selected_stash_owner(
     meta: Option<&rmcp::model::RequestMetaObject>,
 ) -> Result<(Option<String>, Option<String>), ToolError> {
     let Some(value) = meta.and_then(|meta| meta.get(OWNER_META_KEY)) else {

@@ -649,14 +649,13 @@ impl LabMcpServer {
     ) -> Result<Value, ErrorData> {
         const ACTION: &str = "stash.delete";
         let failed =
-            |error: ToolError| operation_error(Method::Delete, uri, ResourceOpError::Failed(error));
+            |error: ToolError| operation_error(Method::Delete, uri, ResourceOpError::from(error));
         if self.file_stash_runtime.public_url().is_none() {
             return Err(operation_error(
                 Method::Delete,
                 uri,
                 ResourceOpError::NotSupported(format!(
-                    "deleting needs the person's approval, and this Labby has no public address (LABBY_PUBLIC_URL) where they could give it; call the stash tool's stash.delete with file_id {}, which asks them in the app",
-                    selected["file_id"].as_str().unwrap_or_default()
+                    "deleting needs the person's approval, and this Labby has no public address (LABBY_PUBLIC_URL) where they could give it; call the stash tool's stash.delete with {selected}, which asks them in the app"
                 )),
             ));
         }
@@ -749,7 +748,15 @@ impl LabMcpServer {
             Method::Delete => {
                 let wanted = params.revision_to_delete()?;
                 let file_id = service.file_to_delete(&owner, &uri, wanted).await?;
-                json!({ "file_id": file_id, "if_revision": wanted })
+                let mut selected = json!({ "file_id": file_id, "if_revision": wanted });
+                // `stash.delete` takes the owner as parameters.
+                let (kind, id) = super::file_stash::selected_stash_owner(Some(&context.meta))?;
+                for (name, value) in [("owner_kind", kind), ("owner_id", id)] {
+                    if let Some(value) = value {
+                        selected[name] = value.into();
+                    }
+                }
+                selected
             }
             Method::Write => {
                 let precondition = params.precondition()?;

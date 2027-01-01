@@ -8,7 +8,8 @@ use labby_auth::{VerifiedIdentity, auth_context::VerifiedOAuthGrant};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
 
-use super::{FileStashService, ResourceTarget, authorize_owner};
+use super::resource_ops::split_path;
+use super::{FileStashService, ResourceTarget, authorize_owner, search_key};
 use crate::access::{AccessRuntime, AuthorityCeiling};
 use crate::dispatch::error::ToolError;
 use crate::file_stash::{FileStashStatus, PrincipalId, Reader, StashChange, StashTold};
@@ -171,6 +172,11 @@ impl StashListener {
             ResourceTarget::Root => false,
             ResourceTarget::Tree(path) if path.is_empty() => !places.is_empty(),
             ResourceTarget::Tree(path) => places.iter().any(|(folder, name)| {
+                // A file answers to its name in any case, a folder only to its own.
+                let (wanted_folder, wanted_name) = split_path(path);
+                if folder == wanted_folder && search_key(name) == search_key(wanted_name) {
+                    return true;
+                }
                 let at = if folder.is_empty() {
                     name.clone()
                 } else {

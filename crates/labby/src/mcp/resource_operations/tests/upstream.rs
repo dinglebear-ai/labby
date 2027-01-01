@@ -72,6 +72,11 @@ impl ServerHandler for Disk {
             ("mem://open/wide", None) => json!({"resources": (0..60)
                 .map(|n| json!({"uri": format!("mem://open/wide/{n}"), "name": "n"}))
                 .collect::<Vec<_>>()}),
+            ("mem://", None) => json!({"resources": [{"uri": "mem://top.md", "name": "top"}]}),
+            ("mem://open/failing", None) => json!({"resources": [
+                {"uri": "mem://open/tree/docs/plan.md", "name": "plan.md"},
+                {"uri": "mem://open/failing/down", "name": "down"},
+            ]}),
             _ => return Err(ErrorData::invalid_params("no such directory", None)),
         };
         Ok(serde_json::from_value(listed).unwrap())
@@ -85,6 +90,7 @@ impl ServerHandler for Disk {
         let text = match request.uri.as_str() {
             "mem://open/tree/docs/plan.md" => "A plan for\nthe  Walrus.",
             "mem://open/tree/b%20b.txt" => "No animals.",
+            "mem://open/failing/down" => return Err(ErrorData::internal_error("down", None)),
             other => panic!("{other} is not text"),
         };
         Ok(
@@ -389,6 +395,13 @@ async fn a_server_is_searched_by_name_and_by_words() {
         ErrorCode::INVALID_PARAMS
     );
 
+    // Files that a failing server did not give are not passed over.
+    let mut failing = json!({"uri": uri("mem://open/failing"), "query": "walrus"});
+    let first = search(failing.clone()).await.unwrap();
+    assert_eq!(found(&first), ["mem://open/tree/docs/plan.md"]);
+    failing["cursor"] = first["nextCursor"].clone();
+    assert!(search(failing).await.unwrap_err().message.contains("down"));
+
     // A cursor that someone wrote leads to no other server.
     let of = crate::dispatch::file_stash::digest("labby-upstream-search-v1", [&*tree, "**", ""]);
     let place = json!([{"uri": "lab://upstream/other/mem://x", "cursor": null, "done": 0}]);
@@ -408,6 +421,12 @@ async fn a_server_is_searched_by_name_and_by_words() {
     }
     let missing = json!({"uri": uri("mem://open/none"), "glob": "**"});
     assert!(search(missing).await.is_err());
+
+    let all = json!({"expose_resources": ["mem://*"]});
+    let all = self::gateway(true, all).await;
+    let top = json!({"uri": uri("mem://"), "glob": "*.md"});
+    let top = all.root(Method::Search, top).await.unwrap();
+    assert_eq!(found(&top), ["mem://top.md"]);
 }
 
 #[tokio::test]
