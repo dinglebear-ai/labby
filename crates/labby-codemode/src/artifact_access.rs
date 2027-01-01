@@ -24,7 +24,7 @@ use files::{Body, base64_slice};
 pub(crate) const METADATA_DIR: &str = ".labby-artifact-metadata";
 /// Ends the name of the empty file beside the record of an automatic artifact.
 /// A listing reads it from the directory, without opening a record.
-const AUTOMATIC_ENDING: &str = ".auto";
+pub(crate) const AUTOMATIC_ENDING: &str = ".auto";
 /// The empty file that a run has once an artifact was saved in it on purpose.
 pub(crate) const DELIBERATE_MARKER: &str = "deliberate";
 
@@ -385,7 +385,7 @@ async fn dispatch_at(
 
 /// Whether a run's metadata names an artifact that is not an automatic copy.
 /// Runs from before the marker tell it by their records alone.
-fn holds_deliberate(metadata: &Path) -> bool {
+pub(crate) fn holds_deliberate(metadata: &Path) -> bool {
     if metadata.join(DELIBERATE_MARKER).exists() {
         return true;
     }

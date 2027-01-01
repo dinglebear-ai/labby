@@ -200,19 +200,16 @@ impl Drop for ActiveArtifactRun {
 /// Split runs, in their order, into those where an artifact was saved on
 /// purpose and those with automatic copies only.
 async fn by_intent(store_root: &Path, runs: Vec<String>) -> (Vec<String>, Vec<String>) {
-    let (mut deliberate, mut automatic) = (Vec::new(), Vec::new());
-    for name in runs {
-        let marker = store_root
-            .join(&name)
-            .join(crate::artifact_access::METADATA_DIR)
-            .join(crate::artifact_access::DELIBERATE_MARKER);
-        if tokio::fs::try_exists(marker).await.unwrap_or(false) {
-            deliberate.push(name);
-        } else {
-            automatic.push(name);
-        }
-    }
-    (deliberate, automatic)
+    let root = store_root.to_owned();
+    let all = runs.clone();
+    let split = tokio::task::spawn_blocking(move || {
+        runs.into_iter().partition(|name| {
+            let metadata = root.join(name).join(crate::artifact_access::METADATA_DIR);
+            crate::artifact_access::holds_deliberate(&metadata)
+        })
+    });
+    // When it cannot be told, none is taken for a mere copy.
+    split.await.unwrap_or((all, Vec::new()))
 }
 
 /// Core prune over an explicit store root (so tests need no `$LABBY_HOME`).

@@ -522,3 +522,23 @@ async fn automatic_copies_go_before_what_was_saved_on_purpose() {
         .unwrap();
     assert!(saved.exists() && !copy.exists());
 }
+
+#[tokio::test]
+async fn what_was_saved_before_runs_were_marked_is_not_taken_for_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (saved, newer) = ordered_runs(dir.path());
+    for path in [&saved, &newer] {
+        mark_run(path, "fixture-owner");
+        let metadata = path.join(crate::artifact_access::METADATA_DIR);
+        std::fs::write(metadata.join("a.json"), b"{}").unwrap();
+    }
+    let metadata = newer.join(crate::artifact_access::METADATA_DIR);
+    let copy = format!("a{}", crate::artifact_access::AUTOMATIC_ENDING);
+    std::fs::write(metadata.join(copy), []).unwrap();
+    let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+    let runs = vec![name(&saved), name(&newer)];
+    assert_eq!(
+        crate::artifacts::by_intent(dir.path(), runs).await,
+        (vec![name(&saved)], vec![name(&newer)])
+    );
+}
