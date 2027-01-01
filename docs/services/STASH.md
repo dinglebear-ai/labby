@@ -734,6 +734,10 @@ file, so of two writers that read the same revision only one succeeds. The other
 the current revision and has changed nothing. The replaced content stays as an
 [older version](#older-versions).
 
+A file that deletes itself keeps its remaining time when it is written this way, except
+that a write in a temp folder leaves it at least 7 days. A file there that does not
+expire goes on lasting. The time is in `_meta["ai.dinglebear.labby/expires-at"]`.
+
 What it refuses:
 
 - **Deleting.** Labby asks the person before it deletes a file, and only

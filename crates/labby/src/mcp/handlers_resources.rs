@@ -254,7 +254,7 @@ fn classify_regular_upstream_resource_templates_with(
 }
 
 #[cfg(any(feature = "gateway", test))]
-fn is_ui_resource_uri(uri: &str) -> bool {
+pub(super) fn is_ui_resource_uri(uri: &str) -> bool {
     uri.get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ui://"))
 }

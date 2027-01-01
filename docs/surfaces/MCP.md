@@ -864,14 +864,20 @@ Labby announces `io.modelcontextprotocol/resource-operations` with
 draft's: `-32602` with `notFound` or `invalidUri`, `-32010` with `revisionMismatch` or
 `alreadyExists` and `currentRevision`, and `-32011` with `notSupported`.
 
+A listing or search continues while it returns `nextCursor`. One search request looks at
+up to 2,000 files, so a page can be empty and still not be the last.
+
 **The Stash.** Addresses, access and limits are in
 [Files and folders as MCP resources](../services/STASH.md#files-and-folders-as-mcp-resources).
 
 **Connected servers.** The same methods work on `lab://upstream/<name>/<uri>` when that
 server declares the extension itself. Labby checks the route, `proxy_resources`,
 `expose_resources` and the caller's scope, leaves children it does not expose out of
-listings, and puts its own addresses in the answer. Three things do not work there:
+listings, puts its own addresses in the answer and removes `ai.dinglebear.labby/` keys
+that the server set. These things do not work there:
 
+- Writes and deletes when `expose_tools` limits the server to some tools. Changing its
+  resources would get around that limit, so the answer is `notSupported`.
 - Search. Labby would have to read every resource to answer.
 - Servers each person signs in to with OAuth. Extension requests go over
   connections that carry nobody's sign-in, so they answer `notSupported`.

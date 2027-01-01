@@ -39,6 +39,11 @@ const DIRECTORY_READ: &str = "directoryRead";
 pub(crate) const REVISION_META: &str = "io.modelcontextprotocol/resource-revision";
 /// The address that stays the file's when it is moved or renamed.
 const FILE_META: &str = "ai.dinglebear.labby/file";
+/// When the file deletes itself.
+const EXPIRES_META: &str = "ai.dinglebear.labby/expires-at";
+/// Longest revision of a connected server that an error message repeats.
+#[cfg(feature = "gateway")]
+const MAX_REVISION_IN_MESSAGE: usize = 256;
 const SNIPPET_META: &str = "ai.dinglebear.labby/snippet";
 const DIRECTORY_TYPE: &str = "inode/directory";
 /// Provisional codes of the specification.
@@ -252,6 +257,9 @@ fn resource(entry: ResourceEntry) -> Value {
                 resource["annotations"] = json!({ "lastModified": at.to_string() });
             }
             meta.insert(FILE_META.into(), file.file_uri.into());
+            if let Some(Ok(at)) = file.expires_at.map(jiff::Timestamp::from_second) {
+                meta.insert(EXPIRES_META.into(), at.to_string().into());
+            }
             if let Some(revision) = entry.revision {
                 meta.insert(REVISION_META.into(), revision.into());
             }
@@ -401,6 +409,7 @@ pub(crate) fn code_mode_error(error: &ErrorData) -> ToolError {
     };
     let mut message = error.message.to_string();
     if let Some(current) = text("currentRevision")
+        && current.len() <= MAX_REVISION_IN_MESSAGE
         && !message.contains(current)
     {
         message.push_str(&format!(" (currentRevision: {current})"));
@@ -468,6 +477,7 @@ impl LabMcpServer {
 
     /// List a directory of the Stash or of a connected server. `None` leaves
     /// the request to Skills, which share the method.
+    #[cfg(feature = "skills")]
     pub(crate) async fn list_resource_directory(
         &self,
         params: &Value,

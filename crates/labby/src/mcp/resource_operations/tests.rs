@@ -198,7 +198,7 @@ async fn off_by_default_and_then_absent() {
         .file_stash_resources(&stash.context("lab"))
         .await
         .unwrap();
-    assert!(listed.is_empty());
+    assert_eq!(listed, Vec::new());
 }
 
 #[tokio::test]

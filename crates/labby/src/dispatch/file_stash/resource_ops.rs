@@ -100,6 +100,8 @@ pub(crate) struct FileFacts {
     pub(crate) modified_at: i64,
     /// Its lasting address, whatever its folder and name become.
     pub(crate) file_uri: String,
+    /// When it deletes itself, in Unix seconds.
+    pub(crate) expires_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -263,10 +265,15 @@ fn file_entry(uri: String, file: &FileView) -> ResourceEntry {
         name: file.display_name.clone(),
         revision: Some(file_revision(file)),
         file: Some(FileFacts {
-            content_type: file.content_type.clone(),
+            content_type: if is_inode_type(&file.content_type) {
+                "application/octet-stream".to_owned()
+            } else {
+                file.content_type.clone()
+            },
             size_bytes: file.size_bytes,
             modified_at: file.updated_at,
             file_uri: file.uri.clone(),
+            expires_at: file.expires_at,
         }),
         snippet: None,
     }
@@ -318,6 +325,15 @@ fn decode_cursor<T: serde::de::DeserializeOwned>(
     Ok(Some(cursor.at))
 }
 
+/// Types that say what a path is and not what is in it. The extension marks a
+/// folder with one, so a file must not have any.
+fn is_inode_type(content_type: &str) -> bool {
+    content_type
+        .trim_start()
+        .get(..6)
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("inode/"))
+}
+
 /// The type to store: what the caller named, else what the file had, else what
 /// its name says, else plain text for text. Only checked UTF-8 is stored as a
 /// document that `stash.read_text` reads.
@@ -333,9 +349,14 @@ fn type_to_store(contents: &NewContents, had: Option<&str>, filename: &str) -> O
             })
         })
         .transpose()?;
+    if named.as_deref().is_some_and(is_inode_type) {
+        return Err(ResourceOpError::InvalidParams(
+            "mimeType must not be an inode type: those mark folders".into(),
+        ));
+    }
     let wanted = named
         .or_else(|| {
-            had.filter(|had| *had != "application/octet-stream")
+            had.filter(|had| *had != "application/octet-stream" && !is_inode_type(had))
                 .map(str::to_owned)
         })
         .or_else(|| {
@@ -354,6 +375,19 @@ fn type_to_store(contents: &NewContents, had: Option<&str>, filename: &str) -> O
         }
         wanted => Ok(stored_type(wanted.as_deref(), filename)?),
     }
+}
+
+/// How long the file lasts after a write, in seconds. A file that deletes itself
+/// keeps its time when it is rewritten, but a write in a temporary folder gives it
+/// at least the time a new file gets there. One that lasts goes on lasting.
+fn lifetime(replaces: Option<&FileView>, folder: &str) -> Option<u32> {
+    let temporary = is_temp_folder(folder).then_some(files::TEMP_FOLDER_SECONDS);
+    let Some(file) = replaces else {
+        return temporary;
+    };
+    let left = (file.expires_at? - unix_now()).max(1);
+    let left = u32::try_from(left).unwrap_or(u32::MAX);
+    Some(left.max(temporary.unwrap_or(0)))
 }
 
 impl FileStashService {
@@ -873,12 +907,7 @@ impl FileStashService {
         )?;
         let mut metadata = UploadMetadata {
             content_type: content_type.clone(),
-            // A file that deletes itself keeps its time when it is rewritten.
-            retain_seconds: replaces
-                .as_ref()
-                .and_then(|file| file.expires_at)
-                .map(|at| u32::try_from((at - unix_now()).max(1)).unwrap_or(u32::MAX))
-                .or_else(|| is_temp_folder(&folder).then_some(files::TEMP_FOLDER_SECONDS)),
+            retain_seconds: lifetime(replaces.as_ref(), &folder),
             folder: folder.clone(),
             saved_by,
             replace: false,
@@ -907,6 +936,7 @@ impl FileStashService {
                         folder.clone_from(&file.folder);
                         name.clone_from(&file.display_name);
                         metadata.folder.clone_from(&file.folder);
+                        metadata.retain_seconds = lifetime(Some(&file), &file.folder);
                         replaces = Some(file);
                     }
                     if attempt == NAME_ATTEMPTS {
@@ -946,9 +976,13 @@ impl FileStashService {
         // What this write stored, even if another one followed it already. The
         // file may be gone or hidden by now, or the store busy, and none of that
         // makes the write a failure.
-        let (name, modified_at) = match self.metadata(principal, &file_id).await {
-            Ok(file) => (file.display_name, file.updated_at),
-            Err(_) => (name, unix_now()),
+        let (name, modified_at, expires_at) = match self.metadata(principal, &file_id).await {
+            Ok(file) => (file.display_name, file.updated_at, file.expires_at),
+            Err(_) => {
+                let now = unix_now();
+                let expires_at = metadata.retain_seconds.map(|left| now + i64::from(left));
+                (name, now, expires_at)
+            }
         };
         let revision = revision_of(&file_id, &blob_key, &content_type);
         Ok(WrittenResource {
@@ -961,6 +995,7 @@ impl FileStashService {
                     size_bytes: size,
                     modified_at,
                     file_uri: format!("{FILES_PREFIX}{file_id}"),
+                    expires_at,
                 }),
                 snippet: None,
             },

@@ -580,7 +580,10 @@ async fn shared_files_are_read_only_and_name_no_folder() {
             .await,
         std::slice::from_ref(&uri)
     );
-    assert!(reader.listed(agents, "stash://me/tree").await.is_empty());
+    assert_eq!(
+        reader.listed(agents, "stash://me/tree").await,
+        Vec::<String>::new()
+    );
     let stat = agents.stat_resource(&reader.owner, &uri).await.unwrap();
     assert_eq!(stat.revision.as_ref(), Some(&file.revision));
     let write = Precondition::Revision(file.revision.clone());
@@ -589,7 +592,10 @@ async fn shared_files_are_read_only_and_name_no_folder() {
         Err(ResourceOpError::NotSupported(_))
     ));
     desk.hide(&file).await;
-    assert!(reader.listed(agents, "stash://me/shared").await.is_empty());
+    assert_eq!(
+        reader.listed(agents, "stash://me/shared").await,
+        Vec::<String>::new()
+    );
 }
 
 /// Names that a file, a folder or an upload already has.
@@ -719,21 +725,55 @@ async fn what_cannot_be_written_says_so() {
     assert_eq!(desk.content("stash://me/tree/a/one.md").await, "1");
 }
 
+/// Rewriting a file never makes it go sooner than its writer would expect.
 #[tokio::test]
-async fn a_temporary_file_keeps_its_end_when_it_is_rewritten() {
+async fn how_long_a_file_lasts_after_it_is_rewritten() {
+    const WEEK: i64 = files::TEMP_FOLDER_SECONDS as i64;
     let desk = desk(50).await;
-    let first = desk.create("temp/note.md", "1").await;
-    let expires = async || {
-        let file = desk.person.metadata(&desk.owner, &id_of(&first)).await;
-        file.unwrap().expires_at
+    for (folder, had, lasts) in [
+        ("temp", Some(60), Some(WEEK)),
+        ("temp", Some(2 * WEEK), Some(2 * WEEK)),
+        ("notes", Some(3600), Some(3600)),
+        ("notes", None, None),
+    ] {
+        let name = format!("{}.md", had.unwrap_or_default());
+        let mut save = serde_json::json!({"filename": name, "folder": folder, "content": "1"});
+        if let Some(had) = had {
+            save["expires_in_seconds"] = had.into();
+        }
+        desk.act("stash.save_text", save).await;
+        let uri = format!("stash://me/tree/{folder}/{name}");
+        let stat = desk.agents.stat_resource(&desk.owner, &uri).await.unwrap();
+        let write = Precondition::Revision(stat.revision.unwrap());
+        let written = desk.write(&uri, text("2"), write).await.unwrap();
+        let left = written.entry.file.unwrap().expires_at;
+        let left = left.map(|at| at - unix_now());
+        assert_eq!(left.is_some(), lasts.is_some(), "{uri}");
+        assert!(
+            (left.unwrap_or_default() - lasts.unwrap_or_default()).abs() <= 5,
+            "{uri}: {left:?}"
+        );
+    }
+}
+
+/// The extension marks folders with this type, so no file may have it.
+#[tokio::test]
+async fn a_file_does_not_pass_for_a_folder() {
+    let desk = desk(50).await;
+    let folder = NewContents {
+        content_type: Some("inode/directory".into()),
+        ..text("x")
     };
-    let before = expires().await.expect("a file in temp ends");
-    desk.write(
-        "stash://me/tree/temp/note.md",
-        text("2"),
-        Precondition::Revision(first.revision.clone()),
+    let uri = "stash://me/tree/trap";
+    assert!(matches!(
+        desk.write(uri, folder, Precondition::Absent).await,
+        Err(ResourceOpError::InvalidParams(_))
+    ));
+    desk.act(
+        "stash.save_file",
+        serde_json::json!({"filename": "trap", "data": "eA==", "content_type": "inode/directory"}),
     )
-    .await
-    .unwrap();
-    assert!((expires().await.unwrap() - before).abs() <= 2);
+    .await;
+    let stat = desk.agents.stat_resource(&desk.owner, uri).await.unwrap();
+    assert_eq!(stat.file.unwrap().content_type, "application/octet-stream");
 }

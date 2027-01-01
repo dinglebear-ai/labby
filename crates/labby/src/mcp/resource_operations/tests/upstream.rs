@@ -53,6 +53,7 @@ impl ServerHandler for Disk {
         Ok(serde_json::from_value(json!({"resources": [
             {"uri": "mem://open/a", "name": "a"},
             {"uri": "mem://closed/b", "name": "b"},
+            {"uri": "UI://app", "name": "app"},
         ]}))
         .unwrap())
     }
@@ -68,16 +69,31 @@ impl ServerHandler for Disk {
             return Err(ErrorData::new(
                 PRECONDITION_FAILED,
                 "stale",
-                Some(json!({"reason": "revisionMismatch", "uri": uri, "currentRevision": "7"})),
+                Some(json!({
+                    "reason": "revisionMismatch", "uri": "stash://me/tree/other",
+                    "currentRevision": "7",
+                })),
+            ));
+        }
+        if params["ifMatch"] == "broken" {
+            return Err(ErrorData::internal_error(
+                "broken",
+                Some(json!({"at": "once"})),
             ));
         }
         Ok(CustomResult::new(match request.method.as_str() {
             "resources/stat" => json!({
-                "resource": {"uri": uri, "name": "a"}, "revision": "1", "cacheScope": "public",
+                "resource": {"uri": uri, "name": "a", "_meta": {
+                    "ai.dinglebear.labby/file": "stash://me/files/forged", "its/own": 1,
+                }},
+                "revision": "1", "cacheScope": "public",
             }),
             "resources/write" => json!({
                 "resource": {"uri": uri, "name": "a"}, "revision": "2",
-                "changes": [{"uri": uri, "effect": "updated", "revision": "2"}],
+                "changes": [
+                    {"uri": uri, "effect": "updated", "revision": "2"},
+                    {"uri": "mem://closed/b", "effect": "updated", "revision": "2"},
+                ],
             }),
             "resources/delete" => json!({"changes": [{"uri": uri, "effect": "deleted"}]}),
             other => panic!("{other}"),
@@ -132,8 +148,10 @@ async fn gateway(declares: bool, extra: Value) -> Gateway {
             runtime,
         ),
     );
-    let mut config = crate::config::LabConfig::default();
-    config.upstream = vec![upstream];
+    let mut config = crate::config::LabConfig {
+        upstream: vec![upstream],
+        ..Default::default()
+    };
     config.code_mode.enabled = true;
     manager
         .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -202,10 +220,13 @@ async fn operations_reach_the_server_under_its_own_addresses() {
             .unwrap();
         assert_eq!(stat["resource"]["uri"], file, "{mode}");
         assert_eq!(stat["cacheScope"], "private");
+        // Labby's own keys are not the server's to set.
+        assert_eq!(stat["resource"]["_meta"], json!({"its/own": 1}));
         let write = json!({"uri": file, "contents": {"text": "x"}, "ifMatch": "1"});
         let written = gateway.root(Method::Write, write).await.unwrap();
         assert_eq!(written["resource"]["uri"], file);
         assert_eq!(written["changes"][0]["uri"], file);
+        assert_eq!(written["changes"].as_array().unwrap().len(), 1);
         let delete = json!({"uri": file, "ifMatch": "2"});
         let deleted = gateway.root(Method::Delete, delete).await.unwrap();
         assert_eq!(deleted["changes"][0]["uri"], file);
@@ -217,6 +238,10 @@ async fn operations_reach_the_server_under_its_own_addresses() {
         let told = code_mode_error(&error);
         assert_eq!(told.kind(), "conflict");
         assert!(told.user_message().contains('7'));
+
+        let broken = json!({"uri": file, "contents": {"text": "x"}, "ifMatch": "broken"});
+        let error = gateway.root(Method::Write, broken).await.unwrap_err();
+        assert_eq!(error.data.unwrap()["side_effects"], "unknown");
 
         // A listing leaves out what the gateway does not expose.
         let listed = gateway
@@ -249,6 +274,7 @@ async fn routes_exposure_and_scopes_hold_for_every_operation() {
             json!({"uri": uri("mem://open/../closed/b")}),
         ),
         (McpRouteScope::Root, None, json!({"uri": uri("ui://open")})),
+        (McpRouteScope::Root, None, json!({"uri": uri("UI://open")})),
         (
             McpRouteScope::Root,
             None,
@@ -286,6 +312,56 @@ async fn servers_that_cannot_serve_it_are_told_apart() {
     let hidden = gateway(true, json!({"proxy_resources": false})).await;
     let error = hidden.root(Method::Stat, file).await.unwrap_err();
     assert_eq!(reason(&error), (-32602, "notFound"));
+}
+
+/// A server limited to some tools can be read here and not changed.
+#[tokio::test]
+async fn limited_tools_are_not_got_around() {
+    switch(true);
+    let write = json!({"uri": uri("mem://open/a"), "contents": {"text": "x"}, "ifMatch": "1"});
+    let delete = json!({"uri": uri("mem://open/a"), "ifMatch": "1"});
+    let limited = gateway(true, json!({"expose_tools": ["safe_read"]})).await;
+    limited.root(Method::Stat, delete.clone()).await.unwrap();
+    for (method, params) in [(Method::Write, write.clone()), (Method::Delete, delete)] {
+        let error = limited.root(method, params).await.unwrap_err();
+        assert_eq!(reason(&error), (-32011, "notSupported"));
+    }
+    let open = gateway(true, json!({"expose_tools": ["*"]})).await;
+    open.root(Method::Write, write).await.unwrap();
+}
+
+/// A server that needs each person's sign-in, and a connection bound to a project.
+#[tokio::test]
+async fn sign_in_servers_and_project_connections_are_refused() {
+    use crate::mcp::bound_access::ProjectAccessObservation;
+    switch(true);
+    let file = json!({"uri": uri("mem://open/a")});
+    let oauth = json!({"oauth": {
+        "mode": "authorization_code_pkce", "registration": {"strategy": "dynamic"},
+    }});
+    let signed_in = gateway(true, oauth).await;
+    let error = signed_in
+        .root(Method::Stat, file.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&error), (-32011, "notSupported"));
+
+    let gateway = gateway(true, json!({})).await;
+    let running = run(gateway.server(McpRouteScope::Root));
+    let mut context = RequestContext::new(NumberOrString::Number(1), running.peer().clone());
+    let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+    parts
+        .extensions
+        .insert(ProjectAccessObservation::Unavailable);
+    context.extensions.insert(parts);
+    for address in [file, json!({"uri": "stash://me"})] {
+        let error = running
+            .service()
+            .resource_operation(Method::Stat, address, &context)
+            .await
+            .unwrap_err();
+        assert_eq!(reason(&error), (-32602, "notFound"));
+    }
 }
 
 /// Code Mode reaches the same operations, and a narrowed run does not.

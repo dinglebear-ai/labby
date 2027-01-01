@@ -160,7 +160,8 @@ Inside the sandbox:
   `stash://me/...` and `lab://upstream/<name>/<uri>`. They fail with `not_found` while
   it is off. A write takes `ifMatch` or `ifNoneMatch: "*"` and fails with `conflict`,
   naming the current revision, when the resource changed. Instead of text it takes
-  `{ text | blob, mimeType }`. Writes and deletes count as tool calls, appear in the
+  `{ text | blob, mimeType }`. A listing or search has more while it returns a
+  `nextCursor`, even when its page is empty. Writes and deletes count as tool calls, appear in the
   run's trace, and are refused in a read-only run.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
   exposed MCP Prompt through the same exposure and OAuth-subject policy as the

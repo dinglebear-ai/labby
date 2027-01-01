@@ -20,7 +20,24 @@ use crate::mcp::bound_access::{ProjectExecutionBinding, project_execution_bindin
 use crate::mcp::context::{
     auth_context_from_extensions, code_mode_read_scope_allowed, tool_execute_scope_allowed,
 };
+use crate::mcp::handlers_resources::is_ui_resource_uri;
 use crate::mcp::server::LabMcpServer;
+
+/// Labby's own keys in `_meta`. A server that sets one would speak for Labby, for
+/// example by naming a file of the person's Stash.
+const OWN_META_PREFIX: &str = "ai.dinglebear.labby/";
+
+fn drop_own_meta(value: &mut Value) {
+    if let Some(Value::Object(meta)) = value.get_mut("_meta") {
+        meta.retain(|key, _| !key.starts_with(OWN_META_PREFIX));
+    }
+}
+
+/// Whether the server's tools are limited to some. A write or delete through a
+/// resource must not get around that.
+fn limits_tools(expose_tools: Option<&[String]>) -> bool {
+    expose_tools.is_some_and(|tools| !tools.iter().any(|tool| tool == "*"))
+}
 
 /// Put the server's name back on the addresses it answered with.
 fn qualify(value: &mut Value, prefix: &str) {
@@ -30,12 +47,17 @@ fn qualify(value: &mut Value, prefix: &str) {
 }
 
 fn qualify_result(result: &mut Value, prefix: &str) {
+    drop_own_meta(result);
     if let Some(resource) = result.get_mut("resource") {
+        drop_own_meta(resource);
         qualify(resource, prefix);
     }
     for list in ["changes", "resources"] {
         if let Some(Value::Array(items)) = result.get_mut(list) {
-            items.iter_mut().for_each(|item| qualify(item, prefix));
+            for item in items {
+                drop_own_meta(item);
+                qualify(item, prefix);
+            }
         }
     }
     if let Some(scope) = result.get_mut("cacheScope") {
@@ -74,7 +96,7 @@ impl LabMcpServer {
             || (method.changes() && !self.route_scope.exposes_tools())
             || !self.route_scope.allows_upstream(name)
             || !self.route_team_credential_valid(name).await
-            || native.starts_with("ui://")
+            || is_ui_resource_uri(native)
         {
             return refuse(ResourceOpError::NotFound);
         }
@@ -96,6 +118,11 @@ impl LabMcpServer {
         if method.changes() && !tool_execute_scope_allowed(auth) {
             return Err(needs_write_scope(method, uri));
         }
+        if method.changes() && limits_tools(config.expose_tools.as_deref()) {
+            return refuse(not_supported(
+                "this server's tools are limited by expose_tools, so its resources can only be read",
+            ));
+        }
         if method == Method::Search {
             return refuse(not_supported(
                 "a connected server's resources cannot be searched; list its directories instead",
@@ -112,10 +139,15 @@ impl LabMcpServer {
         let call_error = |error| {
             let mut error =
                 crate::mcp::extension_proxy::extension_call_error(name, method.name(), &error);
-            if let Some(data) = &mut error.data
-                && data.get("uri").and_then(Value::as_str) == Some(native)
-            {
-                data["uri"] = uri.into();
+            if let Some(Value::Object(data)) = &mut error.data {
+                // The server knows its own address only, and must not name others.
+                if data.contains_key("uri") {
+                    data.insert("uri".into(), uri.into());
+                }
+                // Without a reason from the server, a change may have happened.
+                if method.changes() && !data.contains_key("reason") {
+                    data.entry("side_effects").or_insert("unknown".into());
+                }
             }
             error
         };
@@ -156,14 +188,15 @@ impl LabMcpServer {
             })?
             .map_err(call_error)?
             .0;
-        if let Some(Value::Array(children)) = result.get_mut("resources") {
-            // A listing must not show what a read would refuse.
-            children.retain(|child| {
-                child
-                    .get("uri")
-                    .and_then(Value::as_str)
-                    .is_some_and(|uri| resource_exposed(&policy, uri) && !uri.starts_with("ui://"))
-            });
+        for list in ["changes", "resources"] {
+            if let Some(Value::Array(children)) = result.get_mut(list) {
+                // An answer must not show what a read would refuse.
+                children.retain(|child| {
+                    child.get("uri").and_then(Value::as_str).is_some_and(|uri| {
+                        resource_exposed(&policy, uri) && !is_ui_resource_uri(uri)
+                    })
+                });
+            }
         }
         qualify_result(&mut result, &format!("lab://upstream/{name}/"));
         Ok(result)

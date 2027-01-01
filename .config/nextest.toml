@@ -69,6 +69,7 @@ filter = '''package(labby) & (
     | binary(=cli_mcp)
     | binary(=codemode_qualification)
     | binary(=e2e_coverage_report)
+    | binary(=filesystem_conflict_conformance)
     | binary(=gateway_auto_reconnect)
     | binary(=lifecycle_conformance)
     | binary(=linked_labby_e2e)

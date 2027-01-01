@@ -205,6 +205,8 @@ Where the operator turned on the experimental filesystems extension, a Stash is 
 a folder tree: `codemode.listDirectory("stash://me/tree")`,
 `codemode.searchResources("stash://me/tree", { glob: "**/*.md", query: "words" })`,
 `codemode.statResource(uri)`, and `codemode.readResource(uri)` on the returned URIs.
+Pass a returned `nextCursor` as `{ cursor }` until there is none: a search page can
+be empty and still have more after it.
 To change a file, keep the `revision` from `statResource` and pass it:
 `codemode.writeResource(uri, text, { ifMatch: revision })`, or
 `{ ifNoneMatch: "*" }` for a new file. A `conflict` error means the file changed:

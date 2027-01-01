@@ -95,7 +95,7 @@ impl Connection {
 
 fn revision_in(result: &Value) -> String {
     let revision = result["revision"].as_str().expect("a revision");
-    assert!(!revision.is_empty());
+    assert_ne!(revision, "");
     revision.to_owned()
 }
 
