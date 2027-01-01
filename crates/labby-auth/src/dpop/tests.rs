@@ -114,7 +114,7 @@ fn each_failed_check_is_refused() {
         ),
     ];
     assert!(check(&proof_with(|_, _| {}), Some("token")).is_ok());
-    let fraction = proof_with(|_, c| c["iat"] = (NOW as f64 + 0.5).into());
+    let fraction = proof_with(|_, c| c["iat"] = 1_800_000_000.5_f64.into());
     assert!(check(&fraction, Some("token")).is_ok());
     for (index, (edit, expected)) in cases.into_iter().enumerate() {
         assert_eq!(
