@@ -137,6 +137,7 @@ impl UpstreamPool {
             .write()
             .await
             .remove(&(upstream.to_owned(), subject.to_owned()));
+        self.subject_extensions.forget(upstream, subject);
         let generic_connection = {
             let matches = self
                 .generic_oauth_subjects

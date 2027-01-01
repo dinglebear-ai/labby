@@ -624,8 +624,8 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   keys. When several upstreams declare one key, Labby keeps the settings
   entries they all agree on and drops the rest (a single declarer's settings
   pass unchanged), so the result does not depend on upstream order. An
-  upstream contributes once it has been connected; OAuth subject-scoped
-  upstreams do not contribute. A discover result that includes upstream keys
+  upstream contributes once it has been connected. One that each person signs
+  in to contributes only to the person whose own connection declared the key. A discover result that includes upstream keys
   has `ttlMs: 0` and private cache scope.
 - **Client capabilities.** The client's own extension and `experimental` keys
   (Labby-owned ones excepted, but label keys included) reach the upstream: per request in `_meta`
@@ -646,6 +646,15 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   declared stays `-32601`. The upstream's own JSON-RPC errors come back
   unchanged. The stdio bridge forwards these requests to the daemon, so it
   routes the same way.
+- **Sign-in per person.** A request for an upstream with OAuth goes out on the
+  connection of the caller's own sign-in (a Team route uses its Team's), never
+  another person's and never the shared one. Labby learns what such an upstream
+  declares when it connects it for that person. A request that names an upstream
+  not connected yet, or whose method no known upstream declares, connects the
+  caller's own upstreams to find out first.
+- **Code Mode.** A script calls `codemode.request(upstream, method, params)`; see
+  [Code Mode](../dev/CODE_MODE.md#extension-methods). It can't receive an
+  extension's notifications, because a run has nothing that listens.
 - **Notifications.** An upstream notification in an extension namespace
   (`notifications/name/...` or `notifications/vendor/name/...`) reaches a client
   only if that client declared the extension, tagged with
@@ -653,14 +662,41 @@ enabled [optional extension](#optional-extensions)) are not passed through: Labb
   sent during a relayed request go to that request's client. Notifications on an
   upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
   shared pooled connection, go to persistent legacy sessions whose route
-  exposes the upstream. A `subscriptions/listen` stream carries only
-  notifications its filter names, so other extensions' notifications do not
-  reach modern listeners. Events is the exception: a listener that sets
-  SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
+  exposes the upstream. A 2026-07-28 client asks for them with the extension's
+  own field in its `subscriptions/listen` filter, such as `fooListChanged`:
+  see [Extension fields](#extension-fields-in-subscriptionslisten). Labby answers
+  for Events itself: a listener that sets SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
   when an upstream's event types change (see
   [Agent Notifications](../dev/AGENT_NOTIFICATIONS.md#list-changes)); event
   occurrences travel on `events/stream`. The stdio bridge relays these to its
   own client.
+
+### Extension fields in `subscriptions/listen`
+
+Labby can't know what an extension's filter field means, so it passes on up to
+32 fields that it doesn't know and that are set to `true`. For as long as the
+client listens, each upstream that declared an extension the client declared too
+gets a `subscriptions/listen` stream of its own with those fields, and for an
+upstream with OAuth that stream uses the listening person's sign-in. Each notice
+in a namespace of one of the client's extensions comes back on the client's
+stream, tagged with its upstream. Lost streams are opened again, and every 30
+seconds Labby looks for upstreams connected or changed since.
+
+Four limits follow:
+
+- Labby has to confirm the filter before it knows who is asking. A confirmed
+  field means that it was passed on, not that an upstream will send anything. A
+  field is left out when no upstream on the route could know it.
+- Notices sent while a stream is down, or before it is open, are not repeated.
+- A local (stdio) upstream, and one on the pooled path, is heard on its shared
+  connection, which doesn't say which extensions this client has. An upstream
+  that sends notices only to clients that declared the extension stays silent
+  there.
+- An upstream on an older protocol version has no such stream. Its shared
+  connection's notices reach a listener whose field is named after the
+  notification (`fooListChanged` for `notifications/foo/list_changed`) or like
+  the extension's key. For an older upstream with OAuth there is no shared
+  connection, so its notices don't arrive.
 
 ## Supported Product Boundary
 

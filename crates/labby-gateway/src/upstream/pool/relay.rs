@@ -5115,6 +5115,7 @@ mod tests {
                         "example/do" => pool
                             .custom_request_relayed(
                                 config,
+                                None,
                                 rmcp::model::CustomRequest::new("example/do", None),
                                 downstream,
                                 id,
@@ -5337,6 +5338,7 @@ mod tests {
         let extension = pool
             .custom_request_relayed(
                 &config,
+                None,
                 rmcp::model::CustomRequest::new("com.example/lookup", None),
                 gw_server.peer().clone(),
                 RequestId::Number(1),

@@ -1025,6 +1025,13 @@ contract. Pool side (`upstream/pool/extensions.rs`):
   connections. In-process services and OAuth subject-scoped upstreams are left
   out, so one caller's identity never shapes another caller's advertisement or
   routing. Lazy upstreams appear once connected.
+- `extension_subjects.rs` keeps what each person's own connection to an OAuth
+  upstream declared, per `(upstream, subject)`. It outlives an idle connection
+  and goes with the sign-in or a configuration change.
+  `declared_extensions_of(config, subject)` connects if needed and returns one
+  upstream's declaration, including extensions that Labby implements.
+  `relay_extension_notices` holds the stream behind a listening client's
+  extension fields.
 - The relay keeps the caller's extension and `experimental` keys in its
   capability projection. Relay connections are keyed by a SHA-256 fingerprint
   of the canonical (sorted) projection, so the key is bounded and independent
@@ -1033,6 +1040,7 @@ contract. Pool side (`upstream/pool/extensions.rs`):
   capability-call path as other proxied requests: one deadline for the permit
   wait and the call, cancellation, the response-size cap, breaker and usage
   records, the [429 hold](#rate-limits-http-429) and error passthrough.
+  `subject_scoped_custom_request` is the same on one person's own connection.
   `custom_request_relayed` has the timeout, cancellation, response-size cap and
   error passthrough, but records no breaker result and no hold.
 - A relay connection forwards an upstream's extension notification only when

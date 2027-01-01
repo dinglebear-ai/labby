@@ -69,7 +69,7 @@ fn validated_lazy_entry(config: &UpstreamConfig) -> Option<super::super::types::
 }
 
 impl UpstreamPool {
-    pub(super) fn upstream_config_matches(&self, config: &UpstreamConfig) -> bool {
+    pub fn upstream_config_matches(&self, config: &UpstreamConfig) -> bool {
         let fingerprint = crate::gateway::code_mode::catalog_cache::fingerprint(config);
         self.upstream_config_fingerprints
             .get(&config.name)

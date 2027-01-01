@@ -682,7 +682,7 @@ impl ServerHandler for LabMcpServer {
         self.add_inbox_binding(&context, &mut info);
         #[cfg(feature = "gateway")]
         caller_view
-            .merge_upstream_extensions(&mut info.capabilities)
+            .merge_upstream_extensions(&mut info.capabilities, &context)
             .await;
         // RMCP adapts subsequent request validation and wire behavior from the
         // negotiated peer version. Echo the requested version because every
@@ -1047,7 +1047,7 @@ impl ServerHandler for LabMcpServer {
         // upstreams are connected now; never let a client reuse them.
         #[cfg(feature = "gateway")]
         if caller_view
-            .merge_upstream_extensions(&mut result.capabilities)
+            .merge_upstream_extensions(&mut result.capabilities, &context)
             .await
         {
             result.ttl_ms = 0;
@@ -1061,14 +1061,16 @@ impl ServerHandler for LabMcpServer {
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
         let mut accepted = requested.clone();
-        // The only extension field Labby honors is SEP-3415's
-        // `eventsListChanged`, and only where it advertises Events.
+        // Labby itself honors SEP-3415's `eventsListChanged`, where it
+        // advertises Events. Fields it doesn't know go to connected servers.
         #[cfg(feature = "gateway")]
         {
             let events = self.events_visible();
-            accepted
-                .extensions
-                .retain(|key, _| events && key == super::agent_events::EVENTS_LIST_CHANGED_FILTER);
+            let passed_on = self.accepted_extension_fields(requested);
+            accepted.extensions.retain(|key, _| {
+                (events && key == super::agent_events::EVENTS_LIST_CHANGED_FILTER)
+                    || passed_on.contains(key)
+            });
         }
         #[cfg(not(feature = "gateway"))]
         accepted.extensions.clear();
@@ -1148,12 +1150,18 @@ impl ServerHandler for LabMcpServer {
                 ),
             ));
         }
-        let registered = crate::mcp::peers::RegisteredPeer::from_subscription(
+        let mut registered = crate::mcp::peers::RegisteredPeer::from_subscription(
             context.sink().clone(),
             context.request_context().ct.clone(),
             owner,
             contract,
             last_contract,
+        );
+        registered.listener_capabilities = Arc::new(
+            context
+                .request_context()
+                .client_capabilities()
+                .unwrap_or_default(),
         );
         let registration_id = registered.registration_id;
         peers.push(registered.clone());
@@ -1193,10 +1201,17 @@ impl ServerHandler for LabMcpServer {
             work.only_listens();
         }
         let stopping = &self.peers.stopping;
+        #[cfg(feature = "gateway")]
+        let notices = Box::pin(caller_view.relay_extension_notices(&context));
+        #[cfg(not(feature = "gateway"))]
+        let notices = std::future::pending::<()>();
         tokio::select! {
             () = context.cancelled() => {}
             () = stopping.cancelled() => {}
+            () = notices => {}
         }
+        #[cfg(feature = "gateway")]
+        self.finish_stateless_relay_session().await;
 
         let mut peers = self.peers.write().await;
         peers.retain(|registered| registered.registration_id != registration_id);

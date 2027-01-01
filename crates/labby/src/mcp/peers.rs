@@ -60,6 +60,9 @@ pub struct RegisteredPeer {
     /// `resources/subscribe` requests can find it. `None` for modern
     /// `subscriptions/listen` registrations.
     pub(crate) legacy_session: Option<u64>,
+    /// What the client of a `subscriptions/listen` stream declared with that
+    /// request. A legacy session's own peer knows its client's.
+    pub(crate) listener_capabilities: Arc<rmcp::model::ClientCapabilities>,
 }
 
 static PEER_REGISTRATION_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -110,6 +113,16 @@ impl LegacyPeerTarget {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(uri)
     }
+}
+
+/// The accepted field of SINK's stream that asks for METHOD.
+#[cfg(feature = "gateway")]
+fn accepted_extension_field(sink: &SubscriptionSink, method: &str) -> Option<String> {
+    use labby_gateway::upstream::pool::extension_subjects::{
+        listen_field_for, passthrough_listen_fields,
+    };
+    let fields = passthrough_listen_fields(&sink.accepted().extensions);
+    listen_field_for(method, &fields).map(str::to_owned)
 }
 
 #[derive(Clone)]
@@ -237,21 +250,7 @@ impl NotificationTarget {
         }
     }
 
-    /// Capabilities the client declared at `initialize`, for legacy
-    /// persistent sessions only. Modern subscriptions cannot carry
-    /// extension notifications, so they have none here.
-    #[cfg(feature = "gateway")]
-    pub(crate) fn legacy_client_capabilities(&self) -> Option<rmcp::model::ClientCapabilities> {
-        match self {
-            Self::LegacyPeer(target) => target
-                .peer
-                .peer_info()
-                .map(|info| info.capabilities.clone()),
-            Self::Subscription(..) => None,
-        }
-    }
-
-    /// Deliver an upstream extension notification on a legacy session.
+    /// Deliver an upstream extension notification.
     #[cfg(feature = "gateway")]
     pub(crate) async fn notify_extension(
         &self,
@@ -265,7 +264,12 @@ impl NotificationTarget {
                 ))
                 .await
                 .map_err(|_| ()),
-            Self::Subscription(..) => Err(()),
+            Self::Subscription(sink, _) => {
+                let field = accepted_extension_field(sink, &notification.method).ok_or(())?;
+                sink.send_extension(&field, notification)
+                    .await
+                    .map_err(|_| ())
+            }
         }
     }
 
@@ -282,6 +286,26 @@ impl NotificationTarget {
 }
 
 impl RegisteredPeer {
+    /// Whether an extension notification that an upstream pushed on a shared
+    /// connection is for this client, which must have declared the extension:
+    /// a legacy session, or, from an upstream that has no
+    /// `subscriptions/listen` itself, a stream that asked for it.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn hears_extension(&self, method: &str, legacy_upstream: bool) -> bool {
+        use labby_gateway::upstream::pool::extensions::client_declares_notification as declares;
+        match &self.target {
+            NotificationTarget::LegacyPeer(target) => target
+                .peer
+                .peer_info()
+                .is_some_and(|info| declares(&info.capabilities, method)),
+            NotificationTarget::Subscription(sink, _) => {
+                legacy_upstream
+                    && declares(&self.listener_capabilities, method)
+                    && accepted_extension_field(sink, method).is_some()
+            }
+        }
+    }
+
     pub(crate) fn from_subscription(
         sink: SubscriptionSink,
         cancellation: tokio_util::sync::CancellationToken,
@@ -296,6 +320,7 @@ impl RegisteredPeer {
             contract,
             last_contract,
             legacy_session: None,
+            listener_capabilities: Arc::default(),
         }
     }
 
@@ -316,6 +341,7 @@ impl RegisteredPeer {
             contract,
             last_contract: None,
             legacy_session: Some(legacy_session),
+            listener_capabilities: Arc::default(),
         }
     }
 }
@@ -675,6 +701,7 @@ impl PeerNotifier {
                             crate::mcp::extension_proxy::notify_extension_peers(
                                 &self.peers,
                                 &upstream,
+                                pool.lacks_listen(&upstream).await,
                                 notification.into(),
                             )
                             .await;

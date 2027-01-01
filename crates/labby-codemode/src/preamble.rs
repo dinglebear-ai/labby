@@ -122,6 +122,7 @@ const CODEMODE_TOP_LEVEL_RESERVED: &[&str] = &[
     "artifactInfo",
     "listArtifacts",
     "getPrompt",
+    "request",
     "listSkills",
     "getSkill",
     "readSkill",

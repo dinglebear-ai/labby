@@ -155,11 +155,36 @@ Inside the sandbox:
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
   exposed MCP Prompt through the same exposure and OAuth-subject policy as the
   native prompt surface.
+- `await codemode.request(upstream, method, params)` calls a method of an MCP
+  extension that Labby doesn't implement; see
+  [Extension methods](#extension-methods).
 - `await codemode.listSkills()` lists caller-visible Agent Skills from the
   canonical Skills registry.
 - `await codemode.getSkill("skill://...")` fetches one authorized Skill
   entry, and `await codemode.readSkill("skill://...")` reads its verified
   manifest-bound content.
+
+### Extension methods
+
+`codemode.request("server", "foo/do", { ... })` sends one request of an
+extension, or of an `experimental` key, that the named server declares, and
+returns the server's result object. It follows the rules of a direct extension
+request (see [Upstream Extensions](../surfaces/MCP.md#upstream-extensions)): the
+caller's own sign-in where the server needs one, and execution rights. It is
+refused in `codemode_read`, in a run limited to certain tools, and for a server
+outside the run's scope. Methods of the protocol itself (`tools/call`,
+`resources/read` and so on) and of extensions Labby implements are refused too;
+those have their own helpers.
+
+A script speaks for itself, so the server is told only that the extension of
+this method is supported, with empty settings, and nothing about the person's
+app. Two things can't work here. The server can't ask a question: a result that
+asks for input becomes `input_required_unsupported`. And a script can't receive
+the extension's notifications, because a run has nothing that listens; an app
+does that with `subscriptions/listen`.
+
+For a server behind a linked Labby, use the name that the run knows it by. A
+server behind two or more links can't be reached this way.
 
 ### Identical runs at the same time
 

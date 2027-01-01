@@ -62,6 +62,7 @@ mod connection;
 mod discover;
 mod ensure;
 pub mod entries;
+pub mod extension_subjects;
 pub mod extensions;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
@@ -543,6 +544,8 @@ pub struct UpstreamPool {
     /// evicted. Identity-scoped views read it so an OAuth upstream whose
     /// subject cannot connect shows why instead of an empty `last_error`.
     subject_connect_errors: Arc<RwLock<HashMap<(String, String), SubjectConnectErrorEntry>>>,
+    /// What each person's own connection declared. See `extension_subjects.rs`.
+    subject_extensions: Arc<extension_subjects::SubjectExtensions>,
     /// Connect holds after an upstream answered HTTP 429, by `(upstream,
     /// subject)` (empty subject for the shared pool). See `rate_limit.rs`.
     rate_limit_holds: Arc<rate_limit::RateLimitHolds>,
@@ -900,6 +903,7 @@ impl UpstreamPool {
             lifecycle_tasks: TaskTracker::new(),
             subject_connections: Arc::new(RwLock::new(HashMap::new())),
             subject_connect_errors: Arc::new(RwLock::new(HashMap::new())),
+            subject_extensions: Arc::default(),
             rate_limit_holds: Arc::new(rate_limit::RateLimitHolds::default()),
             subject_connect_locks: Arc::new(RwLock::new(HashMap::new())),
             relay_connections: Arc::new(RwLock::new(HashMap::new())),

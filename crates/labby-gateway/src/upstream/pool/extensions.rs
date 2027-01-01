@@ -76,7 +76,7 @@ pub const MAX_PASSTHROUGH_ENTRIES: usize = 32;
 /// Largest serialized settings object kept for one entry.
 pub const MAX_PASSTHROUGH_SETTINGS_BYTES: usize = 4096;
 /// Longest key kept.
-const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
+pub(super) const MAX_PASSTHROUGH_KEY_BYTES: usize = 256;
 
 /// Whether Labby implements `key` itself: always, or through an optional
 /// extension that is on.
@@ -247,6 +247,23 @@ impl UpstreamExtensionDeclaration {
             .map(String::as_str)
     }
 
+    /// Client capabilities that declare, with no settings, just the keys that
+    /// own `method`, for a caller that speaks for itself.
+    pub fn client_capabilities_for(&self, method: &str) -> ClientCapabilities {
+        let owning = |map: &BTreeMap<String, JsonObject>| {
+            let keys = map
+                .keys()
+                .filter(|key| method_belongs_to(method, key))
+                .map(|key| (key.clone(), JsonObject::new()))
+                .collect::<BTreeMap<_, _>>();
+            (!keys.is_empty()).then_some(keys)
+        };
+        let mut capabilities = ClientCapabilities::default();
+        capabilities.extensions = owning(&self.extensions);
+        capabilities.experimental = owning(&self.experimental);
+        capabilities
+    }
+
     /// Whether this upstream declared a key that owns `method`.
     pub fn owns_method(&self, method: &str) -> bool {
         self.keys().any(|key| method_belongs_to(method, key))
@@ -291,7 +308,7 @@ pub(super) fn lasting_declaration(
 }
 
 /// Drop the keys Labby owns now. `None` when nothing is left.
-fn passed_through(
+pub(super) fn passed_through(
     mut declaration: UpstreamExtensionDeclaration,
 ) -> Option<UpstreamExtensionDeclaration> {
     for map in [&mut declaration.extensions, &mut declaration.experimental] {

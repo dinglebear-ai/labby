@@ -137,6 +137,7 @@ fn generate_js_proxy_does_not_overwrite_local_discovery_helpers() {
         "listResources",
         "readResource",
         "getPrompt",
+        "request",
         "listSkills",
         "getSkill",
         "readSkill",

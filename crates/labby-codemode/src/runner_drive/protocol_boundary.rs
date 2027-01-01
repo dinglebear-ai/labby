@@ -310,6 +310,7 @@ mod tests {
             "__lab_internal::read_resource",
             "__lab_internal::read_artifact",
             "__lab_internal::get_prompt",
+            "__lab_internal::extension_request",
             "__lab_internal::get_skill",
             "__lab_internal::unknown",
         ] {
