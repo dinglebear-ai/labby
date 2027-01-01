@@ -527,16 +527,6 @@ pub fn upstream_discovery_concurrency(config_value: Option<usize>) -> usize {
         .unwrap_or(DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY)
 }
 
-pub(super) fn is_websocket_url(url: &str) -> bool {
-    matches!(
-        url::Url::parse(url)
-            .ok()
-            .map(|parsed| parsed.scheme().to_string())
-            .as_deref(),
-        Some("ws" | "wss")
-    )
-}
-
 pub(super) fn upstream_name_is_uri_safe(name: &str) -> bool {
     !name.contains('/') && !name.contains('?') && !name.contains('#')
 }

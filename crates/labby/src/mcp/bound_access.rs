@@ -835,26 +835,13 @@ mod tests {
     #[cfg(feature = "proxy-testkit")]
     fn project_shadow_test_server() -> crate::mcp::server::LabMcpServer {
         crate::mcp::server::LabMcpServer {
-            installation_id: None,
-            registry: Arc::new(crate::registry::build_default_registry()),
-            access_runtime: Arc::new(AccessRuntime::blocked_unavailable()),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
-            gateway_manager: None,
-            peers: Default::default(),
-            code_mode_app_state: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            client_registry: Default::default(),
-            transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::protected_subset(
                 "project-route",
                 std::iter::empty::<&str>(),
                 ["doctor", "setup"],
                 false,
             ),
-            relay_session_id: 0,
-            noted_caller: Default::default(),
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..crate::mcp::server::LabMcpServer::for_test()
         }
     }
 
@@ -2160,15 +2147,11 @@ mod tests {
                 .unwrap();
             parts
                 .extensions
-                .insert(labby_auth::auth_context::AuthContext {
-                    sub: "bound-owner".into(),
-                    issuer: "fixture".into(),
-                    scopes: vec!["lab:admin".into()],
-                    actor_key: None,
-                    email: None,
-                    via_session: false,
-                    csrf_token: None,
-                });
+                .insert(labby_auth::auth_context::AuthContext::new(
+                    "bound-owner",
+                    vec!["lab:admin".into()],
+                    "fixture",
+                ));
             #[cfg(feature = "skills")]
             if !expose_tools {
                 {
@@ -2267,7 +2250,11 @@ mod tests {
         use crate::registry::{RegisteredService, RegisteredServiceKind, ToolRegistry};
 
         const ACTIONS: &[labby_primitives::action::ActionSpec] =
-            &[ActionSpec::new("status.get", "Get status", "object")];
+            &[labby_primitives::action::ActionSpec::new(
+                "status.get",
+                "Get status",
+                "object",
+            )];
 
         fn dispatch(
             _action: String,
@@ -2429,26 +2416,16 @@ mod tests {
         .unwrap();
 
         let server = crate::mcp::server::LabMcpServer {
-            installation_id: None,
             registry,
             access_runtime: Arc::clone(&runtime),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
             gateway_manager: Some(manager),
-            peers: Default::default(),
-            code_mode_app_state: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            client_registry: Default::default(),
-            transport_label: "test",
             route_scope: crate::mcp::route_scope::McpRouteScope::protected_subset(
                 "project-route",
                 std::iter::empty::<&str>(),
                 services,
                 false,
             ),
-            relay_session_id: 0,
-            noted_caller: Default::default(),
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..crate::mcp::server::LabMcpServer::for_test()
         };
         let (transport, _client_transport) = tokio::io::duplex(64 * 1024);
         let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, io::Error, _>(

@@ -417,53 +417,6 @@ impl labby_gateway::gateway::service_registry::GatewayServiceRegistry for ToolRe
     }
 }
 
-const ALWAYS_VISIBLE_SERVICES: &[&str] = &[
-    "browser",
-    "setup",
-    "doctor",
-    "gateway",
-    "help",
-    "completions",
-    "server_logs",
-    "snippets",
-];
-
-#[must_use]
-pub fn lab_show_all_enabled() -> bool {
-    crate::config::resolved_show_all()
-}
-
-#[must_use]
-pub fn filter_by_configured_env(registry: &ToolRegistry) -> ToolRegistry {
-    let mut filtered = ToolRegistry::new();
-    for service in registry.services() {
-        if service_visible_with_env(service.name) {
-            match registry.dispatch_capability(service.name) {
-                Some(DispatchCapability::CallerBound) => {
-                    filtered.register_caller_bound(service.clone())
-                }
-                _ => filtered.register(service.clone()),
-            }
-        }
-    }
-    filtered
-}
-
-#[must_use]
-pub fn service_visible_with_env(service: &str) -> bool {
-    ALWAYS_VISIBLE_SERVICES.contains(&service) || service_configured_by_env(service)
-}
-
-#[must_use]
-pub fn service_configured_by_env(service: &str) -> bool {
-    let Some(meta) = service_meta(service) else {
-        return false;
-    };
-    meta.required_env
-        .iter()
-        .all(|var| std::env::var(var.name).is_ok_and(|value| !value.trim().is_empty()))
-}
-
 #[must_use]
 #[cfg(test)]
 pub fn is_built_in_upstream_api_service(service: &str) -> bool {

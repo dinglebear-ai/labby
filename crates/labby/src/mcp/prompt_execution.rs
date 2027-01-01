@@ -260,7 +260,6 @@ mod tests {
         TransportBoundAccessContext, attach_project_access_observation, bind_access_context,
         validate_transport_credential_binding,
     };
-    use crate::mcp::route_scope::McpRouteScope;
     use crate::mcp::server::LabMcpServer;
 
     #[derive(Clone)]
@@ -554,21 +553,9 @@ mod tests {
 
     fn handler_server(fixture: &Fixture) -> LabMcpServer {
         LabMcpServer {
-            installation_id: None,
-            registry: Arc::new(crate::registry::build_default_registry()),
             access_runtime: Arc::clone(&fixture.runtime),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
             gateway_manager: Some(Arc::clone(&fixture.manager)),
-            peers: Default::default(),
-            code_mode_app_state: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            client_registry: Default::default(),
-            transport_label: "test",
-            route_scope: McpRouteScope::Root,
-            relay_session_id: 0,
-            noted_caller: Default::default(),
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..LabMcpServer::for_test()
         }
     }
 
@@ -596,13 +583,12 @@ mod tests {
         parts
             .extensions
             .insert(labby_auth::auth_context::AuthContext {
-                sub: "reader".into(),
-                actor_key: None,
-                scopes: vec!["lab".into()],
-                issuer: "https://issuer.example".into(),
                 via_session: true,
-                csrf_token: None,
-                email: None,
+                ..labby_auth::auth_context::AuthContext::new(
+                    "reader",
+                    vec!["lab".into()],
+                    "https://issuer.example",
+                )
             });
         context.extensions.insert(parts);
         context

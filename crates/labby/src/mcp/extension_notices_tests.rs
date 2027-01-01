@@ -382,21 +382,11 @@ impl Fixture {
     /// A Labby on HTTP that takes each request's token for the person's name.
     fn server(&self, route_scope: McpRouteScope) -> LabMcpServer {
         LabMcpServer {
-            noted_caller: Default::default(),
-            installation_id: None,
-            registry: Arc::new(crate::registry::build_default_registry()),
-            access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-            file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
             gateway_manager: Some(Arc::clone(&self.manager)),
             peers: Arc::clone(&self.peers),
-            code_mode_app_state: Default::default(),
-            last_listed_tool_contract: Default::default(),
-            route_runtime: Default::default(),
-            client_registry: Default::default(),
             transport_label: "http",
             route_scope,
-            relay_session_id: 0,
-            code_mode_widget_callbacks_enabled_for_test: false,
+            ..LabMcpServer::for_test()
         }
     }
 
@@ -416,20 +406,16 @@ impl Fixture {
                             .unwrap()
                             .trim_start_matches("Bearer ")
                             .to_owned();
-                        request
-                            .extensions_mut()
-                            .insert(labby_auth::auth_context::AuthContext {
-                                scopes: vec![match person.as_str() {
+                        request.extensions_mut().insert(
+                            labby_auth::auth_context::AuthContext::new(
+                                person.clone(),
+                                vec![match person.as_str() {
                                     "reader" => "lab:read".to_owned(),
                                     _ => "lab".to_owned(),
                                 }],
-                                sub: person,
-                                actor_key: None,
-                                issuer: "local".to_owned(),
-                                via_session: false,
-                                csrf_token: None,
-                                email: None,
-                            });
+                                "local",
+                            ),
+                        );
                         next.run(request).await
                     },
                 ))

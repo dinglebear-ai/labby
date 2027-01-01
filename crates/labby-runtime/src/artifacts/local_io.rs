@@ -10,10 +10,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use crate::path_safety::{canonicalize_and_reject_read_path, rel_to_unix_string};
 use crate::path_safety::{
-    canonicalize_and_reject_write_path, reject_existing_symlink_ancestors,
-    reject_existing_symlinks_in_path, reject_symlink,
+    reject_existing_symlink_ancestors, reject_existing_symlinks_in_path, reject_symlink,
 };
-use crate::redact::redact_secret_like_segments;
 
 use super::canonical_json;
 use super::model::ArtifactComponent;
@@ -36,19 +34,6 @@ pub(crate) fn snapshot_local_path(source: &Path) -> Result<Vec<SnapshotFile>, Ar
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     snapshot_local_path_portable(source)
-}
-
-/// Snapshot a directory inside the store's own root. The store chose and
-/// resolved that root, so the policy for import sources does not apply.
-pub(crate) fn snapshot_store_path(source: &Path) -> Result<Vec<SnapshotFile>, ArtifactError> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    return snapshot_local_path_descriptor_relative(source, |_| {});
-
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        reject_symlink(source).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
-        snapshot_canonical_root(std::fs::canonicalize(source)?)
-    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -473,25 +458,6 @@ fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bo
     left.is_file() && right.is_file() && left.len() == right.len()
 }
 
-pub(crate) fn materialize_tree(
-    root: &Path,
-    files: &[SnapshotFile],
-    allow_overwrite: bool,
-) -> Result<(), ArtifactError> {
-    reject_existing_symlinks_in_path(root).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
-    if !root.exists() {
-        let parent = root
-            .parent()
-            .ok_or(ArtifactError::UnsafePath("destination_root"))?;
-        canonicalize_and_reject_write_path(parent)
-            .map_err(|_| ArtifactError::UnsafePath("destination_root"))?;
-        std::fs::create_dir_all(root)?;
-    }
-    canonicalize_and_reject_write_path(root)
-        .map_err(|_| ArtifactError::UnsafePath("destination_root"))?;
-    write_tree(root, files, allow_overwrite)
-}
-
 /// Write `files` below `root`, a directory the caller already validated and
 /// created: a checked export destination, or one inside the store's own root.
 pub(crate) fn write_tree(
@@ -523,32 +489,6 @@ pub(crate) fn write_tree(
         apply_safe_mode(&target, file.unix_mode)?;
     }
     Ok(())
-}
-
-pub(crate) fn ensure_export_destination(root: &Path, force: bool) -> Result<(), ArtifactError> {
-    if root.exists() {
-        reject_symlink(root).map_err(|_| ArtifactError::UnsafePath("symlink"))?;
-        if !std::fs::metadata(root)?.is_dir() {
-            return Err(invalid("destination", "not_directory"));
-        }
-        if !force && std::fs::read_dir(root)?.next().transpose()?.is_some() {
-            return Err(ArtifactError::Conflict("export_target_not_empty"));
-        }
-    } else {
-        let parent = root
-            .parent()
-            .ok_or(ArtifactError::UnsafePath("destination_root"))?;
-        canonicalize_and_reject_write_path(parent)
-            .map_err(|_| ArtifactError::UnsafePath("destination_root"))?;
-    }
-    Ok(())
-}
-
-pub(crate) fn blocks_safe_export(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    redact_secret_like_segments(text) != text
 }
 
 pub(crate) fn load_revision_files(

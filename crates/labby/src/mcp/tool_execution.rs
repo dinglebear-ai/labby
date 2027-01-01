@@ -762,7 +762,12 @@ mod tests {
 
     static DESTRUCTIVE_DISPATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
     static DESTRUCTIVE_ACTIONS: &[labby_primitives::action::ActionSpec] =
-        &[ActionSpec::new("danger.delete", "test destructive action", "object").destructive()];
+        &[labby_primitives::action::ActionSpec::new(
+            "danger.delete",
+            "test destructive action",
+            "object",
+        )
+        .destructive()];
 
     fn destructive_dispatch(
         _action: String,

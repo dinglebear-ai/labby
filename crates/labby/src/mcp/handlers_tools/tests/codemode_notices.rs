@@ -70,13 +70,12 @@ async fn notice_production_denied_execution_never_drains_inbox() {
     parts
         .extensions
         .insert(labby_auth::auth_context::AuthContext {
-            sub: "alice".into(),
             actor_key: Some(Arc::from("actor-alice")),
-            scopes: vec!["lab:read".into()],
-            issuer: "https://example.test".into(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
+            ..labby_auth::auth_context::AuthContext::new(
+                "alice",
+                vec!["lab:read".into()],
+                "https://example.test",
+            )
         });
     parts
         .extensions

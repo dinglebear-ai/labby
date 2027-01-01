@@ -85,15 +85,6 @@ pub struct ArtifactForkRequest {
     pub forked_at: Option<String>,
 }
 
-/// Safe local export policy.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ArtifactExportOptions {
-    /// Explicitly allow export of text that matches Labby's secret detector.
-    pub include_secrets: bool,
-    /// Allow overwriting Artifact-owned destination paths in a non-empty directory.
-    pub force: bool,
-}
-
 /// Explicit-root local Artifact store.
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {

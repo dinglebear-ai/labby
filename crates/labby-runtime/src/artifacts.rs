@@ -5,27 +5,20 @@
 //! validation, Agent Skills projection, and the local immutable-revision store.
 //! Product transports remain adapters over this layer.
 
-pub mod agent;
 pub mod canonical_json;
-pub mod hook;
 pub mod library;
-pub mod lifecycle;
 mod local_io;
 pub mod materialize_skill;
 pub mod model;
-pub mod prompt;
 pub mod provider;
 pub mod skill;
 pub mod store;
 mod store_ops;
 pub mod validation;
 
-pub use agent::{LogicalAgentFile, MaterializedAgent, materialize_logical_agent};
-pub use hook::{LogicalHookFile, MaterializedHook, materialize_logical_hook};
 pub use materialize_skill::{
-    LogicalSkillFile, MaterializedSkill, materialize_acquired_skill,
-    materialize_acquired_skill_owned, materialize_logical_skill,
-    materialize_skill_from_trusted_staging,
+    LogicalSkillFile, MaterializedSkill, materialize_acquired_skill_owned,
+    materialize_logical_skill,
 };
 
 pub use library::{
@@ -35,22 +28,17 @@ pub use library::{
     LibraryTimestamp, SkillLibraryFile, SkillLibraryRecord, SkillTransactionBoundary,
     SkillVisibility, permits_skill_library_record, qualify_materialized_skill_owner,
 };
-pub use lifecycle::{
-    ArtifactChangeKind, ArtifactComponentChange, ArtifactRevisionDiff, ArtifactUpdatePlan,
-    ArtifactWorkspaceSnapshot, ArtifactWorkspaceSnapshotRequest,
-};
 pub use model::{
     ARTIFACT_INTERCHANGE_SCHEMA, ArtifactComponent, ArtifactDescriptor, ArtifactInterchange,
     ArtifactLicenseState, ArtifactLineage, ArtifactProvenance, ArtifactPublication, ArtifactRecord,
     ArtifactRevision, Distribution, ExecutionRisk, JsonMap, PublicationState, Redistribution,
     ReviewState, TakedownState, Visibility,
 };
-pub use prompt::{LogicalPromptFile, MaterializedPrompt, materialize_logical_prompt};
 pub use provider::{
     ArtifactAcquisition, ArtifactPayloadFile, ArtifactProvider, ArtifactProviderFuture,
     ArtifactProviderRequest, LocalArtifactProvider,
 };
-pub use store::{ArtifactExportOptions, ArtifactForkRequest, ArtifactImportRequest, ArtifactStore};
+pub use store::{ArtifactForkRequest, ArtifactImportRequest, ArtifactStore};
 
 use thiserror::Error;
 

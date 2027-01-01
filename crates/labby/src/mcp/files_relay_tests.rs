@@ -11,15 +11,7 @@ fn object(value: Value) -> Map<String, Value> {
 }
 
 fn auth(subject: &str) -> labby_auth::AuthContext {
-    labby_auth::AuthContext {
-        sub: subject.into(),
-        actor_key: None,
-        scopes: vec!["lab".into()],
-        issuer: "https://lab.example.com".into(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    }
+    labby_auth::AuthContext::new(subject, vec!["lab".into()], "https://lab.example.com")
 }
 
 fn caller(subject: &str) -> RelayCaller {

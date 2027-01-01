@@ -16,7 +16,6 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::json;
 
 use crate::dispatch::upstream::pool::UpstreamPool;
-use crate::mcp::route_scope::McpRouteScope;
 use crate::mcp::server::LabMcpServer;
 
 const UPSTREAM: &str = "err-fixture";
@@ -175,21 +174,8 @@ async fn passthrough_fixture(pooled: bool) -> (LabMcpServer, tokio::task::JoinHa
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
     let server = LabMcpServer {
-        installation_id: None,
-        registry: Arc::new(crate::registry::build_default_registry()),
-        access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
         gateway_manager: Some(manager),
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
-        transport_label: "test",
-        route_scope: McpRouteScope::Root,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     (server, task)
 }

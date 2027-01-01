@@ -1168,14 +1168,6 @@ impl LibrarySnapshot {
         Ok(())
     }
 
-    /// Tenant-qualified discoverable records. Archived records are never returned.
-    pub fn list_for_tenant(&self, tenant: &LibraryTenantId) -> Vec<&SkillLibraryRecord> {
-        self.records
-            .values()
-            .filter(|record| !record.archived && &record.ownership.tenant_id == tenant)
-            .collect()
-    }
-
     pub fn get_for_tenant(
         &self,
         tenant: &LibraryTenantId,
@@ -1680,47 +1672,6 @@ impl ArtifactStore {
         self.persist_library_snapshot(&state)?;
         let seal = LibraryMutationSeal::for_receipt(&receipt)?;
         Ok(LibraryMutationOutcome::Committed(receipt, seal))
-    }
-
-    /// Resolve an already committed request before repeating Artifact persistence.
-    pub fn replay_library_mutation(
-        &self,
-        authorization: &LibraryAuthorization,
-        target_ownership: &LibraryOwnership,
-        idempotency: &LibraryIdempotency,
-        mutation: &LibraryMutation,
-    ) -> Result<Option<LibraryReceipt>, ArtifactError> {
-        target_ownership.validate()?;
-        authorization.validate_for(target_ownership)?;
-        validate_id(mutation.artifact_id(), "artifact_id")?;
-        validate_idempotency(idempotency)?;
-        let scope_digest = receipt_scope_digest(
-            &authorization.tenant_id,
-            &authorization.actor_id,
-            Some(target_ownership),
-            mutation.action(),
-            mutation.artifact_id(),
-            &idempotency.key,
-        )?;
-        let _lock = self.library_lock()?;
-        let current = self.read_library_snapshot_unvalidated()?;
-        current.validate_metadata()?;
-        let Some(receipt) = current.receipts.get(&scope_digest) else {
-            return Ok(None);
-        };
-        if receipt.request_digest != idempotency.request_digest {
-            return Err(ArtifactError::Conflict("idempotency_binding_changed"));
-        }
-        validate_replay_receipt(
-            receipt,
-            &scope_digest,
-            authorization,
-            mutation.action(),
-            mutation.artifact_id(),
-            &idempotency.key,
-            current.version,
-        )?;
-        Ok(Some(receipt.clone()))
     }
 
     /// Resolve an already committed create without rebuilding or reacquiring its payload.

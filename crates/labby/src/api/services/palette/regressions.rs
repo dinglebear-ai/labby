@@ -18,15 +18,11 @@ async fn execute_as(
         .as_ref()
         .map(stable_json_fingerprint);
     let hash = labby_action_contract_hash(&id, spec, fingerprint.as_deref());
-    let auth = AuthContext {
-        sub: "palette-user".into(),
-        actor_key: None,
-        scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
-        issuer: "test".into(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+    let auth = AuthContext::new(
+        "palette-user",
+        scopes.iter().map(|scope| (*scope).to_string()).collect(),
+        "test",
+    );
     let mut request = Request::builder()
         .method("POST")
         .uri("/execute")

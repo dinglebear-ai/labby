@@ -48,6 +48,20 @@ pub struct AuthContext {
 pub const STATIC_TOKEN_AGENT_ISSUER: &str = "static-bearer-agent";
 
 impl AuthContext {
+    /// A bearer-token caller with no email and no observability key.
+    #[must_use]
+    pub fn new(sub: impl Into<String>, scopes: Vec<String>, issuer: impl Into<String>) -> Self {
+        Self {
+            sub: sub.into(),
+            actor_key: None,
+            scopes,
+            issuer: issuer.into(),
+            via_session: false,
+            csrf_token: None,
+            email: None,
+        }
+    }
+
     /// Whether this is an agent that the owner of the static token started, on
     /// a server without OAuth. It has fewer scopes than its owner. The static
     /// token names nobody, so what its owner signed in to is filed under the

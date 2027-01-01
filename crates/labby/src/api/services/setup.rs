@@ -237,13 +237,13 @@ mod tests {
 
     fn auth(scopes: &[&str]) -> Extension<AuthContext> {
         Extension(AuthContext {
-            sub: "tester@example.com".to_string(),
-            actor_key: None,
-            issuer: "test".to_string(),
-            scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
             via_session: true,
             email: Some("tester@example.com".to_string()),
-            csrf_token: None,
+            ..AuthContext::new(
+                "tester@example.com",
+                scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                "test",
+            )
         })
     }
 

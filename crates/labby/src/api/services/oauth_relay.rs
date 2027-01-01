@@ -1022,25 +1022,15 @@ mod tests {
 
     fn admin_auth_context() -> AuthContext {
         AuthContext {
-            sub: "admin-user".to_string(),
-            actor_key: None,
-            scopes: vec!["lab:admin".to_string()],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
             email: Some("admin@example.com".to_string()),
+            ..AuthContext::new("admin-user", vec!["lab:admin".to_string()], "test")
         }
     }
 
     fn read_only_auth_context() -> AuthContext {
         AuthContext {
-            sub: "read-only-user".to_string(),
-            actor_key: None,
-            scopes: vec!["lab:read".to_string()],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
             email: Some("reader@example.com".to_string()),
+            ..AuthContext::new("read-only-user", vec!["lab:read".to_string()], "test")
         }
     }
 

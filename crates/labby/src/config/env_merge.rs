@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{ErrorKind, Write as _};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
@@ -544,73 +544,6 @@ fn conflict_warning(key: &str) -> String {
     format!("CONFLICT: {key} already set; skipping (set force=true to overwrite)")
 }
 
-#[allow(dead_code)]
-fn write_atomically(
-    path: &Path,
-    lines: &[String],
-    parent: &Path,
-    backup_path: Option<&Path>,
-) -> Result<(), MergeError> {
-    let mut tmp =
-        labby_runtime::private_temp::new_in(parent).map_err(|e| MergeError::TempCreate {
-            parent: parent.to_path_buf(),
-            source: e,
-        })?;
-    set_secure_perms(tmp.path())?;
-    #[cfg(windows)]
-    labby_winjob::fs::set_created_owner(tmp.path(), tmp.as_file(), false).map_err(|error| {
-        MergeError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: WriteFailReason::from_io(&error),
-        }
-    })?;
-    #[cfg(windows)]
-    labby_winjob::fs::verify_private_acl(tmp.as_file()).map_err(|error| {
-        MergeError::WriteFailed {
-            path: path.to_path_buf(),
-            reason: WriteFailReason::Other(format!("private environment temporary: {error}")),
-        }
-    })?;
-    {
-        let file = tmp.as_file_mut();
-        for line in lines {
-            writeln!(file, "{line}").map_err(|e| MergeError::WriteFailed {
-                path: path.to_path_buf(),
-                reason: WriteFailReason::from_io(&e),
-            })?;
-        }
-        file.sync_all()
-            .map_err(|e| MergeError::SyncFailed { source: e })?;
-    }
-    tmp.persist(path).map_err(|persist_err| {
-        let io_err = persist_err.error;
-        // EXDEV (18 on Linux) signals a cross-filesystem rename; the temp must
-        // be in the same directory as the target to avoid this.
-        if io_err.raw_os_error() == Some(18) {
-            MergeError::PersistCrossFs { source: io_err }
-        } else {
-            MergeError::WriteFailed {
-                path: path.to_path_buf(),
-                reason: WriteFailReason::from_io(&io_err),
-            }
-        }
-    })?;
-    // fsync the parent directory so the rename is durable across power loss.
-    // tempfile::persist guarantees atomicity on the rename, but Linux durability
-    // requires an additional fsync on the parent to flush the directory entry.
-    set_secure_perms(path).map_err(|error| MergeError::CommittedMaintenanceFailed {
-        path: path.to_path_buf(),
-        backup_path: backup_path.map(Path::to_path_buf),
-        source: std::io::Error::other(error.to_string()),
-    })?;
-    sync_parent_directory(parent).map_err(|source| MergeError::CommittedNotDurable {
-        path: path.to_path_buf(),
-        backup_path: backup_path.map(Path::to_path_buf),
-        source,
-    })?;
-    Ok(())
-}
-
 #[cfg(unix)]
 fn sync_parent_directory(parent: &Path) -> std::io::Result<()> {
     fs::File::open(parent)?.sync_all()
@@ -718,17 +651,6 @@ fn prune_backups_with_retention(
         kept: original_count.saturating_sub(removed),
         removed,
     })
-}
-
-/// Restore a backup over `target`. Used by setup.draft.commit on rollback.
-#[allow(dead_code)]
-pub fn restore_backup(target: &Path, backup: &Path) -> Result<(), MergeError> {
-    copy_file_contents(backup, target).map_err(|e| MergeError::CommitRollbackFailed {
-        backup_path: backup.to_path_buf(),
-        source: e,
-    })?;
-    set_secure_perms(target)?;
-    Ok(())
 }
 
 fn copy_file_contents(src: &Path, dest_path: &Path) -> std::io::Result<()> {
@@ -1465,24 +1387,6 @@ mod tests {
         let after = fs::read_to_string(&path).unwrap();
         assert!(after.contains("FOO=second"));
         assert_eq!(after.matches("FOO=").count(), 1);
-    }
-
-    #[test]
-    fn restore_backup_recovers_target() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_initial(dir.path(), ".env", "FOO=original\n");
-        let outcome = merge(
-            &path,
-            MergeRequest {
-                entries: vec![EnvEntry::new("FOO", "modified")],
-                force: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let backup = outcome.backup_path.expect("backup created");
-        restore_backup(&path, &backup).unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains("FOO=original"));
     }
 
     #[cfg(unix)]

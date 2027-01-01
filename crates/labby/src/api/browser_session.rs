@@ -2251,13 +2251,9 @@ mod tests {
             HeaderValue::from_static("__Host-labby-session=project-session"),
         );
         let auth = AuthContext {
-            sub: "principal".into(),
-            actor_key: None,
-            scopes: vec!["lab:read".into()],
-            issuer: "issuer".into(),
             via_session: true,
             csrf_token: Some("csrf-token".into()),
-            email: None,
+            ..AuthContext::new("principal", vec!["lab:read".into()], "issuer")
         };
 
         // The default state container has no durable authority store, so the

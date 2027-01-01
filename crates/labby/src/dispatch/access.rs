@@ -803,15 +803,11 @@ mod tests {
             sign_ins: sign_ins.cloned(),
             identity,
             // A caller with no scopes at all still learns who they are.
-            ceiling: AuthorityCeiling::from_auth_context(&labby_auth::AuthContext {
-                sub: "caller".into(),
-                actor_key: None,
-                scopes: Vec::new(),
-                issuer: "labby-jwt".into(),
-                via_session: false,
-                csrf_token: None,
-                email: None,
-            }),
+            ceiling: AuthorityCeiling::from_auth_context(&labby_auth::AuthContext::new(
+                "caller",
+                Vec::new(),
+                "labby-jwt",
+            )),
             installation_id: String::new(),
             #[cfg(feature = "gateway")]
             gateway_manager: None,

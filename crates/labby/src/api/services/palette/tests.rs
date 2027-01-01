@@ -65,19 +65,15 @@ fn test_registry() -> ToolRegistry {
 
 #[test]
 fn palette_caller_carries_real_mcp_scopes_and_exact_upstream_grants() {
-    let auth = AuthContext {
-        sub: "alice".to_string(),
-        actor_key: None,
-        scopes: vec![
+    let auth = AuthContext::new(
+        "alice",
+        vec![
             "mcp:read".to_string(),
             "mcp:write".to_string(),
             "gateway:alpha".to_string(),
         ],
-        issuer: "test".to_string(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+        "test",
+    );
     let caller = palette_caller(Some(&auth), Some("req-scopes")).expect("scoped caller");
 
     assert!(caller.caller.can_read());
@@ -101,15 +97,11 @@ fn palette_caller_carries_real_mcp_scopes_and_exact_upstream_grants() {
 #[test]
 fn palette_caller_requires_read_to_browse_and_write_plus_upstream_to_execute() {
     let caller = |scopes: &[&str]| {
-        let auth = AuthContext {
-            sub: "alice".to_string(),
-            actor_key: None,
-            scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new(
+            "alice",
+            scopes.iter().map(|scope| (*scope).to_string()).collect(),
+            "test",
+        );
         palette_caller(Some(&auth), None).expect("authenticated caller")
     };
 
@@ -796,15 +788,11 @@ async fn exact_labby_search_preserves_read_and_admin_filters() {
         (vec!["mcp:write"], "labby:demo::echo.run", 0, true),
         (vec!["mcp:write"], "mcp:github::ping", 0, true),
     ] {
-        let auth = AuthContext {
-            sub: "alice".to_string(),
-            actor_key: None,
-            scopes: scopes.into_iter().map(str::to_string).collect(),
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new(
+            "alice",
+            scopes.into_iter().map(str::to_string).collect(),
+            "test",
+        );
         // No gateway manager: a local action must not hydrate gateway catalogs.
         let response = super::search(
             axum::extract::State(AppState::from_registry(test_registry())),
@@ -880,15 +868,11 @@ async fn exact_search_uses_only_selected_snapshot_entries_with_code_mode_disable
         .await;
     let state = AppState::from_registry(test_registry()).with_gateway_manager(Arc::new(manager));
     for (granted, expected_count) in [("github", 1), ("unrelated", 0)] {
-        let auth = AuthContext {
-            sub: "alice".to_string(),
-            actor_key: None,
-            scopes: vec!["mcp:read".to_string(), format!("gateway:{granted}")],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new(
+            "alice",
+            vec!["mcp:read".to_string(), format!("gateway:{granted}")],
+            "test",
+        );
         let response = super::search(
             axum::extract::State(state.clone()),
             axum::http::HeaderMap::new(),
@@ -1182,15 +1166,7 @@ async fn palette_execute_runs_snippet_actions_as_the_caller() {
             (StatusCode::OK, true),
         ),
     ] {
-        let auth = AuthContext {
-            sub: "user".to_string(),
-            actor_key: None,
-            scopes: vec![scope.to_string()],
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new("user", vec![scope.to_string()], "test");
         let id = format!("labby:snippets::{action}");
         let spec = crate::dispatch::snippets::ACTIONS
             .iter()
@@ -1327,15 +1303,7 @@ async fn palette_execute_rejects_a_stale_labby_action_contract() {
 #[tokio::test]
 async fn palette_catalog_hides_admin_labby_actions_from_non_admin_callers() {
     let state = AppState::from_registry(test_registry());
-    let auth = AuthContext {
-        sub: "user".to_string(),
-        actor_key: None,
-        scopes: vec!["lab:read".to_string()],
-        issuer: "test".to_string(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+    let auth = AuthContext::new("user", vec!["lab:read".to_string()], "test");
     let mut catalog = LauncherCatalogView {
         fingerprint: String::new(),
         entries: Vec::new(),
@@ -1360,15 +1328,11 @@ async fn palette_catalog_hides_admin_labby_actions_from_non_admin_callers() {
 #[tokio::test]
 async fn palette_catalog_does_not_expose_retired_setup_plugin_lifecycle_actions() {
     let state = AppState::from_registry(build_default_registry());
-    let auth = AuthContext {
-        sub: "admin".to_string(),
-        actor_key: None,
-        scopes: vec!["lab:read".to_string(), "lab:admin".to_string()],
-        issuer: "test".to_string(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+    let auth = AuthContext::new(
+        "admin",
+        vec!["lab:read".to_string(), "lab:admin".to_string()],
+        "test",
+    );
     let mut catalog = LauncherCatalogView {
         fingerprint: String::new(),
         entries: Vec::new(),

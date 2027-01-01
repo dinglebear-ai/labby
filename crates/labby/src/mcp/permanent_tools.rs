@@ -1541,12 +1541,18 @@ mod tests {
     #[test]
     fn atomic_input_schema_projects_action_params_without_router_wrapper() {
         static PARAMS: &[labby_primitives::action::ParamSpec] = &[
-            ParamSpec::required("name", "string", "Human-readable name."),
-            ParamSpec::optional("tags", "string[]", "Optional tags."),
-            ParamSpec::optional("mode", "fast|safe", "Execution mode."),
-            ParamSpec::optional("cursor", "string|null", "Optional cursor."),
+            labby_primitives::action::ParamSpec::required("name", "string", "Human-readable name."),
+            labby_primitives::action::ParamSpec::optional("tags", "string[]", "Optional tags."),
+            labby_primitives::action::ParamSpec::optional("mode", "fast|safe", "Execution mode."),
+            labby_primitives::action::ParamSpec::optional(
+                "cursor",
+                "string|null",
+                "Optional cursor.",
+            ),
         ];
-        let action = ActionSpec::new("status.get", "Get status", "Status").params(PARAMS);
+        let action =
+            labby_primitives::action::ActionSpec::new("status.get", "Get status", "Status")
+                .params(PARAMS);
 
         let schema = atomic_action_input_schema(&action);
         assert_eq!(schema["type"], serde_json::json!("object"));
@@ -1592,7 +1598,8 @@ mod tests {
         }
 
         let service = service("doctor");
-        let missing = ActionSpec::new("status.get", "Get status", "Status");
+        let missing =
+            labby_primitives::action::ActionSpec::new("status.get", "Get status", "Status");
         assert!(
             PermanentToolRegistry::new()
                 .atomic_action_tool(&service, &missing)

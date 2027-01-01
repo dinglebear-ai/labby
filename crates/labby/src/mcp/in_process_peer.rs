@@ -256,11 +256,10 @@ mod tests {
         })
     }
 
-    const TEST_ACTIONS: &[labby_primitives::action::ActionSpec] =
-        &[
-            ActionSpec::new("demo.list", "List demo entries", "DemoList")
-                .output(test_demo_list_schema),
-        ];
+    const TEST_ACTIONS: &[labby_primitives::action::ActionSpec] = &[
+        labby_primitives::action::ActionSpec::new("demo.list", "List demo entries", "DemoList")
+            .output(test_demo_list_schema),
+    ];
 
     #[tokio::test]
     async fn in_process_peer_is_not_an_access_policy_decision_point() {
