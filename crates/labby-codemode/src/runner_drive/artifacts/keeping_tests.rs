@@ -234,8 +234,8 @@ async fn a_receipt_says_where_the_copy_is() {
 async fn what_a_chat_keeps_is_not_copied_again() {
     let fine = host(Ok(Some(json!({"file_id": "f"}))));
     let broker = CodeModeBroker::new(Some(&fine)).with_artifact_saved(Arc::new(
-        |_: &std::path::Path, path: &str, _: &str| {
-            path.ends_with(".html").then(|| "kept".to_owned())
+        |_: &std::path::Path, path: &str, _: &str, may_keep: bool| {
+            (may_keep && path.ends_with(".html")).then(|| "kept".to_owned())
         },
     ));
     let stash = async |path: &str, stash: Option<Value>| match write(&broker, path, stash).await {
@@ -247,4 +247,18 @@ async fn what_a_chat_keeps_is_not_copied_again() {
     let copy = json!({"file_id": "f"});
     assert_eq!(stash("a.csv", None).await, copy);
     assert_eq!(stash("b.html", Some(json!({"folder": "x"}))).await, copy);
+
+    // The chat hears that it may not keep one either.
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    let broker = CodeModeBroker::new(Some(&fine)).with_artifact_saved(Arc::new(
+        move |_: &std::path::Path, _: &str, _: &str, may_keep: bool| {
+            heard.lock().unwrap().push(may_keep);
+            None
+        },
+    ));
+    let before = fine.asked.lock().unwrap().len();
+    write(&broker, "c.html", Some(json!(false))).await;
+    assert_eq!(*asked.lock().unwrap(), [false]);
+    assert_eq!(fine.asked.lock().unwrap().len(), before);
 }

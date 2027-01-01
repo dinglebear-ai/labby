@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { WorkspaceSelectionError } from '@/lib/auth/authority'
 import { getSessionAuthority, selectSessionWorkspace } from '@/lib/auth/session-store'
 import * as api from '@/lib/stash/client'
+import { resolveStashOwner } from '@/lib/stash/owner'
 import { addedLabel, bytes, errorCopy } from '@/lib/stash/format'
 import type { StashFile, StashGrant, StashSearchIn, StashSpace, StashStats, StashFolder } from '@/lib/stash/types'
 import { acceptGeneration, acceptGrantPage, acceptRecipientSearch, copyUri, inSpace, linkedFile, mergeFiles, mergeGrants, selectedRecipientId, type LinkedFile } from '@/lib/stash/view-state'
@@ -341,8 +342,10 @@ export function StashPage() {
     const linked = linkedFile(window.location.search)
     setElsewhere(undefined)
     if (!linked) return
-    const active = getSessionAuthority()?.activeTeamId ?? undefined
-    if (getSessionAuthority() && active !== linked.team) { setElsewhere(linked); return }
+    const authority = getSessionAuthority()
+    // Some workspaces have no Stash at all, so no file is in them.
+    const here = resolveStashOwner(authority)
+    if (authority && (!here.ok || here.owner?.id !== linked.team)) { setElsewhere(linked); return }
     try {
       const file = await api.getFile(linked.id, signal)
       if (!signal.aborted) setPreviewTarget(file)

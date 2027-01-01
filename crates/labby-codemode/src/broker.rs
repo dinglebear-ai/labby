@@ -35,11 +35,12 @@ pub struct CodeModeBroker<'a, H: CodeModeHost> {
     pub(crate) artifact_saved: Option<ArtifactSaved>,
 }
 
-/// Takes the folder of the run, the artifact's path in it and its media type.
+/// Takes the folder of the run, the artifact's path in it, its media type, and
+/// whether the chat may keep a copy of it.
 /// Answers with the ID that the Stash will know the artifact by, when the chat
 /// it shows in keeps it there.
 pub type ArtifactSaved =
-    std::sync::Arc<dyn Fn(&std::path::Path, &str, &str) -> Option<String> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&std::path::Path, &str, &str, bool) -> Option<String> + Send + Sync>;
 
 impl<'a, H: CodeModeHost> CodeModeBroker<'a, H> {
     /// Construct a broker for one execution, optionally backed by a host.

@@ -202,13 +202,15 @@ fn find(folders: &[PathBuf], asked: &Value) -> Result<Shown, String> {
 impl Dispatcher {
     /// Show an artifact in the chat of the agent that saved it with Code Mode,
     /// at `path` in the `folder` of its run, if it is one that a page can show.
-    /// Returns the ID it is kept by, when the keeper gets it.
+    /// Returns the ID it is kept by, when the keeper gets it. Without
+    /// `may_keep` it is only shown.
     pub fn show_saved(
         &self,
         session: &SessionId,
         folder: &Path,
         path: &str,
         declared: &str,
+        may_keep: bool,
     ) -> Option<String> {
         // Clients read an artifact with file requests, which need Unix.
         if !cfg!(unix) {
@@ -233,7 +235,7 @@ impl Dispatcher {
             },
         };
         // Opened now, as the run can be deleted while others wait to be kept.
-        let keeping = self.lock().keeping.clone();
+        let keeping = self.lock().keeping.clone().filter(|_| may_keep);
         let opened = keeping.map(|keeping| keeping::open(&shown.file, keeping.max_bytes()));
         let (kept, shown) = {
             let mut core = self.lock();

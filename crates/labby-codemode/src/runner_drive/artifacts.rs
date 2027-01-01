@@ -75,11 +75,10 @@ impl<H: CodeModeHost> KeepWith<'_, '_, H> {
         caller: &CodeModeCaller,
         scope: &ToolScope,
     ) -> Option<Value> {
-        let shown = self
-            .broker
-            .artifact_saved
-            .as_ref()
-            .and_then(|saved| saved(root, &receipt.path, &receipt.content_type));
+        let shown = self.broker.artifact_saved.as_ref().and_then(|saved| {
+            let may_keep = choice != crate::StashChoice::No;
+            saved(root, &receipt.path, &receipt.content_type, may_keep)
+        });
         // The chat keeps what it shows, so another copy would only be in the way.
         if let (Some(id), crate::StashChoice::Unsaid) = (shown, &choice) {
             return Some(json!({

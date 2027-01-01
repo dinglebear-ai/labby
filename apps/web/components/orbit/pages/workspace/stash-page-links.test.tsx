@@ -105,6 +105,18 @@ test('a linked file that is gone is said to be, and one in another workspace ope
   } finally { await view.unmount() }
 })
 
+test('a personal file link opened in a workspace without a Stash offers the switch', async () => {
+  document.body.replaceChildren()
+  __setBrowserSessionStateForTests({ status: 'authenticated', csrfToken: 'csrf', user: { sub: 'me' }, authority: { ...personal, activeOwner: { kind: 'installation', id: 'installation' } } } as never)
+  window.history.replaceState(null, '', '/stash/?file=plan')
+  serve([])
+  const view = await renderClient(<StashPage />)
+  try {
+    await waitFor(() => assert.match(view.container.textContent || '', /in your personal Stash/))
+    assert.ok(button(/Open it there/))
+  } finally { await view.unmount() }
+})
+
 test('what agents made is listed apart, and a search tells it apart too', async () => {
   document.body.replaceChildren()
   const made = file('made', { folder: 'agents/claude' })

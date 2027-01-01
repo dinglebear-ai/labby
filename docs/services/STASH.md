@@ -731,7 +731,7 @@ large for a message, goes as its `stash://` link.
 
 ## Addresses that open a file
 
-Where Labby has a public address, each file's metadata carries `open_url`,
+Where Labby has a public address, each file's metadata and the answer to an upload carry `open_url`,
 `<address>/stash/?file=<id>`, with `&team=<id>` for a Team's file. It opens the file on
 the Stash page for a person who is signed in and may read it. It grants nothing by
 itself, unlike a [one-time](#one-time-links) or [public](#public-links) link. The page

@@ -651,6 +651,16 @@ fn stable(kind: &str) -> ApiError {
     })
     .with_service_action("stash", "stash.http")
 }
+/// The answer with the address that opens it beside each file, as the actions
+/// give it.
+fn with_addresses<T: serde::Serialize>(
+    stash: &crate::dispatch::file_stash::FileStashService,
+    principal: &crate::access::AccessPrincipalId,
+    value: T,
+) -> Result<Response, ApiError> {
+    let value = serde_json::to_value(value).map_err(|_| stable("internal_error"))?;
+    Ok(result(stash.with_addresses(principal, value)))
+}
 fn result<T: serde::Serialize>(value: T) -> Response {
     let mut response = Json(value).into_response();
     response.headers_mut().insert(
@@ -738,7 +748,7 @@ async fn list_impl(
         crate::dispatch::file_stash::capture_observation_details(None, None, None);
         page
     };
-    Ok(result(page))
+    with_addresses(&service(&state), &principal, page)
 }
 async fn stats_impl(
     State(state): State<AppState>,
@@ -860,7 +870,7 @@ async fn metadata_impl(
         None,
         Some(file.size_bytes),
     );
-    Ok(result(file))
+    with_addresses(&stash, &principal, file)
 }
 async fn rename_impl(
     State(state): State<AppState>,
@@ -900,7 +910,7 @@ async fn rename_impl(
         None,
         file.get("size_bytes").and_then(serde_json::Value::as_u64),
     );
-    Ok(result(file))
+    with_addresses(&stash, &principal, file)
 }
 async fn remove_impl(
     State(state): State<AppState>,
@@ -1144,6 +1154,7 @@ async fn upload_impl(
     let cancel = CancellationToken::new();
     let mut guard = CancelOnDrop(Some(cancel.clone()));
     let owner: crate::access::AccessPrincipalId = (*principal).clone();
+    let uploader = owner.clone();
     // Own the complete side-effect transaction in one spawned task. Reserving,
     // finalizing, final authority validation, and compensating cleanup must all
     // outlive the cancellable HTTP request future; otherwise a disconnect after
@@ -1207,9 +1218,11 @@ async fn upload_impl(
     crate::dispatch::file_stash::capture_observation_details(Some(&file_id), None, Some(declared));
     Ok((
         StatusCode::CREATED,
-        result(
+        with_addresses(
+            &service(&state),
+            &uploader,
             serde_json::json!({"file_id": file_id, "uri": format!("stash://me/files/{file_id}")}),
-        ),
+        )?,
     )
         .into_response())
 }

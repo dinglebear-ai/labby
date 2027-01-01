@@ -91,10 +91,10 @@ async fn a_file_goes_up_and_down_without_signing_in_and_each_link_works_once() {
     assert_eq!(sent.status(), StatusCode::CREATED);
     let sent: serde_json::Value =
         serde_json::from_slice(&sent.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    let file = service
-        .metadata(&principal, sent["file_id"].as_str().unwrap())
-        .await
-        .unwrap();
+    let id = sent["file_id"].as_str().unwrap();
+    let address = format!("https://labby.example/stash/?file={id}");
+    assert_eq!(sent["open_url"], address);
+    let file = service.metadata(&principal, id).await.unwrap();
     assert_eq!(
         (file.display_name.as_str(), file.folder.as_str()),
         ("shot.png", "vml")

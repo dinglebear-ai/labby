@@ -104,7 +104,7 @@ impl FileStashService {
 
     /// Give each file in `answer` the address that opens it in Labby, for a
     /// person who may see it and signs in.
-    pub(super) fn with_addresses(&self, principal: &PrincipalId, mut answer: Value) -> Value {
+    pub(crate) fn with_addresses(&self, principal: &PrincipalId, mut answer: Value) -> Value {
         let Some(origin) = self.runtime.public_url() else {
             return answer;
         };
