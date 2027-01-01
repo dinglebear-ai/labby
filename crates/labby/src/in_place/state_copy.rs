@@ -97,13 +97,7 @@ pub(crate) fn take(root: &Path, order: &str, extra: &[PathBuf]) -> Result<Copied
     }
     // Of an earlier update, or never finished.
     remove(&folder)?;
-    let mut tops = vec![root.to_path_buf()];
-    tops.extend(
-        extra
-            .iter()
-            .filter(|path| path.is_absolute() && !path.starts_with(root))
-            .cloned(),
-    );
+    let tops = each_once(root, extra)?;
     let mut list = look(root, &tops)?;
     list.order = order.to_owned();
     let bytes: u64 = list.files.iter().map(|file| file.stamp.bytes).sum();
@@ -135,6 +129,35 @@ pub(crate) fn take(root: &Path, order: &str, extra: &[PathBuf]) -> Result<Copied
         elapsed: start.elapsed(),
         reused: false,
     })
+}
+
+/// `root`, and what of `extra` lies outside it. Each place counts once, also
+/// when links in its path give it several names: put back by one name, it would
+/// be changed by the next.
+fn each_once(root: &Path, extra: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let real = fs::canonicalize(root)?;
+    let mut places: Vec<PathBuf> = extra
+        .iter()
+        .filter(|path| path.is_absolute())
+        .map(|path| {
+            // The last part may be a link that is state itself, or be missing.
+            let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
+            match (parent, path.file_name()) {
+                (Some(parent), Some(name)) => parent.join(name),
+                _ => path.clone(),
+            }
+        })
+        .collect();
+    // What holds others comes before them.
+    places.sort();
+    let mut tops = vec![root.to_path_buf()];
+    for place in places {
+        let covered = |top: &PathBuf| place.starts_with(top);
+        if !place.starts_with(&real) && !tops.iter().any(covered) {
+            tops.push(place);
+        }
+    }
+    Ok(tops)
 }
 
 /// Whether the new version of the update `order` has copied the state, and so

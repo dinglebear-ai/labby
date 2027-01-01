@@ -168,3 +168,36 @@ fn every_file_system_is_written_out_once() {
     let paths = [root.path(), &file, Path::new("/proc")];
     assert_eq!(write_out(paths.into_iter()).unwrap(), 2);
 }
+
+#[test]
+fn a_database_with_two_names_is_put_back_once() {
+    let home = tempfile::tempdir().unwrap();
+    let real = home.path().canonicalize().unwrap();
+    let (root, folder, alias) = (real.join("root"), real.join("folder"), real.join("alias"));
+    write(root.join("a"), "a", 0o600);
+    write(folder.join("auth.db"), "old", 0o600);
+    symlink(&folder, &alias).unwrap();
+    symlink(&root, real.join("inside")).unwrap();
+    let names = [
+        "alias/auth.db",
+        "alias/auth.db-wal",
+        "folder/auth.db",
+        "folder/auth.db-wal",
+        "inside/a",
+    ];
+    let extra = names.map(|name| real.join(name));
+    assert_eq!(
+        each_once(&root, &extra).unwrap(),
+        [
+            root.clone(),
+            folder.join("auth.db"),
+            folder.join("auth.db-wal")
+        ]
+    );
+    take(&root, "one", &extra).unwrap();
+    write(folder.join("auth.db"), "new", 0o600);
+    write(folder.join("auth.db-wal"), "new", 0o600);
+    put_back(&root, "one").unwrap();
+    assert_eq!(fs::read(alias.join("auth.db")).unwrap(), b"old");
+    assert!(!folder.join("auth.db-wal").exists());
+}
