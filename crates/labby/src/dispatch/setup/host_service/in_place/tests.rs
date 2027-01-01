@@ -97,6 +97,29 @@ async fn a_version_without_the_socket_is_not_waited_for() {
 }
 
 #[tokio::test]
+async fn one_that_does_not_answer_is_taken_for_busy() {
+    let root = root();
+    let socket = root.path().join(control::SOCKET);
+    let silent = tokio::net::UnixListener::bind(&socket).unwrap();
+    let hangs_up = tokio::spawn(async move {
+        loop {
+            drop(silent.accept().await.unwrap());
+        }
+    });
+    let brief = handoff(root.path(), LOOK * 3);
+    for error in [brief.wait().await, brief.close().await] {
+        let error = error.unwrap_err();
+        assert_eq!(error.kind(), "host_service_busy");
+        assert!(error.user_message().contains("does not say"), "{error:?}");
+    }
+    // Its socket is still there, but it ended.
+    hangs_up.abort();
+    drop(hangs_up.await);
+    assert!(socket.exists());
+    brief.wait().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_version_that_is_ready_is_released() {
     let root = root();
     let (_control, door) = new_version(root.path(), true).await;
@@ -190,6 +213,35 @@ async fn the_order_is_there_before_the_program_it_is_about() {
     handoff.put_in_place().unwrap();
     assert!(order::read(root.path()).unwrap().is_some());
     assert_eq!(std::fs::read(&installed).unwrap(), b"new");
+}
+
+#[tokio::test]
+async fn an_order_that_was_taken_back_meanwhile_is_written_again() {
+    use std::io::Write as _;
+
+    let root = root();
+    let source = root.path().join("source");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut handoff = handoff(root.path(), Duration::ZERO);
+    let order = Order::new("new".into());
+    handoff.order = Some(order.clone());
+    handoff.program = Some((source.clone(), root.path().join("installed")));
+    // The older program starts while the new one is copied.
+    let at = root.path().to_path_buf();
+    let older = std::thread::spawn(move || {
+        let mut program = std::fs::File::options().write(true).open(source).unwrap();
+        order::retire(&at).unwrap();
+        program.write_all(b"new").unwrap();
+    });
+    handoff.put_in_place().unwrap();
+    older.join().unwrap();
+    assert_eq!(order::read(root.path()).unwrap(), Some(order));
 }
 
 #[test]

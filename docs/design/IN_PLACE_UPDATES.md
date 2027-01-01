@@ -59,13 +59,16 @@ starts comes in through `work::admit`.
 ## Steps
 
 1. The controller, which is the command and runs as root, asks the running Labby
-   over `~/.labby/update.sock` until nothing runs. Nothing has changed so far.
+   over `~/.labby/update.sock` until nothing runs. A Labby that listens there
+   but does not answer counts as busy. Nothing has changed so far.
 2. It writes its recovery journal, puts the units in place, and asks Labby to
    close its door. The door closes only if nothing runs in that very
    moment.
 3. For a new program it writes `~/.labby/update-order.json` with the digest of
    that program, and puts the program in place, in this order: whatever starts
-   the new program finds the order. Then it has systemd restart the service.
+   the new program finds the order. It looks once more that the order is still
+   there, since an older program that started in between can have taken it back.
+   Then it has systemd restart the service.
 4. The new process finds the order. Before it opens any database, it copies the
    state to `~/.labby/update-copy`. Then it starts with its door held: requests
    wait, and automations, agents, the relay to other Labbys and webhooks do not
