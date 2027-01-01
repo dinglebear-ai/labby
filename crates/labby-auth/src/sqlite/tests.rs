@@ -3879,3 +3879,59 @@ async fn opening_a_stopped_gateways_database_keeps_what_expired() {
         Vec::new()
     );
 }
+
+#[tokio::test]
+async fn a_v22_database_gains_the_v23_and_v24_columns_and_keeps_its_sign_ins() {
+    let path = temp_db_path();
+    drop(SqliteStore::open(path.clone()).await.unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE upstream_oauth_state DROP COLUMN token_endpoint;
+             ALTER TABLE upstream_oauth_state DROP COLUMN redirect_uri;
+             ALTER TABLE refresh_tokens DROP COLUMN dpop_jkt;
+             ALTER TABLE registered_clients DROP COLUMN dpop_bound;
+             DROP TABLE dpop_key_bindings;
+             INSERT INTO registered_clients (client_id, redirect_uris, created_at)
+               VALUES ('client', '[]', 1);
+             INSERT INTO refresh_tokens
+               (refresh_token_hash, client_id, subject, scope, created_at, expires_at)
+               VALUES ('hash', 'client', 'person', 'lab', 1, 4102444800);
+             PRAGMA user_version = 22;",
+        )
+        .unwrap();
+    }
+    crate::util::set_restrictive_permissions(&path).unwrap();
+
+    let migrated = SqliteStore::open(path).await.unwrap();
+    let (version, key, always_bound, pending, bindings) = migrated
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version),
+                        token.dpop_jkt, client.dpop_bound,
+                        (SELECT count(*) FROM pragma_table_info('upstream_oauth_state')
+                         WHERE name IN ('token_endpoint', 'redirect_uri')),
+                        (SELECT count(*) FROM dpop_key_bindings)
+                 FROM refresh_tokens token JOIN registered_clients client USING (client_id)",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .map_err(sqlite_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(version, migrations::SCHEMA_VERSION);
+    // A sign-in from before stays a plain one.
+    assert_eq!(key, None);
+    assert!(!always_bound);
+    assert_eq!(pending, 2);
+    assert_eq!(bindings, 0);
+}
