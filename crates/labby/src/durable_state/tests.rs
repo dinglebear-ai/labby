@@ -1580,3 +1580,9 @@ fn what_an_update_leaves_is_not_collected() {
     collect_files(&root, &root, &mut files).unwrap();
     assert_eq!(files, [root.join("config.toml")]);
 }
+
+#[test]
+fn what_discover_fetched_is_no_durable_state() {
+    assert!(is_recreated(Path::new("discover")));
+    assert!(!is_recreated(Path::new("artifacts")));
+}

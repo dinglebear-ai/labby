@@ -84,13 +84,16 @@ async fn reload_registers_new_upstream_oauth_manager() {
     .with_oauth_client_cache(cache)
     .with_oauth_resources(sqlite, key, redirect_uri);
 
-    manager.reconcile_upstream_oauth_managers(&GatewayConfig {
-        upstream: vec![fixture_oauth_upstream(
-            "new-oauth",
-            "https://127.0.0.1:9/mcp",
-        )],
-        ..GatewayConfig::default()
-    });
+    manager.reconcile_upstream_oauth_managers(
+        &GatewayConfig::default(),
+        &GatewayConfig {
+            upstream: vec![fixture_oauth_upstream(
+                "new-oauth",
+                "https://127.0.0.1:9/mcp",
+            )],
+            ..GatewayConfig::default()
+        },
+    );
 
     assert!(managers.contains_key("new-oauth"));
     assert_eq!(
@@ -128,13 +131,16 @@ async fn reload_replaces_changed_upstream_oauth_manager_and_evicts_cache() {
     .with_oauth_resources(sqlite, key, redirect_uri);
 
     assert_eq!(cache.len(), 0);
-    manager.reconcile_upstream_oauth_managers(&GatewayConfig {
-        upstream: vec![fixture_oauth_upstream(
-            "changed-oauth",
-            "https://new.example.com/mcp",
-        )],
-        ..GatewayConfig::default()
-    });
+    manager.reconcile_upstream_oauth_managers(
+        &GatewayConfig::default(),
+        &GatewayConfig {
+            upstream: vec![fixture_oauth_upstream(
+                "changed-oauth",
+                "https://new.example.com/mcp",
+            )],
+            ..GatewayConfig::default()
+        },
+    );
 
     assert!(cache.is_empty());
     assert_eq!(
@@ -183,7 +189,10 @@ async fn reload_with_non_oauth_edit_keeps_manager_usable_for_connect() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (manager, cache, _managers) = reconcile_fixture(&dir).await;
     let original = fixture_oauth_upstream("tracker", "https://tracker.example.com/mcp");
-    manager.reconcile_upstream_oauth_managers(&config_with(original.clone()));
+    manager.reconcile_upstream_oauth_managers(
+        &GatewayConfig::default(),
+        &config_with(original.clone()),
+    );
     cache
         .scope_challenge_handler(&original, "alice")
         .expect("registered config binds its scope handler");
@@ -193,7 +202,8 @@ async fn reload_with_non_oauth_edit_keeps_manager_usable_for_connect() {
     edited.expose_tools = Some(vec!["search".into()]);
     edited.bearer_token_env = Some("TRACKER_TOKEN".into());
     edited.display_name = Some("Tracker".into());
-    manager.reconcile_upstream_oauth_managers(&config_with(edited.clone()));
+    manager
+        .reconcile_upstream_oauth_managers(&GatewayConfig::default(), &config_with(edited.clone()));
 
     cache
         .scope_challenge_handler(&edited, "alice")
@@ -210,19 +220,28 @@ async fn readded_oauth_upstream_with_different_defaults_is_usable_for_connect() 
     let mut original = fixture_oauth_upstream("tracker", "https://tracker.example.com/mcp");
     original.enabled = false;
     original.proxy_prompts = true;
-    manager.reconcile_upstream_oauth_managers(&config_with(original.clone()));
+    manager.reconcile_upstream_oauth_managers(
+        &GatewayConfig::default(),
+        &config_with(original.clone()),
+    );
 
     let readded = fixture_oauth_upstream("tracker", "https://tracker.example.com/mcp");
     // Re-add observed only as the final config of a single reload.
-    manager.reconcile_upstream_oauth_managers(&config_with(readded.clone()));
+    manager.reconcile_upstream_oauth_managers(
+        &GatewayConfig::default(),
+        &config_with(readded.clone()),
+    );
     cache
         .scope_challenge_handler(&readded, "alice")
         .expect("re-added upstream must not require reauthorization");
 
     // Re-add observed as a separate remove and add.
-    manager.reconcile_upstream_oauth_managers(&GatewayConfig::default());
+    manager.reconcile_upstream_oauth_managers(&GatewayConfig::default(), &GatewayConfig::default());
     assert!(!managers.contains_key("tracker"));
-    manager.reconcile_upstream_oauth_managers(&config_with(original.clone()));
+    manager.reconcile_upstream_oauth_managers(
+        &GatewayConfig::default(),
+        &config_with(original.clone()),
+    );
     cache
         .scope_challenge_handler(&original, "alice")
         .expect("re-added upstream must not require reauthorization");
@@ -241,8 +260,14 @@ async fn reload_with_oauth_authority_change_rejects_superseded_config() {
     rescoped.oauth.as_mut().expect("oauth").scopes = Some(vec!["admin".into()]);
 
     for changed in [moved, rescoped] {
-        manager.reconcile_upstream_oauth_managers(&config_with(original.clone()));
-        manager.reconcile_upstream_oauth_managers(&config_with(changed.clone()));
+        manager.reconcile_upstream_oauth_managers(
+            &GatewayConfig::default(),
+            &config_with(original.clone()),
+        );
+        manager.reconcile_upstream_oauth_managers(
+            &GatewayConfig::default(),
+            &config_with(changed.clone()),
+        );
         {
             let registered = managers.get("tracker").expect("oauth manager");
             let registered = registered.upstream_config();
@@ -601,4 +626,39 @@ async fn successful_google_revoke_invalidates_peer_status_snapshot() {
 #[tokio::test]
 async fn dedicated_google_revoke_rejection_preserves_all_clients_and_status() {
     google_revoke_invalidates_shared_clients_and_status(false, true).await;
+}
+
+/// The first sign-in of an upstream writes its `oauth` only at the end. A
+/// change to the configuration in between must not take the sign-in away.
+#[tokio::test]
+async fn reload_keeps_a_first_sign_in_until_its_upstream_goes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (manager, _cache, managers) = reconcile_fixture(&dir).await;
+    let signed_in = fixture_oauth_upstream("tracker", "https://tracker.example.com/mcp");
+    let mut plain = signed_in.clone();
+    plain.oauth = None;
+    let mut elsewhere = plain.clone();
+    elsewhere.url = Some("https://other.example.com/mcp".into());
+    let (plain, elsewhere) = (config_with(plain), config_with(elsewhere));
+    let none = GatewayConfig::default();
+    let probed = || {
+        // What a probe registers, through the same constructor.
+        manager.reconcile_upstream_oauth_managers(&none, &config_with(signed_in.clone()));
+    };
+
+    probed();
+    manager.reconcile_upstream_oauth_managers(&none, &plain);
+    manager.reconcile_upstream_oauth_managers(&plain, &plain);
+    assert!(managers.contains_key("tracker"));
+    manager.reconcile_upstream_oauth_managers(&plain, &elsewhere);
+    assert!(!managers.contains_key("tracker"));
+
+    probed();
+    manager.reconcile_upstream_oauth_managers(&plain, &none);
+    assert!(!managers.contains_key("tracker"));
+
+    // Taking `oauth` out of the configuration ends it.
+    probed();
+    manager.reconcile_upstream_oauth_managers(&config_with(signed_in.clone()), &plain);
+    assert!(!managers.contains_key("tracker"));
 }

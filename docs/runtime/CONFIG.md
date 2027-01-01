@@ -366,6 +366,7 @@ interval_secs = 300   # optional; default 300, minimum 30
 expose_skills = ["review-*"]       # optional; default: every skill
 expose_agents = ["review-kit:*"]   # optional; default: no subagent
 disabled_skills = ["old-notes"]    # optional; skill folders that are turned off
+only_skills = ["review-pr"]        # optional; use these and nothing else; default: every skill
 ```
 
 `root` is for one plugin of a repository that holds many. Everything is looked
@@ -937,6 +938,8 @@ Current Labby does not accept MCP Registry browser settings, ACP providers or
 sessions, Marketplace sources, Fleet/node roles, Deploy-product policies, or
 the retired Agent Artifact Manager's Stash workspace configuration. The newly
 approved File Stash contract has distinct configuration and does not revive that
-schema. Historical schemas are preserved under
+schema. The [Discover service](../services/DISCOVER.md) reads the public MCP
+Registry and plugin marketplaces without any setting, and does not bring the old
+ones back. Historical schemas are preserved under
 [../archive/retired-labby](../archive/retired-labby/) and must not be
 reintroduced as compatibility aliases.

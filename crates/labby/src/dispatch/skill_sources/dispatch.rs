@@ -41,6 +41,8 @@ struct AddParams {
     #[serde(default)]
     expose_agents: Option<Vec<String>>,
     #[serde(default)]
+    only_skills: Option<std::collections::BTreeSet<String>>,
+    #[serde(default)]
     create: bool,
 }
 
@@ -180,6 +182,12 @@ fn edit_error(error: EditError) -> ToolError {
             message,
             param: "params".to_string(),
         },
+        EditError::ByPattern { agent, pattern } => ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: format!(
+                "`{pattern}` in `expose_agents` gives `{agent}` to chats; change that with `skill_sources.expose`"
+            ),
+        },
         EditError::Exists(name) => ToolError::Conflict {
             message: format!("a git skill source is already named `{name}`"),
             existing_id: name,
@@ -227,6 +235,42 @@ async fn edit(
         message: format!("config edit worker failed: {error}"),
     })?
     .map_err(edit_error)
+}
+
+/// Use more of a source, adding it when there is none of its name, and answer
+/// once its skills can or cannot be loaded. For the `discover` service.
+pub(crate) async fn pick(
+    source: GitSkillSourceConfig,
+    picked: config_write::Picked,
+) -> Result<String, ToolError> {
+    let (named, name) = std::sync::mpsc::channel();
+    edit(move |path| {
+        let (prefs, name) = config_write::pick(path, &source, &picked)?;
+        drop(named.send(name));
+        Ok(prefs)
+    })
+    .await?;
+    let name = name
+        .try_recv()
+        .map_err(|_| ToolError::internal_message("the source has no name"))?;
+    // The first fetch of a new source; one that is there has its files.
+    let status = git_sources::sync_now(Some(&name))
+        .await
+        .map_err(sync_error)?;
+    let failed = status.into_iter().find(|source| source.commit.is_none());
+    if let Some(reason) = failed.and_then(|source| source.last_error) {
+        return Err(ToolError::Sdk {
+            sdk_kind: "upstream_error".to_string(),
+            message: format!("it is in Stash, but its files could not be fetched: {reason}"),
+        });
+    }
+    git_sources::publish_switches()
+        .await
+        .map_err(|reason| ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: format!("it is in Stash, but Labby does not serve it yet: {reason}"),
+        })?;
+    Ok(name)
 }
 
 async fn find_skill(source: &str, skill: &str) -> Result<SourceSkill, ToolError> {
@@ -333,6 +377,7 @@ pub async fn dispatch(action: &str, params: Value) -> Result<Value, ToolError> {
                 expose_agents: params.expose_agents,
                 // `upsert` keeps the switches of a source that exists.
                 disabled_skills: Default::default(),
+                only_skills: params.only_skills,
             };
             edit(move |path| config_write::upsert(path, &source, create)).await?;
             list().await

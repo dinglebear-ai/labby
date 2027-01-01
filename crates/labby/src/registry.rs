@@ -658,6 +658,20 @@ fn build_registry(apply_runtime_conditions: bool) -> ToolRegistry {
         });
     }
 
+    #[cfg(feature = "gateway")]
+    {
+        let meta = crate::dispatch::discover::META;
+        reg.register(RegisteredService {
+            name: meta.name,
+            description: meta.description,
+            category: category_slug(meta.category),
+            kind: registered_service_kind(meta.name, meta.category),
+            status: "available",
+            actions: crate::dispatch::discover::ACTIONS,
+            dispatch: dispatch_fn!(crate::dispatch::discover::dispatch),
+        });
+    }
+
     #[cfg(feature = "lab-admin")]
     if !apply_runtime_conditions || lab_admin_enabled() {
         reg.register(RegisteredService {
@@ -981,6 +995,8 @@ mod tests {
             s.insert("artifacts");
             #[cfg(feature = "skills")]
             s.insert(crate::dispatch::skill_sources::META.name);
+            #[cfg(feature = "gateway")]
+            s.insert(crate::dispatch::discover::META.name);
             s.insert(crate::dispatch::doctor::META.name); // always-on
             s.insert(crate::dispatch::oauth_relay::META.name); // always-on
             s.insert(crate::dispatch::server_logs::META.name); // always-on

@@ -12,6 +12,7 @@ use labby_runtime::error::ToolError;
 use super::SHARED_GATEWAY_OAUTH_SUBJECT;
 use super::catalog::ACTIONS;
 use super::client::require_gateway_manager;
+use super::manager::secret_env::SecretValues;
 use super::manager::{GatewayManager, ImportTombstoneSelector};
 use super::params::{
     CodeModeSetParams, GatewayAddParams, GatewayClientConfigParams, GatewayDiscoverParams,
@@ -997,7 +998,10 @@ async fn handle_gateway_actions(
                     manager.add_scoped_with_route(
                         params.spec,
                         params.bearer_token_value,
-                        params.secret_env_values,
+                        SecretValues {
+                            env: params.secret_env_values,
+                            headers: params.secret_header_values,
+                        },
                         params.origin.as_deref(),
                         params.owner.map(Into::into),
                         enrichment_scope,
@@ -1016,7 +1020,10 @@ async fn handle_gateway_actions(
                         &params.name,
                         params.patch,
                         params.bearer_token_value,
-                        params.secret_env_values,
+                        SecretValues {
+                            env: params.secret_env_values,
+                            headers: params.secret_header_values,
+                        },
                         params.origin.as_deref(),
                         params.owner.map(Into::into),
                         params.protected_route,

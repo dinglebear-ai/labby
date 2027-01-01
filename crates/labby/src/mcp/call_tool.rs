@@ -2476,6 +2476,18 @@ impl LabMcpServer {
                 {
                     (entry.dispatch)(action.clone(), params).await
                 }
+            } else if service == "discover" {
+                #[cfg(feature = "gateway")]
+                {
+                    Box::pin(crate::dispatch::discover::dispatch_for_agent(
+                        &action, params,
+                    ))
+                    .await
+                }
+                #[cfg(not(feature = "gateway"))]
+                {
+                    (entry.dispatch)(action.clone(), params).await
+                }
             } else if service == "skill_sources" {
                 #[cfg(feature = "skills")]
                 {

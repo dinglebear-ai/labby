@@ -479,7 +479,10 @@ impl GatewayManager {
             upstream_count = cfg.upstream.len(),
             "gateway reconcile"
         );
-        self.reconcile_upstream_oauth_managers(&cfg);
+        {
+            let current = self.config.read().await;
+            self.reconcile_upstream_oauth_managers(&current, &cfg);
+        }
 
         // Project catalog snapshots through the visible Code Mode contract so
         // `tools/list_changed` fires on real client-facing changes only. The

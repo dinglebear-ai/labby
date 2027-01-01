@@ -1688,6 +1688,27 @@
     "notes": "get catalog"
   },
   {
+    "method": "POST",
+    "path": "/v1/discover",
+    "aliases": [],
+    "surface": "api",
+    "handler_group": "discover",
+    "handler_identity": "handle",
+    "feature": "gateway",
+    "runtime_condition": "mounted only when API authentication is configured",
+    "auth_required": true,
+    "bearer_only": false,
+    "bootstrap_proof": false,
+    "session_cookie_allowed": true,
+    "csrf_required": true,
+    "host_validation": false,
+    "master_only": true,
+    "cache_posture": "not cacheable",
+    "failure_disclosure": "standard",
+    "side_effects": "possible",
+    "notes": "handle"
+  },
+  {
     "method": "GET",
     "path": "/v1/docs",
     "aliases": [],

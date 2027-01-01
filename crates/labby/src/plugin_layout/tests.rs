@@ -161,6 +161,10 @@ fn a_marketplace_names_plugins_of_other_repositories() {
         name: name.to_string(),
         description: (name == "short").then(|| "Short".to_string()),
         category: (name == "short").then(|| "tools".to_string()),
+        about: About {
+            description: (name == "short").then(|| "Short".to_string()),
+            ..About::default()
+        },
         url: url.to_string(),
         git_ref: git_ref.map(str::to_string),
         root: root.to_string(),

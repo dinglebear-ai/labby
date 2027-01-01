@@ -165,6 +165,16 @@ fn find(home: &Path, checkout: &Path, source: &str) -> Vec<Found> {
     servers
 }
 
+/// Whether `upstream` was made from `server` of a plugin of `source`.
+#[cfg(feature = "gateway")]
+pub(crate) fn is_made_from(upstream: &UpstreamConfig, source: &str, server: &PluginServer) -> bool {
+    upstream.imported_from.as_ref().is_some_and(|from| {
+        from.client == CLIENT
+            && from.server_name.as_ref() == Some(&server.name)
+            && from.path.split_once('/') == Some((source, &server.plugin))
+    })
+}
+
 /// Note which servers of `source` are upstreams already, give the others a name
 /// that is free, and refuse one that asks for a credential of something else.
 /// `configs` is all that is configured.
@@ -176,14 +186,9 @@ pub(crate) fn find_upstreams(
     configs: &[Value],
 ) {
     for server in servers {
-        let path = format!("{source}/{}", server.plugin);
-        let made = upstreams.iter().find(|upstream| {
-            upstream.imported_from.as_ref().is_some_and(|from| {
-                from.client == CLIENT
-                    && from.path == path
-                    && from.server_name.as_ref() == Some(&server.name)
-            })
-        });
+        let made = upstreams
+            .iter()
+            .find(|upstream| is_made_from(upstream, source, server));
         let own = made.map(|made| made.name.as_str());
         let asked = server
             .asks
@@ -237,6 +242,13 @@ fn names_credential(config: &Value, own: Option<&str>, name: &str) -> bool {
     }
 }
 
+/// Whether the value of a header is one that `gateway.add` stored, and not a
+/// variable of Labby's own environment.
+#[cfg(feature = "gateway")]
+fn is_stored(variable: &str) -> bool {
+    variable.starts_with("LABBY_GW_")
+}
+
 /// What became of `server`, and what an update of it would take.
 #[cfg(feature = "gateway")]
 fn made_of(server: &PluginServer, made: &UpstreamConfig) -> Made {
@@ -268,7 +280,13 @@ fn made_of(server: &PluginServer, made: &UpstreamConfig) -> Made {
         Goes::Text => false,
         Goes::BearerToken => made.bearer_token_env.is_none() && made.oauth.is_none(),
         Goes::SecretEnv => !made.secret_env.contains_key(&ask.name),
-        Goes::LabbyEnv => !made.headers_env.values().any(|name| *name == ask.name),
+        Goes::LabbyEnv => {
+            let names = made.headers_env.iter();
+            let given = |(header, name): (&String, &String)| {
+                *name == ask.name || (is_stored(name) && spec["headers_env"][header] == ask.name)
+            };
+            !names.into_iter().any(given)
+        }
     };
     told.outdated = !fits(server, text("command"), made.command.as_deref())
         || !fits(server, text("url"), made.url.as_deref())
@@ -277,7 +295,11 @@ fn made_of(server: &PluginServer, made: &UpstreamConfig) -> Made {
             made.secret_env.contains_key(name)
         })
         || !same(&spec["headers"], &made.headers, |_| false)
-        || !same(&spec["headers_env"], &made.headers_env, |_| false)
+        || !same(&spec["headers_env"], &made.headers_env, |name| {
+            made.headers_env
+                .get(name)
+                .is_some_and(|used| is_stored(used))
+        })
         || server.asks.iter().any(|ask| missing(&ask));
     if told.outdated {
         told.moved = moved;
@@ -557,7 +579,7 @@ fn open_names(text: &str) -> Vec<String> {
 }
 
 /// A name every upstream may have: tools are called by it.
-fn upstream_name(name: &str) -> String {
+pub(crate) fn upstream_name(name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     let name: String = name
         .chars()

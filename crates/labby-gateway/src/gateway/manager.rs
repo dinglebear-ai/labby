@@ -108,7 +108,7 @@ mod prompt_discovery;
 mod protected_routes;
 mod publication;
 mod resource_discovery;
-mod secret_env;
+pub(crate) mod secret_env;
 mod snippet_receipts;
 #[cfg(test)]
 mod tests;

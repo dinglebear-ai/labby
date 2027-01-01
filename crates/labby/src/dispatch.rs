@@ -23,6 +23,8 @@ pub(crate) mod code_mode_authority;
 pub(crate) mod code_mode_search;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_notices;
+#[cfg(feature = "gateway")]
+pub mod discover;
 pub mod doctor;
 pub mod error;
 #[cfg(feature = "gateway")]

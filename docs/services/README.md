@@ -8,6 +8,7 @@ This directory documents Labby's current first-party product services. The gener
 | agent host (`/v1/agent-host`, in development) | [AGENT_HOST.md](./AGENT_HOST.md) |
 | `artifacts` | [SKILLS.md](./SKILLS.md) |
 | `browser` | [BROWSER.md](./BROWSER.md) |
+| `discover` | [DISCOVER.md](./DISCOVER.md) |
 | `doctor` | [DOCTOR.md](./DOCTOR.md) |
 | `gateway` | [GATEWAY.md](./GATEWAY.md) |
 | gateway upstream runtime | [UPSTREAM.md](./UPSTREAM.md) |
