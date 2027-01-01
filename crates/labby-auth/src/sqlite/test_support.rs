@@ -1,6 +1,6 @@
 //! Store helpers that only tests use. Each writes or reads one row on its own,
-//! outside the transactions the running service uses, so production builds
-//! leave this module out.
+//! outside the transactions the running service uses, so builds of
+//! the `product` feature set leave this module out.
 
 use super::google_credentials::{encrypt_google_token, normalize_scopes};
 use super::*;

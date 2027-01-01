@@ -86,7 +86,7 @@ policy governs independently.
 > hosts will.
 
 **Labby declines them.** This is an explicitly spec-sanctioned host choice, not
-a deviation. `SkillEntry::is_unverifiable` identifies them; ingest rejects them
+a deviation. A `SkillEntry` whose `resources` is `None` is one of them; ingest rejects them
 as `missing_manifest` with the reason surfaced to operators.
 
 ### 4. Which JSON-RPC error codes are defined?

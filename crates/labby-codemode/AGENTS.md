@@ -6,8 +6,8 @@ on runner execution, protocol, snippet/artifact handling, normalization, and
 shared Code Mode data types.
 
 Exception: this crate also owns Labby's runner-reserved local Code Mode
-providers (`state`, `git`, `openapi`, and `sandbox`). They are not host upstream tools.
-`state`/`git`/`sandbox` remain unscoped admin/trusted-local only. OpenAPI static/no-auth
+providers (`state`, `git`, and `openapi`). They are not host upstream tools.
+`state`/`git` remain unscoped admin/trusted-local only. OpenAPI static/no-auth
 operations keep that same boundary, but an operation configured with a
 subject-scoped `oauth_upstream` may be dispatched by an authenticated unscoped
 caller with execution authority and a verified subject. Route/tool-scoped runs

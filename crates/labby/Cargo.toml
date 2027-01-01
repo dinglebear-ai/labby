@@ -170,7 +170,6 @@ labby-auth = { path = "../labby-auth", features = ["http-axum", "test-helpers", 
 wiremock.workspace = true
 proptest = "1"
 tracing-core = "0.1"
-# Test support inventories fixture trees.
 
 [target.'cfg(unix)'.dev-dependencies]
 # Observe exited cleanup leaders without releasing their PID/group identity.

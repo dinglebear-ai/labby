@@ -32,9 +32,9 @@ Clippy, formatting, and a pinned cargo-deny audit of its own lockfile/policy on
 schemas to hide drift. Both `tools/verification/**` and the design-schema mirror are
 inputs, along with `crates/labby-model/**` and `tools/verification/formal/**`. Its broad toolkit
 checks remain advisory; failures are visible, not swallowed. The pure
-`verify-core`/`verify-scenario` leaves and their inherited workspace manifest
+`verify-core` leaf and its inherited workspace manifest
 also route product Rust checks because the dev-facing `labby-model` consumes
-them. Runner/backend/host sources do not enter the product dependency graph.
+it. Runner/backend/host sources do not enter the product dependency graph.
 
 Corpus adoption adds the unconditional reusable `verification-t0.yml` call in
 `ci.yml`, required by `ci-gate` even on documentation-only and fork PRs. It
@@ -344,7 +344,7 @@ jobs when their changed-path category is enabled:
 | Generated client plugins | `native_plugins` | runs `scripts/generate-native-plugins.py` and fails when the output differs from the checked-in plugin files |
 | Verification workspace | `verification` or `workflow` | `just verify-lint`, `just verify-check`, `just verify-test`, and pinned `cargo deny` for `tools/verification/` |
 | MSRV | `rust_features`, or `extended` with `rust_compile` | `cargo +1.99.1 check --workspace --all-features --all-targets --locked`; the pin is the MSRV, so on ordinary pull requests Clippy's all-target passes compile the same code with the same compiler |
-| Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; skills retains focused runtime tests |
+| Feature slices | `rust_features`, or `extended` with `rust_compile` | required by `ci-gate` when routed; warm `labby` lib/bins at normal concurrency, then run `cargo check -p labby --no-default-features --features <slice> --all-targets --locked` for `gateway`, `gateway-host`, `integrated-gateway`, `skills`, and `openapi-mcp` at the same concurrency so the heavy normal library is reused; `gateway` and `skills` also run focused tests for what those builds leave out |
 | Gateway-only compile | `rust_compile` | required by `ci-gate`; `cargo check -p labby --no-default-features --features gateway,proxy-testkit --all-targets --locked` after a product-only warm-up |
 | Extracted crate slices | `rust_features`, or `extended` with `rust_compile` | crate-specific `cargo check` commands for extracted runtime crates |
 | Generated docs freshness | `docs_check` (documentation paths, `rust_api`, `.github/workflows/`, the ACP client disposition checker, or `client-requirements.json`) | `just docs-check`; the job also runs `python3 -m unittest scripts/ci/test_acp_client_conformance.py`, which keeps the ACP client dispositions in step with the agent host's tests |

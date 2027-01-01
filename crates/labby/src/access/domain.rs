@@ -221,19 +221,6 @@ impl Team {
     pub(super) const fn membership_epoch(&self) -> AuthorityEpoch {
         self.membership_epoch
     }
-
-    pub(super) fn set_status(&mut self, status: TeamStatus) -> Result<(), DomainError> {
-        if self.status != status {
-            self.policy_epoch.advance()?;
-            self.status = status;
-        }
-        Ok(())
-    }
-
-    pub(super) fn note_membership_change(&mut self) -> Result<(), DomainError> {
-        self.membership_epoch.advance()?;
-        Ok(())
-    }
 }
 
 impl std::error::Error for DomainError {}
@@ -608,6 +595,14 @@ mod tests {
 
         let membership = ProjectMembership::new(&principal, &project, ProjectRole::Member).unwrap();
         assert_eq!(membership.organization_id(), organization.id());
+    }
+
+    #[test]
+    fn team_role_vocabulary_is_closed() {
+        for role in [TeamRole::Owner, TeamRole::Admin, TeamRole::Member] {
+            assert_eq!(TeamRole::from_persisted(role.as_persisted()), Some(role));
+        }
+        assert_eq!(TeamRole::from_persisted("viewer"), None);
     }
 
     #[test]

@@ -1445,36 +1445,6 @@ pub(super) fn map_insert_error(what: &'static str, error: rusqlite::Error) -> Ac
 mod tests {
     use super::*;
 
-    fn denied_batch_request(index: usize) -> super::super::AuthorityRequest {
-        use labby_primitives::access::{
-            ActionRef, Capability, OwnerScope, PrincipalId, ResourceFamily, ResourceId, ResourceRef,
-        };
-        let action = ActionRef::new("agents", "agents.list").unwrap();
-        super::super::AuthorityRequest::new(
-            labby_auth::VerifiedIdentity::local_credential(
-                labby_auth::Authenticator::StaticBearer,
-                "unmapped-batch-caller",
-            )
-            .unwrap(),
-            super::super::ActionAuthoritySpec::SCHEMA_VERSION,
-            action.clone(),
-            ResourceRef::new(
-                OwnerScope::Personal(PrincipalId::new("missing-principal").unwrap()),
-                ResourceFamily::Agent,
-                ResourceId::new(format!("agent-{index}")).unwrap(),
-            ),
-            super::super::AuthorityCeiling::trusted_local(),
-            None,
-            1_000,
-            vec![labby_runtime::authority::AuthoritySafeBoundary::BeforeDispatch],
-            vec![super::super::ActionAuthoritySpec::new(
-                action,
-                ResourceFamily::Agent,
-                Capability::ScopeRead,
-            )],
-        )
-    }
-
     fn secure_test_path(directory: &tempfile::TempDir) -> PathBuf {
         #[cfg(unix)]
         {

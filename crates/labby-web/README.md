@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use labby_web::{AssetError, AssetResponse, AssetSource, serve_asset};
 
 async fn root_page(dir: Option<PathBuf>) -> Result<AssetResponse, AssetError> {
-    let source = AssetSource::from_configured_dir_or_embedded(dir);
+    let source = dir.map_or(AssetSource::Embedded, AssetSource::Directory);
     serve_asset("/", &source).await
 }
 ```
@@ -45,7 +45,7 @@ A missing export or missing root page can make the example return `NotFound`.
 
 A configured directory is the sole selected source. A missing directory/file
 does not fall through to embedded bytes. Source selection is explicit product
-policy; the helper constructor only encodes that choice.
+policy.
 
 `sanitize_relative_path` removes leading `/`, ignores `.` components, and
 collapses traversal, root, or platform-prefix components to an empty path.

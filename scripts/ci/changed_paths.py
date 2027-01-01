@@ -37,7 +37,7 @@ OUTPUT_KEYS = [
 ]
 
 # Events that run the extended suites: duplicated or slow lanes that pull
-# requests skip (gateway-only runtime shards, focused MCP regressions, MSRV,
+# requests skip (focused MCP regressions, MSRV,
 # feature slices, macOS installers, and the path-routed conformance lanes).
 # Pushes to main and the nightly schedule keep them on the merge path, and
 # a manual dispatch on a branch opts a pull request into the full set.

@@ -48,10 +48,6 @@ The mandatory request/dispatch logging contract is [OBSERVABILITY.md](./dev/OBSE
 
 ## Error Taxonomy
 
-Use the canonical `ApiError` taxonomy for shared transport-layer failures.
-
-Service-specific errors may wrap that taxonomy, but they must not fork it.
-
 The canonical error contract for stable kinds, envelopes, and mapping rules lives in [ERRORS.md](./dev/ERRORS.md).
 
 ## Action Metadata

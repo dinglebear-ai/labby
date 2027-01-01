@@ -308,8 +308,9 @@ fn verification_workspace_changes_route_to_the_required_jobs() {
     assert_eq!(out["web"], "false");
     assert_eq!(out["release"], "false");
 
-    // The product's M3 model imports verify-core and verify-scenario, so edits
-    // to those shared crates must also exercise the product Rust matrix.
+    // The product's M3 model imports verify-core, and verify-scenario is
+    // routed with it, so edits to either must also exercise the product Rust
+    // matrix.
     let out = classify(
         "pull_request",
         &[
@@ -1814,9 +1815,8 @@ fn nextest_ci_isolates_process_harnesses_and_timing_oracles() {
     }
 }
 
-/// Keep long suites parallel, build the workspace tests once, and keep the
-/// duplicated gateway-only runtime suite on the merge path (main pushes and
-/// the nightly run) while pull requests compile that slice.
+/// Keep long suites parallel, build the workspace tests once, and compile
+/// the gateway-only slice on pull requests.
 #[test]
 fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
     let text = ci_workflow_text();
@@ -1946,13 +1946,18 @@ fn merge_gate_shards_heavy_suites_to_stay_under_ten_minutes() {
             && gateway_check.contains("--features gateway,proxy-testkit --all-targets --locked"),
         "every Rust pull request must still compile every gateway-only target"
     );
+    let feature_slices = text
+        .split("  feature-slices:\n")
+        .nth(1)
+        .and_then(|section| section.split("\n  gateway-slice-check:").next())
+        .expect("feature-slices job");
     for required in [
-        "--no-default-features --features \"gateway,proxy-testkit\" --locked --profile ci",
-        "unit_packages=(-p labby)",
+        "--test action_matrix_completeness",
+        "compiled_feature_shape_has_expected_conditional_groups",
     ] {
         assert!(
-            shard_runner.contains(required),
-            "gateway-only shard runner must keep `{required}`"
+            feature_slices.contains(required),
+            "the gateway slice must run `{required}`, which all-features cannot cover"
         );
     }
 

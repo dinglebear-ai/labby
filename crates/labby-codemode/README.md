@@ -276,8 +276,7 @@ cargo run -p labby-codemode --example snippet_harness -- --schema
 The harness is a real QuickJS subprocess with synthetic tool responses. It does
 not validate live upstream schemas, credentials, or a real microVM. Ordinary
 tests and fake `msb` lifecycle fixtures likewise do not qualify a real
-Microsandbox installation. Explicitly ignored SDK live tests need their cached
-image, operator profile, and working runtime. Follow [testing](../../docs/dev/TESTING.md),
+Microsandbox installation. Follow [testing](../../docs/dev/TESTING.md),
 [snippet testing](../../docs/dev/SNIPPET_TESTING.md), and the
 [crate instructions](AGENTS.md) for the relevant checks and invariants.
 

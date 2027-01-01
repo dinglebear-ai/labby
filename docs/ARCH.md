@@ -159,44 +159,13 @@ Per-service layout in `labby` typically includes:
 
 The architecture is anchored around a few cross-cutting contracts:
 
-- `ServiceClient`: common health-check interface
-- `ServiceStatus`: normalized health result
 - service-specific ID newtypes
-- `Auth`: shared auth model
-- `ApiError`: normalized transport-layer error taxonomy
-- `HttpClient`: shared SDK request/auth/timeout/logging/error mapping; operation owners decide retry/backoff
 - `ActionSpec` / `ParamSpec`: service action catalog schema
 - `PluginMeta`: service metadata for generated docs, install/setup flows, and
   doctor checks
 
 These contracts keep service modules consistent and make CLI, MCP, HTTP, web,
 and operator tooling compose cleanly.
-
-### `ServiceClient`
-
-The pure SDK `ServiceClient` contract exposes a common health surface:
-
-- `name()`
-- `service_type()`
-- `health()`
-
-This provides reusable health vocabulary without forcing local product services or the upstream MCP pool through one SDK trait. Gateway capability health and product doctor operations keep their own runtime contracts.
-
-### `ServiceStatus`
-
-`ServiceStatus` is the normalized health result shape. Its important fields are:
-
-- reachability
-- auth state
-- optional version
-- latency
-- optional detail message
-
-Rules:
-
-- unreachable implies auth is not OK
-- health probes have a shorter timeout budget than ordinary requests
-- transport failures become structured status data rather than panics
 
 ### ID Newtypes
 
@@ -240,7 +209,7 @@ High-level ownership is:
 Required boundary rules:
 
 - CLI, MCP, and HTTP must emit one dispatch event per user-visible action
-- SDK `HttpClient` calls emit `request.start` plus `request.finish` or `request.error`; other outbound runtimes preserve the owning transport observability contract
+- outbound runtimes preserve the owning transport observability contract
 - health probes must be distinguishable from normal actions
 - destructive actions must log intent and outcome
 
