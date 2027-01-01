@@ -19,7 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use super::door::{Door, Position};
 
-pub(crate) const SOCKET: &str = "update.sock";
+pub(crate) const SOCKET: &str = crate::durable_state::UPDATE_SOCKET;
 const LONGEST: u64 = 4096;
 const ANSWER_TIME: Duration = Duration::from_secs(5);
 /// A new version that is ready serves on its own once the controller has been
