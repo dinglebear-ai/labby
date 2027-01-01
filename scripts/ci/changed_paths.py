@@ -311,7 +311,11 @@ def classify(event: str, paths: list[str]) -> dict[str, bool]:
             "scripts/ci/mcp-conformance.sh",
             "scripts/ci/mcp_upstream_drift.py",
             "scripts/ci/test_mcp_upstream_drift.py",
+            "scripts/ci/mcp_upstream_pr.py",
+            "scripts/ci/test_mcp_upstream_pr.py",
             "tools/verification/conformance/upstream-baseline.json",
+            # Holds extension pins that the drift script reads as text.
+            "crates/labby-runtime/src/mcp_extensions.rs",
             "tools/verification/conformance/auth-requirements.json",
             "tools/verification/conformance/mcp-auth-normative.json",
             "scripts/ci/test_auth_spec_matrix.py",

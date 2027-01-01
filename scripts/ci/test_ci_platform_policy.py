@@ -313,7 +313,7 @@ class MergePathFailureReportTests(unittest.TestCase):
             yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["name"]
             for path in WORKFLOW_DIR.glob("*.y*ml")
         }
-        for watched in ("CI", "Live E2E", "Rust coverage", "Native Linux ARM64 package smoke", "CodeQL"):
+        for watched in ("CI", "Live E2E", "Rust coverage", "Native Linux ARM64 package smoke", "CodeQL", "MCP upstream drift"):
             with self.subTest(workflow=watched):
                 self.assertIn(watched, trigger["workflows"])
                 self.assertIn(watched, names, "a renamed workflow would silently stop being watched")
@@ -343,7 +343,6 @@ class AlertIssueOwnerTests(unittest.TestCase):
     SELECTORS = {
         "merge-path-failures.yml": {"title": "Main-branch failure: CI", "body": MERGE_PATH_MARKER},
         "release-publish-reminder.yml": {"title": "Draft release is waiting to be published"},
-        "mcp-upstream-drift.yml": {"title": "MCP upstream drift requires Labby updates"},
         "manage-release-incident.sh": {"title": "Release publication is incomplete"},
     }
     RUN_SCRIPT = """
@@ -400,8 +399,6 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
                 }
                 command = ["bash", str(ROOT / "scripts/ci" / selector), "false" if failing else "true"]
             else:
-                (work / "target").mkdir()
-                (work / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
                 workflow = yaml.safe_load((WORKFLOW_DIR / selector).read_text(encoding="utf-8"))
                 script = next(
                     step["with"]["script"] for job in workflow["jobs"].values() for step in job["steps"]
@@ -442,8 +439,7 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
             with self.subTest(selector=selector):
                 others = self.issues_by_others(selector)
                 self.assertEqual([["create", None]], self.writes(selector, others, failing=True))
-                if selector != "mcp-upstream-drift.yml":  # it never closes its issue
-                    self.assertEqual([], self.writes(selector, others, failing=False))
+                self.assertEqual([], self.writes(selector, others, failing=False))
 
     def test_alert_opened_by_the_workflow_token_is_reused_and_closed(self) -> None:
         for selector, alert in self.SELECTORS.items():
@@ -452,10 +448,9 @@ new AsyncFunction('github', 'context', 'core', 'require', fixture.script)(github
                 issues = [*self.issues_by_others(selector), own]
                 kind = "comment" if selector == "merge-path-failures.yml" else "update"
                 self.assertEqual([[kind, 17]], self.writes(selector, issues, failing=True))
-                if selector != "mcp-upstream-drift.yml":
-                    self.assertEqual(
-                        [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
-                    )
+                self.assertEqual(
+                    [["comment", 17], ["update", 17]], self.writes(selector, issues, failing=False)
+                )
 
     def test_every_open_issue_selector_is_covered(self) -> None:
         sources = [*WORKFLOW_DIR.glob("*.y*ml"), *(ROOT / "scripts").rglob("*.sh")]
@@ -634,62 +629,6 @@ class ProductRoutingTests(unittest.TestCase):
         context = self.context("pull_request", False, ["crates/labby/tests/fixtures/snippets/worktree-identity.py"])
         failed = self.run_aggregate(context, **{"docs-check": "failure"})
         self.assertNotEqual(0, failed.returncode, failed.stdout + failed.stderr)
-
-
-class DriftIssueTests(unittest.TestCase):
-    """The drift report updates its open issue wherever the listing holds it."""
-
-    RUN_SCRIPT = """
-const fixture = JSON.parse(process.argv[1]);
-const writes = [];
-const issues = {
-  listForRepo: async ({ per_page = 30, page = 1 }) => ({
-    data: fixture.issues.slice((page - 1) * per_page, page * per_page),
-  }),
-  create: async () => writes.push('create'),
-  update: async ({ issue_number }) => writes.push(`update ${issue_number}`),
-};
-const github = {
-  rest: { issues },
-  paginate: async (list, args) => {
-    const all = [];
-    for (let page = 1; ; page += 1) {
-      const { data } = await list({ ...args, page });
-      all.push(...data);
-      if (data.length < args.per_page) return all;
-    }
-  },
-};
-const context = { repo: { owner: 'acme', repo: 'labby' } };
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-new AsyncFunction('github', 'context', 'require', fixture.script)(github, context, require)
-  .then(() => console.log(JSON.stringify(writes)))
-  .catch((error) => { console.error(error); process.exit(1); });
-"""
-
-    def writes(self, issues: list[dict]) -> list[str]:
-        workflow = yaml.safe_load((WORKFLOW_DIR / "mcp-upstream-drift.yml").read_text(encoding="utf-8"))
-        step = next(s for s in workflow["jobs"]["inspect"]["steps"] if s.get("name") == "Open or update drift issue")
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "target").mkdir()
-            (Path(tmp) / "target/mcp-upstream-drift.md").write_text("drift", encoding="utf-8")
-            fixture = json.dumps({"script": step["with"]["script"], "issues": issues})
-            result = subprocess.run(
-                ["node", "-e", self.RUN_SCRIPT, fixture], cwd=tmp, capture_output=True, text=True, check=False,
-            )
-        self.assertEqual(0, result.returncode, result.stderr)
-        return json.loads(result.stdout)
-
-    def test_the_open_issue_is_found_behind_newer_issues(self) -> None:
-        others = [{"number": number, "title": f"Issue {number}"} for number in range(1, 251)]
-        drift = {
-            "number": 999, "title": "MCP upstream drift requires Labby updates",
-            "user": {"login": "github-actions[bot]", "type": "Bot"},
-        }
-        self.assertEqual(["create"], self.writes(others))
-        for position in (0, 99, 100, 250):
-            with self.subTest(position=position):
-                self.assertEqual(["update 999"], self.writes(others[:position] + [drift] + others[position:]))
 
 
 class ChangedPathResolutionTests(unittest.TestCase):
