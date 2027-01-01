@@ -46,6 +46,7 @@ pub mod in_process_peer;
 pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;
+mod memory;
 // These tests drive the stdio bridge, which only exists with the gateway.
 #[cfg(all(test, feature = "gateway"))]
 mod legacy_input_tests;

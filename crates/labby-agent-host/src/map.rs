@@ -879,7 +879,16 @@ impl AcpMapper {
         P: ProviderRuntime + Clone + 'static,
     {
         let chats = attached_chats(context.dispatcher, chat, message);
-        let blocks = prompt::to_acp_prompt(message, &annotations(context, message), &chats);
+        let mut blocks = prompt::to_acp_prompt(message, &annotations(context, message), &chats);
+        if let Ok(blocks) = &mut blocks {
+            let (dispatcher, session) = (context.dispatcher, context.session);
+            let remembered = dispatcher.remembered(session, chat, turn_id, message);
+            blocks.extend(
+                remembered
+                    .await
+                    .map(|it| json!({"type": "text", "text": it})),
+            );
+        }
         let result = agent_result(context.dispatcher, context.session);
         let asked = models::settings(&result, message);
         self.recall_names(context.dispatcher, context.session);

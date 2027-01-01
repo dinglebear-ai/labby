@@ -51,6 +51,7 @@ fn every_current_multi_surface_service_has_a_parity_partition() {
                 "discover",
                 "doctor",
                 "gateway",
+                "memory",
                 "oauth_relay",
                 "server_logs",
                 "setup",

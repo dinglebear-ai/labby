@@ -260,6 +260,7 @@ impl LabMcpServer {
                 }
                 checked_stash_action(&service, principal, action, params, validated_grantee).await
             }
+            "memory" => self.dispatch_memory(action, params, context).await,
             _ => Err(ToolError::Sdk {
                 sdk_kind: "service_unavailable".to_owned(),
                 message: "caller-bound service adapter is unavailable".to_owned(),

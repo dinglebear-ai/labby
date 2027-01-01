@@ -2061,6 +2061,16 @@ item stays. Files in the
 file stash, files that a tool returned, and those of a snippet that runs outside
 Code Mode do not show by themselves.
 
+### Memory
+
+A message that a person sends goes to the agent with the few facts from their
+[memory](./MEMORY.md) that fit it, in a `<labby-memory>` block behind the text.
+Clients never show the block: a chat's history has the message alone, also after
+the agent replays it. The agent gets a fact once while the turn it came with is
+still in the chat. Messages from agents, and messages that start with `/`, get
+none. Memory that is off, fails or takes over two seconds never holds a message
+back.
+
 ### Sign-in through a client
 
 An agent added to `config.toml` can have its owner's clients sign in, with

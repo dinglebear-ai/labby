@@ -531,6 +531,9 @@ fn build_v1_router(
         if state.enabled_services.contains("discover") {
             v1 = v1.nest("/discover", services::discover::routes(state.clone()));
         }
+        if state.enabled_services.contains("memory") {
+            v1 = v1.nest("/memory", services::memory::routes(state.clone()));
+        }
     } else {
         #[cfg(feature = "skills")]
         tracing::warn!(
@@ -1594,9 +1597,8 @@ mod tests {
         let path = match service {
             "stash" => "/v1/stash/stats".to_string(),
             name @ ("access" | "artifacts" | "browser" | "discover" | "doctor" | "gateway"
-            | "oauth_relay" | "server_logs" | "setup" | "skill_sources" | "snippets") => {
-                service_dispatch_path(name)
-            }
+            | "memory" | "oauth_relay" | "server_logs" | "setup" | "skill_sources"
+            | "snippets") => service_dispatch_path(name),
             unknown => panic!(
                 "registered service `{unknown}` has no reviewed HTTP auth probe; add its mounted dispatch route or explicitly classify it as MCP-only"
             ),

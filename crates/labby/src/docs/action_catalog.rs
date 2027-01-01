@@ -145,6 +145,7 @@ const CLI_ACTION_BINDINGS: &[(&str, &str)] = &[
 const WEB_ACTION_CLIENT_SOURCES: &[&str] = &[
     include_str!("../../../../apps/web/lib/api/doctor-client.ts"),
     include_str!("../../../../apps/web/lib/api/gateway-client.ts"),
+    include_str!("../../../../apps/web/lib/api/memory-client.ts"),
     include_str!("../../../../apps/web/lib/api/metrics-client.ts"),
     include_str!("../../../../apps/web/lib/api/oauth-relay-client.ts"),
     include_str!("../../../../apps/web/lib/api/server-logs-client.ts"),
@@ -570,6 +571,7 @@ pub(crate) fn dispatch_required_capability(
 ) -> Option<labby_primitives::access::Capability> {
     match service {
         "access" => crate::dispatch::access::required_capability(action),
+        "memory" => crate::dispatch::memory::required_capability(action),
         "stash" => crate::dispatch::file_stash::required_capability(action),
         #[cfg(feature = "gateway")]
         "gateway" => {
@@ -601,6 +603,7 @@ pub(crate) fn dispatch_required_capability(
 fn dispatch_resource_family(service: &str) -> Option<&'static str> {
     Some(match service {
         "access" => "platform",
+        "memory" => "memory",
         "stash" => "stash",
         "gateway" => "gateway",
         _ => return None,

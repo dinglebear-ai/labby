@@ -266,6 +266,39 @@ impl Dispatcher {
         self.lock().attached_chats(chat, message)
     }
 
+    /// What the person had Labby remember that fits their `message`, which
+    /// starts `turn`, for its agent. The same again when it is sent again, and
+    /// nothing that the agent has read already.
+    pub(crate) async fn remembered(
+        &self,
+        session: &SessionId,
+        chat: &str,
+        turn: &str,
+        message: &Value,
+    ) -> Option<String> {
+        let said = crate::remembered::asked(message)?;
+        let uri = self.session_uri(session);
+        let (recaller, owner) = {
+            let core = self.lock();
+            let entry = core.sessions.get(&uri)?;
+            if let Some(facts) = entry.told.with(turn) {
+                return crate::remembered::block(facts);
+            }
+            (core.recaller.clone()?, entry.owner.clone())
+        };
+        let recalled = recaller.recall(&owner, said);
+        let Ok(facts) = tokio::time::timeout(crate::remembered::WAIT, recalled).await else {
+            tracing::warn!(
+                subsystem = "agent_host",
+                session = session.as_str(),
+                "memory took too long, so the message goes without it"
+            );
+            return None;
+        };
+        let facts = self.lock().told(&uri, chat, turn, facts);
+        crate::remembered::block(&facts)
+    }
+
     /// The agent no longer has the prompt with the session's instructions.
     pub(crate) fn instructions_due(&self, uri: &str) {
         self.lock().instructions_due(uri);
@@ -657,6 +690,11 @@ where
     pub fn set_keeper(&self, keeper: Arc<dyn super::Keeper>) {
         let keeping = super::keeping::Keeping::start(keeper);
         self.inner.dispatcher.lock().keeping = Some(keeping);
+    }
+
+    /// Tell agents what `recaller` finds for each message, from now on.
+    pub fn set_recaller(&self, recaller: Arc<dyn crate::Recaller>) {
+        self.inner.dispatcher.lock().recaller = Some(recaller);
     }
 
     /// Give every agent session a Labby MCP endpoint from `tokens`. Set once,

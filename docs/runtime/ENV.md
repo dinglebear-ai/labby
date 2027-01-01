@@ -328,6 +328,8 @@ The host must separately provide working KVM access plus compatible `msb` and
 | `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` | Up to 64 additional process runners during bursts. 64 is also the maximum; lower it on a small host. |
 | `LABBY_CODE_MODE_PRIORITY_CLIENTS` | `vml`. Code Mode runs of clients whose name starts with one of these (comma-separated, any case) go before the others', and so do their calls at an upstream. Once such a client has called, an eighth of the runners and of that upstream's calls (at least one) stays free of the others. The name is what the client says of itself, with each request (MCP 2026-07-28) or in its session, so this orders work and grants nothing. Set it empty to turn it off. |
 | `LABBY_DISCOVER_OFFLINE` | `1` or `true` keeps [Discover](../services/DISCOVER.md) from looking anything up on the web. |
+| `LABBY_MEMORY_OFFLINE` | `1` or `true` keeps [Memory](../services/MEMORY.md) from fetching its language model. It then finds facts by their words alone. |
+| `LABBY_MEMORY_MODEL_URL` | A fixed version on Hugging Face. Set the `http(s)` address of a mirror that has the same two files. |
 | `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT` | Up to 8 calls at once to any one upstream, across all runs and direct calls (1 through 128). Further calls queue. |
 | `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` | Recycle a runner after 100 uses. |
 | `LABBY_CODE_MODE_RUNNER_EXE` | The current Labby executable starts the runner. Set an override to the absolute path of a runner from the same Labby build. The host and runner use a build-specific wire protocol and do not negotiate a version. |
