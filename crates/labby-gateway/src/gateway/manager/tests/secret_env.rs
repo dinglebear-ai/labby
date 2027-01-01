@@ -572,3 +572,34 @@ async fn header_values_never_share_a_variable() {
     assert_eq!(value("git_hub", "X-Key"), FAKE_C);
     assert_eq!(value("git_hub", "X_Key"), FAKE_A);
 }
+
+#[tokio::test]
+async fn a_header_that_shares_the_bearer_token_gets_its_own_variable() {
+    let fixture = Fixture::new();
+    let shared = "LABBY_GW_SHARED";
+    let mut spec = fixture_http_upstream("weather");
+    spec.enabled = false;
+    spec.bearer_token_env = Some(shared.to_string());
+    spec.headers_env
+        .insert("X-Key".to_string(), shared.to_string());
+    let bearer = Some(FAKE_A.to_string());
+    let (manager, none) = (&fixture.manager, SecretValues::default());
+    manager
+        .add_scoped_with_route(spec, bearer, none, None, None, Default::default(), None)
+        .await
+        .expect("add");
+
+    let patch = GatewayUpdatePatch::default();
+    let secrets = SecretValues {
+        headers: pairs(&[("X-Key", FAKE_B)]),
+        ..SecretValues::default()
+    };
+    manager
+        .update_with_route("weather", patch, None, secrets, None, None, None)
+        .await
+        .expect("rotate");
+    assert_eq!(fixture.bearer("weather"), format!("Bearer {FAKE_A}"));
+    let credential = &fixture.upstream("weather").headers_env["X-Key"];
+    assert_ne!(credential, shared);
+    assert_eq!(fixture.dotenv()[credential], FAKE_B);
+}

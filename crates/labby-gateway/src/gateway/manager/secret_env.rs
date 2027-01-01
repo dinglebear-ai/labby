@@ -51,6 +51,16 @@ impl CredentialWrites {
     }
 }
 
+/// The variable of the OAuth client secret of `upstream`.
+fn client_secret(upstream: &UpstreamConfig) -> Option<&String> {
+    match &upstream.oauth.as_ref()?.registration {
+        UpstreamOauthRegistration::Preregistered {
+            client_secret_env, ..
+        } => client_secret_env.as_ref(),
+        _ => None,
+    }
+}
+
 /// The credential variables that upstreams other than `name` read.
 pub(super) fn credentials_of_others(cfg: &GatewayConfig, name: &str) -> BTreeSet<String> {
     cfg.upstream
@@ -61,17 +71,7 @@ pub(super) fn credentials_of_others(cfg: &GatewayConfig, name: &str) -> BTreeSet
             names
                 .chain(upstream.secret_env.values())
                 .chain(upstream.headers_env.values())
-                .chain(
-                    upstream
-                        .oauth
-                        .iter()
-                        .filter_map(|oauth| match &oauth.registration {
-                            UpstreamOauthRegistration::Preregistered {
-                                client_secret_env, ..
-                            } => client_secret_env.as_ref(),
-                            _ => None,
-                        }),
-                )
+                .chain(client_secret(upstream))
         })
         .cloned()
         .collect()
@@ -106,8 +106,8 @@ pub(super) fn stage_secret_values(
 /// Validate header `values` and record them on `spec`.
 ///
 /// A header keeps the credential it already has when that is one this module
-/// named and no other upstream reads it (`taken`), so an upstream that is renamed
-/// rotates the same key. One that an operator pointed at a variable of their own
+/// named and nothing else reads it, neither this upstream nor another (`taken`), so
+/// an upstream that is renamed rotates the same key. One that an operator pointed at a variable of their own
 /// gets a new name instead, because that variable may be used elsewhere. A plain `headers` entry of the same name
 /// is replaced. Errors never include a value.
 fn stage_secret_header_values(
@@ -152,6 +152,8 @@ fn stage_secret_header_values(
         let others = spec.headers_env.iter().filter(|(known, _)| !same(known));
         let mut used: BTreeSet<String> = others.map(|(_, credential)| credential.clone()).collect();
         used.extend(taken.iter().cloned());
+        used.extend(spec.bearer_token_env.iter().cloned());
+        used.extend(client_secret(spec).cloned());
         let known = spec
             .headers_env
             .iter()
