@@ -11,7 +11,8 @@ The OAuth pages in `../aurora/` keep their own look.
 - `fonts.css`: IBM Plex Sans 2.0.0, Regular and SemiBold, the unchanged
   `split/woff2/*-Latin1.woff2` files of `@ibm/plex-sans`, under the SIL Open
   Font License in `LICENSE-ibm-plex-sans.txt`.
-- The icons in `shared_file.rs` are from Lucide (ISC).
+- The icons in `shared_file.rs` are from Lucide (ISC), the marks of sign-in providers from
+  Simple Icons (CC0).
 
 The pages load nothing and run no scripts: their content security policy allows
 inline styles and `data:` fonts only.

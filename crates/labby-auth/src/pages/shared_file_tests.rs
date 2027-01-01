@@ -21,6 +21,7 @@ async fn pages() -> Vec<(&'static str, String)> {
     };
     let sign_in = SharedFileGate::SignIn {
         href: "https://labby.example/s/a/sign-in?a=1&b=\"",
+        provider: InboundProviderKind::Google,
     };
     let password = SharedFileGate::Open { password: true };
     let limited = SharedFileGate::Open { password: false };
@@ -68,6 +69,16 @@ async fn a_wrong_password_is_tied_to_its_field() {
         let said = page.contains(r#"id="problem" role="alert""#);
         assert_eq!(said, matches!(name, "wrong" | "refused"), "{name}");
     }
+}
+
+#[tokio::test]
+async fn the_button_names_a_provider_that_people_know() {
+    for (name, page) in pages().await {
+        let named = page.contains("</svg>Continue with Google</a>");
+        assert_eq!(named, matches!(name, "sign-in" | "refused"), "{name}");
+    }
+    assert!(sign_in_label(InboundProviderKind::Authelia).ends_with("with Authelia"));
+    assert_eq!(sign_in_label(InboundProviderKind::Oidc), "Sign in");
 }
 
 #[test]

@@ -9,6 +9,7 @@ use crate::{
 };
 use axum::{extract::Form, response::Redirect};
 use labby_auth::{
+    config::InboundProviderKind,
     pages::{
         SharedFileAbout, SharedFileGate, SharedFileNotice, shared_file_gate, shared_file_notice,
     },
@@ -146,8 +147,21 @@ fn back_to(address: &str, download: bool) -> String {
 
 /// The page for the visitor's next step. Its form goes back to the address the
 /// visitor is on, `download` included.
-fn gate(address: &str, visited: &Visited, problem: Option<&str>, download: bool) -> Response {
+fn gate(
+    state: &AppState,
+    address: &str,
+    visited: &Visited,
+    problem: Option<&str>,
+    download: bool,
+) -> Response {
     let needs = visited.needs;
+    // Without one the sign-in itself says that it cannot start.
+    let provider = state
+        .oauth_state
+        .as_deref()
+        .map_or(InboundProviderKind::Oidc, |auth| {
+            auth.inbound_provider.kind()
+        });
     let sign_in = back_to(&format!("{address}/sign-in"), download);
     let times = match visited.uses_left() {
         Some(1) => "This link can be opened one more time.".to_owned(),
@@ -157,7 +171,10 @@ fn gate(address: &str, visited: &Visited, problem: Option<&str>, download: bool)
     let (message, gate) = if needs.sign_in {
         (
             "Sign in with your work account to open this file.",
-            SharedFileGate::SignIn { href: &sign_in },
+            SharedFileGate::SignIn {
+                href: &sign_in,
+                provider,
+            },
         )
     } else if needs.password {
         (
@@ -195,7 +212,8 @@ async fn open(
             let address = stash.public_link_url(&visited.link.slug)?;
             let problem = (visited.needs.sign_in && query.refused.is_some())
                 .then_some("That account can’t open this file. Try another one.");
-            return Ok(gate(&address, &visited, problem, query.download.is_some()));
+            let download = query.download.is_some();
+            return Ok(gate(&state, &address, &visited, problem, download));
         }
         send(
             &stash,
@@ -326,10 +344,11 @@ async fn unlock(
         );
         let address = stash.public_link_url(&visited.link.slug)?;
         if visited.needs.sign_in {
-            return Ok(gate(&address, &visited, None, download));
+            return Ok(gate(&state, &address, &visited, None, download));
         }
         let Some(unlocked) = stash.unlock(&visited, form.password.as_deref()).await? else {
             return Ok(gate(
+                &state,
                 &address,
                 &visited,
                 Some("That password isn’t right."),
