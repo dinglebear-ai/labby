@@ -313,6 +313,121 @@ pub(crate) fn address_key(url: &str) -> Option<String> {
     ))
 }
 
+/// The options of `npx` and its like that take the next word.
+const NPX_VALUES: &[&str] = &[
+    "--cache",
+    "--call",
+    "--loglevel",
+    "--prefix",
+    "--registry",
+    "--userconfig",
+    "--workspace",
+    "-c",
+    "-w",
+];
+/// The options of `uvx` that take the next word.
+const UVX_VALUES: &[&str] = &[
+    "--allow-insecure-host",
+    "--build-constraints",
+    "--cache-dir",
+    "--color",
+    "--config-file",
+    "--config-setting",
+    "--constraints",
+    "--default-index",
+    "--directory",
+    "--env-file",
+    "--exclude-newer",
+    "--extra-index-url",
+    "--find-links",
+    "--fork-strategy",
+    "--index",
+    "--index-strategy",
+    "--index-url",
+    "--keyring-provider",
+    "--link-mode",
+    "--no-binary-package",
+    "--no-build-isolation-package",
+    "--no-build-package",
+    "--overrides",
+    "--prerelease",
+    "--project",
+    "--python",
+    "--python-platform",
+    "--refresh-package",
+    "--reinstall-package",
+    "--resolution",
+    "--torch-backend",
+    "--upgrade-package",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "-C",
+    "-P",
+    "-b",
+    "-c",
+    "-f",
+    "-i",
+    "-p",
+    "-w",
+];
+/// The options of `docker run` that stand alone. All others take the next word.
+const DOCKER_FLAGS: &[&str] = &[
+    "--detach",
+    "--disable-content-trust",
+    "--help",
+    "--init",
+    "--interactive",
+    "--no-healthcheck",
+    "--oom-kill-disable",
+    "--privileged",
+    "--publish-all",
+    "--quiet",
+    "--read-only",
+    "--replace",
+    "--rm",
+    "--rmi",
+    "--sig-proxy",
+    "--tty",
+    "--use-api-socket",
+];
+
+/// Whether the option `word` of `docker run` takes the next word.
+fn docker_takes_next(word: &str) -> bool {
+    if word.starts_with("--") {
+        return !DOCKER_FLAGS.contains(&word);
+    }
+    // Short ones stand together, and what follows one with a value is the value.
+    let letters = &word[1..];
+    letters.find(|letter| !"itdPq".contains(letter)) == letters.len().checked_sub(1)
+}
+
+/// The value of an option in `names`, or else the first word that is neither an
+/// option nor the value of one. What follows that word is the program's own.
+fn operand<'a>(
+    args: &[&'a str],
+    names: &[&str],
+    takes_next: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let mut words = args.iter().copied();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return words.next();
+        }
+        if !word.starts_with('-') {
+            return Some(word);
+        }
+        match word.split_once('=') {
+            Some((name, value)) if names.contains(&name) => return Some(value),
+            Some(_) => {}
+            None if names.contains(&word) => return words.next(),
+            None if takes_next(word) => drop(words.next()),
+            None => {}
+        }
+    }
+    None
+}
+
 /// The package a command runs, without its version.
 pub(crate) fn package_key(command: &str, args: &[&str]) -> Option<String> {
     let command = command.rsplit('/').next()?;
@@ -326,23 +441,23 @@ pub(crate) fn package_key(command: &str, args: &[&str]) -> Option<String> {
     };
     match command {
         "npx" | "bunx" | "pnpx" => {
-            let word = args.iter().find(|word| !word.starts_with('-'))?;
+            let word = operand(args, &["--package", "-p"], |word| {
+                NPX_VALUES.contains(&word)
+            })?;
             Some(format!("npm:{}", unversioned(word, '@')))
         }
         "uvx" => {
-            let from = args.iter().position(|word| *word == "--from");
-            let word = match from {
-                Some(at) => args.get(at + 1)?,
-                None => args.iter().find(|word| !word.starts_with('-'))?,
-            };
+            let word = operand(args, &["--from"], |word| UVX_VALUES.contains(&word))?;
             let word = word.split("==").next().unwrap_or(word);
             Some(format!("pypi:{}", unversioned(word, '@')))
         }
         "docker" | "podman" => {
-            // The image is the first word with a slash that is no flag's value.
-            let image = args
-                .iter()
-                .find(|word| !word.starts_with(['-', '/', '.']) && word.contains('/'))?;
+            let run = args.iter().position(|word| *word == "run")?;
+            let image = operand(&args[run + 1..], &[], docker_takes_next)?;
+            // One like `node` says nothing of what runs in it.
+            if !image.contains('/') {
+                return None;
+            }
             let image = image.split('@').next().unwrap_or(image);
             let image = match image.rsplit_once(':') {
                 Some((image, tag)) if !tag.contains('/') => image,

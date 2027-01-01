@@ -459,6 +459,26 @@ fn an_address_or_a_package_is_the_same_without_its_version() {
         package("docker", &["run", "-v", "/a:/b", "ghcr.io/a/b@sha256:1"]),
         Some("oci:ghcr.io/a/b".into())
     );
+    // What an option takes is not what runs.
+    for options in [
+        &["-i", "--rm", "-e", "API_URL=https://api.example.com"][..],
+        &["-it", "--env=A=b/c", "--name", "x/y"],
+        &["-itv", "a/b:/c", "--network", "host", "--init"],
+        &["-eA=b/c", "-p8080:80"],
+    ] {
+        let args = [&["run"], options, &["ghcr.io/acme/one", "-e", "a/b"]].concat();
+        let key = Some("oci:ghcr.io/acme/one".into());
+        assert_eq!(package("docker", &args), key, "{args:?}");
+    }
+    assert_eq!(package("docker", &["run", "node", "a/b.js"]), None);
+    assert_eq!(
+        package("uvx", &["--python", "3.12", "one", "--from", "x"]),
+        Some("pypi:one".into())
+    );
+    assert_eq!(
+        package("npx", &["-y", "--package=@a/b@1", "run-it"]),
+        package("npx", &["--registry", "https://npm.example", "@a/b"])
+    );
     assert_eq!(package("python", &["server.py"]), None);
 }
 

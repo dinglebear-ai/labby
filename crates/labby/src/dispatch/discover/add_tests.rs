@@ -86,3 +86,22 @@ async fn a_subagent_of_a_plugin_without_a_name_goes_by_its_source() {
     let parts = repo.parts(plugin, &have);
     assert!(parts[0].added.as_ref().is_some_and(|added| added.on));
 }
+
+#[tokio::test]
+async fn another_folder_of_a_source_is_read_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    for (folder, skill) in [("old", "one"), ("new", "two")] {
+        let place = dir.path().join(folder).join(skill);
+        std::fs::create_dir_all(&place).unwrap();
+        let text = format!("---\nname: {skill}\ndescription: Helps\n---\nHelp.\n");
+        std::fs::write(place.join("SKILL.md"), text).unwrap();
+    }
+    let mut repo = repo(dir.path());
+    for (folder, skill) in [("old", "one"), ("new", "two")] {
+        repo.config.path = Some(folder.into());
+        let listing = repo.listing().await;
+        let found = listing.plugins.iter().flat_map(|plugin| &plugin.skills);
+        let found: Vec<_> = found.map(|skill| &*skill.name).collect();
+        assert_eq!(found, [skill], "{folder}");
+    }
+}

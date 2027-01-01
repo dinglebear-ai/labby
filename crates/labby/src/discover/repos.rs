@@ -336,15 +336,19 @@ fn drop_old(home: &Path) {
 impl Repo {
     /// Read what it holds. A checkout never changes, so this is remembered.
     pub(crate) async fn listing(&self) -> Arc<Listing> {
-        static KNOWN: LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Listing>>>> =
-            LazyLock::new(Mutex::default);
-        let key = (self.checkout.clone(), self.name.clone());
+        /// The checkout, the name and the folder that is looked in.
+        type Key = (PathBuf, String, Option<String>);
+        static KNOWN: LazyLock<Mutex<HashMap<Key, Arc<Listing>>>> = LazyLock::new(Mutex::default);
+        let key = (
+            self.checkout.clone(),
+            self.name.clone(),
+            self.config.path.clone(),
+        );
         let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(listing) = known().get(&key) {
             return Arc::clone(listing);
         }
-        let (checkout, name) = key.clone();
-        let path = self.config.path.clone();
+        let (checkout, name, path) = key.clone();
         let read = tokio::task::spawn_blocking(move || {
             read_listing(
                 &labby_runtime::lab_home(),
@@ -355,7 +359,7 @@ impl Repo {
         });
         let listing = Arc::new(read.await.unwrap_or_default());
         let mut known = known();
-        known.retain(|(checkout, _), _| checkout.is_dir());
+        known.retain(|(checkout, ..), _| checkout.is_dir());
         known.insert(key, Arc::clone(&listing));
         listing
     }
