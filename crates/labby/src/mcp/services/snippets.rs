@@ -109,7 +109,9 @@ impl LabMcpServer {
         );
         self.trace_dispatch_outcome(context, service, action, elapsed_ms, outcome);
         // What a snippet looked at comes beside its result, as for `codemode`.
-        if let Some(token) = &native_token {
+        if let Some(token) = &native_token
+            && result.is_error != Some(true)
+        {
             let pictures = crate::mcp::codemode_native::take_pictures(token);
             result.content.extend(pictures);
         }

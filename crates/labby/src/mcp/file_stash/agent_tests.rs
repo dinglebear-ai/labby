@@ -931,27 +931,42 @@ async fn someone_who_left_the_team_is_told_nothing_more_by_a_running_watch() {
         assert!(!failed, "{saved}");
         fixture.runtime.watches().settled().await;
     };
-    let waiting = async || {
+    // What came since the last look: a notice comes again only after 30 seconds.
+    let told = async || {
         let recipient =
             crate::mcp::notice_identity::legacy_notice_recipient(service, &context).unwrap();
         store
             .deliver(recipient, |batch| {
-                Some(batch.notifications.len() + batch.notifications_remaining)
+                let all = batch.notifications.iter();
+                Some(all.map(|notice| notice.message.clone()).collect::<String>())
             })
             .await
             .unwrap()
             .unwrap_or_default()
     };
     save("before.md").await;
-    assert_eq!(waiting().await, 1);
+    assert!(told().await.contains("before.md"));
     access
         .execute_test_statement(
-            "UPDATE team_memberships SET status='revoked' WHERE principal_id='eli'",
+            "UPDATE team_memberships SET status='suspended' WHERE principal_id='eli'",
         )
         .await
         .unwrap();
     save("after.md").await;
-    assert_eq!(waiting().await, 1, "the file that came after is not told");
+    assert!(!told().await.contains("after.md"));
+    // The watch itself still runs: it was only Eli who was not to hear.
+    access
+        .execute_test_statement(
+            "UPDATE team_memberships SET status='active' WHERE principal_id='eli'",
+        )
+        .await
+        .unwrap();
+    save("again.md").await;
+    let last = told().await;
+    assert!(
+        last.contains("again.md") && !last.contains("after.md"),
+        "{last}"
+    );
     fixture.close().await;
 }
 
@@ -963,7 +978,7 @@ async fn a_picture_that_a_snippet_looks_at_comes_with_its_result() {
     let (_, saved) = fixture
         .call("stash.save_file", json!({"filename":"a.png","data":PNG}))
         .await;
-    let source = "---\nname: look\ndescription: Looks at a picture\n---\n```js\nasync (input) => (await callTool('labby::stash', { action: 'stash.view', params: { file_id: input.id } })).file.display_name\n```";
+    let source = "---\nname: look\ndescription: Looks at a picture\n---\n```js\nasync (input) => { await callTool('labby::stash', { action: 'stash.view', params: { file_id: input.id } }); return 'seen'; }\n```";
     let mut request =
         CallToolRequestParams::new("snippets").with_arguments(serde_json::Map::from_iter([
             ("action".to_owned(), "snippets.exec".into()),
