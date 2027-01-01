@@ -389,6 +389,26 @@ fn skills_sh_names_become_ids_and_odd_ones_are_skipped() {
 }
 
 #[test]
+fn servers_with_the_same_ways_to_run_are_one_beside_one_with_more() {
+    let item = |id: &str, keys: &[&str]| {
+        let mut item = Item::new(id.into(), Kind::Server, id, REGISTRY, id);
+        item.keys = keys.iter().map(ToString::to_string).collect();
+        item
+    };
+    let all = [item("a", &["x", "y"]), item("b", &["x"]), item("c", &["x"])];
+    let merged: Vec<_> = merge(all).into_iter().map(|item| item.id).collect();
+    assert_eq!(merged, ["a", "b"]);
+}
+
+#[test]
+fn a_maker_of_plugins_is_told_apart_by_every_sign() {
+    let keys = |by: &str| repos::plugin_keys("kit", Some(by), Some(by));
+    assert_eq!(keys("my-team").len(), 1);
+    assert_ne!(keys("my-team"), keys("myteam"));
+    assert_eq!(keys("Acme"), keys("acme"));
+}
+
+#[test]
 fn the_same_thing_shows_once_with_every_place_it_is_in() {
     let item = |id: &str, kind, source: &str, key: &str| {
         let mut item = Item::new(id.into(), kind, "Notes", source, "notes");

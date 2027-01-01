@@ -611,10 +611,11 @@ fn web_address(url: &str) -> String {
 }
 
 /// A plugin of one name from one maker is the same plugin. A maker is known by
-/// name or by the account its repository is under.
-fn plugin_keys(name: &str, by: Option<&str>, owner: Option<&str>) -> Vec<String> {
+/// name or by the account its repository is under, where every sign counts.
+pub(super) fn plugin_keys(name: &str, by: Option<&str>, owner: Option<&str>) -> Vec<String> {
     let name = name.to_ascii_lowercase();
-    let makers = [by, owner].into_iter().flatten().map(plain);
+    let makers = [by, owner].into_iter().flatten();
+    let makers = makers.map(|maker| maker.trim().to_lowercase());
     let mut keys: Vec<_> = makers
         .filter(|maker| !maker.is_empty())
         .map(|maker| format!("plugin:{name}:{maker}"))

@@ -19,17 +19,23 @@ pub(crate) fn merge(items: impl IntoIterator<Item = Item>) -> Vec<Item> {
         (!own, !item.official)
     });
     let mut merged: Vec<Item> = Vec::new();
-    let mut by_key: HashMap<(Kind, String), usize> = HashMap::new();
+    // Things with a key in common can still be different ones.
+    let mut by_key: HashMap<(Kind, String), Vec<usize>> = HashMap::new();
     for item in items {
         let key = |key: &String| (item.kind, key.clone());
         let mut same = item
             .keys
             .iter()
-            .filter_map(|k| by_key.get(&key(k)).copied());
+            .filter_map(|k| by_key.get(&key(k)))
+            .flatten()
+            .copied();
         let known = same.find(|at| is_same(&merged[*at], &item));
         let at = known.unwrap_or(merged.len());
         for k in &item.keys {
-            by_key.entry(key(k)).or_insert(at);
+            let all = by_key.entry(key(k)).or_default();
+            if !all.contains(&at) {
+                all.push(at);
+            }
         }
         match known {
             Some(at) => join(&mut merged[at], item),
