@@ -731,11 +731,19 @@ impl LabConfig {
     ///
     /// One more inner deadline rides on a single hosted request and is covered
     /// the same way: a Code Mode run (`code_mode.timeout_ms`, carried by the
-    /// `/mcp` request that started it).
+    /// `/mcp` request that started it). Interceptors run before and after that
+    /// work, each time within their own total.
     pub fn http_request_timeout(&self) -> Duration {
+        let interceptors = &self.mcp.extensions.interceptors;
+        let around = if interceptors.is_active() {
+            interceptors.total_timeout().saturating_mul(2)
+        } else {
+            Duration::ZERO
+        };
         self.upstream_request_timeout()
             .max(self.upstream_relay_timeout())
             .max(Duration::from_millis(self.code_mode.timeout_ms))
+            .saturating_add(around)
             .saturating_add(HTTP_REQUEST_TIMEOUT_MARGIN)
     }
 
@@ -6065,6 +6073,31 @@ upstream_request_timeout_ms = 60000
                 cfg.upstream_relay_timeout(),
             );
         }
+    }
+
+    /// Interceptors take their time before and after the call they surround.
+    #[test]
+    fn http_request_timeout_leaves_room_for_interceptors() {
+        let plain = LabConfig::default().http_request_timeout();
+        let with = |toml_src: &str| {
+            let cfg = toml::from_str::<LabConfig>(toml_src).expect("config parses");
+            cfg.validate().expect("config validates");
+            cfg.http_request_timeout()
+        };
+        let settings = "total_timeout_ms = 60000\n\
+                        [[mcp.extensions.interceptors.use]]\nserver = \"guard\"\nname = \"x\"";
+        assert_eq!(
+            with(&format!(
+                "[mcp.extensions.interceptors]\nenabled = true\n{settings}"
+            )),
+            plain + Duration::from_mins(2)
+        );
+        assert_eq!(
+            with(&format!(
+                "[mcp.extensions.interceptors]\nenabled = false\n{settings}"
+            )),
+            plain
+        );
     }
 
     /// A Code Mode run is carried by the HTTP request that started it, so the

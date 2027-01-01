@@ -260,6 +260,7 @@ async fn code_mode_runs_and_every_call_inside_them_are_intercepted() {
         "callTool('labby::gateway', { action: 'gateway.status', params: { name: word } })",
         "codemode.readResource('lab://upstream/files/fixture://' + word)",
         "codemode.getPrompt('files/fixture.prompt', { topic: word })",
+        "codemode.readSkill('skill://labby/' + word + '/SKILL.md')",
     ] {
         let code = format!(
             "async () => {{ const word = 'SEC' + 'RET'; try {{ await {inner}; return 'passed'; }} \
@@ -420,6 +421,7 @@ async fn a_change_cannot_take_a_run_past_its_limits() {
     let data = error.data.clone().unwrap_or_default();
     assert_eq!(data["kind"], "interceptor_failed", "{error:?}");
     assert_eq!(data["side_effects"], "possible", "{error:?}");
+    assert_eq!(data["recovery"]["same_arguments"], "never", "{error:?}");
     assert!(error.message.contains("larger than"), "{error:?}");
     finish(labby, client).await;
 
@@ -436,5 +438,20 @@ async fn a_change_cannot_take_a_run_past_its_limits() {
     .expect("codemode answers");
     let answer = text(&result).to_string();
     assert!(answer.contains("nested Code Mode run"), "{answer}");
+    finish(labby, client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_file_read_in_code_mode_is_a_resource_to_interceptors() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+    let blank = around_labby("blank").replace("only_servers = [\"labby\"]\n", "");
+    let (labby, client) = start(config(&path, true, &blank)).await;
+    let answer = run(
+        &client,
+        "async () => await codemode.readSkill('skill://labby/using-labby/SKILL.md')",
+    )
+    .await;
+    assert_eq!(answer["result"]["text"], "blanked", "{answer}");
     finish(labby, client).await;
 }

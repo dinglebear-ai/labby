@@ -33,6 +33,7 @@ use super::wire::{
     InterceptorDescriptor, InvokeContext, METHOD_INVOKE, METHOD_LIST, Principal, SUPPORTED_EVENTS,
 };
 use crate::gateway::manager::GatewayManager;
+use crate::upstream::pool::CapabilityCallError;
 
 /// How long a server's list of interceptors is believed.
 const LIST_FRESH: Duration = Duration::from_secs(60);
@@ -68,6 +69,17 @@ impl<'a> InterceptTarget<'a> {
             Self::Labby
         } else {
             Self::Server(upstream)
+        }
+    }
+
+    /// [`Self::upstream`] for a tool. One that is LINKED sits on a server behind
+    /// the linked Labby UPSTREAM, so the settings may know it by another name.
+    #[must_use]
+    pub fn tool(upstream: &'a str, linked: bool) -> Self {
+        if linked {
+            Self::Unknown
+        } else {
+            Self::upstream(upstream)
         }
     }
 
@@ -120,8 +132,9 @@ pub struct InterceptedCall {
 }
 
 impl InterceptedCall {
-    /// Tell the request's recorders. Call it right before the work starts, once
-    /// nothing else can stop it.
+    /// Tell the request's recorders, right before the work starts. Labby's own
+    /// tools still check then whether the caller may use them, so recorders also
+    /// see attempts.
     pub fn commit(&mut self) {
         std::mem::take(&mut self.recordings).send();
     }
@@ -497,11 +510,13 @@ impl GatewayManager {
     ) -> Shared<BoxFuture<'static, Listing>> {
         let manager = self.clone();
         let task = tokio::spawn(async move {
-            let listed =
-                tokio::time::timeout(LIST_TIMEOUT, manager.list_interceptors(&server)).await;
-            let listed = listed.unwrap_or_else(|_| {
-                Err("its server did not list its interceptors in time".to_owned())
-            });
+            let list = tokio::time::timeout(LIST_TIMEOUT, manager.list_interceptors(&server));
+            // Nothing may leave the flight behind: no later list would start.
+            let listed = match std::panic::AssertUnwindSafe(list).catch_unwind().await {
+                Ok(Ok(listed)) => listed,
+                Ok(Err(_)) => Err("its server did not list its interceptors in time".to_owned()),
+                Err(_) => Err("asking its server for its interceptors failed".to_owned()),
+            };
             let mut lists = manager
                 .interceptors
                 .lists
@@ -554,7 +569,11 @@ impl GatewayManager {
                 .as_ref()
                 .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
             let page = self
-                .interceptor_request(server, CustomRequest::new(METHOD_LIST, Some(params)))
+                .interceptor_request(
+                    server,
+                    CustomRequest::new(METHOD_LIST, Some(params)),
+                    LIST_TIMEOUT,
+                )
                 .await?;
             let listed = page
                 .get("interceptors")
@@ -587,11 +606,12 @@ impl GatewayManager {
     }
 
     /// Send one extension request on SERVER's shared connection, connecting
-    /// first when there is none.
+    /// first when there is none. The caller stops waiting after TIMEOUT.
     async fn interceptor_request(
         &self,
         server: &str,
         request: CustomRequest,
+        timeout: Duration,
     ) -> Result<Value, String> {
         let config = self
             .upstream_config(server)
@@ -615,17 +635,20 @@ impl GatewayManager {
                 continue;
             };
             if let Some(answer) = pool
-                .custom_request_pooled(
+                .custom_request_pooled_within(
                     server,
                     request.clone(),
                     ClientCapabilities::default(),
                     &CancellationToken::new(),
+                    // The caller's own timer comes first. It ends the request
+                    // without counting against the server's tools.
+                    timeout + Duration::from_secs(5),
                 )
                 .await
             {
                 return answer
                     .map(|result| result.0)
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| request_failure(&error));
             }
         }
         Err(format!("server `{server}` is not reachable"))
@@ -723,7 +746,26 @@ fn changed_arguments(mut payload: Value) -> Option<JsonObject> {
     }
 }
 
-fn json_size(value: &impl Serialize) -> usize {
+/// Why a request to an interceptor's server failed. The server's own words can
+/// quote the payload, and this reaches logs and the status report.
+fn request_failure(error: &CapabilityCallError) -> String {
+    match error {
+        CapabilityCallError::Mcp { data, .. } => {
+            format!("its server answered with error {}", data.code.0)
+        }
+        CapabilityCallError::Timeout { .. } => "its server did not answer in time".to_owned(),
+        CapabilityCallError::ResponseTooLarge { .. } => {
+            "its server's answer was too large".to_owned()
+        }
+        CapabilityCallError::QueueSaturated { .. } => "its server is too busy".to_owned(),
+        CapabilityCallError::RateLimited { .. } => {
+            "its server asked Labby to wait before new requests".to_owned()
+        }
+        _ => "the connection to its server failed".to_owned(),
+    }
+}
+
+pub(super) fn json_size(value: &impl Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
 }
 
@@ -749,6 +791,7 @@ impl InterceptorLink for ManagerLink {
         server: &'a str,
         params: Value,
         intercepted_server: Option<&'a str>,
+        timeout: Duration,
     ) -> BoxFuture<'a, Result<Value, String>> {
         let mut request = CustomRequest::new(METHOD_INVOKE, Some(params));
         if let Some(intercepted) = intercepted_server {
@@ -756,7 +799,7 @@ impl InterceptorLink for ManagerLink {
                 .get_meta_mut()
                 .insert(INTERCEPTED_SERVER_META_KEY.to_owned(), json!(intercepted));
         }
-        Box::pin(self.0.interceptor_request(server, request))
+        Box::pin(self.0.interceptor_request(server, request, timeout))
     }
 }
 

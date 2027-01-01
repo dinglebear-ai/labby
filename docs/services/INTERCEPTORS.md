@@ -55,7 +55,12 @@ Not covered:
 - lists (`tools/list` and the like), subscriptions, and `sampling`,
   `elicitation`, `roots` and `llm/completion` events. An interceptor that asks
   for these still runs for the events above;
-- skills methods, events and other extensions that Labby passes through;
+- skills methods, such as `skills/get` and `codemode.getSkill()`. Reading a file
+  of a skill is covered, also with `codemode.readSkill()`;
+- events, `completion/complete` and other methods that Labby passes through;
+- the contents of files that Labby sends along with a call, such as
+  `{artifact: id}` or `{stash: id}` in Code Mode. Interceptors see the call, but
+  not the bytes;
 - JSON-RPC errors from a server. A tool result with `isError` is covered;
 - questions a server asks the user during a call, and the answers to them;
 - protected routes that forward to a backend without Labby's MCP server;
@@ -65,7 +70,7 @@ Not covered:
 
 Labby finds out who serves a `ui://` widget or a `skill://` file only while
 reading it. Every listed interceptor covers those reads, whatever `only_servers`
-says. So does a name behind a linked Labby.
+says. So it is for tools, prompts and resources behind a linked Labby.
 
 Servers that each person signs in to (OAuth) can be covered, but cannot host
 interceptors.
@@ -129,6 +134,9 @@ take recorders for a complete audit log.
 With `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT=1` a server gets one request at a time, so a
 slow recorder then also holds up checks and tools on the same server. Host
 recorders on a server of their own in that case.
+
+Recorders hear of a call to Labby's own tools before Labby checks whether the
+caller may make it, so they also see refused attempts.
 
 Labby itself stores none of it: it logs which
 interceptor ran and what it decided, and keeps counters until it restarts.

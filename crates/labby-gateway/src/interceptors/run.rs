@@ -10,13 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
-use labby_runtime::agent_error::sanitize_error_text;
+use labby_runtime::agent_error::{
+    AgentRecoveryAction, AgentRecoveryAdvice, AgentSameArgumentsRetry, sanitize_error_text,
+};
 use labby_runtime::mcp_extensions::interceptors::{InterceptorMode, InterceptorPhase};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use super::host::json_size;
 use super::payload::check_change;
 use super::policy::{ActiveInterceptor, ListedInterceptor};
 use super::status::{InterceptorTally, Outcome};
@@ -29,6 +32,8 @@ const MAX_MESSAGES: usize = 20;
 /// Recordings one server has sent or waiting at once. Further ones are dropped
 /// and counted.
 const MAX_WAITING_RECORDINGS: usize = 64;
+/// How much those hold together as JSON. A larger one still goes out alone.
+const MAX_WAITING_BYTES: u32 = 32 * 1024 * 1024;
 /// Most recordings one server gets at once.
 const MAX_RECORDINGS_PER_SERVER: usize = 3;
 
@@ -40,6 +45,7 @@ pub struct RecorderSlots(dashmap::DashMap<String, Arc<ServerSlots>>);
 struct ServerSlots {
     sending: Semaphore,
     waiting: Semaphore,
+    waiting_bytes: Semaphore,
 }
 
 impl RecorderSlots {
@@ -50,6 +56,7 @@ impl RecorderSlots {
             Arc::new(ServerSlots {
                 sending: Semaphore::new(room.clamp(1, MAX_RECORDINGS_PER_SERVER)),
                 waiting: Semaphore::new(MAX_WAITING_RECORDINGS),
+                waiting_bytes: Semaphore::new(MAX_WAITING_BYTES as usize),
             })
         }))
     }
@@ -63,6 +70,7 @@ pub trait InterceptorLink: Send + Sync {
         server: &'a str,
         params: Value,
         intercepted_server: Option<&'a str>,
+        timeout: Duration,
     ) -> BoxFuture<'a, Result<Value, String>>;
 }
 
@@ -116,6 +124,13 @@ impl InterceptorRefusal {
         }
     }
 
+    /// What to do about it, where the advice for its kind does not fit: the
+    /// call already ran, so changing and repeating it can repeat its effects.
+    #[must_use]
+    pub fn recovery(&self) -> Option<AgentRecoveryAdvice> {
+        self.may_have_run().then(withheld_recovery)
+    }
+
     /// Whether the server may already have acted on the call.
     #[must_use]
     pub fn may_have_run(&self) -> bool {
@@ -156,6 +171,9 @@ impl InterceptorRefusal {
             "phase": self.phase,
             "side_effects": if self.may_have_run() { "possible" } else { "none_expected" },
         });
+        if let Some(recovery) = self.recovery() {
+            data["recovery"] = json!(recovery);
+        }
         let code = match &self.cause {
             RefusalCause::Refused(errors) => {
                 data["validationErrors"] = json!(errors);
@@ -209,7 +227,12 @@ pub struct Recordings(Vec<Recording>);
 struct Recording {
     server: String,
     name: String,
-    params: Value,
+    event: &'static str,
+    config: Option<serde_json::Map<String, Value>>,
+    context: InvokeContext,
+    /// Shared with the other recorders of the call.
+    payload: Arc<Value>,
+    bytes: usize,
     target: Option<String>,
     phase: InterceptorPhase,
     timeout: Duration,
@@ -230,20 +253,34 @@ impl Recordings {
 impl Recording {
     /// It waits for its turn at most as long as it may take, so a stuck recorder
     /// does not pile up payloads.
-    async fn deliver(&mut self) -> Result<(), String> {
+    async fn deliver(&self) -> Result<(), String> {
         let _waiting = self
             .slots
             .waiting
             .try_acquire()
             .map_err(|_| "too many recordings are still on their way".to_owned())?;
+        let bytes = u32::try_from(self.bytes)
+            .map_or(MAX_WAITING_BYTES, |bytes| bytes.min(MAX_WAITING_BYTES));
+        let _bytes = self
+            .slots
+            .waiting_bytes
+            .try_acquire_many(bytes)
+            .map_err(|_| "recordings on their way hold too much".to_owned())?;
         let _sending = tokio::time::timeout(self.timeout, self.slots.sending.acquire())
             .await
             .map_err(|_| "earlier recordings took too long".to_owned())?;
-        let sent = self.link.invoke(
-            &self.server,
-            std::mem::take(&mut self.params),
-            self.target.as_deref(),
-        );
+        let params = json!(InvokeParams {
+            name: &self.name,
+            event: self.event,
+            phase: self.phase,
+            payload: &self.payload,
+            config: self.config.as_ref(),
+            timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
+            context: &self.context,
+        });
+        let sent = self
+            .link
+            .invoke(&self.server, params, self.target.as_deref(), self.timeout);
         let answer = tokio::time::timeout(self.timeout, sent)
             .await
             .map_err(|_| unanswered(self.timeout))??;
@@ -253,7 +290,7 @@ impl Recording {
         }
     }
 
-    async fn send(mut self) {
+    async fn send(self) {
         let result = self.deliver().await;
         let Err(reason) = result else {
             self.tally
@@ -289,6 +326,15 @@ impl From<String> for Failure {
             reason: sanitize_error_text(&reason, MAX_MESSAGE_CHARS),
             timed_out: false,
         }
+    }
+}
+
+fn withheld_recovery() -> AgentRecoveryAdvice {
+    AgentRecoveryAdvice {
+        action: AgentRecoveryAction::InspectAndEscalate,
+        same_arguments: AgentSameArgumentsRetry::Never,
+        guidance: "The call already ran and only its answer was held back. Do not repeat it, changed or not. Tell the user, and check what it did some other way if you need to know.".to_owned(),
+        retry_after_ms: None,
     }
 }
 
@@ -372,13 +418,22 @@ impl CallPlan {
             self.validate(&active, phase, deadline, &payload).await?;
             payload = self.mutate(&active, phase, deadline, payload).await?;
         }
-        let recordings = Recordings(
-            active
-                .iter()
-                .filter(|one| one.kind == InterceptorKind::Sink)
-                .map(|one| self.recording(one, phase, &payload))
-                .collect(),
-        );
+        let sinks: Vec<_> = active
+            .iter()
+            .filter(|one| one.kind == InterceptorKind::Sink)
+            .collect();
+        let recordings = if sinks.is_empty() {
+            Recordings::default()
+        } else {
+            let bytes = json_size(&payload);
+            let shared = Arc::new(payload.clone());
+            Recordings(
+                sinks
+                    .into_iter()
+                    .map(|one| self.recording(one, phase, &shared, bytes))
+                    .collect(),
+            )
+        };
         Ok(PhaseOutcome {
             changed: payload != original,
             payload,
@@ -426,7 +481,7 @@ impl CallPlan {
         let answer = tokio::time::timeout(
             timeout,
             self.link
-                .invoke(&one.entry.server, params, self.target.as_deref()),
+                .invoke(&one.entry.server, params, self.target.as_deref(), timeout),
         )
         .await
         .map_err(|_| Failure {
@@ -618,13 +673,18 @@ impl CallPlan {
         &self,
         one: &ActiveInterceptor,
         phase: InterceptorPhase,
-        payload: &Value,
+        payload: &Arc<Value>,
+        bytes: usize,
     ) -> Recording {
         self.log(one, phase, "recording");
         Recording {
             server: one.entry.server.clone(),
             name: one.entry.name.clone(),
-            params: self.params(one, phase, payload, one.timeout),
+            event: self.event,
+            config: one.entry.config.clone(),
+            context: self.context.clone(),
+            payload: Arc::clone(payload),
+            bytes,
             target: self.target.clone(),
             phase,
             timeout: one.timeout,

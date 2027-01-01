@@ -20,6 +20,7 @@ impl InterceptorLink for FakeLink {
         _server: &'a str,
         params: Value,
         _intercepted: Option<&'a str>,
+        _timeout: Duration,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let name = params["name"].as_str().expect("name").to_owned();

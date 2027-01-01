@@ -122,7 +122,8 @@ fn update_ledger(
 
 /// Interceptors: `no-secrets` refuses whatever holds `SECRET`, `shout`
 /// upper-cases `arguments.query`, `stamp` marks a tool's text, `grow` adds 64 KiB
-/// to it, `nest` turns a `snippets` call into a run, and `journal` writes every
+/// to it, `nest` turns a `snippets` call into a run, `blank` replaces the text of a
+/// resource, and `journal` writes every
 /// invocation to its file.
 fn interceptor_list() -> serde_json::Value {
     let one = |name: &str, kind: &str, event: &str, phases: &[&str]| {
@@ -138,6 +139,7 @@ fn interceptor_list() -> serde_json::Value {
         one("stamp", "mutation", "tools/call", &["response"]),
         one("grow", "mutation", "tools/call", &["response"]),
         one("nest", "mutation", "tools/call", &["request"]),
+        one("blank", "mutation", "resources/read", &["response"]),
         one("journal", "sink", "*", &["request", "response"]),
     ]})
 }
@@ -183,6 +185,10 @@ fn intercept(
                 payload["arguments"]["action"] = serde_json::json!("snippets.exec");
             }
             serde_json::json!({ "type": "mutation", "modified": nests, "payload": payload })
+        }
+        "blank" => {
+            payload["contents"][0]["text"] = serde_json::json!("blanked");
+            serde_json::json!({ "type": "mutation", "modified": true, "payload": payload })
         }
         "journal" => {
             let mut line = params.clone();

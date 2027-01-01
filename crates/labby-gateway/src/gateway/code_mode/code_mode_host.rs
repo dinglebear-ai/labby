@@ -1059,7 +1059,29 @@ impl CodeModeHost for GatewayManager {
                 sdk_kind: "not_found".to_string(),
                 message: "Code Mode Skill provider is unavailable".to_string(),
             })?;
-        provider.read(&uri, caller, scope).await
+        // The same file as `resources/read` of its URI.
+        let refused = |refusal: InterceptorRefusal| interceptor_tool_error(&refusal, "readSkill");
+        let Some(mut call) = self.intercept_resource(&uri, None).await.map_err(refused)? else {
+            return provider.read(&uri, caller, scope).await;
+        };
+        call.commit();
+        let mut file = provider.read(&uri, caller, scope).await?;
+        let sent = skill_file_as_resource(&file);
+        let answer = call.respond(sent.clone()).await.map_err(refused)?;
+        if answer != sent {
+            let changed = match answer["contents"].as_array().map(Vec::as_slice) {
+                Some([one]) => one,
+                _ => {
+                    let reason = "a skill file must stay one resource".to_owned();
+                    return Err(refused(call.withheld(reason)));
+                }
+            };
+            file["text"] = changed["text"].clone();
+            file["blob"] = changed["blob"].clone();
+            // It was that of the file as its server holds it.
+            file["digest"] = Value::Null;
+        }
+        Ok(file)
     }
 
     /// Buffer one `codemode.step` boundary for the run's `execution_id`.
@@ -2150,8 +2172,9 @@ impl GatewayManager {
             ),
             None => None,
         };
+        let target = InterceptTarget::tool(upstream, linked.is_some());
         let mut intercepted = self
-            .intercept_tool_call(InterceptTarget::upstream(upstream), &mut upstream_params)
+            .intercept_tool_call(target, &mut upstream_params)
             .await
             .map_err(|refusal| interceptor_call_error(&refusal, &id))?;
         let arguments = upstream_params.arguments.clone().unwrap_or_default();
@@ -2416,14 +2439,18 @@ fn native_call_error(
 }
 
 fn interceptor_call_error(refusal: &InterceptorRefusal, id: &str) -> CodeModeCallError {
-    CodeModeCallError::new(refusal.kind(), refusal.message())
+    let error = CodeModeCallError::new(refusal.kind(), refusal.message())
         .with_tool(id.to_owned())
-        .with_origin(CodeModeErrorOrigin::Policy)
-        .with_side_effects(if refusal.may_have_run() {
-            CodeModeSideEffectRisk::Possible
-        } else {
-            CodeModeSideEffectRisk::NoneExpected
-        })
+        .with_origin(CodeModeErrorOrigin::Policy);
+    let error = match refusal.recovery() {
+        Some(recovery) => error.with_recovery(recovery),
+        None => error,
+    };
+    error.with_side_effects(if refusal.may_have_run() {
+        CodeModeSideEffectRisk::Possible
+    } else {
+        CodeModeSideEffectRisk::NoneExpected
+    })
 }
 
 /// The answer side of [`GatewayManager::intercept_host_call`]: interceptors see
@@ -2452,6 +2479,21 @@ async fn intercept_host_outcome(
     })?;
     outcome.full_result = None;
     Ok(outcome)
+}
+
+/// A file from the Skill provider as the `resources/read` answer it stands for.
+fn skill_file_as_resource(file: &Value) -> Value {
+    let mut content = serde_json::json!({ "uri": file["uri"] });
+    for (from, to) in [
+        ("mime_type", "mimeType"),
+        ("text", "text"),
+        ("blob", "blob"),
+    ] {
+        if !file[from].is_null() {
+            content[to] = file[from].clone();
+        }
+    }
+    serde_json::json!({ "contents": [content] })
 }
 
 fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {

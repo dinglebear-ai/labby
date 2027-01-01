@@ -117,12 +117,15 @@ pub(super) fn native_refusal(error: &ErrorData) -> Option<ToolError> {
         return None;
     }
     let side_effects = serde_json::from_value(data.get("side_effects")?.clone()).ok()?;
+    let recovery = data
+        .get("recovery")
+        .and_then(|recovery| serde_json::from_value(recovery.clone()).ok());
     Some(ToolError::contract(
         kind,
         error.message.to_string(),
         serde_json::Map::new(),
         None,
-        None,
+        recovery,
         Some(side_effects),
     ))
 }
@@ -223,7 +226,7 @@ impl LabMcpServer {
     /// Intercept a proxied tool call that is ready to be sent.
     pub(super) async fn intercept_upstream_tool(
         &self,
-        upstream: &str,
+        target: InterceptTarget<'_>,
         params: &mut CallToolRequestParams,
         service: &str,
         start: Instant,
@@ -236,7 +239,7 @@ impl LabMcpServer {
             context,
             "tools/call",
             InterceptorPhase::Request,
-            manager.intercept_tool_call(InterceptTarget::upstream(upstream), params),
+            manager.intercept_tool_call(target, params),
         )
         .await
         .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))?;

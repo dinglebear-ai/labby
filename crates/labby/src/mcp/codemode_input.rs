@@ -231,9 +231,8 @@ impl LabMcpServer {
             .filter(|_| self.caller_can_resume(&context))
             .and_then(|wait| broker_for(&context, wait).map(|found| (found, wait)));
         if promote_after.is_none() && input.is_none() {
-            let result = self
-                .call_tool_codemode_impl(&service, &run_args, &context)
-                .await?;
+            let run = self.call_tool_codemode_impl(&service, &run_args, &context);
+            let result = Box::pin(run).await?;
             return super::interceptors::respond_within(
                 intercepted.as_ref(),
                 result,
@@ -260,9 +259,8 @@ impl LabMcpServer {
         });
         let server = self.clone();
         let run = async move {
-            let result = server
-                .call_tool_codemode_impl(&service, &run_args, &run_context)
-                .await?;
+            let run = server.call_tool_codemode_impl(&service, &run_args, &run_context);
+            let result = Box::pin(run).await?;
             super::interceptors::respond_within(
                 intercepted.as_ref(),
                 result,

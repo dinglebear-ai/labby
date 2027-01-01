@@ -8,7 +8,7 @@
 //! upstreams configured with `MCP_UPSTREAM_RELAY_MODE=pooled`: the request goes
 //! out on the shared connection with the client's capabilities in `_meta`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rmcp::RoleServer;
 use rmcp::model::{
@@ -257,9 +257,28 @@ impl UpstreamPool {
     pub async fn custom_request_pooled(
         &self,
         upstream_name: &str,
+        request: CustomRequest,
+        capabilities: ClientCapabilities,
+        cancel: &CancellationToken,
+    ) -> Option<Result<CustomResult, CapabilityCallError>> {
+        self.custom_request_pooled_within(
+            upstream_name,
+            request,
+            capabilities,
+            cancel,
+            self.request_timeout,
+        )
+        .await
+    }
+
+    /// [`Self::custom_request_pooled`] with a deadline of its own.
+    pub(crate) async fn custom_request_pooled_within(
+        &self,
+        upstream_name: &str,
         mut request: CustomRequest,
         capabilities: ClientCapabilities,
         cancel: &CancellationToken,
+        timeout: Duration,
     ) -> Option<Result<CustomResult, CapabilityCallError>> {
         let started = Instant::now();
         let method = request.method.clone();
@@ -299,7 +318,7 @@ impl UpstreamPool {
         Some(
             timed_capability_call_with_timeout(
                 self,
-                self.request_timeout,
+                timeout,
                 upstream_name,
                 UpstreamCapability::Tools,
                 event,
@@ -315,7 +334,7 @@ impl UpstreamPool {
                 },
                 format!(
                     "upstream `{method}` timed out after {}ms",
-                    self.request_timeout.as_millis()
+                    timeout.as_millis()
                 ),
                 Some(cancel),
             )
