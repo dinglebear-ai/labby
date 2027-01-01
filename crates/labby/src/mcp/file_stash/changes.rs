@@ -6,7 +6,9 @@ use rmcp::RoleServer;
 use rmcp::service::RequestContext;
 
 use super::selected_stash_owner;
-use crate::dispatch::file_stash::{StashCaller, StashListener, StashNews, parse_stash_uri};
+use crate::dispatch::file_stash::{
+    ResourceTarget, StashCaller, StashListener, StashNews, parse_stash_uri,
+};
 use crate::mcp::context::verified_identity_from_extensions;
 use crate::mcp::peers::NotificationTarget;
 use crate::mcp::server::LabMcpServer;
@@ -14,6 +16,19 @@ use crate::mcp::server::LabMcpServer;
 /// Most Stash files one subscription listens for. Others are left out of its
 /// acknowledgment.
 const MAX_FILES: usize = 256;
+/// What `uri` names, if it can be listened to: a file by its ID, and with the
+/// filesystems extension on also a file or folder by its path.
+fn listened(uri: &str) -> Option<ResourceTarget> {
+    if let Ok(file_id) = parse_stash_uri(uri) {
+        return Some(ResourceTarget::File(file_id));
+    }
+    crate::mcp::resource_operations::is_enabled()
+        .then(|| ResourceTarget::parse(uri).ok())
+        .flatten()
+        // The top is two folders that are always there, so it never changes.
+        .filter(|target| !matches!(target, ResourceTarget::Root))
+}
+
 /// Pause before a caller without rights in the Stash is looked up again.
 const NO_RIGHTS: Duration = Duration::from_mins(5);
 
@@ -32,8 +47,7 @@ impl LabMcpServer {
     /// counts toward. The answer is the same for a file that does not exist and
     /// one that is not the caller's.
     pub(crate) fn take_stash_uri(&self, uri: &str, taken: &mut usize) -> bool {
-        let free =
-            *taken < MAX_FILES && self.stash_changes_served() && parse_stash_uri(uri).is_ok();
+        let free = *taken < MAX_FILES && self.stash_changes_served() && listened(uri).is_some();
         *taken += usize::from(free);
         free
     }
@@ -48,7 +62,7 @@ impl LabMcpServer {
             || target
                 .resource_subscriptions()
                 .iter()
-                .any(|uri| parse_stash_uri(uri).is_ok());
+                .any(|uri| listened(uri).is_some());
         if !wanted || !self.stash_changes_served() || !self.file_stash_resources_visible(context) {
             return None;
         }
@@ -94,11 +108,11 @@ pub(crate) async fn tell_stash_changes(
             tokio::time::sleep(NO_RIGHTS).await;
             continue;
         }
-        if !pass_on(&StashNews::Missed, target, lists).await {
+        if !pass_on(&StashNews::Missed, &listener, target, lists).await {
             return;
         }
         while let Some(told) = listener.next().await {
-            if !pass_on(&told, target, true).await {
+            if !pass_on(&told, &listener, target, true).await {
                 return;
             }
         }
@@ -109,14 +123,22 @@ pub(crate) async fn tell_stash_changes(
 
 /// Hand one piece of news over, and unless `lists` nothing about the list.
 /// Says whether that worked.
-async fn pass_on(news: &StashNews, target: &NotificationTarget, lists: bool) -> bool {
+async fn pass_on(
+    news: &StashNews,
+    listener: &StashListener,
+    target: &NotificationTarget,
+    lists: bool,
+) -> bool {
     let files: &[String] = target.resource_subscriptions();
-    let updated: Vec<&String> = match news {
-        StashNews::Updated(uri) => files.iter().filter(|file| *file == uri).take(1).collect(),
-        StashNews::Listed => Vec::new(),
+    let updated: std::collections::BTreeSet<&String> = match news {
+        StashNews::Updated(_) => files
+            .iter()
+            .filter(|file| listened(file).is_some_and(|target| listener.told_of(&target)))
+            .collect(),
+        StashNews::Listed => std::collections::BTreeSet::new(),
         StashNews::Missed => files
             .iter()
-            .filter(|file| parse_stash_uri(file).is_ok())
+            .filter(|file| listened(file).is_some())
             .collect(),
     };
     for uri in updated {

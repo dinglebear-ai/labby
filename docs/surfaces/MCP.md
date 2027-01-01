@@ -463,7 +463,10 @@ covers; `notifications/resources/updated` is sent only for URIs the session
 subscribed to and only while subscribed.
 
 Over HTTP, `subscriptions/listen` also accepts `stash://me/files/<id>` addresses
-of File Stash, and `resourcesListChanged` covers its files. See
+of File Stash, and with the
+[filesystems extension](#filesystems-extension-experimental) on, paths and folders under
+`stash://me/tree` and `stash://me/shared`. `resourcesListChanged` covers the Stash's
+files. See
 [Hearing about changes](../services/STASH.md#hearing-about-changes).
 
 Hosted HTTP MCP is stateless (`NeverSessionManager`): there is no
@@ -900,6 +903,11 @@ that the server set. These things do not work there:
   connections that carry nobody's sign-in, so they answer `notSupported`.
 - A plain `resources/stat` with the server's native URI and a routing hint. Use the
   `lab://upstream/` address.
+
+**Following changes.** A connected server's file can be listened to as
+`lab://upstream/<name>/<uri>` where the server lists it in `resources/list` and delivers
+updates; a file it only shows in a directory cannot. For the Stash see
+[Hearing about changes](../services/STASH.md#hearing-about-changes).
 
 **Searching a connected server.** The draft has no search, so Labby walks the server's
 directories and, for a `query`, reads its text files. It needs the server to declare

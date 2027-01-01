@@ -804,8 +804,11 @@ What it refuses:
   lists its files or that has tools turned off.
 - More than 8 MiB in one write. Use `stash.upload_link` for a larger file.
 
-Watching an address for changes is not part of it: a client that subscribes to a
-Stash address gets no updates. Use [`stash.watch`](#watching-a-folder).
+A client can [listen](#hearing-about-changes) to these addresses, except `stash://me`,
+whose two folders are always there. A path can be listened to before anything is there.
+`updated` comes for a path when a file appears there, changes, or leaves, for a folder
+when that happens in it or below it, and for `stash://me/shared` when a file that others
+share changes or is no longer shared. Read or list the address again then.
 
 ## Operations and metadata
 
