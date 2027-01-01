@@ -193,6 +193,8 @@ impl LabMcpServer {
                     action,
                 )
                 .await?;
+                #[cfg(feature = "gateway")]
+                let watcher = identity.clone();
                 let validated_grantee = match recipient {
                     Some(recipient) => {
                         let (_owner, recipient, lease) = self
@@ -214,7 +216,15 @@ impl LabMcpServer {
                 // authenticated connection can name.
                 #[cfg(feature = "gateway")]
                 let service = if action == "stash.watch" {
-                    service.with_inbox(self.stash_watch_inbox(context).await?)
+                    let still_allowed = crate::dispatch::file_stash::still_allowed(
+                        &self.access_runtime,
+                        watcher,
+                        self.authority_ceiling(context)?,
+                        kind,
+                        id,
+                        "stash.watch",
+                    );
+                    service.with_inbox(self.stash_watch_inbox(context).await?, still_allowed)
                 } else {
                     service
                 };

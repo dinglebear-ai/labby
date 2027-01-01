@@ -293,7 +293,7 @@ first bytes, not from its name or stored type: PNG, JPEG, GIF, or WebP of at mos
 3.75 MB. HTTP answers `file`, `mime_type`, and the base64 `data`.
 
 Inside Code Mode a script's result is text, so pictures that the run looks at are
-added after that result, at most four per run and 7 MiB together as base64, and do
+added after that result, also after that of a snippet, at most four per run and 7 MiB together as base64, and do
 not count against the size limit of its text. One too many is refused with
 `quota_exceeded`. The script gets the file's metadata:
 
@@ -373,6 +373,8 @@ A file landed in your stash folder "vml/shots": "after.png" (52 KB). Its ID is 0
   an OAuth client, a credential, or local stdio, directly or as `labby::stash`
   inside Code Mode. HTTP and the web UI have no inbox and get `invalid_param`.
   A Labby whose agent notifications are off answers `service_unavailable`.
+  Access is checked again for every file that lands: someone who left the Team or
+  lost their access hears nothing more, however long their watch still runs.
 - **What is watched.** The folder and every folder inside it; `vml` covers
   `vml/shots`. An empty `folder` watches files that are in no folder, and nothing
   else. A watch only ever tells about files of the stash it was made for.

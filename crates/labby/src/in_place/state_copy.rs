@@ -54,6 +54,14 @@ struct List {
     unread: BTreeSet<PathBuf>,
 }
 
+impl List {
+    /// Whether the copy knows nothing about `path`: it, or a folder that holds
+    /// it, could not be read. It may be readable by now.
+    fn is_unread(&self, path: &Path) -> bool {
+        path.ancestors().any(|place| self.unread.contains(place))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Copy {
     from: PathBuf,
@@ -179,18 +187,18 @@ pub(crate) fn put_back(root: &Path, order: &str) -> Result<bool> {
     let now = look(root, &list.tops)?;
     let kept: BTreeSet<&Path> = list.files.iter().map(|file| file.from.as_path()).collect();
     for file in now.files.iter().map(|file| &file.from) {
-        if !kept.contains(file.as_path()) && !list.unread.contains(file) {
+        if !kept.contains(file.as_path()) && !list.is_unread(file) {
             fs::remove_file(file).with_context(|| format!("remove {}", file.display()))?;
         }
     }
     for link in now.links.keys() {
-        if list.links.get(link) != now.links.get(link) && !list.unread.contains(link) {
+        if list.links.get(link) != now.links.get(link) && !list.is_unread(link) {
             fs::remove_file(link).with_context(|| format!("remove {}", link.display()))?;
         }
     }
     // The deepest first, and only what is empty by now.
     for path in now.folders.keys().rev() {
-        if !list.folders.contains_key(path) && !list.unread.contains(path) {
+        if !list.folders.contains_key(path) && !list.is_unread(path) {
             drop(fs::remove_dir(path));
         }
     }
