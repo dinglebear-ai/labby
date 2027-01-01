@@ -38,8 +38,8 @@ pub(super) fn real_key(reserved: &str) -> &str {
 }
 
 /// The owner's stored file with exactly this name in its folder, if `reader`
-/// may save over it. An agent's artifact only gets its versions from its agent,
-/// so its name is taken for everything else.
+/// may save over it. An agent's artifact gets its versions from its agent and
+/// from its owner, so its name is taken for every other agent.
 pub(super) fn replaceable_file(
     c: &Connection,
     owner: &str,
@@ -48,7 +48,7 @@ pub(super) fn replaceable_file(
 ) -> Result<Option<String>> {
     c.query_row(
         &format!(
-            "SELECT file_id FROM files WHERE owner_principal_id=?1 AND collision_key=?2 AND {LIVE} AND (?3=0 OR agent_access=1) AND NOT EXISTS(SELECT 1 FROM artifacts WHERE artifacts.file_id=files.file_id)"
+            "SELECT file_id FROM files WHERE owner_principal_id=?1 AND collision_key=?2 AND {LIVE} AND (?3=0 OR (agent_access=1 AND NOT EXISTS(SELECT 1 FROM artifacts WHERE artifacts.file_id=files.file_id)))"
         ),
         params![owner, collision_key, reader.is_agent()],
         |row| row.get(0),
@@ -64,6 +64,18 @@ pub(in crate::file_stash) fn keep_current(c: &Connection, file_id: &str) -> Resu
             "INSERT INTO file_versions(blob_key,file_id,owner_principal_id,version,size_bytes,content_type,created_at,saved_by,file_updated_at,file_expires_at) \
              SELECT f.blob_key,f.file_id,f.owner_principal_id,{CURRENT_VERSION},f.size_bytes,f.content_type,{CURRENT_SAVED_AT},f.saved_by,f.updated_at,f.expires_at FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?1"
         ),
+        [file_id],
+    )
+    .map(|_| ())
+    .map_err(FileStashStoreError::sqlite)
+}
+
+/// Count what the file holds now as the next version of its artifact, if it is
+/// one. The digest is marked with the version it belongs to. No agent's content
+/// has a marked one, so what the agent shows next is always a new version.
+fn next_artifact_version(c: &Connection, file_id: &str) -> Result<()> {
+    c.execute(
+        "UPDATE artifacts SET version=version+1,digest=CASE substr(digest,1,1) WHEN char(1) THEN digest ELSE char(1)||version||':'||digest END,saved_at=unixepoch() WHERE file_id=?1",
         [file_id],
     )
     .map(|_| ())
@@ -99,8 +111,9 @@ pub(super) fn replace_content(
         return Ok(None);
     }
     keep_current(c, file_id)?;
+    // An artifact never expires by itself.
     c.execute(
-        "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,saved_by=?5,updated_at=unixepoch(),content_saved_at=unixepoch(),expires_at=unixepoch()+?6 WHERE file_id=?1",
+        "UPDATE files SET blob_key=?2,size_bytes=?3,content_type=?4,saved_by=?5,updated_at=unixepoch(),content_saved_at=unixepoch(),expires_at=CASE WHEN EXISTS(SELECT 1 FROM artifacts WHERE file_id=?1) THEN NULL ELSE unixepoch()+?6 END WHERE file_id=?1",
         params![
             file_id,
             content.blob_key,
@@ -111,6 +124,7 @@ pub(super) fn replace_content(
         ],
     )
     .map_err(FileStashStoreError::sqlite)?;
+    next_artifact_version(c, file_id)?;
     prune(c, file_id).map(Some)
 }
 
@@ -153,12 +167,7 @@ pub(super) fn restore(c: &Connection, owner: &str, file_id: &str, version: i64) 
         ],
     )
     .map_err(FileStashStoreError::sqlite)?;
-    // Without a digest, what the agent shows next is always a new version.
-    c.execute(
-        "UPDATE artifacts SET version=version+1,digest='',saved_at=unixepoch() WHERE file_id=?1",
-        [file_id],
-    )
-    .map_err(FileStashStoreError::sqlite)?;
+    next_artifact_version(c, file_id)?;
     c.execute("DELETE FROM file_versions WHERE blob_key=?1", [blob_key])
         .map(|_| ())
         .map_err(FileStashStoreError::sqlite)
@@ -195,6 +204,16 @@ impl FileStashStore {
                     &[&file_id, &owner, &blob_key],
                 )?;
                 if undone > 0 {
+                    // An artifact counts its versions itself: it is at the one it holds again.
+                    run(
+                        "UPDATE artifacts SET (version,saved_at)=(SELECT version,created_at FROM file_versions WHERE file_id=?1 ORDER BY version DESC LIMIT 1) WHERE file_id=?1",
+                        &[&file_id],
+                    )?;
+                    // Its digest counts again if it belongs to that version.
+                    run(
+                        "UPDATE artifacts SET digest=substr(digest,length(version)+3) WHERE file_id=?1 AND substr(digest,1,length(version)+2)=char(1)||version||':'",
+                        &[&file_id],
+                    )?;
                     run(
                         "DELETE FROM file_versions WHERE file_id=?1 AND blob_key=(SELECT blob_key FROM files WHERE file_id=?1)",
                         &[&file_id],
