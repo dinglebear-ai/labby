@@ -98,7 +98,7 @@ pub(crate) struct ResourceProvenance {
     pub(crate) native_uri: String,
 }
 
-#[cfg(any(feature = "gateway", test))]
+#[cfg(feature = "gateway")]
 #[derive(Clone)]
 pub(crate) struct ResourceTemplateProvenance {
     pub(crate) upstream: String,

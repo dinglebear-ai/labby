@@ -43,6 +43,8 @@ labby-primitives = { path = "../labby-primitives" }
 labby-runtime = { path = "../labby-runtime" }
 labby-codemode = { path = "../labby-codemode", optional = true }
 labby-gateway = { path = "../labby-gateway", optional = true }
+# Checks A2UI surfaces. labby-codemode builds the same one.
+jsonschema = { version = "0.37.4", default-features = false, optional = true }
 labby-openapi = { path = "../labby-openapi", optional = true }
 labby-web = { path = "../labby-web", optional = true }
 
@@ -64,6 +66,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 schemars.workspace = true
 percent-encoding.workspace = true
+globset = { version = "0.4", default-features = false }
 serde-saphyr.workspace = true
 flate2 = "1"
 anyhow.workspace = true
@@ -128,6 +131,11 @@ tokio-tungstenite = { version = "0.29", features = [
 ] }
 
 unicode-normalization = { workspace = true }
+regex.workspace = true
+# Runs the small model that finds memory facts by meaning. Pure Rust: it adds
+# about 4 MB, where ONNX Runtime adds 24 MB and a native library.
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
 unicode-casefold = { workspace = true }
 rustix = { version = "1", features = ["fs", "process", "system"] }
 toml_edit = "0.23"
@@ -194,6 +202,7 @@ gateway = [
   "dep:labby-codemode",
   "dep:notify",
   "dep:labby-gateway",
+  "dep:jsonschema",
   "dep:labby-openapi",
   "labby-openapi?/mcp-schema",
   "web-ui",

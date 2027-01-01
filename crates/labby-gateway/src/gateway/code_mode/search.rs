@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::gateway::manager::GatewayManager;
 use crate::gateway::projection::{sanitize_schema, sanitize_tool_text};
-use crate::upstream::pool::ToolCatalogGeneration;
+use crate::upstream::pool::{ToolCatalogGeneration, a2ui};
 use crate::upstream::types::{UpstreamRuntimeOwner, UpstreamTool};
 use labby_runtime::error::ToolError;
 use labby_runtime::lab_home;
@@ -160,7 +160,7 @@ pub(crate) async fn build_tools_render(
             )
             .await
     };
-    let (raw_tools, catalog_generation) = match enumerated {
+    let (mut raw_tools, catalog_generation) = match enumerated {
         Ok(enumerated) => enumerated,
         // An upstream outage must not hide the management path that can
         // diagnose and repair it: keep the native services usable and report
@@ -192,7 +192,6 @@ pub(crate) async fn build_tools_render(
     let mut metadata_entries = manager
         .code_mode_metadata_entries(caller, surface, scope)
         .await;
-    let mut raw_tools = raw_tools;
     let linked = manager
         .linked_discovery(scope, oauth_subject, &raw_tools)
         .await;
@@ -220,6 +219,7 @@ pub(crate) async fn build_tools_render(
     let catalog_generation = catalog_generation.filter(|_| linked_tools.is_empty());
     linked.drop_repeated(&mut raw_tools);
     raw_tools.extend(linked_tools);
+    raw_tools.retain(|tool| !a2ui::is_surface_only_tool(&tool.tool));
     metadata_entries.extend(linked_snippets);
     raw_tools.extend(native_tools);
     let accessible = filter_in_process_for_access(manager, raw_tools, caller);

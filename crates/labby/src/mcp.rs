@@ -2,6 +2,13 @@
 //! the Model Context Protocol. See `crates/labby/src/mcp/CLAUDE.md` for
 //! the full rulebook on dispatch, envelopes, and the shared catalog.
 
+/// The largest request that Labby's MCP endpoints take. It holds a whole file of
+/// [`crate::dispatch::file_stash::MAX_INLINE_FILE_BYTES`] as base64, and is as
+/// much as MCP clients take in an answer.
+pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(feature = "gateway")]
+pub(crate) mod a2ui_extension;
 pub(crate) mod agent_error;
 #[cfg(feature = "gateway")]
 mod agent_events;
@@ -11,6 +18,7 @@ mod approval_page;
 pub(crate) mod bound_access;
 #[cfg(feature = "gateway")]
 pub mod bridge;
+pub(crate) mod cache_hints;
 pub mod call_tool;
 #[cfg(feature = "gateway")]
 pub mod call_tool_codemode;
@@ -32,11 +40,15 @@ pub(crate) mod codemode_input_inline;
 pub(crate) mod codemode_native;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_progress;
+#[cfg(feature = "gateway")]
+pub(crate) mod codemode_record;
 pub mod completion;
 pub mod context;
 pub mod elicitation;
 pub mod envelope;
 pub mod error;
+#[cfg(feature = "gateway")]
+pub(crate) mod extension_notices;
 #[cfg(feature = "gateway")]
 pub(crate) mod extension_proxy;
 pub(crate) mod extensions;
@@ -56,6 +68,7 @@ pub(crate) mod labels;
 pub(crate) mod legacy_input;
 #[cfg(feature = "gateway")]
 pub(crate) mod linked_labby;
+mod memory;
 // These tests drive the stdio bridge, which only exists with the gateway.
 #[cfg(feature = "gateway")]
 mod interceptors;
@@ -69,7 +82,10 @@ mod notice_identity;
 #[cfg(feature = "gateway")]
 pub(crate) mod openai;
 pub(crate) mod origin_guard;
+pub(crate) mod own_resources;
 pub(crate) mod pagination;
+#[cfg(all(test, feature = "gateway"))]
+mod passed_on_limits_tests;
 pub(crate) mod peer_contract;
 pub mod peers;
 pub(crate) mod permanent_tools;
@@ -81,6 +97,7 @@ pub mod registry;
 pub(crate) mod resource_errors;
 #[cfg(feature = "gateway")]
 pub(crate) mod resource_execution;
+pub(crate) mod resource_operations;
 #[cfg(feature = "gateway")]
 pub mod resource_proxy;
 pub mod result_format;

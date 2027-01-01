@@ -70,3 +70,15 @@ pub(crate) async fn fixture() -> (tempfile::TempDir, AccessStore, VerifiedIdenti
         .unwrap();
     (directory, store, owner)
 }
+
+/// Someone else with a place of their own, who signs in with Google as `eli`.
+pub(crate) async fn add_eli(runtime: &super::AccessRuntime) {
+    let store = runtime.store().await.unwrap();
+    store
+        .execute_test_statement(
+            "INSERT INTO principals VALUES('eli','bootstrap-local','user','active',NULL,1,1);
+             INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES('eli-link','eli','external','https://accounts.google.com','eli',NULL,'active',1,1,1,1)",
+        )
+        .await
+        .unwrap();
+}

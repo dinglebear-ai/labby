@@ -23,12 +23,10 @@ fn code_mode_result_preserves_captured_upstream_mcp_app_metadata() {
         execution_id: Some("execution-1".to_string()),
         result: Some(json!({"session_id": "quick-shell-session"})),
         result_shaping: None,
-        ui: Some(UiLink {
-            ui_meta: json!({
-                "resourceUri": "ui://quick-shell/mcp-app.v5.html",
-                "visibility": ["model", "app"]
-            }),
-        }),
+        ui: Some(UiLink::widget(json!({
+            "resourceUri": "ui://quick-shell/mcp-app.v5.html",
+            "visibility": ["model", "app"]
+        }))),
         calls: vec![],
         logs: vec![],
         artifacts: vec![],

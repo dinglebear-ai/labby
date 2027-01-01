@@ -35,6 +35,7 @@ pub(crate) async fn server_fixture() -> (
         transport_label: "http",
         route_scope: Default::default(),
         relay_session_id: 0,
+        noted_caller: Default::default(),
         code_mode_widget_callbacks_enabled_for_test: false,
     };
     (directory, server, store, owner)

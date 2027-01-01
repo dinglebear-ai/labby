@@ -143,6 +143,12 @@ Inside the sandbox:
 - `await callTool("github::list_pull_requests", params)` calls the raw bridge.
 - `await codemode.listResources("upstream-name")` lists that upstream's exposed
   MCP resources as `{ resources: [...] }`, including each exact read-ready `uri`.
+- `await codemode.listResourceTemplates("upstream-name")` lists its URI patterns,
+  and `await codemode.complete(target, { argument, value })` asks it for suggested
+  values; see [Templates and suggested values](#templates-and-suggested-values).
+- `await codemode.listEvents("upstream-name")` and
+  `await codemode.pollEvents(name, { cursor, waitMs })` list and read MCP Events;
+  see [Events](#events).
 - `await codemode.readResource("stash://me/files/<id>")` reads a File Stash file as
   the caller, wherever `labby::stash` can be called; see
   [File Stash](../services/STASH.md#looking-at-a-picture-and-reading-any-file).
@@ -152,14 +158,55 @@ Inside the sandbox:
   [Stash files as tool arguments](../surfaces/MCP.md#stash-files-as-tool-arguments).
 - `await codemode.readResource("lab://upstream/<name>/<uri>")` reads an
   upstream MCP resource and returns its normal `ReadResourceResult` object.
+- `await codemode.statResource(uri)`, `codemode.listDirectory(uri, { cursor })`,
+  `codemode.searchResources(uri, { glob, query, cursor })`,
+  `codemode.writeResource(uri, text, { ifMatch })` and
+  `codemode.deleteResource(uri, { ifMatch })` use the experimental
+  [filesystems extension](../surfaces/MCP.md#filesystems-extension-experimental) on
+  `stash://me/...` and `lab://upstream/<name>/<uri>`. They fail with `not_found` while
+  it is off. A write takes `ifMatch` or `ifNoneMatch: "*"` and fails with `conflict`,
+  naming the current revision, when the resource changed. Instead of text it takes
+  `{ text | blob, mimeType }`. A listing or search has more while it returns a
+  `nextCursor`, even when its page is empty. Deleting a Stash file asks the person, like
+  `stash.delete`, and fails with `confirmation_required` if they have not said yes. Writes and deletes count as tool calls, appear in the
+  run's trace, and are refused in a read-only run.
 - `await codemode.getPrompt("prompt::<upstream>::<name>", args)` resolves an
   exposed MCP Prompt through the same exposure and OAuth-subject policy as the
   native prompt surface.
+- `await codemode.request(upstream, method, params)` calls a method of an MCP
+  extension that Labby doesn't implement; see
+  [Extension methods](#extension-methods).
 - `await codemode.listSkills()` lists caller-visible Agent Skills from the
   canonical Skills registry.
 - `await codemode.getSkill("skill://...")` fetches one authorized Skill
   entry, and `await codemode.readSkill("skill://...")` reads its verified
   manifest-bound content.
+
+### Extension methods
+
+`codemode.request("server", "foo/do", { ... })` sends one request of an
+extension, or of an `experimental` key, that the named server declares, and
+returns the server's result object. It follows the rules of a direct extension
+request (see [Upstream Extensions](../surfaces/MCP.md#upstream-extensions)): the
+caller's own sign-in where the server needs one, and execution rights. It is
+refused in `codemode_read`, in a run limited to certain tools, and for a server
+outside the run's scope. Methods of the protocol itself (`tools/call`,
+`resources/read` and so on) and of extensions Labby implements are refused too;
+those have their own helpers.
+
+The server may change something, so a request counts toward the run's call limit
+and appears in its trace as `__lab_internal::extension_request`, unlike Labby's
+own helpers. A run that fails after one reports that it may have had effects.
+
+A script speaks for itself, so the server is told only that the extension of
+this method is supported, with empty settings, and nothing about the person's
+app. Two things can't work here. The server can't ask a question: a result that
+asks for input becomes `input_required_unsupported`. And a script can't receive
+the extension's notifications, because a run has nothing that listens; an app
+does that with `subscriptions/listen`.
+
+For a server behind a linked Labby, use the name that the run knows it by. A
+server behind two or more links can't be reached this way.
 
 ### Identical runs at the same time
 
@@ -289,8 +336,8 @@ signal: `0` ignores it, the default `0.5` puts the best semantic match just unde
 a complete lexical one, and from about `0.56` they count the same.
 
 Resource reads use the same route and caller scoping as Code Mode tool calls.
-Native `ui://` widget resources are also supported when the owning upstream is
-visible to the current run.
+Native `ui://` widget and `a2ui://` layout resources are also supported when the owning
+upstream is visible to the current run.
 
 Discover resource URIs instead of constructing them from tool identifiers:
 
@@ -309,6 +356,78 @@ uses the native MCP listing bounds and failure behavior; an empty list is not
 proof of provider health. Resource reads still enforce access at call time. For
 OAuth upstreams, discovery and reads require a non-empty caller OAuth subject;
 a missing subject fails closed before opening a subject-scoped connection.
+
+### Templates and suggested values
+
+Some servers list URI patterns (resource templates) instead of every resource.
+Many can also suggest values for a pattern's variable or a prompt's argument.
+
+```javascript
+const { resourceTemplates } = await codemode.listResourceTemplates("github");
+const template = resourceTemplates.find(t => t.name === "github/repo").uriTemplate;
+// "lab://upstream/github/repo://{owner}/{name}"
+const { values } = await codemode.complete(template, {
+  argument: "name", value: "lab", arguments: { owner: "jmagar" },
+});
+const uri = template.replace("{owner}", "jmagar").replace("{name}", values[0]);
+return await codemode.readResource(uri);
+```
+
+- `arguments` holds the variables that already have a value. The answer is the
+  MCP completion: `{ values, total?, hasMore? }`, with at most 100 values.
+- For a prompt, pass its `getPrompt` ID, `prompt::<upstream>::<name>`, as the target.
+- Both use the checks of the capability they belong to: a template those of
+  listing that upstream's resources, a prompt those of fetching it. An OAuth
+  upstream is asked as the caller. `expose_resources` does not filter templates,
+  as on the native surface, and still gates the read.
+- A failing upstream is an error here. The native `resources/templates/list`
+  leaves it out instead, and never includes OAuth upstreams.
+- A server that suggests nothing for a target answers with no values, or with
+  `not_found` when it does not support suggestions at all. `ui://` templates have none.
+- `codemode.listResourceTemplates("labby")` lists Labby's own: `stash://me/files/{file_id}`
+  where the run may use `labby::stash`, and `lab://gateway/{name}/schema` for an
+  unscoped admin or trusted-local caller.
+
+### Events
+
+A script can read [MCP Events](AGENT_NOTIFICATIONS.md#mcp-events), Labby's own
+and those of upstreams, in batches:
+
+```javascript
+const { events } = await codemode.listEvents("ci");
+const build = await codemode.pollEvents("ci/build.finished", { waitMs: 60000 });
+return { events: build.events, cursor: build.cursor };
+```
+
+- `pollEvents` answers `{ events, cursor, truncated, hasMore }`. Without a
+  `cursor` it starts from now. Pass the returned `cursor` in a later call, also
+  in a later run, to go on from there. `arguments`, `maxEvents` and `maxAgeMs`
+  are the `events/poll` fields.
+- `waitMs` waits for the first event. Without it the answer comes at once.
+  Connecting the server counts as waiting, and the wait ends at the latest 5
+  seconds before the run's time limit. Labby reads the event again every second,
+  or less often if its server asks for that (`nextPollMs`), and a last time when
+  the wait ends. One `pollEvents` is one internal call, however long it waits.
+- An event whose `delivery` has only `push` needs `waitMs`: Labby opens the
+  server's stream for that time and returns what arrives up to 200 ms after the
+  first event, at most 256 events or 1 MiB. This needs an upstream in relay mode.
+- If the server fails during a wait, the error message holds the cursor to go on from.
+  A wait that gets no answer at all ends with `timeout`, and the cursor it was given still holds.
+- A `cursor` of `null` means the server cannot replay: the next call starts from
+  its own "now". A wait for such an event uses the server's stream, and is
+  refused with `invalid_param` if there is none, because it could miss events.
+- `listEvents(upstream)` connects that upstream and fails if it cannot list.
+  `listEvents()` covers the servers that are already connected and leaves out one
+  that fails.
+- The events of a server behind a linked Labby are named `<link>/<server>/<event>`
+  and listed under the link's name.
+- `webhook` is left out of `delivery`: a script has no address to deliver to.
+- Scope applies as for resources: a run narrowed to some upstreams sees only
+  their events, and Labby's own only where `labby::events` is in scope.
+- Events belong to a signed-in MCP request. They are available where Labby's own
+  services are ([native Labby actions](#native-labby-actions)) on the
+  root HTTP route, also through the `labby mcp` bridge. A run from the CLI, on a
+  protected or Project route, or by a caller with only `lab:read` gets `forbidden`.
 
 ### Local State And Git Providers
 
@@ -825,11 +944,16 @@ from `codemode` instead of a `CallToolResult`:
   prompts the run forwarded (see
   [Upstream input requests](#upstream-input-requests)).
 - Handles are bound to the creating credential and route, advertise a
-  10-minute TTL with a one-second poll interval, and live only in the gateway
-  process: a restart drops them. They are not listed by `tasks/list`.
-- One owner may hold four promoted runs at once; further slow runs complete
-  inline. Unauthenticated stateless HTTP runs always complete inline, because
-  no later request could prove ownership of the handle.
+  10-minute TTL with a one-second poll interval. They are not listed by
+  `tasks/list`. See [After a restart](#after-a-restart) for what outlives the
+  gateway process.
+- One owner may hold 16 promoted runs at once; further slow runs complete
+  inline. All agents of one person share a credential and so count together,
+  and a run that waits for an answer holds its place for up to half an hour.
+  Runners have a limit of their own (66 runs, shared fairly between callers);
+  16 keeps one owner to a quarter of it. Unauthenticated stateless HTTP runs
+  always complete inline, because no later request could prove ownership of
+  the handle.
 - The caller's route Team credential and project transport binding are
   checked again at promotion; a lapsed caller gets a `forbidden` result and
   the run is cancelled.
@@ -874,6 +998,64 @@ progress. Snippets run with `codemode.run` are part of the same run, so their
 steps show. A linked Labby reports the run inside it as that call's progress.
 The HTTP API and the CLI do not report progress.
 
+## After a restart
+
+A script runs in one gateway process and cannot continue in another: its
+JavaScript state is gone. Labby also never runs it, or one of its calls, a
+second time. What outlives the process is the record of each run whose caller
+holds a handle, a task id or a `requestState`, in
+`$LABBY_HOME/code-mode-runs.db` (readable only by Labby's account):
+
+- **The run had finished:** the handle returns its result as before. The result
+  is on disk before the task shows `completed`.
+- **The run was cut off:** `tasks/get` returns `completed` with an
+  `isError: true` result of kind `run_interrupted`. Its `run` field lists
+  `finished_calls` (with small answers, or the `artifact_id` of a large one),
+  `uncertain_calls` (sent, outcome unknown), `unanswered_calls` (a person was
+  asked and had not answered) and `unfinished_reads`. Arguments and answers in
+  it are redacted and bounded, and a long report drops answers first and
+  uncertain calls last. `recovery` says that running the script again is safe
+  only when no call could have changed anything. A tool that ran and reported a
+  failure counts as one that could.
+- **A call was a task of a connected server:** that server may still work on it.
+  The handle stays `working` until the server is done, and the report then has
+  the call's real outcome. `tasks/cancel` asks the server to
+  stop; the report then no longer waits for it.
+- A question that was open is not asked again by itself, since the script that
+  would use the answer is gone. An answer that arrives late is ignored.
+
+Before a call that is not marked as read-only is sent, its record is on disk, so
+a call that may have happened is not missing from the report. When that record
+cannot be written, for example on a full disk, the call is not sent and fails
+with `unavailable`. Runs that end before they get a handle write nothing.
+
+While [interceptors](../services/INTERCEPTORS.md) are on, the report leaves out what
+the calls answered.
+
+Finished results are kept as the run returned them, for twice the task's TTL,
+reports of interrupted runs for 24 hours. Only the signed-in owner can read
+either, on the same route; a caller without sign-in (local stdio included) has no identity that lasts past
+the process, so nothing is kept for it. A graceful stop first gives running
+scripts 30 seconds to end. `LABBY_CODE_MODE_JOURNAL_DISABLED=1` turns the record
+off together with the step journal.
+
+## Tasks of connected servers
+
+A connected server on MCP `2026-07-28` or later that has the
+`io.modelcontextprotocol/tasks` extension may answer a script's call with a task
+of its own. Labby declares the extension on such calls, waits for the task, and
+gives the script the ordinary result; the script does not see a difference.
+
+- Labby polls at the server's `pollIntervalMs` (default 1 s, kept within 0.1 to
+  60 s). The wait counts against `code_mode.timeout_ms`, like any call.
+- Questions of the task are forwarded as in
+  [Upstream input requests](#upstream-input-requests), and each is asked once.
+- When the run ends first, Labby sends `tasks/cancel`.
+- After five lost polls in a row, or when the server no longer knows the task,
+  the call fails with an error that leaves its outcome open. Labby never sends
+  the call again. Any failure after the server took the task counts as one that
+  may have changed something.
+
 ## Upstream input requests
 
 An upstream tool called from a Code Mode script may answer with an MRTR
@@ -901,13 +1083,15 @@ its own for an upstream call in one case only, off by default: the call is
   `requestState` is single use, bound to the creating owner and the exact
   call arguments, and expires after `input_wait_ms`; a presentation by anyone
   else cancels the run, and so does leaving a prompt unanswered past
-  `input_wait_ms`. Parked runs live in process memory (two per owner,
-  64 in total) and a restart drops them.
+  `input_wait_ms`. Parked runs live in process memory (16 per owner,
+  64 in total). After a restart the retry gets the run's result or the report
+  that [After a restart](#after-a-restart) describes.
 - **Who can be asked.** The caller must use protocol `2026-07-28` or later,
   declare form elicitation, and be an owner a later request can be matched to
   (an authenticated HTTP caller, or stdio). Otherwise an upstream prompt fails
   the call with `input_required_unsupported`; the script can catch it.
-- Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`),
+- Request keys are namespaced per call and round (`cm<seq>.r<round>.<key>`, or
+  `cm<seq>.t.<key>` for a question of a server's task),
   so parallel calls cannot collide and each key is used once per task. Labby's
   own question is `labby.cm<seq>.undo`.
 - Client limits to keep in mind: Claude Code allows 10 inline rounds and 16
@@ -1169,6 +1353,10 @@ Semantics:
   by inline content, so the execute trace content is left intact.
 - The `CodeModeExecutionResponse` gains an optional `ui` field when a
   widget-bearing upstream result was captured.
+- **A2UI surfaces.** A call that draws an A2UI surface, from a trusted upstream or from
+  the `a2ui` service, is captured the same way, under `a2ui` in the trace. Labby sends the
+  surface's messages on the final result, not a link, and only to a client that draws
+  A2UI. See [A2UI extension](../surfaces/MCP.md#a2ui-extension).
 
 ### Widget isolation in the Code Mode inspector
 

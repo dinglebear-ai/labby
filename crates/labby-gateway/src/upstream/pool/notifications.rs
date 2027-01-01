@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::types::UpstreamCapability;
 use super::UpstreamPool;
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::helpers::{DISCOVERY_TIMEOUT, bare_upstream_resource_uri};
 use super::tools::MAX_UPSTREAM_TOOLS;
@@ -169,10 +170,13 @@ impl UpstreamPool {
         let Some(observed) = self.observe_connection_catalog_entry(upstream).await else {
             return false;
         };
-        let tools = match catalog_pagination::list_tools(
+        let freshness = PageFreshness::default();
+        self.forget_list_freshness(upstream, None, UpstreamListing::Tools);
+        let tools = match catalog_pagination::list_tools_noting(
             &observed.peer,
             DISCOVERY_TIMEOUT,
             MAX_UPSTREAM_TOOLS,
+            &freshness,
         )
         .await
         {
@@ -206,6 +210,13 @@ impl UpstreamPool {
         if !self.publish_observed_tools(&observed, tools).await {
             return false;
         }
+        self.record_list_freshness(
+            upstream,
+            None,
+            &observed.peer,
+            UpstreamListing::Tools,
+            &freshness,
+        );
         tracing::debug!(
             upstream,
             tool_count,
@@ -221,7 +232,7 @@ impl UpstreamPool {
     }
 
     pub(super) fn gateway_resource_uri(upstream: &str, native_uri: &str) -> String {
-        if native_uri.starts_with("ui://") {
+        if super::native_ui::is_native_ui_uri(native_uri) {
             native_uri.to_string()
         } else {
             format!(

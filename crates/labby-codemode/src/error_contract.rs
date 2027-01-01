@@ -76,6 +76,11 @@ pub struct CodeModeCallError {
     /// Variant-specific caller diagnostics from the shared ToolError contract.
     #[serde(flatten)]
     diagnostics: Map<String, Value>,
+    /// The tool's server answered with this error, and nothing in it proves
+    /// that the tool did not run. Host-only: the kind is the server's choice,
+    /// so what it implies for an agent is no proof for a stored record.
+    #[serde(skip)]
+    pub(crate) answered_by_server: bool,
 }
 
 impl<'de> Deserialize<'de> for CodeModeCallError {
@@ -140,6 +145,7 @@ impl<'de> Deserialize<'de> for CodeModeCallError {
             safety: wire.safety,
             evidence: wire.evidence,
             diagnostics: wire.diagnostics,
+            answered_by_server: false,
         })
     }
 }
@@ -163,6 +169,7 @@ impl CodeModeCallError {
             safety: CodeModeToolSafetyHints::default(),
             evidence: None,
             diagnostics: Map::new(),
+            answered_by_server: false,
         }
     }
 
@@ -201,6 +208,7 @@ impl CodeModeCallError {
             safety,
             evidence: (!evidence.is_empty()).then_some(evidence),
             diagnostics: Map::new(),
+            answered_by_server: false,
         }
     }
 
@@ -254,6 +262,7 @@ Upstream transport error:
             safety,
             evidence: None,
             diagnostics: Map::new(),
+            answered_by_server: false,
         }
     }
 
@@ -304,6 +313,7 @@ Upstream transport error:
             safety,
             evidence: None,
             diagnostics: Map::new(),
+            answered_by_server: false,
         }
     }
 
@@ -322,6 +332,14 @@ Upstream transport error:
     #[must_use]
     pub fn with_origin(mut self, origin: CodeModeErrorOrigin) -> Self {
         self.origin = origin;
+        self
+    }
+
+    /// Say that the tool's server answered with this error, which does not
+    /// prove that the tool did not run.
+    #[must_use]
+    pub const fn answered_by_server(mut self) -> Self {
+        self.answered_by_server = true;
         self
     }
 

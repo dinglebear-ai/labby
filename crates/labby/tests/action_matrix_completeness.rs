@@ -441,7 +441,7 @@ fn feature_shape_intent_is_explicit_without_the_live_harness() {
             "artifacts" | "skill_sources" | "skills" => {
                 assert!(intent.applicable_features.contains("skills"));
             }
-            "browser" | "discover" | "gateway" | "snippets" => {
+            "a2ui" | "browser" | "discover" | "gateway" | "snippets" => {
                 assert!(intent.applicable_features.contains("gateway-host"));
             }
             _ => assert!(intent.applicable_features.contains("base")),
@@ -454,18 +454,21 @@ fn independently_defined_feature_shapes_match_intent_projections() {
     let base = BTreeSet::from([
         "access",
         "doctor",
+        "memory",
         "oauth_relay",
         "server_logs",
         "setup",
         "stash",
     ]);
     let gateway = BTreeSet::from([
+        "a2ui",
         "artifacts",
         "access",
         "browser",
         "discover",
         "doctor",
         "gateway",
+        "memory",
         "oauth_relay",
         "server_logs",
         "setup",
@@ -485,6 +488,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "artifacts",
                 "access",
                 "doctor",
+                "memory",
                 "oauth_relay",
                 "server_logs",
                 "setup",
@@ -498,6 +502,7 @@ fn independently_defined_feature_shapes_match_intent_projections() {
                 "access",
                 "doctor",
                 "lab_admin",
+                "memory",
                 "oauth_relay",
                 "server_logs",
                 "setup",
@@ -507,12 +512,14 @@ fn independently_defined_feature_shapes_match_intent_projections() {
         (
             "all",
             BTreeSet::from([
+                "a2ui",
                 "browser",
                 "access",
                 "discover",
                 "doctor",
                 "gateway",
                 "lab_admin",
+                "memory",
                 "oauth_relay",
                 "server_logs",
                 "setup",

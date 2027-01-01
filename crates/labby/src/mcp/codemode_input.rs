@@ -36,6 +36,7 @@ use tracing::Instrument as _;
 
 use crate::mcp::codemode_input_inline::{self, InlineInput, RunFuture, run_with_inline_input};
 use crate::mcp::codemode_progress;
+use crate::mcp::codemode_record::CodeModeRecordHandle;
 use crate::mcp::run_alert::RunAlert;
 use crate::mcp::server::LabMcpServer;
 use rmcp::RoleServer;
@@ -279,15 +280,23 @@ impl LabMcpServer {
             .filter(|state| codemode_input_inline::is_inline_state(state))
         {
             let answers = input_responses.unwrap_or_default().into_iter().collect();
-            return codemode_input_inline::resume(
+            let binding = call_binding(&service, &args);
+            let parked = codemode_input_inline::resume(
                 &context.ct,
                 state,
                 answers,
                 &self.tool_task_owner(&context),
-                &call_binding(&service, &args),
+                &binding,
                 &codemode_progress::of(&context),
             )
             .await;
+            if let Some(response) = parked {
+                return response;
+            }
+            return match self.recovered_run(state, &binding, &context).await? {
+                Some(run) => run.into_response(self.code_mode_response_bytes().await),
+                None => Err(codemode_input_inline::expired_error()),
+            };
         }
         // Intercept the run, not the request: a run that is promoted to a task or
         // parked for input answers later. Resuming it is not a new call.
@@ -332,6 +341,12 @@ impl LabMcpServer {
         // abandoned prompt, or the TTL stops it.
         let cancel = CancellationToken::new();
         let mut run_context = crate::mcp::tool_tasks::run_context(&context, &cancel);
+        let record = self.run_recorder(&context);
+        if let Some(record) = &record {
+            run_context
+                .extensions
+                .insert(CodeModeRecordHandle(Arc::clone(record)));
+        }
         let input = input.map(|((broker, asks), wait)| {
             let outside = Arc::clone(&broker.outside);
             run_context.extensions.insert(CodeModeInputHandle(broker));
@@ -343,6 +358,7 @@ impl LabMcpServer {
                 wait,
                 progress: codemode_progress::of(&context),
                 outside,
+                record: record.clone(),
             }
         });
         let server = self.clone();
@@ -365,7 +381,7 @@ impl LabMcpServer {
         };
         if let Some(after) = promote_after {
             return self
-                .complete_or_promote_to_task(&context, cancel, after, run, input)
+                .complete_or_promote_to_task(&context, cancel, after, run, input, record)
                 .await;
         }
         let Some(input) = input else {

@@ -17,6 +17,7 @@ use rmcp::model::Prompt;
 use super::super::types::UpstreamCapability;
 use super::UpstreamPool;
 use super::capability::peer_declares_prompts;
+use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::helpers::merge_upstream_prompts;
 use super::linked::linked_instance;
@@ -89,6 +90,8 @@ impl UpstreamPool {
         let mut futures = futures::stream::iter(observed_peers)
             .map(|observed| {
                 let peer = observed.peer.clone();
+                // Until this listing has succeeded, its rows may be missing.
+                self.forget_list_freshness(observed.upstream(), None, UpstreamListing::Prompts);
                 async move {
                     let remaining =
                         deadline_at.saturating_duration_since(tokio::time::Instant::now());
@@ -101,14 +104,32 @@ impl UpstreamPool {
                         );
                     }
                     let result = if peer_declares_prompts(&peer) {
-                        catalog_pagination::list_prompts(
+                        let freshness = PageFreshness::default();
+                        let result = catalog_pagination::list_prompts_noting(
                             &peer,
                             remaining,
                             MAX_UPSTREAM_PROMPTS,
                             via,
+                            &freshness,
                         )
-                        .await
+                        .await;
+                        if result.is_ok() {
+                            self.record_list_freshness(
+                                observed.upstream(),
+                                None,
+                                &peer,
+                                UpstreamListing::Prompts,
+                                &freshness,
+                            );
+                        }
+                        result
                     } else {
+                        self.record_list_absent(
+                            observed.upstream(),
+                            None,
+                            &peer,
+                            UpstreamListing::Prompts,
+                        );
                         log_upstream_capability_skipped(UpstreamRequestLog::prompts_list(
                             observed.upstream(),
                             false,
@@ -181,6 +202,7 @@ impl UpstreamPool {
                         tracing::debug!(upstream = %name, "discarding stale unsupported prompts/list result");
                         continue;
                     };
+                    self.record_list_absent(&name, None, &observed.peer, UpstreamListing::Prompts);
                     tracing::debug!(
                         upstream = %name,
                         error = %e,
@@ -522,6 +544,7 @@ mod tests {
                     header_refresh: Default::default(),
                     incarnation: None,
                     progress: Default::default(),
+                    tools_fresh_until: None,
                 },
                 super::super::entries::healthy_in_process_entry(entry_name, HashMap::new()),
             )

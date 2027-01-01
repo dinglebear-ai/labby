@@ -18,6 +18,7 @@ use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
 use crate::upstream::types::{UpstreamEntry, UpstreamTool};
 
 use super::UpstreamPool;
+use super::native_ui::is_native_ui_uri;
 use super::tools::MAX_UPSTREAM_TOOLS;
 
 static NEXT_TOOL_CATALOG_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -90,11 +91,6 @@ fn checked_retained_bytes(
         .filter(|total| *total <= MAX_RESOURCE_CATALOG_BYTES)
         .map(|_| candidate)
         .ok_or(SourceAdmissionError::RetentionBudget)
-}
-
-pub(super) fn is_ui_resource_uri(uri: &str) -> bool {
-    uri.get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("ui://"))
 }
 
 pub(super) fn next_generation() -> ToolCatalogGeneration {
@@ -666,7 +662,7 @@ impl CatalogState {
                 let (ui_resources, resources): (Vec<_>, Vec<_>) = resources
                     .iter()
                     .cloned()
-                    .partition(|resource| is_ui_resource_uri(&resource.uri));
+                    .partition(|resource| is_native_ui_uri(&resource.uri));
                 (
                     ResourceSourceState::Ready(ResourceSource {
                         incarnation,
@@ -1037,7 +1033,7 @@ impl CatalogState {
     ) -> Option<ResourceTemplateCatalogPublicationError> {
         let templates = templates
             .iter()
-            .filter(|template| !is_ui_resource_uri(&template.uri_template))
+            .filter(|template| !is_native_ui_uri(&template.uri_template))
             .collect::<Vec<_>>();
         let existing_retained = self
             .resource_template_sources
@@ -1249,7 +1245,7 @@ impl CatalogState {
                         .resource_uris
                         .iter()
                         .map(String::as_str)
-                        .filter(|uri| !is_ui_resource_uri(uri)))
+                        .filter(|uri| !is_native_ui_uri(uri)))
             {
                 return Err(ResourceCatalogPublicationError::InvalidResource);
             }
@@ -1278,7 +1274,7 @@ impl CatalogState {
                 .resources
                 .iter()
                 .filter(|resource| {
-                    !is_ui_resource_uri(&resource.uri)
+                    !is_native_ui_uri(&resource.uri)
                         && super::entries::resource_exposed(
                             &entry.resource_exposure_policy,
                             &resource.uri,
@@ -1440,11 +1436,11 @@ impl CatalogState {
         if source.incarnation != incarnation
             || !rows
                 .iter()
-                .filter(|row| is_ui_resource_uri(&row.uri))
+                .filter(|row| is_native_ui_uri(&row.uri))
                 .eq(source.ui_resources.iter())
             || !rows
                 .iter()
-                .filter(|row| !is_ui_resource_uri(&row.uri))
+                .filter(|row| !is_native_ui_uri(&row.uri))
                 .eq(source.resources.iter())
         {
             return false;
@@ -1460,7 +1456,7 @@ impl CatalogState {
         rows: &[ResourceTemplate],
     ) -> bool {
         matches!(self.resource_template_sources.get(name), Some(ResourceTemplateSourceState::Ready(source))
-            if source.incarnation == incarnation && rows.iter().filter(|row| !is_ui_resource_uri(&row.uri_template)).eq(source.templates.iter()))
+            if source.incarnation == incarnation && rows.iter().filter(|row| !is_native_ui_uri(&row.uri_template)).eq(source.templates.iter()))
     }
 
     pub(super) fn ui_resource_owners(&self, uri: &str) -> impl Iterator<Item = &String> {
@@ -1472,9 +1468,8 @@ impl CatalogState {
                     .tools
                     .values()
                     .filter(|tool| entry.exposure_policy.matches(tool.tool.name.as_ref()))
-                    .flat_map(|tool| super::tools::mcp_tool_resource_bindings(&tool.tool))
-                    .flatten();
-                for uri in listed.chain(bindings).filter(|uri| is_ui_resource_uri(uri)) {
+                    .flat_map(|tool| super::tools::mcp_tool_resource_bindings(&tool.tool));
+                for uri in listed.chain(bindings).filter(|uri| is_native_ui_uri(uri)) {
                     owners
                         .entry(uri.to_owned())
                         .or_default()

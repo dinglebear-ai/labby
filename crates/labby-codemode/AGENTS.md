@@ -299,10 +299,11 @@ env_clear lands" comment — that state is in the past.
 | `pool/config.rs` | `PoolConfig`: env-driven pool size / recycle / overflow knobs and the kill switch. |
 | `runner_io.rs` | Framed stdio line protocol with the child process. |
 | `execute.rs` + `execute/` | `execute()` entry point: build context, inject preamble, call driver, return result. The host extracts widget metadata before unwrapping its tool result; the broker captures the returned `ToolCallOutcome.ui` (last-wins), and `apply_ui_opt_in` surfaces it on the final response while preserving `{ __ui: <result> }` unwrapping compatibility. |
-| `host.rs` | Host trait and adapters that let gateway or tests provide tool/snippet/artifact behavior without coupling this crate back to gateway. |
-| `broker.rs` | Broker implementation for tool calls, snippet resolution, artifact writes, and per-run UI capture. |
-| `preamble.rs` | Injects the `callTool` bridge stub and catalog proxy into the JS environment. |
-| `protocol.rs` | Wire types for all parent↔runner messages (serialization-stable). |
+| `host.rs` | Host trait and adapters for tool/snippet/artifact behavior, without coupling this crate to gateway. |
+| `mcp_helpers.rs` | Typed arguments of the template, completion and event helpers. |
+| `broker.rs` | Broker for tool calls, snippet resolution, artifact writes, and per-run UI capture. |
+| `preamble.rs` | Injects the `callTool` stub and catalog proxy into the JS environment. |
+| `protocol.rs` | Parent↔runner wire types (serialization-stable). |
 | `schema.rs` | JSON Schema helpers for tool description injection. |
 | `normalize.rs` | Normalizes caller source before the run. |
 | `shape.rs` | Result shape metadata helpers. |

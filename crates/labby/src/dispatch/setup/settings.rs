@@ -646,6 +646,15 @@ pub fn settings_fields() -> Vec<SettingsFieldSpec> {
             Some("false"),
         ),
         editable(
+            "features",
+            "gateway.prompt_menu",
+            SettingsBackend::ConfigToml,
+            SettingsControl::StringList,
+            SettingsApplyMode::Immediate,
+            None,
+            Some("skill:making-pages"),
+        ),
+        editable(
             "advanced",
             "setup.install_android_sdk",
             SettingsBackend::ConfigToml,
@@ -1392,8 +1401,20 @@ fn validate_string_list_field(
     field: &SettingsFieldSpec,
     values: &[String],
 ) -> Result<(), ToolError> {
+    if field.key == "gateway.prompt_menu"
+        && values.len() > labby_runtime::gateway_config::MAX_PROMPT_MENU_ITEMS
+    {
+        return Err(invalid_field(field, "takes at most 50 entries"));
+    }
     for value in values {
-        if field.key == "api.cors_origins" {
+        if field.key == "gateway.prompt_menu" {
+            if labby_runtime::gateway_config::PromptMenuItem::parse(value).is_none() {
+                return Err(invalid_field(
+                    field,
+                    "entries must be skill:NAME, snippet:NAME, or the skill:// address of a SKILL.md",
+                ));
+            }
+        } else if field.key == "api.cors_origins" {
             let parsed = url::Url::parse(value)
                 .map_err(|_| invalid_field(field, "entries must be HTTP or HTTPS origins"))?;
             if !matches!(parsed.scheme(), "http" | "https")
@@ -1881,6 +1902,10 @@ fn is_editable_core_env(key: &str) -> bool {
             | "LABBY_MCP_GATEWAY_URL"
     )
 }
+
+#[cfg(test)]
+#[path = "settings_prompt_menu_tests.rs"]
+mod prompt_menu_tests;
 
 #[cfg(test)]
 mod tests {

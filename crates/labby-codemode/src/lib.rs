@@ -45,12 +45,14 @@ mod js;
 mod keeping;
 pub mod labels;
 mod local_provider;
+mod mcp_helpers;
 mod namespace_alias;
 mod normalize;
 mod pool;
 mod preamble;
 mod progress;
 mod protocol;
+pub mod recorder;
 mod runner;
 mod runner_backend;
 mod runner_drive;
@@ -116,7 +118,7 @@ pub use error_contract::{
 pub use execute::{discovery_entry_visible, discovery_render_params, local_providers_allowed};
 pub use host::{
     ArtifactSearchResult, CodeModeHost, ExecCtx, ResolvedSnippet, StepDecision, ToolCallOutcome,
-    ToolsRender, WithheldTools,
+    ToolsRender, WithheldTools, changes_resource,
 };
 pub use input::{
     ClockPause, CodeModeInputBroker, CodeModeInputError, CodeModeInputRequests,
@@ -126,6 +128,7 @@ pub use input::{
 pub use keeping::{ArtifactToKeep, StashChoice};
 pub use labby_runtime::CodeModeConfig;
 pub use local_provider::LOCAL_PROVIDER_NAMESPACES;
+pub use mcp_helpers::{CompletionQuery, EventPoll};
 pub use namespace_alias::{
     NamespaceResolution, ambiguous_namespace_message, backtick_list, display_name,
     namespace_alias_key, resolve_namespace_alias, unknown_namespace_guidance,
@@ -145,8 +148,8 @@ pub use shape::CodeModeResultShapeMetadata;
 pub use snippet_check::check_snippets_in_runner;
 pub use trace::{code_mode_execute_trace, redact_trace_value};
 pub use types::{
-    CatalogDescriptor, CodeModeCaller, CodeModeCallerCapabilities, CodeModeCatalogKind,
-    CodeModeExecutedCall, CodeModeExecutionError, CodeModeExecutionResponse,
+    A2uiSurface, CatalogDescriptor, CodeModeCaller, CodeModeCallerCapabilities,
+    CodeModeCatalogKind, CodeModeExecutedCall, CodeModeExecutionError, CodeModeExecutionResponse,
     CodeModeExecutionSource, CodeModeHistory, CodeModeHistoryEntry, CodeModeHistoryKind,
     CodeModeHostContext, CodeModeSnippetInputEntry, CodeModeSourceLookup, CodeModeSourceStore,
     CodeModeSurface, CodeModeToolAccess, CodeModeToolSafety, ToolScope, UiLink,

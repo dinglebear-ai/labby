@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::mem::size_of;
+#[cfg(feature = "http-axum")]
 use std::sync::Arc;
 use std::sync::Mutex;
 

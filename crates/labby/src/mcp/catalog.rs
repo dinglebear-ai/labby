@@ -21,8 +21,6 @@ use crate::mcp::context::{
 #[cfg(feature = "gateway")]
 use crate::mcp::handlers_resources::admin_app_resources_visible;
 use crate::mcp::peer_contract::{PeerCatalogAudience, PeerContract};
-#[cfg(all(test, feature = "proxy-testkit"))]
-use crate::mcp::prompts::list_all as list_builtin_prompts;
 
 /// Primary Code Mode tool. It has no static UI but can return a nested upstream MCP App.
 pub(crate) const CODE_MODE_TOOL_NAME: &str = "codemode";
@@ -229,6 +227,7 @@ impl LabMcpServer {
                 #[cfg(not(feature = "skills"))]
                 skill_library_app_visible: false,
                 session_messages_visible: self.messages_visible(context),
+                draws_surfaces: crate::mcp::a2ui_extension::Renderer::of(context).is_some(),
                 oauth_subject: self
                     .route_oauth_subject(oauth_upstream_subject_for_request(
                         auth,
@@ -342,10 +341,9 @@ impl LabMcpServer {
 
     #[cfg(all(test, feature = "proxy-testkit"))]
     pub(crate) fn builtin_prompt_names(&self) -> Vec<String> {
-        list_builtin_prompts()
-            .prompts
+        crate::mcp::prompts::GENERAL_PROMPTS
             .iter()
-            .map(|prompt| prompt.name.to_string())
+            .map(|name| (*name).to_owned())
             .collect()
     }
 

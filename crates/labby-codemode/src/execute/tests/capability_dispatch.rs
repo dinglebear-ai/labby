@@ -425,3 +425,41 @@ async fn warm_proxy_reuses_large_public_catalog_without_revealing_filtered_tools
         narrow.len()
     );
 }
+
+/// A host that serves none of them says so, after the arguments were checked.
+#[tokio::test]
+async fn dispatch_internal_mcp_helpers_validate_before_reaching_the_host() {
+    let host = FixtureHost::new(Vec::new());
+    let broker = CodeModeBroker::new(Some(&host));
+    for (tool, params, kind) in [
+        ("list_resource_templates", json!({}), "missing_param"),
+        (
+            "list_resource_templates",
+            json!({"upstream": "a"}),
+            "not_found",
+        ),
+        ("complete", json!({"target": "a/b"}), "missing_param"),
+        (
+            "complete",
+            json!({"target": "a/b", "argument": "c"}),
+            "not_found",
+        ),
+        ("list_events", json!({"upstream": 1}), "missing_param"),
+        ("list_events", json!({}), "not_found"),
+        ("poll_events", json!({}), "missing_param"),
+        ("poll_events", json!({"name": "a/b"}), "not_found"),
+    ] {
+        let error = broker
+            .call_tool_id(
+                &format!("__lab_internal::{tool}"),
+                params.clone(),
+                CodeModeCaller::TrustedLocal,
+                CodeModeSurface::Cli,
+                &ToolScope::default(),
+                ExecCtx::none(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind, "{tool} {params}");
+    }
+}

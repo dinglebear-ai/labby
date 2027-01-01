@@ -342,7 +342,20 @@ impl RunInput {
             .progress
             .as_ref()
             .map(|progress| progress.waiting(asker(&requests)));
-        self.broker.request_input(requests).await
+        let call = crate::recorder::RecordedCall::current();
+        if let Some(call) = &call {
+            call.waits(true).await;
+        }
+        let answers = self.broker.request_input(requests).await;
+        if let Some(call) = &call
+            && !call.waits(false).await
+            && answers.is_ok()
+        {
+            return Err(CodeModeInputError::Unavailable(
+                "Labby could not record the answer on disk, so it did not pass it on".to_owned(),
+            ));
+        }
+        answers
     }
 
     /// The person agreed to finish something outside the app. Until the guard

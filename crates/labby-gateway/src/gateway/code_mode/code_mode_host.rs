@@ -31,6 +31,7 @@ use crate::gateway::manager::linked::{self, runs_linked_code};
 use crate::gateway::palette::CapabilityContract;
 use crate::labels::{CalledTool, LabelRules, Undo, undo_label};
 use crate::trace_context::{inject_outbound_tool_trace, instrument_outbound_future};
+use crate::upstream::pool::a2ui;
 use crate::upstream::pool::linked::is_linked_tool;
 use crate::upstream::pool::linked_wire::mark;
 use crate::upstream::pool::{CapabilityCallError, CheckedToolCallError};
@@ -191,7 +192,7 @@ impl GatewayManager {
                 )
                 .await
             }
-        } else if uri.starts_with("ui://") {
+        } else if crate::upstream::pool::is_native_ui_uri(&uri) {
             pool.read_upstream_ui_resource_allowed_typed(&uri, allowed)
                 .await
         } else {
@@ -222,80 +223,12 @@ impl GatewayManager {
         surface: CodeModeSurface,
         scope: &ToolScope,
     ) -> Result<Value, ToolError> {
-        let (upstream, native_name) = if let Some(rest) = prompt.strip_prefix("prompt::") {
-            rest.split_once("::")
-        } else {
-            prompt.split_once('/')
-        }
-        .filter(|(upstream, name)| !upstream.is_empty() && !name.is_empty())
-        .ok_or_else(|| ToolError::InvalidParam {
-            message: "prompt must be `prompt::<upstream>::<name>` or `<upstream>/<name>`"
-                .to_string(),
-            param: "prompt".to_string(),
-        })?;
-
-        // A linked Labby lists the prompts behind it as `<namespace>/<name>`.
-        let linked = match self.upstream_config(upstream).await {
-            Some(_) => None,
-            None => self.linked_namespace(upstream, caller, scope).await?,
-        };
-        let linked = linked.map(|(link, address)| {
-            let prefix = linked::prompt_prefix(&address);
-            (link, format!("{prefix}{native_name}"))
-        });
-        let (upstream, native_name) = linked
-            .as_ref()
-            .map_or((upstream, native_name), |(link, name)| {
-                (link.as_str(), name.as_str())
-            });
-
-        if self
-            .scope_upstreams(scope)
-            .await
-            .is_some_and(|allowed| !allowed.contains(upstream))
-        {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".to_string(),
-                message: format!("prompt upstream `{upstream}` is outside this Code Mode scope"),
-            });
-        }
-
-        let config = self
-            .upstream_config(upstream)
-            .await
-            .ok_or_else(|| ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is not configured"),
-            })?;
-        if !config.enabled || config.priority <= 0.0 {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".to_string(),
-                message: format!("prompt upstream `{upstream}` is disabled"),
-            });
-        }
-
-        if !config.proxy_prompts {
-            return Err(ToolError::Sdk {
-                sdk_kind: "forbidden".into(),
-                message: format!("prompt proxying is disabled for upstream `{upstream}`"),
-            });
-        }
-
-        let exposure =
-            crate::upstream::pool::entries::resolve_request_prompt_exposure_policy(&config);
-        if !crate::upstream::pool::entries::prompt_exposed(&exposure, upstream, native_name) {
-            return Err(ToolError::Sdk {
-                sdk_kind: "not_found".into(),
-                message: "prompt is unavailable".into(),
-            });
-        }
-
-        let Some(pool) = self.current_pool().await else {
-            return Err(ToolError::Sdk {
-                sdk_kind: "provider_unavailable".to_string(),
-                message: "gateway upstream pool is unavailable".to_string(),
-            });
-        };
+        let super::completion::PromptRoute {
+            config,
+            native_name,
+            pool,
+        } = super::completion::prompt_route(self, &prompt, caller, scope).await?;
+        let upstream = config.name.as_str();
 
         let arguments = arguments
             .as_object()
@@ -585,18 +518,21 @@ impl GatewayManager {
     }
 }
 
-/// What a call tells a linked Labby about the run it comes from.
+/// What a call tells the server, such as a linked Labby, about the run it comes
+/// from.
 #[derive(Debug, Clone, Copy, Default)]
-struct LinkCall {
+struct LinkCall<'a> {
     /// Links the run itself already came through.
     hops: u64,
     read_only: bool,
     /// It runs code there, which can call on in turn.
     runs_code: bool,
     response_bytes: Option<u64>,
+    /// The A2UI settings of the client behind the run.
+    a2ui_client: Option<&'a Value>,
 }
 
-impl LinkCall {
+impl LinkCall<'_> {
     fn of(scope: &ToolScope) -> Self {
         Self {
             hops: scope.link_hops(),
@@ -707,6 +643,16 @@ impl GatewayManager {
         let sent_id = format!("{upstream}::{tool}");
         let shown_id = linked_id.clone().unwrap_or_else(|| sent_id.clone());
 
+        // These carry what a person did on an A2UI surface. The extension
+        // forbids a model to call them.
+        if a2ui::is_reserved_tool(tool) {
+            return Err(ToolError::Sdk {
+                sdk_kind: "forbidden".to_string(),
+                message: format!("Tool `{shown_id}` is reserved for A2UI surfaces; only the client that draws a surface calls it."),
+            }
+            .into());
+        }
+
         // Discovery is advisory; authorization is checked again against the
         // live descriptor immediately before invocation so an annotation
         // change or stale render cannot turn a read-only run into a write.
@@ -727,6 +673,10 @@ impl GatewayManager {
                 ),
             }
             .into());
+        }
+
+        if !tool_is_explicitly_read_only(&upstream_tool) {
+            Box::pin(labby_codemode::recorder::may_change(&shown_id)).await?;
         }
 
         // A destructive tool the caller is not otherwise permitted to run is
@@ -771,7 +721,8 @@ impl GatewayManager {
         )
         .await?;
         validate_code_mode_params_against_schema(&params, upstream_tool.input_schema.as_deref())?;
-        let tool_ui = extract_tool_ui_link(&upstream_tool);
+        let tool_ui = upstream_tool.tool.meta.as_ref().and_then(widget_link);
+        let drawing_tool = Box::new(upstream_tool.tool.clone());
         let checked_contract_hash =
             CapabilityContract::execution_hash_from_upstream_tool(&upstream_tool)?;
         let correlation = match (ctx.execution_id.as_deref(), ctx.call_ordinal) {
@@ -819,27 +770,17 @@ impl GatewayManager {
             input_handle,
             ctx.progress.as_ref(),
             files.as_ref(),
-            LinkCall::of(scope),
+            LinkCall {
+                a2ui_client: ctx.a2ui_client.as_ref(),
+                ..LinkCall::of(scope)
+            },
             Some((&ctx.labels, &shown_id)),
         ))
         .await
         .map_err(|error| linked::with_shown_id(error, &sent_id, &shown_id))?
         .outcome;
-        if outcome.ui.is_none()
-            && let Some(ui) = tool_ui
-        {
-            let resource_uri = ui_resource_uri(&ui.ui_meta).unwrap_or("<unknown>");
-            tracing::info!(
-                surface = "dispatch",
-                service = "code_mode",
-                action = "mcp_app.capture",
-                upstream,
-                tool,
-                resource_uri,
-                "captured upstream MCP App widget link from tool metadata"
-            );
-            outcome.ui = Some(ui);
-        }
+        let trusted = self.trusts_upstream_ui(upstream).await;
+        link_ui(&mut outcome, upstream, &drawing_tool, tool_ui, trusted);
         if let Some(artifacts) = ctx.artifacts.as_ref() {
             self.keep_returned_files(&mut outcome, surface, scope, artifacts)
                 .await;
@@ -1041,6 +982,75 @@ impl CodeModeHost for GatewayManager {
         linked.ok().flatten().map(|(link, _)| link)
     }
 
+    async fn resource_operation(
+        &self,
+        operation: &str,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<Value, ToolError> {
+        super::resources::resource_operation(self, operation, params, caller, surface, scope, &ctx)
+            .await
+    }
+
+    async fn list_resource_templates(
+        &self,
+        upstream: String,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::completion::list_resource_templates(
+            self, &upstream, caller, surface, scope,
+        ))
+        .await
+    }
+
+    async fn complete(
+        &self,
+        query: labby_codemode::CompletionQuery,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::completion::complete(
+            self, query, caller, surface, scope,
+        ))
+        .await
+    }
+
+    async fn list_events(
+        &self,
+        upstream: Option<String>,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::events::list_events(
+            self,
+            upstream.as_deref(),
+            caller,
+            surface,
+            scope,
+        ))
+        .await
+    }
+
+    async fn poll_events(
+        &self,
+        poll: labby_codemode::EventPoll,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+    ) -> Result<Value, ToolError> {
+        Box::pin(super::events::poll_events(
+            self, poll, caller, surface, scope,
+        ))
+        .await
+    }
+
     async fn get_prompt(
         &self,
         prompt: String,
@@ -1075,6 +1085,22 @@ impl CodeModeHost for GatewayManager {
             .await?;
         seen(&result);
         call.respond(result).await.map_err(refused)
+    }
+
+    async fn extension_request(
+        &self,
+        upstream: String,
+        method: String,
+        params: Value,
+        caller: &CodeModeCaller,
+        surface: CodeModeSurface,
+        scope: &ToolScope,
+        ctx: labby_codemode::ExecCtx,
+    ) -> Result<Value, ToolError> {
+        super::extension_request::send(
+            self, &upstream, &method, params, caller, surface, scope, &ctx,
+        )
+        .await
     }
 
     async fn list_skills(
@@ -1639,7 +1665,7 @@ impl GatewayManager {
     /// and forwards a destructive-action confirmation to the person through the
     /// run's input broker, exactly as for an upstream's `input_required`.
     #[allow(clippy::too_many_arguments)]
-    async fn call_native_from_code_mode(
+    pub(super) async fn call_native_from_code_mode(
         &self,
         token: &str,
         provider: &dyn crate::gateway::code_mode::native::CodeModeNativeProvider,
@@ -1690,6 +1716,9 @@ impl GatewayManager {
                 .with_origin(CodeModeErrorOrigin::Policy)
                 .with_side_effects(CodeModeSideEffectRisk::NoneExpected),
             ));
+        }
+        if !tool_is_explicitly_read_only(&native_tool) {
+            Box::pin(labby_codemode::recorder::may_change(&id)).await?;
         }
         if native_tool.destructive && !destructive_permitted(surface, caller) {
             return Err(Box::new(
@@ -1784,9 +1813,14 @@ impl GatewayManager {
                     if result.is_error == Some(true) {
                         return Err(Box::new(native_call_error(&id, &result, safety)));
                     }
-                    let ui = extract_ui_link(&result);
+                    let full_result = serde_json::json!(&result);
+                    let ui = UiLink {
+                        ui_meta: result.meta.as_ref().and_then(widget_link),
+                        a2ui: a2ui::captured_surface(None, &full_result, None).map(Box::new),
+                    };
+                    let ui = (ui != UiLink::default()).then_some(ui);
                     return Ok(ToolCallOutcome {
-                        full_result: Some(serde_json::json!(&result)),
+                        full_result: Some(full_result),
                         value: unwrap_code_mode_upstream_result(result),
                         ui,
                     });
@@ -2085,7 +2119,7 @@ impl GatewayManager {
         input: Option<(&labby_codemode::RunInput, &str)>,
         progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
-        link: LinkCall,
+        link: LinkCall<'_>,
         // `Some` for a call from a script, which is where labels are asked
         // about and collected, with the tool id the script used.
         labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
@@ -2132,7 +2166,7 @@ impl GatewayManager {
         input: Option<(&labby_codemode::RunInput, &str)>,
         progress: Option<&labby_codemode::CallProgress>,
         files: Option<&super::files::CodeModeFiles>,
-        link: LinkCall,
+        link: LinkCall<'_>,
         // `Some` for a call from a script, which is where labels are asked
         // about and collected, with the tool id the script used.
         labels: Option<(&labby_codemode::labels::RunLabels, &str)>,
@@ -2373,6 +2407,9 @@ impl GatewayManager {
                     }),
                 );
         }
+        if let Some(settings) = link.a2ui_client {
+            a2ui::declare_client(&mut upstream_params, settings);
+        }
         let caller_is_read_only = caller_auth.as_ref().is_some_and(|auth| {
             !auth.trusted_local
                 && !auth
@@ -2556,9 +2593,13 @@ impl GatewayManager {
                 if result.is_error == Some(true) {
                     return Err(completed_tool_error(&id, &result, safety).into());
                 }
-                let ui = extract_ui_link(&result);
+                let ui = result
+                    .meta
+                    .as_ref()
+                    .and_then(widget_link)
+                    .map(UiLink::widget);
                 if let Some(ui) = ui.as_ref() {
-                    let resource_uri = ui_resource_uri(&ui.ui_meta).unwrap_or("<unknown>");
+                    let resource_uri = ui.resource_uri().unwrap_or("<unknown>");
                     tracing::info!(
                         surface = "dispatch",
                         service = "code_mode",
@@ -2689,19 +2730,10 @@ async fn intercept_host_outcome(
     let Some(call) = call.filter(InterceptedCall::wants_response) else {
         return Ok(outcome);
     };
-    let refused = |refusal: InterceptorRefusal| interceptor_call_error(&refusal, id);
-    let sent = CallToolResult::structured(outcome.value);
-    let result = call.respond(sent.clone()).await.map_err(refused)?;
-    // The script gets the structured form. A redaction of the text alone would
-    // be lost on it.
-    if result.content != sent.content && result.structured_content == sent.structured_content {
-        return Err(refused(call.withheld(
-            "the change left the structured content as it was".to_owned(),
-        )));
-    }
-    outcome.value = result.structured_content.ok_or_else(|| {
-        refused(call.withheld("the changed result has no structured content".to_owned()))
-    })?;
+    outcome.value = call
+        .respond_value(outcome.value)
+        .await
+        .map_err(|refusal| interceptor_call_error(&refusal, id))?;
     outcome.full_result = None;
     Ok(outcome)
 }
@@ -2721,13 +2753,13 @@ fn skill_file_as_resource(file: &Value) -> Value {
     serde_json::json!({ "contents": [content] })
 }
 
-fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
+pub(super) fn interceptor_tool_error(refusal: &InterceptorRefusal, id: &str) -> ToolError {
     interceptor_call_error(refusal, id).into_contract_tool_error()
 }
 
 /// A failed prompt fetch. One held after a 429 was never sent, and its own
 /// kind says so.
-fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
+pub(super) fn prompt_fetch_error(error: CapabilityCallError) -> ToolError {
     let sdk_kind = if matches!(error, CapabilityCallError::RateLimited { .. }) {
         "rate_limited"
     } else {
@@ -2752,6 +2784,23 @@ fn contract_changed_call_error(id: &str) -> CodeModeCallError {
 fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCallError {
     match error {
         CheckedToolCallError::Check(error) => *error,
+        // Whatever the inner error says about calls that were refused, this one
+        // was under way.
+        CheckedToolCallError::AfterTask(error) => {
+            let mut error = map_checked_call_error(*error, id);
+            if error.side_effects == CodeModeSideEffectRisk::NoneExpected {
+                error.side_effects = CodeModeSideEffectRisk::Possible;
+                error.recovery = labby_codemode::CodeModeRecoveryAdvice {
+                    action: labby_codemode::CodeModeRecoveryAction::InspectAndEscalate,
+                    same_arguments: labby_codemode::CodeModeSameArgumentsRetry::Discouraged,
+                    guidance: "The server had started a task for this call. Check what it did \
+                               before you call the tool again."
+                        .to_owned(),
+                    retry_after_ms: None,
+                };
+            }
+            error
+        }
         CheckedToolCallError::InputUnsupported => CodeModeCallError::new(
             "input_required_unsupported",
             "The upstream asked for input (for example an approval form), and this Code Mode run cannot show it. Call the tool directly, or use a client that supports MCP 2026-07-28 elicitation or tasks.",
@@ -2820,14 +2869,21 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
         CheckedToolCallError::Capability(error) => {
             let (kind, message) = code_mode_capability_error_info(&error);
             match error {
-                CapabilityCallError::Mcp { .. } => CodeModeCallError::new(
-                    kind,
-                    labby_runtime::agent_error::sanitize_error_text(
-                        &message,
-                        MAX_UPSTREAM_MCP_MESSAGE_CHARS,
-                    ),
-                )
-                .with_tool(id.to_string()),
+                CapabilityCallError::Mcp { data, .. } => {
+                    let error = CodeModeCallError::new(
+                        kind,
+                        labby_runtime::agent_error::sanitize_error_text(
+                            &message,
+                            MAX_UPSTREAM_MCP_MESSAGE_CHARS,
+                        ),
+                    )
+                    .with_tool(id.to_string());
+                    if proves_the_tool_did_not_run(data.code) {
+                        error
+                    } else {
+                        error.answered_by_server()
+                    }
+                }
                 CapabilityCallError::SignInRequired { .. } => sign_in::mark(
                     CodeModeCallError::new(kind, message).with_tool(id.to_string()),
                 ),
@@ -2840,6 +2896,18 @@ fn map_checked_call_error(error: CheckedToolCallError, id: &str) -> CodeModeCall
             }
         }
     }
+}
+
+/// Whether a server answers with `code` only before it starts a tool.
+fn proves_the_tool_did_not_run(code: rmcp::model::ErrorCode) -> bool {
+    use rmcp::model::ErrorCode;
+    [
+        ErrorCode::METHOD_NOT_FOUND,
+        ErrorCode::HEADER_MISMATCH,
+        ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY,
+        ErrorCode::UNSUPPORTED_PROTOCOL_VERSION,
+    ]
+    .contains(&code)
 }
 
 /// Map a Code Mode caller + surface onto an `UpstreamRuntimeOwner`. Lifted out
@@ -2887,26 +2955,51 @@ pub(crate) fn oauth_subject(caller: &CodeModeCaller) -> Option<&str> {
         .filter(|subject| !subject.trim().is_empty())
 }
 
-fn extract_ui_link(result: &CallToolResult) -> Option<UiLink> {
-    let meta = result.meta.as_ref()?;
-    let ui = meta.get("ui")?;
-    ui.get("resourceUri")?.as_str()?;
-    Some(UiLink {
-        ui_meta: ui.clone(),
-    })
+/// Put the UI that a call drew on its `outcome`, for the final result.
+///
+/// The result alone decides whether there is UI; the tool's own metadata names
+/// the default widget (`tool_ui`) or layout.
+fn link_ui(
+    outcome: &mut ToolCallOutcome,
+    upstream: &str,
+    tool: &rmcp::model::Tool,
+    tool_ui: Option<Value>,
+    trusted: bool,
+) {
+    let mut ui = outcome.ui.take().unwrap_or_default();
+    let from_result = ui != UiLink::default();
+    if trusted {
+        ui.a2ui = outcome
+            .full_result
+            .as_ref()
+            .and_then(|result| a2ui::captured_surface(Some(upstream), result, Some(tool)))
+            .map(Box::new);
+    }
+    // Kept beside a surface too, for a client that draws only widgets.
+    if ui.ui_meta.is_none() {
+        ui.ui_meta = tool_ui;
+    }
+    outcome.ui = (ui != UiLink::default()).then_some(ui);
+    if !from_result && let Some(ui) = &outcome.ui {
+        let resource_uri = ui.resource_uri().unwrap_or("<inline>");
+        tracing::info!(
+            surface = "dispatch",
+            service = "code_mode",
+            action = "mcp_app.capture",
+            upstream,
+            tool = %tool.name,
+            resource_uri,
+            "captured upstream MCP App widget link from tool metadata"
+        );
+    }
 }
 
-fn extract_tool_ui_link(tool: &UpstreamTool) -> Option<UiLink> {
-    let meta = tool.tool.meta.as_ref()?;
+/// The `_meta.ui` object of a tool or a result that names a widget. Earlier A2UI
+/// servers name a layout there, which is no widget.
+fn widget_link(meta: &rmcp::model::MetaObject) -> Option<Value> {
     let ui = meta.0.get("ui")?;
-    ui.get("resourceUri")?.as_str()?;
-    Some(UiLink {
-        ui_meta: ui.clone(),
-    })
-}
-
-fn ui_resource_uri(ui_meta: &Value) -> Option<&str> {
-    ui_meta.get("resourceUri").and_then(Value::as_str)
+    let uri = ui.get("resourceUri")?.as_str()?;
+    (!a2ui::is_layout_uri(uri)).then(|| ui.clone())
 }
 
 /// Unwrap an upstream `CallToolResult` into the value Code Mode returns.
@@ -2927,7 +3020,7 @@ fn ui_resource_uri(ui_meta: &Value) -> Option<&str> {
 /// Invariants: rule 1 precedes any inspection of `content` (when both are
 /// present the structured value wins and content blocks are discarded;
 /// mcp-ui links are unaffected because they are read from `_meta` via
-/// `extract_ui_link`, not `content`). `if let Some(..)` tests presence, not
+/// `widget_link`, not `content`). `if let Some(..)` tests presence, not
 /// truthiness. A structured value is never stringified. Divergences from
 /// Cloudflare's `unwrapMcpResult`: no legacy `toolResult` field (rmcp has
 /// none), and empty content yields `Null` rather than the raw result.
@@ -3003,7 +3096,9 @@ const UPSTREAM_ERROR_DATA_CAP_BYTES: usize = 2048;
 /// outer MCP envelope).
 const MAX_UPSTREAM_MCP_MESSAGE_CHARS: usize = 4096;
 
-fn code_mode_capability_error_info(error: &CapabilityCallError) -> (&'static str, String) {
+pub(super) fn code_mode_capability_error_info(
+    error: &CapabilityCallError,
+) -> (&'static str, String) {
     match error {
         CapabilityCallError::Mcp { data, .. } => {
             let kind = mcp_error_data_kind(data);
@@ -3145,6 +3240,16 @@ mod tests {
                 },
                 "timeout",
                 "none_expected",
+            ),
+            (
+                CheckedToolCallError::InputUnsupported,
+                "input_required_unsupported",
+                "none_expected",
+            ),
+            (
+                CheckedToolCallError::AfterTask(Box::new(CheckedToolCallError::InputUnsupported)),
+                "input_required_unsupported",
+                "possible",
             ),
         ] {
             let json = serde_json::to_value(map_checked_call_error(error, "demo::item")).unwrap();
@@ -3750,16 +3855,13 @@ mod tests {
             destructive: false,
         };
 
-        let ui = extract_tool_ui_link(&upstream_tool).expect("tool UI metadata");
+        let ui = widget_link(upstream_tool.tool.meta.as_ref().unwrap()).expect("tool UI metadata");
 
         assert_eq!(
-            ui.ui_meta["resourceUri"],
+            ui["resourceUri"],
             serde_json::json!("ui://quick-shell/component.html")
         );
-        assert_eq!(
-            ui.ui_meta["preferredSize"]["height"],
-            serde_json::json!(520)
-        );
+        assert_eq!(ui["preferredSize"]["height"], serde_json::json!(520));
     }
 
     #[test]
@@ -3884,6 +3986,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -3926,6 +4029,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -3946,6 +4050,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -3991,6 +4096,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4024,6 +4130,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4046,6 +4153,7 @@ mod tests {
             trace_context: None,
             step_ordinal: Some(0),
             input: None,
+            a2ui_client: None,
             artifacts: None,
             progress: None,
             labels: labby_codemode::labels::RunLabels::default(),
@@ -4069,6 +4177,7 @@ mod tests {
                 trace_context: None,
                 step_ordinal: Some(0),
                 input: None,
+                a2ui_client: None,
                 artifacts: None,
                 progress: None,
                 labels: labby_codemode::labels::RunLabels::default(),
@@ -4343,9 +4452,9 @@ mod tests {
             serde_json::json!({"resourceUri": "ui://demo/widget.html"}),
         )])));
 
-        let ui = extract_ui_link(&result).expect("ui link from _meta");
+        let ui = widget_link(result.meta.as_ref().unwrap()).expect("ui link from _meta");
         assert_eq!(
-            ui_resource_uri(&ui.ui_meta),
+            ui["resourceUri"].as_str(),
             Some("ui://demo/widget.html"),
             "_meta ui link is captured independently of the unwrap"
         );

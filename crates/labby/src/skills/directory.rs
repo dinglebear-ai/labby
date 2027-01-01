@@ -59,16 +59,23 @@ pub(crate) fn directory_page(
     for skill in &listing.skills {
         digest.update(skill.uri.as_bytes());
         digest.update([0]);
-        let resources = skill.resources.as_ref().ok_or_else(|| invalid("uri"))?;
-        for resource in resources {
+        for resource in skill.resources.iter().flatten() {
             digest.update(resource.uri.as_bytes());
             digest.update([0]);
             digest.update(resource.digest.as_bytes());
             digest.update(resource.size.to_be_bytes());
-            if resource.uri == params.uri {
+        }
+        // A connected server may leave out which files a skill has. Its
+        // SKILL.md is known all the same.
+        let files = match &skill.resources {
+            Some(resources) => resources.iter().map(|file| file.uri.as_str()).collect(),
+            None => vec![skill.uri.as_str()],
+        };
+        for file in files {
+            if file == params.uri {
                 return Err(invalid("uri"));
             }
-            let Some(relative) = resource.uri.strip_prefix(&prefix) else {
+            let Some(relative) = file.strip_prefix(&prefix) else {
                 continue;
             };
             let (name, directory) = relative

@@ -92,6 +92,7 @@ mod code_mode_discovery;
 mod code_mode_resolve;
 pub use code_mode_resolve::CodeModeExampleTool;
 mod code_mode_checks;
+mod code_mode_runs;
 mod code_mode_runtime;
 mod config_ops;
 mod config_transaction;
@@ -176,6 +177,8 @@ pub struct GatewayManager {
     /// live config publication, including rollback and ABA.
     pub(super) runtime_config_generation: Arc<AtomicU64>,
     pub(super) config_mutation: Arc<Mutex<()>>,
+    /// Since when Labby's live documents say what they say.
+    pub(super) operator_documents: Arc<super::operator_resources::DocumentHistory>,
     /// Upstreams with a `gateway.mcp.restart` in flight. A second request for
     /// the same upstream is reported, not queued. `std::sync` so the in-flight
     /// slot can be released from `Drop` when the restart task ends any way.
@@ -229,6 +232,8 @@ pub struct GatewayManager {
     /// Process-lifetime SEP-2243 recovery counters shared by every pool
     /// generation built by this manager.
     pub(super) header_recovery_metrics_store: HeaderRecoveryMetricsStore,
+    /// Runs whose caller holds a handle. `None` keeps them in memory only.
+    pub(super) code_mode_runs: Option<Arc<crate::codemode_runs::RunStore>>,
     /// Durable append-only journal for `codemode.step` boundaries. `None`
     /// disables journaling (pure no-op path). Owned as an `Arc` so every `Clone`
     /// of the manager shares one store.

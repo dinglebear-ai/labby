@@ -901,6 +901,26 @@ scopes are requested. Authorization-server scope catalogs do not expand the
 request. Pending challenges and consent attempts have bounded lifetimes and
 counts; one caller's challenge does not change another caller's authorization.
 
+### Prompt menu
+
+`[gateway].prompt_menu` gives chosen skills and snippets an entry of their own
+in the prompt menu of MCP apps. Everything else stays one step away under
+`use-skill` and `run-snippet`.
+
+```toml
+[gateway]
+prompt_menu = [
+  "skill:making-pages",                  # a skill of this Labby
+  "snippet:weekly-report",               # a saved snippet
+  "skill://team-server/review/SKILL.md", # a connected server's skill
+]
+```
+
+The order is the menu's order, and the first 50 entries count. Each caller sees
+only the entries they can open. An entry that names nothing is ignored. It is
+also in Settings, applies without a restart, and tells connected apps that
+support it. See [Labby's own prompts](../surfaces/MCP.md#labbys-own-prompts).
+
 ## Direct Stdio Proxy
 
 `labby config proxy set` writes all ten non-secret `[proxy]` keys to

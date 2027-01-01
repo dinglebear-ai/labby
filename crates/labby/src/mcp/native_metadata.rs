@@ -3,7 +3,8 @@
 use std::sync::LazyLock;
 
 use base64::Engine as _;
-use rmcp::model::{Icon, Prompt, Resource, ResourceTemplate, Tool};
+use labby_runtime::catalog_notify::SUBSCRIBABLE_META_KEY;
+use rmcp::model::{Annotations, Icon, Prompt, Resource, ResourceTemplate, Role, Tool};
 
 /// Labby's display title, shared by `serverInfo` and its Server Card.
 pub(crate) const LABBY_TITLE: &str = "Labby";
@@ -134,10 +135,60 @@ pub(crate) fn native_prompt(mut prompt: Prompt) -> Prompt {
     prompt
 }
 
-/// Add native display metadata to a locally authored resource.
+/// Add native display metadata to a locally authored resource: a title, for
+/// whom it is, how much it matters, and whether an app can follow it. Whoever
+/// knows more about a resource says it before or after.
 pub(crate) fn native_resource(mut resource: Resource) -> Resource {
     resource.title.get_or_insert_with(|| title(&resource.name));
+    if resource.annotations.is_none() {
+        resource.annotations = Some(hints(&resource.uri));
+    }
+    let said = |meta: &rmcp::model::MetaObject| meta.0.contains_key(SUBSCRIBABLE_META_KEY);
+    // The `_meta` of a skill is its author's.
+    if !resource.uri.starts_with("skill://") && !resource.meta.as_ref().is_some_and(said) {
+        mark_subscribable(&mut resource, false);
+    }
     resource
+}
+
+/// Say in `resource` whether an app that subscribes to it is told of changes.
+pub(crate) fn mark_subscribable(resource: &mut Resource, subscribable: bool) {
+    resource
+        .meta
+        .get_or_insert_default()
+        .0
+        .insert(SUBSCRIBABLE_META_KEY.to_owned(), subscribable.into());
+}
+
+/// Hints for what is part of the program. Such a resource last changed when
+/// this Labby started, as far as an app that read it before can tell: the file
+/// of a newer version can be older than that read.
+fn hints(uri: &str) -> Annotations {
+    let (audience, priority, built_in) = match uri {
+        "lab://catalog" => (Role::Assistant, 0.5, true),
+        uri if uri.starts_with("lab://contracts/") => (Role::Assistant, 0.2, true),
+        uri if uri.starts_with("lab://") && uri.ends_with("/actions") => {
+            (Role::Assistant, 0.4, true)
+        }
+        // Pages that an app opens for the person.
+        uri if uri.starts_with("ui://") => (Role::User, 0.1, true),
+        // Skills can be edited while Labby runs, and do not say when they were.
+        _ => (Role::Assistant, 0.5, false),
+    };
+    let mut hints = Annotations::default()
+        .with_audience(vec![audience])
+        .with_priority(priority);
+    hints.last_modified = built_in.then(|| started().to_string());
+    hints
+}
+
+fn started() -> jiff::Timestamp {
+    static STARTED: LazyLock<jiff::Timestamp> = LazyLock::new(|| {
+        // Whole seconds: nobody compares these more closely.
+        let now = jiff::Timestamp::now().as_second();
+        jiff::Timestamp::from_second(now).unwrap_or_default()
+    });
+    *STARTED
 }
 
 /// Add native display metadata to a locally authored resource template.

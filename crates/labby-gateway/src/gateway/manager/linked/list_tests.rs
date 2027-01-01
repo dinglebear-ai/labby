@@ -54,3 +54,20 @@ fn callers_with_the_same_list_share_its_pages() {
         [json!(PAGE_ENTRIES)]
     );
 }
+
+#[test]
+fn a_tool_of_an_untrusted_server_names_no_ui_to_a_linked_labby() {
+    let mut tool: Tool = serde_json::from_value(json!({
+        "name": "draw", "inputSchema": { "type": "object" },
+        "_meta": {
+            "org.a2ui/ui": { "resourceUri": "a2ui://cards/layout", "visibility": ["app"] },
+            "ui": { "resourceUri": "ui://cards/widget" },
+        },
+    }))
+    .unwrap();
+    without_widgets(&mut tool);
+    assert_eq!(
+        json!(tool.meta),
+        json!({ "org.a2ui/ui": { "visibility": ["app"] } })
+    );
+}

@@ -16,6 +16,10 @@
 //! build an alert on, and adding or renaming one is a `docs/dev/OBSERVABILITY.md`
 //! change in the same commit.
 
+/// In the `_meta` of each of Labby's own resources: whether an app that
+/// subscribes to it is told when it changes.
+pub const SUBSCRIBABLE_META_KEY: &str = "ai.dinglebear.labby/subscribable";
+
 /// Gateway reconcile that kept the live pool and selectively reconciled
 /// newly added upstreams.
 pub const SOURCE_GATEWAY_RELOAD_SELECTIVE: &str = "gateway.reload.selective";
