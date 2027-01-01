@@ -2824,6 +2824,8 @@ pub(crate) fn build_http_router(
     mount_http_mcp: bool,
     external_auth_configured: bool,
 ) -> Result<axum::Router> {
+    let mut state = state;
+    state.stopping = notifier.peers.stopping.clone();
     let mcp_router = if mount_http_mcp {
         // Build the MCP streamable HTTP service in the serve path (not in the
         // router module) to avoid an api->mcp dependency.
