@@ -1,6 +1,6 @@
 import { getSessionAuthority, getSessionCsrfToken } from '@/lib/auth/session-store'
 import { resolveStashOwner, stashOwnerUnsupportedMessage } from './owner'
-import type { GrantPage, StashApproval, StashFile, StashGrant, StashPage, StashSearchIn, StashStats, StashFolderPage, StashVersion } from './types'
+import type { GrantPage, NewStashPublicLink, StashApproval, StashFile, StashGrant, StashPage, StashPublicLink, StashSearchIn, StashSpace, StashStats, StashFolderPage, StashVersion } from './types'
 
 export class StashError extends Error {
   constructor(message: string, public readonly status: number, public readonly kind?: string) {
@@ -44,12 +44,14 @@ function request(path: string, init: RequestInit = {}) {
   return fetch(`/v1/stash${path}`, { credentials: 'include', cache: 'no-store', ...init, headers })
 }
 
-export async function listFiles(cursor?: string, signal?: AbortSignal, search?: string, folder?: string, searchIn: StashSearchIn = 'name'): Promise<StashPage> {
+export async function listFiles(cursor?: string, signal?: AbortSignal, search?: string, folder?: string, searchIn: StashSearchIn = 'name', space?: StashSpace): Promise<StashPage> {
   const query = new URLSearchParams()
   if (cursor) query.set('cursor', cursor)
   if (search) query.set('query', search)
   if (search && searchIn === 'content') query.set('in', searchIn)
   if (folder !== undefined) query.set('folder', folder)
+  // A search looks everywhere, so it takes no space.
+  if (space && !search) query.set('space', space)
   const suffix = query.size > 0 ? `?${query}` : ''
   return parse(await request(suffix, { signal }))
 }
@@ -74,6 +76,27 @@ async function runAction<T>({ action, params }: { action: string; params: Record
 
 export async function moveFile(fileId: string, folder: string): Promise<StashFile> {
   return runAction({ action: 'stash.move', params: { file_id: fileId, folder } })
+}
+
+export async function getFile(fileId: string, signal?: AbortSignal): Promise<StashFile> {
+  return parse(await request(`/files/${encodeURIComponent(fileId)}`, { signal }))
+}
+
+/** Let the workspace's agents see and use a file, or hide it from them. */
+export async function setAgentAccess(fileId: string, allowed: boolean): Promise<StashFile> {
+  return runAction({ action: 'stash.set_agent_access', params: { file_id: fileId, allowed } })
+}
+
+export async function listPublicLinks(fileId: string, signal?: AbortSignal): Promise<StashPublicLink[]> {
+  return (await runAction<{ links: StashPublicLink[] }>({ action: 'stash.public_links.list', params: { file_id: fileId } }, signal)).links
+}
+
+export async function createPublicLink(fileId: string, options: NewStashPublicLink): Promise<StashPublicLink> {
+  return runAction({ action: 'stash.public_links.create', params: { file_id: fileId, ...options } })
+}
+
+export async function revokePublicLink(fileId: string, linkId: string): Promise<void> {
+  await runAction({ action: 'stash.public_links.revoke', params: { file_id: fileId, link_id: linkId } })
 }
 
 /** What a file held before its content was replaced, newest first. */

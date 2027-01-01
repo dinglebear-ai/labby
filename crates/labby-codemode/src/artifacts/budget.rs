@@ -454,9 +454,9 @@ async fn reclaim_inactive(
         return Ok(());
     }
     let mut eligible = Vec::new();
-    for (name, (bytes, _)) in inventory.runs {
-        if !active.contains(&name) && owned_run(&store.join(&name), owner).await {
-            eligible.push((name, bytes));
+    for (name, (bytes, _)) in &inventory.runs {
+        if !active.contains(name) && owned_run(&store.join(name), owner).await {
+            eligible.push((name.clone(), *bytes));
         }
     }
     let reclaimable = eligible
@@ -468,9 +468,13 @@ async fn reclaim_inactive(
             "Code Mode artifact store has no byte budget available; active and non-run outputs are retained",
         ));
     }
-    eligible.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let mut names: Vec<String> = eligible.into_iter().map(|(name, _)| name).collect();
+    names.sort_unstable();
+    // Automatic copies make room before anything that was saved on purpose.
+    let (deliberate, automatic) = super::by_intent(store, names).await;
     let mut remaining = inventory.bytes;
-    for (name, bytes) in eligible {
+    for name in automatic.into_iter().chain(deliberate) {
+        let bytes = inventory.runs.get(&name).map_or(0, |(bytes, _)| *bytes);
         if remaining <= budget {
             break;
         }

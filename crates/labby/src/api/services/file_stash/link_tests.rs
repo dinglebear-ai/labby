@@ -91,10 +91,10 @@ async fn a_file_goes_up_and_down_without_signing_in_and_each_link_works_once() {
     assert_eq!(sent.status(), StatusCode::CREATED);
     let sent: serde_json::Value =
         serde_json::from_slice(&sent.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    let file = service
-        .metadata(&principal, sent["file_id"].as_str().unwrap())
-        .await
-        .unwrap();
+    let id = sent["file_id"].as_str().unwrap();
+    let address = format!("https://labby.example/stash/?file={id}");
+    assert_eq!(sent["open_url"], address);
+    let file = service.metadata(&principal, id).await.unwrap();
     assert_eq!(
         (file.display_name.as_str(), file.folder.as_str()),
         ("shot.png", "vml")
@@ -196,6 +196,32 @@ async fn a_link_takes_no_more_than_it_was_made_for() {
         send(&router, "PUT", &up, b"new").await.status(),
         StatusCode::CREATED
     );
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn text_that_came_through_a_link_can_be_read_as_text() {
+    let (router, service, principal, runtime, _temp) = ready_router_fixture().await;
+    for (name, body, kind) in [
+        ("notes.md", &b"# Caf\xc3\xa9"[..], "text/markdown"),
+        ("bad.md", b"\xff\xfe", "application/octet-stream"),
+        ("empty.txt", b"", "text/plain"),
+    ] {
+        let params = serde_json::json!({"filename": name});
+        let up = path(&link(&router, "stash.upload_link", params).await);
+        let sent = send(&router, "PUT", &up, body).await;
+        assert_eq!(sent.status(), StatusCode::CREATED, "{name}");
+        let found = service.list(&principal, None, None).await.unwrap();
+        let file = found.files.iter().find(|file| file.display_name == name);
+        let file = file.unwrap();
+        assert_eq!(file.content_type, kind, "{name}");
+        assert_eq!(file.size_bytes, body.len() as u64);
+        if name == "notes.md" {
+            let params = serde_json::json!({"uri": file.uri});
+            let text = link(&router, "stash.read_text", params).await;
+            assert!(text.to_string().contains("# Caf\u{e9}"), "{text}");
+        }
+    }
     runtime.shutdown().await;
 }
 

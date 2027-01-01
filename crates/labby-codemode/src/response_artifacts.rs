@@ -62,7 +62,14 @@ pub(crate) async fn preserve(
         // Make cancellation at this boundary deterministic in the enrollment test.
         #[cfg(test)]
         tokio::task::yield_now().await;
-        if let Err(error) = crate::artifact_access::enroll(root, &mut receipt, caller, scope).await
+        if let Err(error) = crate::artifact_access::enroll(
+            root,
+            &mut receipt,
+            caller,
+            scope,
+            crate::artifact_access::Made::Automatically,
+        )
+        .await
         {
             tracing::warn!(kind = error.kind(), "automatic artifact enrollment failed");
             return None;

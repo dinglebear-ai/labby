@@ -116,7 +116,8 @@ async fn receive(
         let mut guard = CancelOnDrop(Some(cancel.clone()));
         // Owned like a signed-in upload: a sender who goes away must not leave
         // the link used up with nothing stored.
-        let file = tokio::spawn(async move {
+        let sender = stash.clone();
+        let (owner, file) = tokio::spawn(async move {
             let (taken, owner, _lease) = stash.take_link(&token).await?;
             let received = stash
                 .receive_link_upload(
@@ -133,7 +134,7 @@ async fn receive(
                 Ok(file) => stash.announce_landed(&owner, &file.file_id),
                 Err(_) => stash.return_link(taken).await,
             }
-            received
+            received.map(|file| (owner, file))
         })
         .await
         .map_err(|_| stable("service_unavailable"))??;
@@ -145,7 +146,11 @@ async fn receive(
         );
         Ok((
             StatusCode::CREATED,
-            result(serde_json::json!({"file_id": file.file_id, "uri": file.uri})),
+            with_addresses(
+                &sender,
+                &owner,
+                serde_json::json!({"file_id": file.file_id, "uri": file.uri}),
+            )?,
         )
             .into_response())
     })

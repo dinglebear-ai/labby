@@ -579,6 +579,8 @@ fn names_are_cut_on_character_boundaries_within_their_room() {
     }
     // The largest file there could be still leaves the message its room.
     let file = FileView {
+        converted_from: None,
+        hint: None,
         folder: "🦀".repeat(255),
         content_type: "application/octet-stream".into(),
         file_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),

@@ -177,6 +177,8 @@ struct PageQuery {
     /// Where `query` looks: `name` (the default) or `content`.
     #[serde(rename = "in")]
     within: Option<String>,
+    /// `agents` or `yours`: only the agents' part of the Stash, or the rest.
+    space: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -431,6 +433,12 @@ async fn action_impl(
         mutation_csrf(&headers, auth.as_ref(), &request.action)?;
     }
     let action = request.action;
+    let for_admins = crate::dispatch::file_stash::ACTIONS
+        .iter()
+        .any(|spec| spec.name == action && spec.requires_admin);
+    if for_admins && !super::helpers::has_admin_scope(auth.as_ref()) {
+        return Err(stable("not_found"));
+    }
     let recipient_identity = identity.clone();
     let principal = selected_principal(
         &state,
@@ -650,6 +658,16 @@ fn stable(kind: &str) -> ApiError {
     })
     .with_service_action("stash", "stash.http")
 }
+/// The answer with the address that opens it beside each file, as the actions
+/// give it.
+fn with_addresses<T: serde::Serialize>(
+    stash: &FileStashService,
+    principal: &crate::access::AccessPrincipalId,
+    value: T,
+) -> Result<Response, ApiError> {
+    let value = serde_json::to_value(value).map_err(|_| stable("internal_error"))?;
+    Ok(result(stash.with_addresses(principal, value)))
+}
 fn result<T: serde::Serialize>(value: T) -> Response {
     let mut response = Json(value).into_response();
     response.headers_mut().insert(
@@ -680,6 +698,11 @@ async fn list_impl(
         "stash.list"
     };
     let within = crate::dispatch::file_stash::SearchIn::parse(q.within.as_deref())?;
+    let in_agents_space = crate::dispatch::file_stash::in_agents_space(q.space.as_deref())?;
+    if q.query.is_some() && q.space.is_some() {
+        // A search looks everywhere.
+        return Err(stable("invalid_param"));
+    }
     if q.query.is_none() && q.within.is_some() {
         // `in` says where a query looks, so it means nothing without one.
         return Err(stable("invalid_param"));
@@ -720,19 +743,19 @@ async fn list_impl(
             None,
             None,
             false,
-            stash.list_in_folder(
+            stash.list_space(
                 &principal,
-                None,
                 q.cursor.as_deref(),
                 q.limit,
                 q.folder.as_deref(),
+                in_agents_space,
             ),
         )
         .await?;
         crate::dispatch::file_stash::capture_observation_details(None, None, None);
         page
     };
-    Ok(result(page))
+    with_addresses(&service(&state), &principal, page)
 }
 async fn stats_impl(
     State(state): State<AppState>,
@@ -797,10 +820,7 @@ async fn recipients_impl(
     Json(q): Json<RecipientQuery>,
 ) -> Result<Response, ApiError> {
     mutation_csrf(&headers, auth.as_ref(), "stash.recipients.search")?;
-    if !auth
-        .as_ref()
-        .is_some_and(|context| context.0.scopes.iter().any(|scope| scope == "lab:admin"))
-    {
+    if !super::helpers::has_admin_scope(auth.as_ref()) {
         return Err(stable("not_found"));
     }
     let Some(axum::Extension(identity)) = identity else {
@@ -814,15 +834,7 @@ async fn recipients_impl(
         .resolve_file_stash_principal(identity)
         .await
         .map_err(map_principal_error)?;
-    let query = q.query.trim();
-    if query.chars().count() < 3 || query.len() > 128 {
-        return Err(stable("invalid_param"));
-    }
-    let store = state
-        .access_runtime
-        .store()
-        .await
-        .map_err(|_| stable("service_unavailable"))?;
+    let stash = service(&state);
     let values = crate::dispatch::file_stash::observe_result(
         "api",
         "stash.recipients.search",
@@ -830,25 +842,7 @@ async fn recipients_impl(
         None,
         None,
         false,
-        async {
-            store
-                .search_file_stash_recipients(
-                    principal,
-                    query.to_owned(),
-                    20,
-                    std::time::Duration::from_millis(state.config.file_stash.database_deadline_ms),
-                )
-                .await
-                .map_err(|error| ToolError::Sdk {
-                    sdk_kind: if error.to_string().contains("deadline exceeded") {
-                        "busy"
-                    } else {
-                        "service_unavailable"
-                    }
-                    .into(),
-                    message: "File Stash operation failed".into(),
-                })
-        },
+        stash.recipients(&principal, &q.query),
     )
     .await?;
     Ok(result(serde_json::json!({"recipients": values})))
@@ -883,7 +877,7 @@ async fn metadata_impl(
         None,
         Some(file.size_bytes),
     );
-    Ok(result(file))
+    with_addresses(&stash, &principal, file)
 }
 async fn rename_impl(
     State(state): State<AppState>,
@@ -1167,6 +1161,7 @@ async fn upload_impl(
     let cancel = CancellationToken::new();
     let mut guard = CancelOnDrop(Some(cancel.clone()));
     let owner: crate::access::AccessPrincipalId = (*principal).clone();
+    let uploader = owner.clone();
     // Own the complete side-effect transaction in one spawned task. Reserving,
     // finalizing, final authority validation, and compensating cleanup must all
     // outlive the cancellable HTTP request future; otherwise a disconnect after
@@ -1230,9 +1225,11 @@ async fn upload_impl(
     crate::dispatch::file_stash::capture_observation_details(Some(&file_id), None, Some(declared));
     Ok((
         StatusCode::CREATED,
-        result(
+        with_addresses(
+            &service(&state),
+            &uploader,
             serde_json::json!({"file_id": file_id, "uri": format!("stash://me/files/{file_id}")}),
-        ),
+        )?,
     )
         .into_response())
 }
@@ -2212,7 +2209,16 @@ mod tests {
         };
         let router = mounted(state)
             .layer(axum::Extension(identity))
-            .layer(axum::Extension(auth));
+            // A test that signs in with other scopes keeps them.
+            .layer(axum::middleware::map_request(
+                move |mut request: Request<Body>| {
+                    let auth = auth.clone();
+                    async move {
+                        request.extensions_mut().get_or_insert_with(|| auth);
+                        request
+                    }
+                },
+            ));
         (router, service, principal, stash, temp)
     }
 

@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 /// Starts the suffix of a replacing upload's reserved name. Names and folders
 /// hold no control characters, so no real name contains it.
 const REPLACE_MARK: char = '\u{1}';
+const UNASKED: &str = "unasked:";
 
 /// The number of the newest version of file `f`, whose artifact is `a`.
 pub(in crate::file_stash) const CURRENT_VERSION: &str =
@@ -26,8 +27,18 @@ pub(super) struct Content<'a> {
 }
 
 /// The name a replacing upload reserves while the file keeps `collision_key`.
-pub(super) fn replacing_key(collision_key: &str, upload_id: &str) -> String {
-    format!("{collision_key}{REPLACE_MARK}replace:{upload_id}")
+/// An `unasked` one says so, as the file may no longer be one to change when
+/// the upload is complete.
+pub(super) fn replacing_key(collision_key: &str, upload_id: &str, unasked: bool) -> String {
+    let how = if unasked { UNASKED } else { "replace:" };
+    format!("{collision_key}{REPLACE_MARK}{how}{upload_id}")
+}
+
+/// Whether nobody asked for the upload that reserved this name.
+pub(super) fn is_unasked(reserved: &str) -> bool {
+    reserved
+        .split_once(REPLACE_MARK)
+        .is_some_and(|(_, how)| how.starts_with(UNASKED))
 }
 
 /// The name an upload is for, whatever name it reserved.

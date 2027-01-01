@@ -252,6 +252,27 @@ pub trait CodeModeHost: Send + Sync {
         ctx: ExecCtx,
     ) -> impl Future<Output = Result<ToolCallOutcome, CodeModeCallError>> + Send;
 
+    /// Keep a copy of an artifact that the run just saved in the caller's
+    /// Stash, and answer with what the script is told of it. `None` means that
+    /// there is no place for it, which is fine where the script did not ask.
+    fn keep_artifact(
+        &self,
+        keep: crate::ArtifactToKeep,
+        _surface: CodeModeSurface,
+        _scope: &ToolScope,
+        _artifacts: crate::file_handles::RunArtifacts,
+    ) -> impl Future<Output = Result<Option<Value>, ToolError>> + Send {
+        async move {
+            if keep.choice == crate::StashChoice::Unsaid {
+                return Ok(None);
+            }
+            Err(ToolError::Sdk {
+                sdk_kind: "not_found".to_string(),
+                message: "this run has no Stash to keep the artifact in".to_string(),
+            })
+        }
+    }
+
     /// List resources for one upstream, returning read-ready URIs under the
     /// same caller and namespace restrictions as resource reads.
     fn list_resources(

@@ -45,10 +45,14 @@ globalThis.writeArtifact = (path, content, options = {{}}) => {{
   if (options.encoding !== undefined && options.encoding !== "utf8" && options.encoding !== "base64") {{
     throw new TypeError("writeArtifact options.encoding must be \"utf8\" or \"base64\"");
   }}
+  const stash = options.stash;
+  if (stash !== undefined && typeof stash !== "boolean" && (stash === null || typeof stash !== "object" || Array.isArray(stash))) {{
+    throw new TypeError("writeArtifact options.stash must be true, false, or {{folder, expires_in_seconds}}");
+  }}
   const contentType = options.contentType ?? null;
   const encoding = options.encoding === "base64" ? "base64" : null;
   return new Promise((resolve, reject) => {{
-    const seq = globalThis.__labEmitArtifactWrite(path, content, contentType, encoding);
+    const seq = globalThis.__labEmitArtifactWrite(path, content, contentType, encoding, stash === undefined ? null : __labEncodeResult(stash));
     globalThis.__labPendingToolCalls.set(seq, {{ kind: "artifact", resolve, reject }});
   }});
 }};
@@ -287,6 +291,19 @@ pub(super) fn js_emit_artifact_write<'js>(
         .map(|value| js::val_to_string(&cx, value.clone()))
         .transpose()?;
 
+    let stash = args
+        .0
+        .get(4)
+        .filter(|value| !value.is_null() && !value.is_undefined())
+        .map(|value| cx.json_stringify(value.clone()))
+        .transpose()?
+        .flatten()
+        .map(|stash| stash.to_string())
+        .transpose()?
+        .map(|stash| js::parse_json(&stash))
+        .transpose()
+        .map_err(|_| js_type_error(cx.clone(), "writeArtifact options.stash must be JSON"))?;
+
     let seq = next_runner_seq(&cx)?;
 
     runner_emit(CodeModeRunnerOutput::ArtifactWrite {
@@ -295,6 +312,7 @@ pub(super) fn js_emit_artifact_write<'js>(
         content,
         content_type,
         encoding,
+        stash,
     })
     .map_err(|err| js_type_error(cx, err))?;
     Ok(seq)

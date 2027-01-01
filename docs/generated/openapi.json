@@ -9552,6 +9552,7 @@
               "stash.restore_version",
               "stash.set_agent_access",
               "stash.delete",
+              "stash.recipients",
               "stash.grants.create",
               "stash.grants.list",
               "stash.grants.revoke"
@@ -10055,6 +10056,13 @@
               "personal",
               "team"
             ]
+          },
+          "space": {
+            "type": "string",
+            "enum": [
+              "agents",
+              "yours"
+            ]
           }
         }
       },
@@ -10213,6 +10221,17 @@
           }
         }
       },
+      "StashStashRecipientsParams": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        }
+      },
       "StashStashRenameParams": {
         "type": "object",
         "required": [
@@ -10327,6 +10346,9 @@
               "markdown",
               "text"
             ]
+          },
+          "keep_base64": {
+            "type": "boolean"
           },
           "owner_id": {
             "type": "string"

@@ -340,6 +340,55 @@ impl CodeModeNativeProvider for CanonicalNativeProvider {
                 .await
         })
     }
+
+    fn keep_artifact<'a>(
+        &'a self,
+        token: &'a str,
+        keep: labby_codemode::ArtifactToKeep,
+        artifacts: RunArtifacts,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, ToolError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let asked = keep.choice != labby_codemode::StashChoice::Unsaid;
+            let kept = async {
+                let native = stash_request(token).await?;
+                if let Some(id) = &keep.in_chat {
+                    return native.server.chat_artifact(id, &native.context).await;
+                }
+                let place = native.server.artifact_place(&keep, &native.context);
+                let Some(params) = place else {
+                    return Ok(None);
+                };
+                let call = CallToolRequestParams::new("stash").with_arguments(
+                    serde_json::Map::from_iter([
+                        ("action".to_owned(), "stash.save_file".into()),
+                        ("params".to_owned(), params),
+                    ]),
+                );
+                let chosen = matches!(
+                    &keep.choice,
+                    labby_codemode::StashChoice::Yes {
+                        folder: Some(_),
+                        ..
+                    }
+                );
+                let artifacts = if chosen {
+                    artifacts
+                } else {
+                    artifacts.unasked()
+                };
+                let answer = self.call(token, call, false, Some(artifacts)).await?;
+                crate::mcp::file_stash::kept_answer(answer).map(Some)
+            };
+            match kept.await {
+                // This caller has no Stash, or may not save in it.
+                Err(error) if !asked && matches!(error.kind(), "not_found" | "forbidden") => {
+                    Ok(None)
+                }
+                kept => kept,
+            }
+        })
+    }
 }
 
 /// The registered request, where it may read Stash files at all: the `stash`
