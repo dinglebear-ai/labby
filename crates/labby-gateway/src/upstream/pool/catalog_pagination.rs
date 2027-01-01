@@ -200,6 +200,8 @@ where
     let mut total_bytes = 0usize;
     let mut cursor = None;
     let mut seen_cursors = HashSet::new();
+    // The cursors followed up to the empty one, once that has been followed.
+    let mut start_over_cursors = HashSet::new();
 
     for page_index in 0..=MAX_CATALOG_PAGES {
         // One request more, in case the last page's empty cursor meant the end.
@@ -227,10 +229,10 @@ where
                 limit: MAX_ITEMS_PER_PAGE,
             });
         }
-        if seen_cursors.contains("") {
+        if !start_over_cursors.is_empty() {
             drop_listed(&mut page, &items);
-            // A cursor that comes round again cannot lead anywhere new.
-            next_cursor = next_cursor.filter(|next| !seen_cursors.contains(next));
+            // Back at the empty cursor or one before it: the server started over.
+            next_cursor = next_cursor.filter(|next| !start_over_cursors.contains(next));
         }
         if page_index == MAX_CATALOG_PAGES && !page.is_empty() {
             break; // the extra request found another page after all
@@ -271,6 +273,9 @@ where
         }
         if !seen_cursors.insert(next.clone()) {
             return Err(CatalogPaginationError::RepeatedCursor);
+        }
+        if next.is_empty() {
+            start_over_cursors.clone_from(&seen_cursors);
         }
         cursor = Some(next);
     }

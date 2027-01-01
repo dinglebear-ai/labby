@@ -109,6 +109,22 @@ async fn a_server_that_starts_over_with_new_cursors_lists_each_row_once() {
     assert_eq!(then_none.expect("the catalog is complete"), ["only"]);
 }
 
+/// Only going back to where the empty cursor led from looks like starting over.
+#[tokio::test]
+async fn a_later_cursor_that_repeats_is_still_an_error() {
+    let result = walk(|cursor| match cursor {
+        None => page(&["first"], Some("")),
+        Some("") => page(&["second"], Some("next")),
+        _ => page(&["third"], Some("next")),
+    })
+    .await;
+
+    assert!(matches!(
+        result,
+        Err(CatalogPaginationError::RepeatedCursor)
+    ));
+}
+
 /// A server that filters after it pages can send several pages without rows.
 #[tokio::test]
 async fn empty_pages_do_not_hide_what_follows_them() {
