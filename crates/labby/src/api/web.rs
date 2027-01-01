@@ -153,6 +153,7 @@ const WEB_PAGES: &[&str] = &[
     "/",
     "/agent-usage",
     "/agents",
+    "/approve",
     "/attention",
     "/browsers",
     "/clients",
