@@ -80,6 +80,23 @@ impl Have {
             .find(|source| source.root.is_none() && source.git_ref.as_deref() == git_ref)
     }
 
+    /// A skill of a repository as its default branch has it, which is what
+    /// skills.sh lists. Another branch or a commit can hold another one.
+    pub(crate) fn listed_skill(&self, url: &str, name: &str) -> Option<Added> {
+        let plain = |source: &&GitSkillSourceConfig| {
+            matches!(
+                source.git_ref.as_deref(),
+                None | Some("main" | "master" | "HEAD")
+            )
+        };
+        let sources = self.sources.iter().filter(plain).cloned().collect();
+        let have = Self {
+            upstreams: Vec::new(),
+            sources,
+        };
+        have.skill(url, None, name)
+    }
+
     pub(crate) fn skill(&self, url: &str, dir: Option<&str>, name: &str) -> Option<Added> {
         let uses = |source: &&GitSkillSourceConfig| {
             let only = source.only_skills.as_ref();

@@ -93,6 +93,25 @@ fn picks_are_added_to_what_a_source_already_uses() {
     assert_eq!(found.disabled_skills, names(&["plan"]));
     assert_eq!(found.expose_agents, Some(vec!["kit:critic".to_string()]));
 
+    // A pattern would go on giving out what is turned off, so that is refused.
+    for (pattern, agent) in [
+        ("*", "kit:critic"),
+        ("kit:*", "kit:critic"),
+        ("x:cri*", "critic"),
+    ] {
+        expose(&path, "team", None, Some(Some(vec![pattern.to_string()]))).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let off = Picked {
+            agents: names(&[agent]),
+            ..Picked::default()
+        };
+        assert!(
+            matches!(pick(&path, &other, &off), Err(EditError::ByPattern { .. })),
+            "{pattern}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
     // A source that is used whole needs no list, only the switch.
     upsert(&path, &source("whole"), false).unwrap();
     let prefs = pick(&path, &source("whole"), &two).unwrap();

@@ -182,6 +182,12 @@ fn edit_error(error: EditError) -> ToolError {
             message,
             param: "params".to_string(),
         },
+        EditError::ByPattern { agent, pattern } => ToolError::Sdk {
+            sdk_kind: "conflict".to_string(),
+            message: format!(
+                "`{pattern}` in `expose_agents` gives `{agent}` to chats; change that with `skill_sources.expose`"
+            ),
+        },
         EditError::Exists(name) => ToolError::Conflict {
             message: format!("a git skill source is already named `{name}`"),
             existing_id: name,

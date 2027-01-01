@@ -300,6 +300,9 @@ pub(super) async fn find(id: &str, have: &Have) -> Result<Found, ToolError> {
 
 /// Note which of `runs` has a sign-in page.
 async fn look_for_sign_in(runs: &mut [Run]) {
+    if crate::discover::web::offline() {
+        return;
+    }
     let Some(manager) = labby_gateway::gateway::current_gateway_manager() else {
         return;
     };
@@ -360,7 +363,7 @@ async fn read(id: &str) -> Result<Detail, ToolError> {
                 .and_then(|rest| rest.split('/').next());
             item.by = owner.map(str::to_string);
             item.description = part.description;
-            item.added = part.added;
+            item.added = have.listed_skill(&repo.config.url, &name);
             Detail {
                 item,
                 runs: Vec::new(),
@@ -564,7 +567,7 @@ async fn search(params: SearchParams) -> Result<Results, ToolError> {
 fn with_added(mut items: Vec<Item>, have: &Have) -> Vec<Item> {
     for item in &mut items {
         if let Some(link) = &item.link {
-            item.added = have.skill(link, None, &item.title);
+            item.added = have.listed_skill(link, &item.title);
         }
     }
     items

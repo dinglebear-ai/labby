@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::chat_library::picks;
 use crate::config::host_write::{HostConfigLock, HostWriteError};
 use crate::config::skill_sources::{GitSkillSourceConfig, SkillsPreferences};
 
@@ -26,6 +27,8 @@ pub(super) enum EditError {
     NotFound,
     /// A new source was to get the name of this one.
     Exists(String),
+    /// A subagent was to be turned off that `pattern` still gives to chats.
+    ByPattern { agent: String, pattern: String },
     /// The file could not be locked, read, or written.
     Host(HostWriteError),
 }
@@ -198,6 +201,23 @@ pub(crate) struct Picked {
     pub(crate) on: bool,
 }
 
+/// One of `wanted` that a pattern among `exposed` gives to chats, and that
+/// pattern. No pattern can leave one out, so it would go on being given.
+fn by_pattern(exposed: &[String], wanted: &BTreeSet<String>) -> Option<(String, String)> {
+    wanted.iter().find_map(|agent| {
+        let gives = |pattern: &&String| match agent.split_once(':') {
+            Some((plugin, name)) => picks(std::slice::from_ref(*pattern), plugin, name),
+            // Of a source that is one plugin, whatever that is called.
+            None => {
+                let item = pattern.split_once(':').map_or(pattern.as_str(), |it| it.1);
+                picks(&[item.to_string()], "", agent)
+            }
+        };
+        let pattern = exposed.iter().find(gives)?;
+        Some((agent.clone(), pattern.clone()))
+    })
+}
+
 /// Use more of the source `source.name`, adding it as it is given when there is
 /// none of that name. An entry that is there keeps everything else it says.
 pub(super) fn pick(
@@ -236,6 +256,11 @@ pub(super) fn pick(
     }
     let mut agents = next.expose_agents.unwrap_or_default();
     agents.retain(|known| !picked.agents.contains(known));
+    if !picked.on
+        && let Some((agent, pattern)) = by_pattern(&agents, &picked.agents)
+    {
+        return Err(EditError::ByPattern { agent, pattern });
+    }
     if picked.on {
         next.disabled_skills
             .retain(|skill| !picked.skills.contains(skill));

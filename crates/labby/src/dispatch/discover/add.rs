@@ -168,7 +168,7 @@ pub(super) async fn add(params: AddParams) -> Result<Outcome, ToolError> {
         Found::Skill { repo, name, .. } => {
             only_known(values, std::iter::empty())?;
             // It is one skill of a repository, whatever plugins are in there.
-            let known = have.skill(&repo.config.url, None, &name);
+            let known = have.listed_skill(&repo.config.url, &name);
             let source = source_for(&repo, "", None, known.as_ref(), &have);
             let picked = Picked {
                 skills: BTreeSet::from([name]),

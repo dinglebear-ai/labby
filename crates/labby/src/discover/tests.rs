@@ -516,6 +516,13 @@ fn what_is_in_stash_says_so_by_its_switch() {
     let release = source(json!({"ref": "release"}));
     assert!(release.whole(url, Some("release")).is_some());
     assert!(release.whole(url, None).is_none());
+    assert!(release.skill(url, None, "one").is_some());
+    assert!(release.listed_skill(url, "one").is_none());
+    assert!(
+        source(json!({"ref": "main"}))
+            .listed_skill(url, "one")
+            .is_some()
+    );
     let folder = source(json!({"root": "kit"}));
     assert!(folder.whole(url, None).is_none());
     assert!(folder.skill(url, Some("kit/inner"), "one").is_some());
