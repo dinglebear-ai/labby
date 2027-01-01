@@ -196,7 +196,7 @@ pub(crate) async fn execute_exact_project_tool(
     // A refused admission has no upstream effects. Every other result must
     // withhold its payload if publication or authorization changed in flight.
     let result = match map_manager_result(result) {
-        Ok(response) => crate::mcp::interceptors::respond(intercepted.as_ref(), response)
+        Ok(response) => crate::mcp::interceptors::respond(intercepted.as_ref(), response, None)
             .await
             .map_err(Into::into),
         Err(error) => Err(error),

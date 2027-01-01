@@ -968,11 +968,15 @@ impl LabMcpServer {
                     // The pool already recorded circuit-breaker success for
                     // every completed outcome on both call paths — no proxy-
                     // level `record_success` here.
-                    let result = crate::mcp::interceptors::respond(intercepted.as_ref(), result)
-                        .await
-                        .map_err(|refusal| {
-                            self.interceptor_refusal(&refusal, service, start, context)
-                        })?;
+                    let result = crate::mcp::interceptors::respond(
+                        intercepted.as_ref(),
+                        result,
+                        Some(context),
+                    )
+                    .await
+                    .map_err(|refusal| {
+                        self.interceptor_refusal(&refusal, service, start, context)
+                    })?;
                     let CallToolResponse::Complete(result) = result else {
                         let elapsed_ms = start.elapsed().as_millis();
                         tracing::info!(
@@ -1281,12 +1285,15 @@ impl LabMcpServer {
                     };
                 match call_result {
                     Ok(result) => {
-                        let result =
-                            crate::mcp::interceptors::respond(intercepted.as_ref(), result)
-                                .await
-                                .map_err(|refusal| {
-                                    self.interceptor_refusal(&refusal, service, start, context)
-                                })?;
+                        let result = crate::mcp::interceptors::respond(
+                            intercepted.as_ref(),
+                            result,
+                            Some(context),
+                        )
+                        .await
+                        .map_err(|refusal| {
+                            self.interceptor_refusal(&refusal, service, start, context)
+                        })?;
                         let CallToolResponse::Complete(result) = result else {
                             return Ok(result);
                         };

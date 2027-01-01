@@ -1312,7 +1312,7 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             let intercepted = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
-                caller_view.intercept_prompt(&mut request),
+                caller_view.intercept_prompt(&mut request, &context),
             )
             .await?;
             let first = labby_runtime::usage_actor::scope_attributed(
@@ -1351,7 +1351,7 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             let result = match result? {
                 GetPromptResponse::Complete(result) => {
-                    super::interceptors::respond_result(intercepted.as_ref(), result)
+                    super::interceptors::respond_result(intercepted.as_ref(), result, &context)
                         .await
                         .map(Into::into)
                 }
@@ -1411,7 +1411,7 @@ impl ServerHandler for LabMcpServer {
             #[cfg(feature = "gateway")]
             let intercepted = labby_runtime::usage_actor::scope_attributed(
                 self.request_usage_attribution(&context),
-                caller_view.intercept_resource(&request),
+                caller_view.intercept_resource(&request, &context),
             )
             .await?;
             let first = labby_runtime::usage_actor::scope_attributed(
@@ -1453,7 +1453,8 @@ impl ServerHandler for LabMcpServer {
                 ReadResourceResponse::Complete(result) => {
                     #[cfg(feature = "gateway")]
                     let result =
-                        super::interceptors::respond_result(intercepted.as_ref(), result).await?;
+                        super::interceptors::respond_result(intercepted.as_ref(), result, &context)
+                            .await?;
                     result
                         .with_ttl_ms(ttl_ms)
                         .with_cache_scope(CacheScope::Private)

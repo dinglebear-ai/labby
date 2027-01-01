@@ -747,16 +747,15 @@ impl CodeModeHost for GatewayManager {
         // identity. Personal OAuth uses the product host's request-bound
         // authority adapter, never generic in-process dispatch.
         if is_in_process_upstream(upstream) && tool == "gateway.gateway.oauth.authorize" {
-            let (params, intercepted) = self
-                .intercept_host_call(InterceptTarget::Labby, id, tool, params)
-                .await?;
+            let intercept = self.intercept_host_call(InterceptTarget::Labby, id, tool, params);
+            let (params, intercepted) = Box::pin(intercept).await?;
             let outcome = self
                 .call_personal_oauth_from_code_mode(
                     id, upstream, tool, params, caller, surface, scope,
                 )
                 .await
                 .map_err(|error| *error)?;
-            return intercept_host_outcome(intercepted, id, outcome).await;
+            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
         }
 
         if crate::gateway::code_mode::native::is_native_namespace(upstream)
@@ -778,14 +777,14 @@ impl CodeModeHost for GatewayManager {
         }
 
         if upstream == crate::core_provider::CORE_PROVIDER_NAMESPACE {
-            let (params, intercepted) = self
-                .intercept_host_call(InterceptTarget::Server(upstream), id, tool, params)
-                .await?;
+            let intercept =
+                self.intercept_host_call(InterceptTarget::Server(upstream), id, tool, params);
+            let (params, intercepted) = Box::pin(intercept).await?;
             let outcome = self
                 .call_core_provider(tool, params, caller, surface, scope, ctx)
                 .await
                 .map_err(|error| *error)?;
-            return intercept_host_outcome(intercepted, id, outcome).await;
+            return Box::pin(intercept_host_outcome(intercepted, id, outcome)).await;
         }
         if let Some(link) = linked::snippet_call_link(upstream) {
             return self

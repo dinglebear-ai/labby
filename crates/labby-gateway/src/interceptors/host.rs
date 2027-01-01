@@ -43,8 +43,10 @@ const LIST_USABLE: Duration = Duration::from_mins(5);
 const LIST_RETRY: Duration = Duration::from_secs(5);
 /// Longest wait for that list, connecting included.
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
-/// Most pages of it that are read.
+/// Most pages, interceptors and bytes of it that are read.
 const MAX_LIST_PAGES: usize = 20;
+const MAX_LISTED: usize = 1000;
+const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
 
 /// Where the intercepted call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +90,7 @@ impl<'a> InterceptTarget<'a> {
     }
 }
 
-type Listing = Result<BTreeMap<String, Value>, String>;
+type Listing = Result<Arc<BTreeMap<String, Value>>, String>;
 
 /// One server's interceptors as last listed, and the request for a newer list.
 #[derive(Default)]
@@ -124,6 +126,12 @@ impl InterceptedCall {
         std::mem::take(&mut self.recordings).send();
     }
 
+    /// The MCP method of the call.
+    #[must_use]
+    pub fn event(&self) -> &'static str {
+        self.plan.event
+    }
+
     /// Whether the answer has to go through [`Self::respond`].
     #[must_use]
     pub fn wants_response(&self) -> bool {
@@ -138,18 +146,41 @@ impl InterceptedCall {
     where
         T: Serialize + DeserializeOwned,
     {
+        self.respond_within(result, usize::MAX).await
+    }
+
+    /// [`Self::respond`] for an answer that may hold MAX_BYTES as JSON. One that
+    /// was longer before may stay so, but a change cannot make it longer.
+    ///
+    /// # Errors
+    /// The answer must not reach the caller.
+    pub async fn respond_within<T>(
+        &self,
+        result: T,
+        max_bytes: usize,
+    ) -> Result<T, InterceptorRefusal>
+    where
+        T: Serialize + DeserializeOwned,
+    {
         if !self.wants_response() {
             return Ok(result);
         }
         let payload = serde_json::to_value(&result)
             .map_err(|error| self.withheld(format!("its result cannot be read: {error}")))?;
-        let outcome = self
+        let run = self
             .plan
-            .run(InterceptorPhase::Response, self.response_direction, payload)
-            .await?;
+            .run(InterceptorPhase::Response, self.response_direction, payload);
+        let outcome = Box::pin(run).await?;
         let result = if outcome.changed {
-            serde_json::from_value(outcome.payload)
-                .map_err(|_| self.withheld("the changed result is not valid".to_owned()))?
+            let changed = serde_json::from_value(outcome.payload)
+                .map_err(|_| self.withheld("the changed result is not valid".to_owned()))?;
+            let size = json_size(&changed);
+            if size > max_bytes && size > json_size(&result) {
+                return Err(self.withheld(format!(
+                    "the changed result is larger than the {max_bytes} bytes this call may return"
+                )));
+            }
+            changed
         } else {
             result
         };
@@ -300,61 +331,65 @@ impl GatewayManager {
         self.config.read().await.interceptors.is_active()
     }
 
-    /// The payload comes back only when it changed.
-    async fn intercept(
-        &self,
-        target: InterceptTarget<'_>,
+    /// The payload comes back only when it changed. Boxed, because calls nest:
+    /// a run in a snippet that calls Labby passes here three times.
+    fn intercept<'a>(
+        &'a self,
+        target: InterceptTarget<'a>,
         event: &'static str,
         trace_id: Option<String>,
-        payload: impl FnOnce() -> Value,
-    ) -> Result<Option<(InterceptedCall, Option<Value>)>, InterceptorRefusal> {
-        let config = {
-            let config = self.config.read().await;
-            if !config.interceptors.is_active() {
+        payload: impl FnOnce() -> Value + Send + 'a,
+    ) -> BoxFuture<'a, Result<Option<(InterceptedCall, Option<Value>)>, InterceptorRefusal>> {
+        async move {
+            let config = {
+                let config = self.config.read().await;
+                if !config.interceptors.is_active() {
+                    return Ok(None);
+                }
+                config.interceptors.clone()
+            };
+            let entries: Vec<&InterceptorUse> = config
+                .entries
+                .iter()
+                .filter(|entry| covers_target(entry, target.name()))
+                .collect();
+            let deadline = Instant::now() + config.total_timeout();
+            let mut interceptors = self.resolve_interceptors(&entries, deadline).await;
+            interceptors.retain(|one| {
+                one.applies(event, InterceptorPhase::Request)
+                    || one.applies(event, InterceptorPhase::Response)
+            });
+            if interceptors.is_empty() {
                 return Ok(None);
             }
-            config.interceptors.clone()
-        };
-        let entries: Vec<&InterceptorUse> = config
-            .entries
-            .iter()
-            .filter(|entry| covers_target(entry, target.name()))
-            .collect();
-        let deadline = Instant::now() + config.total_timeout();
-        let mut interceptors = self.resolve_interceptors(&entries, deadline).await;
-        interceptors.retain(|one| {
-            one.applies(event, InterceptorPhase::Request)
-                || one.applies(event, InterceptorPhase::Response)
-        });
-        if interceptors.is_empty() {
-            return Ok(None);
+            let plan = CallPlan {
+                event,
+                target: target.name().map(str::to_owned),
+                interceptors,
+                context: call_context(trace_id),
+                total_timeout: config.total_timeout(),
+                link: Arc::new(ManagerLink(self.clone())),
+                tally: Arc::clone(&self.interceptors.tally),
+                slots: Arc::clone(&self.interceptors.slots),
+            };
+            let outcome = plan
+                .run_until(
+                    InterceptorPhase::Request,
+                    target.direction(InterceptorPhase::Request),
+                    payload(),
+                    deadline,
+                )
+                .await?;
+            Ok(Some((
+                InterceptedCall {
+                    plan,
+                    response_direction: target.direction(InterceptorPhase::Response),
+                    recordings: outcome.recordings,
+                },
+                outcome.changed.then_some(outcome.payload),
+            )))
         }
-        let plan = CallPlan {
-            event,
-            target: target.name().map(str::to_owned),
-            interceptors,
-            context: call_context(trace_id),
-            total_timeout: config.total_timeout(),
-            link: Arc::new(ManagerLink(self.clone())),
-            tally: Arc::clone(&self.interceptors.tally),
-            slots: Arc::clone(&self.interceptors.slots),
-        };
-        let outcome = plan
-            .run_until(
-                InterceptorPhase::Request,
-                target.direction(InterceptorPhase::Request),
-                payload(),
-                deadline,
-            )
-            .await?;
-        Ok(Some((
-            InterceptedCall {
-                plan,
-                response_direction: target.direction(InterceptorPhase::Response),
-                recordings: outcome.recordings,
-            },
-            outcome.changed.then_some(outcome.payload),
-        )))
+        .boxed()
     }
 
     /// Look every entry up, each within its own timeout and DEADLINE.
@@ -513,6 +548,7 @@ impl GatewayManager {
     async fn list_interceptors(&self, server: &str) -> Listing {
         let mut found = BTreeMap::new();
         let mut cursor: Option<String> = None;
+        let mut bytes = 0;
         for _ in 0..MAX_LIST_PAGES {
             let params = cursor
                 .as_ref()
@@ -524,18 +560,28 @@ impl GatewayManager {
                 .get("interceptors")
                 .and_then(Value::as_array)
                 .ok_or("its server's list of interceptors is not valid")?;
+            bytes += json_size(listed);
+            if bytes > MAX_LIST_BYTES || found.len() + listed.len() > MAX_LISTED {
+                return Err(format!(
+                    "its server lists more than {MAX_LISTED} interceptors or {MAX_LIST_BYTES} bytes of them"
+                ));
+            }
             for one in listed {
                 if let Some(name) = one.get("name").and_then(Value::as_str) {
                     found.insert(name.to_owned(), one.clone());
                 }
             }
-            cursor = page
+            let next = page
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if cursor.is_none() {
-                return Ok(found);
+            if next.is_none() {
+                return Ok(Arc::new(found));
             }
+            if next == cursor {
+                break;
+            }
+            cursor = next;
         }
         Err("its server's list of interceptors does not end".to_owned())
     }
@@ -675,6 +721,10 @@ fn changed_arguments(mut payload: Value) -> Option<JsonObject> {
         Some(Value::Object(arguments)) => Some(arguments),
         _ => None,
     }
+}
+
+fn json_size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
 }
 
 fn call_context(trace_id: Option<String>) -> InvokeContext {

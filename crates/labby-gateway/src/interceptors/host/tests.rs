@@ -17,7 +17,10 @@ async fn looked_up(age: Duration, fingerprint: &str) -> Result<Option<Value>, St
             fingerprint: fingerprint.to_owned(),
             until: Some(read_at + LIST_FRESH),
             read_at: Some(read_at),
-            listing: Some(Ok(BTreeMap::from([("x".to_owned(), json!("known"))]))),
+            listing: Some(Ok(Arc::new(BTreeMap::from([(
+                "x".to_owned(),
+                json!("known"),
+            )])))),
             flight: None,
         },
     );

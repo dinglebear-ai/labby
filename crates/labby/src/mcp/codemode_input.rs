@@ -215,6 +215,9 @@ impl LabMcpServer {
         let (run_args, intercepted) = self
             .intercept_codemode(&service, args.clone(), &context)
             .await?;
+        let max_bytes = config.as_ref().map_or(usize::MAX, |config| {
+            crate::mcp::call_tool_codemode::response_budget::envelope_limit(config, &context.meta)
+        });
         let promote_after = config
             .as_ref()
             .filter(|config| {
@@ -231,9 +234,14 @@ impl LabMcpServer {
             let result = self
                 .call_tool_codemode_impl(&service, &run_args, &context)
                 .await?;
-            return super::interceptors::respond_result(intercepted.as_ref(), result)
-                .await
-                .map(Into::into);
+            return super::interceptors::respond_within(
+                intercepted.as_ref(),
+                result,
+                max_bytes,
+                &context,
+            )
+            .await
+            .map(Into::into);
         }
         // The run owns its own cancellation. Before promotion or parking a
         // request cancel is forwarded to it; after that only tasks/cancel, an
@@ -255,7 +263,13 @@ impl LabMcpServer {
             let result = server
                 .call_tool_codemode_impl(&service, &run_args, &run_context)
                 .await?;
-            super::interceptors::respond_result(intercepted.as_ref(), result).await
+            super::interceptors::respond_within(
+                intercepted.as_ref(),
+                result,
+                max_bytes,
+                &run_context,
+            )
+            .await
         };
         if let Some(after) = promote_after {
             return self

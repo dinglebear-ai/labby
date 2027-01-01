@@ -126,6 +126,10 @@ wait, each no longer than the recorder's `timeout_ms`. Past that, and when a
 recorder fails or Labby stops, a recording is lost and the call goes on, so do not
 take recorders for a complete audit log.
 
+With `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT=1` a server gets one request at a time, so a
+slow recorder then also holds up checks and tools on the same server. Host
+recorders on a server of their own in that case.
+
 Labby itself stores none of it: it logs which
 interceptor ran and what it decided, and keeps counters until it restarts.
 

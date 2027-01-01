@@ -25,4 +25,4 @@ pub mod status;
 pub mod wire;
 
 pub use host::{InterceptTarget, InterceptedCall};
-pub use run::InterceptorRefusal;
+pub use run::{InterceptorRefusal, RefusalCause};

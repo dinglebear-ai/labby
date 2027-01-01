@@ -94,6 +94,8 @@ pub enum RefusalCause {
         kind: Option<InterceptorKind>,
         timed_out: bool,
     },
+    /// The caller gave up meanwhile.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +112,7 @@ impl InterceptorRefusal {
         match self.cause {
             RefusalCause::Refused(_) => "interceptor_refused",
             RefusalCause::Failed { .. } => "interceptor_failed",
+            RefusalCause::Cancelled => "cancelled",
         }
     }
 
@@ -140,6 +143,7 @@ impl InterceptorRefusal {
                 reason,
                 ..
             } => format!("{what}. Interceptor {interceptor} has to run and could not: {reason}"),
+            RefusalCause::Cancelled => format!("{what}. It was cancelled."),
         }
     }
 
@@ -172,6 +176,7 @@ impl InterceptorRefusal {
                     -32603
                 }
             }
+            RefusalCause::Cancelled => -32603,
         };
         rmcp::ErrorData::new(rmcp::model::ErrorCode(code), self.message(), Some(data))
     }

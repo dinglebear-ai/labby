@@ -4,7 +4,10 @@
 
 use std::time::Instant;
 
-use labby_gateway::interceptors::{InterceptTarget, InterceptedCall, InterceptorRefusal};
+use labby_gateway::interceptors::{
+    InterceptTarget, InterceptedCall, InterceptorRefusal, RefusalCause,
+};
+use labby_runtime::mcp_extensions::interceptors::InterceptorPhase;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, GetPromptRequestParams, JsonObject,
     ReadResourceRequestParams,
@@ -15,22 +18,55 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::dispatch::error::ToolError;
+use crate::mcp::call_tool_upstream::request_cancellation_token;
 use crate::mcp::catalog::{CODE_MODE_READ_TOOL_NAME, CODE_MODE_TOOL_NAME, CODE_MODE_UI_TOOL_NAME};
+use crate::mcp::codemode_native::escapes_narrowed_run;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name;
 use crate::mcp::server::LabMcpServer;
 
+/// WORK, unless the caller gives up first. Dropping it also tells the
+/// interceptor's server to stop and frees its place there.
+async fn until_cancelled<T>(
+    context: &RequestContext<RoleServer>,
+    event: &'static str,
+    phase: InterceptorPhase,
+    work: impl Future<Output = Result<T, InterceptorRefusal>>,
+) -> Result<T, InterceptorRefusal> {
+    let cancel = request_cancellation_token(context);
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(InterceptorRefusal {
+            event,
+            phase,
+            cause: RefusalCause::Cancelled,
+        }),
+        done = work => done,
+    }
+}
+
 /// Run a finished tool answer through its interceptors. A question for the user
 /// is no answer yet and passes. A task would deliver its answer past them.
+/// Without a CONTEXT the caller drops this when its request is cancelled.
 pub(super) async fn respond(
     call: Option<&InterceptedCall>,
     response: CallToolResponse,
+    context: Option<&RequestContext<RoleServer>>,
 ) -> Result<CallToolResponse, InterceptorRefusal> {
     let Some(call) = call.filter(|call| call.wants_response()) else {
         return Ok(response);
     };
     match response {
-        CallToolResponse::Complete(result) => call.respond(result).await.map(Into::into),
+        CallToolResponse::Complete(result) => {
+            let work = call.respond(result);
+            match context {
+                Some(context) => {
+                    until_cancelled(context, call.event(), InterceptorPhase::Response, work).await
+                }
+                None => work.await,
+            }
+            .map(Into::into)
+        }
         CallToolResponse::InputRequired(_) => Ok(response),
         _ => Err(call.withheld("the tool answered with a task".to_owned())),
     }
@@ -40,17 +76,36 @@ pub(super) async fn respond(
 pub(super) async fn respond_result<T>(
     call: Option<&InterceptedCall>,
     result: T,
+    context: &RequestContext<RoleServer>,
 ) -> Result<T, ErrorData>
 where
     T: Serialize + DeserializeOwned,
 {
-    match call {
-        Some(call) => call
-            .respond(result)
-            .await
-            .map_err(|refusal| refusal.to_error_data()),
-        None => Ok(result),
-    }
+    respond_within(call, result, usize::MAX, context).await
+}
+
+/// [`respond_result`] for an answer that may have MAX_BYTES, which no change may
+/// exceed.
+pub(super) async fn respond_within<T>(
+    call: Option<&InterceptedCall>,
+    result: T,
+    max_bytes: usize,
+    context: &RequestContext<RoleServer>,
+) -> Result<T, ErrorData>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let Some(call) = call else {
+        return Ok(result);
+    };
+    until_cancelled(
+        context,
+        call.event(),
+        InterceptorPhase::Response,
+        call.respond_within(result, max_bytes),
+    )
+    .await
+    .map_err(|refusal| refusal.to_error_data())
 }
 
 /// The error of a script's `labby::` call that an interceptor stopped. Its
@@ -86,25 +141,42 @@ impl LabMcpServer {
             .as_ref()
             .filter(|_| self.answers_itself(&request.name))
         else {
-            return self.call_tool_response_impl_inner(request, context).await;
+            return Box::pin(self.call_tool_response_impl_inner(request, context)).await;
         };
         let start = Instant::now();
         let service = request.name.to_string();
         let refused = |refusal: InterceptorRefusal, context: &RequestContext<RoleServer>| {
             self.interceptor_refusal(&refusal, &service, start, context)
         };
-        let call = manager
-            .intercept_tool_call(InterceptTarget::Labby, &mut request)
-            .await
-            .map_err(|refusal| refused(refusal, &context))?;
+        let call = until_cancelled(
+            &context,
+            "tools/call",
+            InterceptorPhase::Request,
+            manager.intercept_tool_call(InterceptTarget::Labby, &mut request),
+        )
+        .await
+        .map_err(|refusal| refused(refusal, &context))?;
         let Some(mut call) = call else {
-            return self.call_tool_response_impl_inner(request, context).await;
+            return Box::pin(self.call_tool_response_impl_inner(request, context)).await;
         };
+        // The run was checked before its interceptors could change the call.
+        if escapes_narrowed_run(&request, &context) {
+            let refusal = InterceptorRefusal {
+                event: call.event(),
+                phase: InterceptorPhase::Request,
+                cause: RefusalCause::Failed {
+                    interceptor: "that changed the call".to_owned(),
+                    reason: "it turned the call into a nested Code Mode run, which this narrowed run may not start".to_owned(),
+                    kind: None,
+                    timed_out: false,
+                },
+            };
+            return Err(refused(refusal, &context));
+        }
         call.commit();
-        let response = self
-            .call_tool_response_impl_inner(request, context.clone())
-            .await?;
-        respond(Some(&call), response)
+        let response =
+            Box::pin(self.call_tool_response_impl_inner(request, context.clone())).await?;
+        respond(Some(&call), response, Some(&context))
             .await
             .map_err(|refusal| refused(refusal, &context))
     }
@@ -134,10 +206,14 @@ impl LabMcpServer {
         };
         let start = Instant::now();
         let mut request = CallToolRequestParams::new(service.to_owned()).with_arguments(args);
-        let mut call = manager
-            .intercept_tool_call(InterceptTarget::Labby, &mut request)
-            .await
-            .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))?;
+        let mut call = until_cancelled(
+            context,
+            "tools/call",
+            InterceptorPhase::Request,
+            manager.intercept_tool_call(InterceptTarget::Labby, &mut request),
+        )
+        .await
+        .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))?;
         if let Some(call) = call.as_mut() {
             call.commit();
         }
@@ -156,10 +232,14 @@ impl LabMcpServer {
         let Some(manager) = &self.gateway_manager else {
             return Ok(None);
         };
-        let mut call = manager
-            .intercept_tool_call(InterceptTarget::upstream(upstream), params)
-            .await
-            .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))?;
+        let mut call = until_cancelled(
+            context,
+            "tools/call",
+            InterceptorPhase::Request,
+            manager.intercept_tool_call(InterceptTarget::upstream(upstream), params),
+        )
+        .await
+        .map_err(|refusal| self.interceptor_refusal(&refusal, service, start, context))?;
         if let Some(call) = call.as_mut() {
             call.commit();
         }
@@ -169,14 +249,19 @@ impl LabMcpServer {
     pub(super) async fn intercept_prompt(
         &self,
         request: &mut GetPromptRequestParams,
+        context: &RequestContext<RoleServer>,
     ) -> Result<Option<InterceptedCall>, ErrorData> {
         let Some(manager) = &self.gateway_manager else {
             return Ok(None);
         };
-        let mut call = manager
-            .intercept_prompt(&request.name, &mut request.arguments, request.meta.as_ref())
-            .await
-            .map_err(|refusal| refusal.to_error_data())?;
+        let mut call = until_cancelled(
+            context,
+            "prompts/get",
+            InterceptorPhase::Request,
+            manager.intercept_prompt(&request.name, &mut request.arguments, request.meta.as_ref()),
+        )
+        .await
+        .map_err(|refusal| refusal.to_error_data())?;
         if let Some(call) = call.as_mut() {
             call.commit();
         }
@@ -186,14 +271,19 @@ impl LabMcpServer {
     pub(super) async fn intercept_resource(
         &self,
         request: &ReadResourceRequestParams,
+        context: &RequestContext<RoleServer>,
     ) -> Result<Option<InterceptedCall>, ErrorData> {
         let Some(manager) = &self.gateway_manager else {
             return Ok(None);
         };
-        let mut call = manager
-            .intercept_resource(&request.uri, request.meta.as_ref())
-            .await
-            .map_err(|refusal| refusal.to_error_data())?;
+        let mut call = until_cancelled(
+            context,
+            "resources/read",
+            InterceptorPhase::Request,
+            manager.intercept_resource(&request.uri, request.meta.as_ref()),
+        )
+        .await
+        .map_err(|refusal| refusal.to_error_data())?;
         if let Some(call) = call.as_mut() {
             call.commit();
         }

@@ -398,3 +398,43 @@ async fn saving_the_setting_and_editing_the_gateway_keep_interceptors_as_set() {
     }
     finish(labby, client).await;
 }
+
+/// NAME around Labby's own tools only.
+fn around_labby(name: &str) -> String {
+    format!(
+        "[mcp.extensions.interceptors]\nenabled = true\n\
+         [[mcp.extensions.interceptors.use]]\nserver = \"guard\"\nname = \"{name}\"\n\
+         only_servers = [\"labby\"]\n"
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_cannot_take_a_run_past_its_limits() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("journal");
+
+    let (labby, client) = start(config(&path, true, &around_labby("grow"))).await;
+    let error = call(&client, "codemode", json!({ "code": "async () => 'hi'" }))
+        .await
+        .expect_err("the grown answer exceeds the response budget");
+    let data = error.data.clone().unwrap_or_default();
+    assert_eq!(data["kind"], "interceptor_failed", "{error:?}");
+    assert_eq!(data["side_effects"], "possible", "{error:?}");
+    assert!(error.message.contains("larger than"), "{error:?}");
+    finish(labby, client).await;
+
+    let (labby, client) = start(config(&path, true, &around_labby("nest"))).await;
+    let result = call(
+        &client,
+        "codemode",
+        json!({
+            "code": "async () => { try { return await callTool('labby::snippets', { action: 'snippets.list' }) } catch (error) { return String(error.message) } }",
+            "upstreams": ["labby"],
+        }),
+    )
+    .await
+    .expect("codemode answers");
+    let answer = text(&result).to_string();
+    assert!(answer.contains("nested Code Mode run"), "{answer}");
+    finish(labby, client).await;
+}
