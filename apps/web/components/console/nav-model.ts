@@ -199,6 +199,7 @@ const SPACELESS_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> 
   ['/settings', 'Settings'],
   ['/docs', 'Docs'],
   ['/design-system', 'Design system'],
+  ['/approve', 'Approve'],
 ]
 
 export function spacelessTitle(pathname: string): string {
@@ -217,6 +218,8 @@ const DIRECT_ROUTE_MANIFEST: ReadonlyArray<readonly [prefix: string, capability:
   ['/gateway', 'platform.manage'],
   ['/docs', 'platform.manage'],
   ['/design-system', 'platform.manage'],
+  // Where a person answers for their agent.
+  ['/approve', 'scope.read'],
   ['/settings', 'platform.manage'],
 ]
 

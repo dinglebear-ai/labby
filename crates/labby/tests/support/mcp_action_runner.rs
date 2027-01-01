@@ -97,7 +97,7 @@ impl ClientHandler for ExactDestructiveConfirmationClient {
             ));
         };
         let expected_schema = ElicitationSchema::builder()
-            .required_property(
+            .property(
                 "confirm",
                 PrimitiveSchemaDefinition::Boolean(rmcp::model::BooleanSchema::default()),
             )

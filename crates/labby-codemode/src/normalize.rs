@@ -221,6 +221,7 @@ fn call_to_uncalled_entry(script: &Script<'_>) -> Option<String> {
         }
     }
     for (index, statement) in script.statements.iter().enumerate() {
+        let comma = script.first_comma(statement);
         for (at, token) in statement
             .tokens
             .clone()
@@ -228,7 +229,7 @@ fn call_to_uncalled_entry(script: &Script<'_>) -> Option<String> {
             .filter(|(_, token)| token.is_word())
         {
             if entries.get(token.text).is_some_and(|(own, _)| {
-                (*own != index || script.follows_comma(statement, at)) && !script.is_property(at)
+                (*own != index || comma.is_some_and(|comma| comma < at)) && !script.is_property(at)
             }) {
                 entries.remove(token.text);
             }
