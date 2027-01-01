@@ -215,11 +215,12 @@ async fn one_persons_connection_or_sign_in_is_told_to_them_alone() {
             "servers": [{"name": "github"}], "total": 1,
         })
     );
-    assert!(
+    assert_eq!(
         poll(&events, &for_ben, &ben, name, Some(&ben_from))
             .await
             .0
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -234,11 +235,12 @@ async fn a_reader_who_lost_sight_of_a_server_is_not_told() {
     events
         .announce_servers(AlertKind::ServerDown, vec![about("github", None)])
         .await;
-    assert!(
+    assert_eq!(
         poll(&events, &for_ana, &ana, DOWN, Some(&from))
             .await
             .0
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -256,22 +258,19 @@ async fn a_reader_that_returns_after_a_restart_gets_what_it_missed_once() {
         .await;
     let (got, next) = poll(&after, &for_ana, &ana, DOWN, Some(&from)).await;
     assert_eq!(got.len(), 1);
-    assert!(
-        poll(&after, &for_ana, &ana, DOWN, Some(&next))
-            .await
-            .0
-            .is_empty()
-    );
+    let (got, _) = poll(&after, &for_ana, &ana, DOWN, Some(&next)).await;
+    assert_eq!(got.len(), 0);
     // A reader without a cursor starts from now.
     let ben = Person::new("ben", &["github"]);
     let for_ben = inbox(&after, "ben").await;
     let (got, next) = poll(&after, &for_ben, &ben, DOWN, None).await;
-    assert!(got.is_empty());
-    assert!(
+    assert_eq!(got.len(), 0);
+    assert_eq!(
         poll(&after, &for_ben, &ben, DOWN, Some(&next))
             .await
             .0
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -304,11 +303,12 @@ async fn only_long_runs_are_told_and_only_to_their_owner() {
                 "outcome": "failed", "elapsed_ms": 125_000, "execution_id": "exec_1"}),
         ]
     );
-    assert!(
+    assert_eq!(
         poll(&events, &for_ben, &ben, name, Some(&ben_from))
             .await
             .0
-            .is_empty()
+            .len(),
+        0
     );
 }
 

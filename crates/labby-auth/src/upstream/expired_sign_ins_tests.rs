@@ -12,12 +12,12 @@ fn an_expiry_is_new_once_until_the_sign_in_works_again() {
     }
     assert_eq!(sign_ins.take_new(), [key("asana", Some("alice"))]);
     sign_ins.expired("asana", Some("alice"));
-    assert_eq!(sign_ins.take_new(), [] as [(std::string::String, std::option::Option<std::string::String>); 0]);
+    assert_eq!(sign_ins.take_new(), Vec::<(String, Option<String>)>::new());
 
     sign_ins.works("asana", "bob");
     assert_eq!(sign_ins.announced(), [key("asana", Some("alice"))]);
     sign_ins.works("asana", "alice");
-    assert_eq!(sign_ins.announced(), [] as [(std::string::String, std::option::Option<std::string::String>); 0]);
+    assert_eq!(sign_ins.announced(), Vec::<(String, Option<String>)>::new());
     sign_ins.expired("asana", Some("alice"));
     assert_eq!(sign_ins.take_new(), [key("asana", Some("alice"))]);
 }
@@ -28,7 +28,7 @@ fn a_shared_credential_works_again_for_everyone_at_once() {
     sign_ins.expired("gmail", None);
     assert_eq!(sign_ins.take_new(), [key("gmail", None)]);
     sign_ins.works("gmail", "alice");
-    assert_eq!(sign_ins.announced(), [] as [(std::string::String, std::option::Option<std::string::String>); 0]);
+    assert_eq!(sign_ins.announced(), Vec::<(String, Option<String>)>::new());
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn a_restart_does_not_announce_again() {
     let sign_ins = ExpiredSignIns::default();
     sign_ins.restore_announced([key("asana", Some("alice"))]);
     sign_ins.expired("asana", Some("alice"));
-    assert_eq!(sign_ins.take_new(), [] as [(std::string::String, std::option::Option<std::string::String>); 0]);
+    assert_eq!(sign_ins.take_new(), Vec::<(String, Option<String>)>::new());
 }
 
 /// A server whose provider refuses every refresh, and its OAuth cache.
@@ -130,7 +130,10 @@ async fn only_a_sign_in_that_was_there_can_expire() {
     let (_directory, server, store, cache, config) = refusing_server().await;
     // Nobody signed in yet: that is no expiry.
     assert!(cache.get_or_build(&config, "alice").await.is_err());
-    assert_eq!(cache.expired_sign_ins().take_new(), [] as [(std::string::String, std::option::Option<std::string::String>); 0]);
+    assert_eq!(
+        cache.expired_sign_ins().take_new(),
+        Vec::<(String, Option<String>)>::new()
+    );
 
     let token = serde_json::from_value(serde_json::json!({
         "access_token": "old", "token_type": "bearer",
@@ -154,5 +157,8 @@ async fn only_a_sign_in_that_was_there_can_expire() {
         cache.expired_sign_ins().take_new(),
         [key("asana", Some("alice"))]
     );
-    assert_eq!(cache.expired_sign_ins().take_new(), [] as [(std::string::String, std::option::Option<std::string::String>); 0]);
+    assert_eq!(
+        cache.expired_sign_ins().take_new(),
+        Vec::<(String, Option<String>)>::new()
+    );
 }

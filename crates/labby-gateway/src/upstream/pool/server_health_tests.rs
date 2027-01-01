@@ -82,7 +82,7 @@ async fn a_server_that_is_turned_off_is_not_listed() {
         enabled: false,
         ..http("alpha")
     };
-    assert!(health(&live_pool("alpha").await, &config).await.is_empty());
+    assert_eq!(health(&live_pool("alpha").await, &config).await, []);
 }
 
 #[tokio::test]
@@ -212,6 +212,7 @@ async fn a_shared_server_that_was_used_is_asked_and_one_that_was_not_is_left_alo
     pool.register_upstream_config_for_tests(&config);
     pool.recheck_shared(&config, false).await;
     assert_eq!(health(&pool, &config).await, [ServerHealth::Unknown]);
+    pool.ensure_lazy_upstream_entry(&config).await;
     pool.recheck_shared(&config, true).await;
     assert!(matches!(
         health(&pool, &config).await[..],
@@ -231,8 +232,68 @@ async fn a_process_is_asked_but_never_started_again() {
         pool.recheck_shared(&config, true).await;
     }
     assert!(pool.connections.read().await.contains_key("alpha"));
+    let down = [ServerHealth::Down {
+        reason: "connection_error",
+    }];
+    assert_eq!(health(&pool, &config).await, down);
+    // Nothing counted against the calls it gets.
+    let catalog = pool.catalog.read().await;
+    let tools = catalog["alpha"].health_for(UpstreamCapability::Tools);
+    assert_eq!(tools, UpstreamHealth::Healthy);
+    drop(catalog);
+    // Once nobody asks any more, the dead connection is no sign of a return.
+    let long_ago = Instant::now().checked_sub(CHECK_COUNTS_FOR).unwrap();
+    pool.shared_checks
+        .lock()
+        .unwrap()
+        .get_mut("alpha")
+        .unwrap()
+        .at = long_ago;
+    assert_eq!(health(&pool, &config).await, [ServerHealth::Unknown]);
+    // With a probe task the check no longer counts, and only the probe does.
+    pool.auto_reconnect
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(health(&pool, &config).await, [ServerHealth::Unknown]);
+}
+
+#[tokio::test]
+async fn checks_during_an_outage_do_not_keep_calls_refused_for_longer() {
+    // Nothing listens on the discard port.
+    let config = UpstreamConfig {
+        url: Some("http://127.0.0.1:9/mcp".into()),
+        ..http("alpha")
+    };
+    let pool = live_pool("alpha").await;
+    pool.register_upstream_config_for_tests(&config);
+    drop(pool.connections.write().await.remove("alpha"));
+    pool.record_failure("alpha", "connection refused").await;
+    for _ in 0..CIRCUIT_BREAKER_THRESHOLD + 2 {
+        pool.expire_tool_cooldown_for_tests("alpha").await;
+        pool.recheck_shared(&config, true).await;
+    }
+    assert_eq!(pool.tool_failures("alpha").await, CIRCUIT_BREAKER_THRESHOLD);
     assert!(matches!(
         health(&pool, &config).await[..],
         [ServerHealth::Down { .. }]
     ));
+}
+
+#[tokio::test]
+async fn a_server_with_a_call_under_way_is_not_asked() {
+    let config = http("alpha");
+    let pool = live_pool("alpha").await;
+    pool.register_upstream_config_for_tests(&config);
+    close_global_transport_for_tests(&pool, "alpha").await;
+    let call = pool.upstream_call_slots("alpha").await.slots;
+    let call = call.acquire_owned().await.unwrap();
+    pool.recheck_shared(&config, false).await;
+    assert_eq!(health(&pool, &config).await, [ServerHealth::Unknown]);
+    drop(call);
+    pool.recheck_shared(&config, false).await;
+    assert!(matches!(
+        health(&pool, &config).await[..],
+        [ServerHealth::Down { .. }]
+    ));
+    // One failure did not replace the connection.
+    assert!(pool.connections.read().await.contains_key("alpha"));
 }

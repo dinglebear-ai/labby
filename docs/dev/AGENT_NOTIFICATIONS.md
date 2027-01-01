@@ -267,11 +267,18 @@ Labby's own key or token counts as down, with `reason: "auth_failed"`, because
 nobody can use it until that is fixed.
 
 A shared server is watched once it was used after Labby started. With
-`gateway.auto_reconnect` its probe says whether it answers. Without, Labby asks
-it every minute, or 30 seconds in doubt, as long as anyone follows
-`labby.server.down` or `labby.server.up`; an HTTP server that is back is then
-also connected again. A server that Labby runs as a local process is asked but
-never started again for this, so its return shows when it is next used.
+`gateway.auto_reconnect` its probe says whether it answers. Without, Labby lists
+its tools every minute, or every 30 seconds in doubt, as long as anyone follows
+`labby.server.down` or `labby.server.up`. It does so only while no call to the
+server is running, and a failed check does not hold back later calls. Once an
+outage was announced, or when no connection is left after a failure, Labby also
+tries to connect again. It never starts a local process for this, so the return
+of one shows when it is next used, and one that failed to start is announced
+only if later calls fail too. The alerts say whether a server answers, not
+whether its tools work: one that lists its tools is up, even while Labby holds
+back calls because they failed. A drop that is over before Labby asks, and that
+no call ran into, goes unseen. The return of a server that is never without a
+call shows at its first pause.
 
 A server with per-person sign-in is watched separately for each person, and only
 after they used it. While such a server is down Labby tries that person's

@@ -44,7 +44,7 @@ fn an_outage_is_told_once_after_a_minute_and_so_is_the_return() {
         })
     );
     assert_eq!(see(&mut tracker, UP, 90_120), None);
-    assert!(tracker.announced_down().is_empty());
+    assert_eq!(tracker.announced_down(), Vec::<(ServerKey, i64)>::new());
 }
 
 #[test]
@@ -159,12 +159,12 @@ fn a_sign_in_that_does_not_work_ends_what_is_known_of_the_server() {
     let mut tracker = Tracker::default();
     see(&mut tracker, DOWN, 0);
     assert_eq!(see(&mut tracker, ServerHealth::SignInNeeded, 30), None);
-    assert!(tracker.in_doubt().is_empty());
+    assert_eq!(tracker.in_doubt(), Vec::<ServerKey>::new());
     assert_eq!(see(&mut tracker, DOWN, 90), None);
     assert!(see(&mut tracker, DOWN, 150).is_some());
     // Once told, the outage is not asked about in vain, nor taken back.
     see(&mut tracker, ServerHealth::SignInNeeded, 180);
-    assert!(tracker.in_doubt().is_empty());
+    assert_eq!(tracker.in_doubt(), Vec::<ServerKey>::new());
     assert_eq!(tracker.announced_down().len(), 1);
     see(&mut tracker, UP, 3_600);
     assert!(see(&mut tracker, UP, 3_720).is_some());
@@ -209,8 +209,8 @@ fn a_restart_neither_repeats_an_outage_nor_loses_the_return() {
 fn a_removed_server_is_forgotten() {
     let mut tracker = Tracker::restored([(key(), 1)]);
     tracker.keep(|server| server != "github");
-    assert!(tracker.announced_down().is_empty());
-    assert!(tracker.in_doubt().is_empty());
+    assert_eq!(tracker.announced_down(), Vec::<(ServerKey, i64)>::new());
+    assert_eq!(tracker.in_doubt(), Vec::<ServerKey>::new());
 }
 
 #[test]

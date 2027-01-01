@@ -6,13 +6,19 @@
 //! [`UpstreamPool::recheck_shared`] does. A server with per-person sign-in is
 //! known only per subject, and [`UpstreamPool::recheck_subject`] asks again.
 
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use labby_runtime::gateway_config::{UpstreamConfig, UpstreamTransport};
 
-use super::super::types::{UpstreamCapability, UpstreamHealth};
+use super::super::types::{CIRCUIT_BREAKER_THRESHOLD, UpstreamCapability, UpstreamHealth};
 use super::UpstreamPool;
-use super::helpers::{auth_error_should_backoff_aggressively, classify_upstream_error};
+use super::catalog_pagination;
+use super::helpers::{
+    DISCOVERY_TIMEOUT, auth_error_should_backoff_aggressively, classify_upstream_error,
+};
+use super::incarnation::ConnectionIncarnation;
+use super::tools::MAX_UPSTREAM_TOOLS;
 
 /// Whether a server answers, as far as the pool has seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +45,18 @@ pub struct ServerHealthObservation {
     pub age: Duration,
 }
 
+/// What one check of a shared server found.
+pub(super) struct SharedCheck {
+    /// The connection it used. It says nothing about a later one.
+    connection: Option<ConnectionIncarnation>,
+    at: Instant,
+    /// A stable error kind, if the server did not answer.
+    failed: Option<&'static str>,
+}
+
+/// How long a check counts. Checks end when nobody follows alerts any more.
+const CHECK_COUNTS_FOR: Duration = Duration::from_mins(3);
+
 impl UpstreamPool {
     /// The health of every enabled server in `configs`. A server with
     /// per-person sign-in is listed once per subject that used it lately.
@@ -48,29 +66,67 @@ impl UpstreamPool {
             if config.oauth.is_some() {
                 self.observe_subjects(config, &mut observed).await;
             } else {
+                let (health, age) = match self.shared_check(&config.name).await {
+                    Some(checked) => checked,
+                    None => (
+                        self.shared_server_health(config).await,
+                        self.shared_evidence_age(config).await,
+                    ),
+                };
                 observed.push(ServerHealthObservation {
                     server: config.name.clone(),
                     subject: None,
-                    health: self.shared_server_health(config).await,
-                    age: self.shared_evidence_age(config).await,
+                    health,
+                    age,
                 });
             }
         }
         observed
     }
 
+    /// What the last check of this connection found, unless it is long ago. A
+    /// failure then leaves doubt: nothing else notices a dead connection.
+    async fn shared_check(&self, upstream: &str) -> Option<(ServerHealth, Duration)> {
+        if self.is_probed() {
+            return None;
+        }
+        let connection = self.connections.read().await.get(upstream)?.incarnation;
+        let checks = self
+            .shared_checks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let check = checks.get(upstream)?;
+        let age = check.at.elapsed();
+        if check.connection != connection {
+            return None;
+        }
+        let recent = age < CHECK_COUNTS_FOR;
+        match check.failed {
+            Some(reason) if recent => Some((ServerHealth::Down { reason }, age)),
+            Some(_) => Some((ServerHealth::Unknown, age)),
+            None => recent.then_some((ServerHealth::Up, age)),
+        }
+    }
+
     async fn shared_server_health(&self, config: &UpstreamConfig) -> ServerHealth {
         let name = config.name.as_str();
-        let connected = self.connections.read().await.contains_key(name);
+        let closed = {
+            let connections = self.connections.read().await;
+            connections
+                .get(name)
+                .map(|connection| connection.peer.is_transport_closed())
+        };
+        let connected = closed.is_some();
         let catalog = self.catalog.read().await;
         let Some(entry) = catalog.get(name) else {
             return ServerHealth::Unknown;
         };
         match entry.health_for(UpstreamCapability::Tools) {
-            UpstreamHealth::Healthy if connected => ServerHealth::Up,
+            UpstreamHealth::Healthy if closed == Some(false) => ServerHealth::Up,
             UpstreamHealth::Healthy => ServerHealth::Unknown,
             // A failed call on a live connection can be the call's own fault,
-            // and a busy server is not probed. Its circuit decides.
+            // and a busy server is not probed. Its circuit decides, until a
+            // check of this connection says whether the server answers.
             health @ UpstreamHealth::Unhealthy { .. } if connected && !health.is_open() => {
                 ServerHealth::Unknown
             }
@@ -94,6 +150,12 @@ impl UpstreamPool {
             .and_then(|entry| entry.unhealthy_since_for(UpstreamCapability::Tools))
             .filter(|_| !self.rate_limited(&config.name, ""))
             .map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    /// Whether shared servers have a probe task, which then knows best.
+    fn is_probed(&self) -> bool {
+        self.auto_reconnect
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn rate_limited(&self, upstream: &str, subject: &str) -> bool {
@@ -136,50 +198,115 @@ impl UpstreamPool {
     }
 
     /// Ask a shared server that has been used whether it still answers, unless
-    /// its probe task does. `known` is for one announced as down before Labby
-    /// restarted, which nobody need have used since. A server that Labby runs
-    /// as a process is never started again just to ask.
+    /// its probe task does. `known` is for one announced as down.
+    ///
+    /// Nobody asked Labby to keep connections alive here, so this leaves calls
+    /// alone: it waits for a moment without any, and what it finds changes
+    /// neither the connection nor whether calls are let through. Only once an
+    /// outage was announced, or where there is no connection left, does it try
+    /// to connect, and never by starting a local process.
     pub async fn recheck_shared(&self, config: &UpstreamConfig, known: bool) {
+        let name = config.name.as_str();
         if !config.enabled
             || config.oauth.is_some()
-            || self
-                .auto_reconnect
-                .load(std::sync::atomic::Ordering::Relaxed)
+            || !self.upstream_config_matches(config)
+            || self.rate_limited(name, "")
+            || self.is_probed()
         {
             return;
         }
-        let connected = self.connections.read().await.contains_key(&config.name);
-        let failed = self
-            .catalog
-            .read()
-            .await
-            .get(&config.name)
-            .is_some_and(|entry| {
+        let stdio = config.effective_transport() == Some(UpstreamTransport::Stdio);
+        if let Some(observed) = self.observe_connection_catalog_entry(name).await {
+            if !self.has_no_calls(name).await {
+                return;
+            }
+            let peer = &observed.peer;
+            let failed = if peer.is_transport_closed() {
+                Some("connection_error")
+            } else {
+                let listed =
+                    catalog_pagination::list_tools(peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
+                        .await;
+                match listed.map_err(|error| error.bounded_text()) {
+                    Ok(_) => None,
+                    // It answers, and wants to be left alone for a while.
+                    Err(error) if Self::connect_rate_limit_applies(config, &error) => {
+                        self.hold_observed_after_rate_limit(&observed, config, &error)
+                            .await;
+                        None
+                    }
+                    Err(error) => Some(classify_upstream_error(&error)),
+                }
+            };
+            // A call that came meanwhile may be what kept the server busy.
+            if failed.is_some() && !self.has_no_calls(name).await {
+                return;
+            }
+            let check = SharedCheck {
+                connection: Some(observed.incarnation()),
+                at: Instant::now(),
+                failed,
+            };
+            self.shared_checks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.to_owned(), check);
+            if failed.is_none() || !known || stdio {
+                return;
+            }
+        } else {
+            let failed = self.catalog.read().await.get(name).is_some_and(|entry| {
                 entry.health_for(UpstreamCapability::Tools) != UpstreamHealth::Healthy
             });
-        if !(connected || failed || known) {
-            return;
+            if stdio || !(failed || known) {
+                return;
+            }
         }
         // The outcome is recorded where `server_health` reads it.
-        if config.effective_transport() == Some(UpstreamTransport::Stdio) {
-            if connected {
-                drop(
-                    self.heartbeat_existing_connection(config, Instant::now())
-                        .await,
-                );
-            }
-            return;
-        }
-        if known {
-            self.ensure_lazy_upstream_entry(config).await;
-        }
+        let before = self.tool_failures(name).await;
         if let Err(error) = self.reprobe_upstream(config, None, None).await {
+            self.limit_tool_failures(name, before.max(CIRCUIT_BREAKER_THRESHOLD))
+                .await;
             tracing::debug!(
                 upstream = %config.name,
                 kind = classify_upstream_error(&error.to_string()),
                 "upstream does not answer"
             );
         }
+    }
+
+    async fn tool_failures(&self, upstream: &str) -> u32 {
+        match self.upstream_tool_health(upstream).await {
+            Some(UpstreamHealth::Unhealthy {
+                consecutive_failures,
+            }) => consecutive_failures,
+            _ => 0,
+        }
+    }
+
+    /// Calls are refused for longer after every failure. Failures of checks may
+    /// not add to that, or a server that was down overnight would stay refused
+    /// for half an hour after its return.
+    async fn limit_tool_failures(&self, upstream: &str, limit: u32) {
+        let mut catalog = self.catalog_health_write(upstream).await;
+        if let Some(entry) = catalog.get_mut(upstream)
+            && let UpstreamHealth::Unhealthy {
+                consecutive_failures,
+            } = entry.health_for(UpstreamCapability::Tools)
+            && consecutive_failures > limit
+        {
+            let health = UpstreamHealth::Unhealthy {
+                consecutive_failures: limit,
+            };
+            entry.set_health_for(UpstreamCapability::Tools, health);
+        }
+    }
+
+    async fn has_no_calls(&self, upstream: &str) -> bool {
+        matches!(
+            self.try_acquire_upstream_reconnect_permit(upstream).await,
+            Ok(Some(_))
+        )
     }
 
     /// Ask a server that did not answer `subject` once more, with a real

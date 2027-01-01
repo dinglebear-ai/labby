@@ -367,7 +367,7 @@ impl UpstreamPool {
         }
     }
 
-    pub(super) async fn heartbeat_existing_connection(
+    async fn heartbeat_existing_connection(
         &self,
         config: &UpstreamConfig,
         started: Instant,
@@ -526,7 +526,7 @@ impl UpstreamPool {
 }
 
 /// Outcome of heartbeating an upstream's existing connection.
-pub(super) enum Heartbeat {
+enum Heartbeat {
     /// The peer answered and its tool catalog was published.
     Published,
     /// Nothing to publish: the peer is busy with calls or rate limited, or the

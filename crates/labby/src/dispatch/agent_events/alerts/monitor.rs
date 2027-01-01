@@ -28,7 +28,7 @@ const RECHECK_DOUBTED: Duration = Duration::from_secs(30);
 const RECHECK_SHARED: Duration = Duration::from_mins(1);
 const RECHECK_KNOWN: Duration = Duration::from_mins(5);
 /// Longer than a connect may take.
-const RECHECK_LIMIT: Duration = Duration::from_mins(1);
+const RECHECK_LIMIT: Duration = Duration::from_mins(2);
 const RECHECKS_AT_ONCE: usize = 16;
 /// So that one server that never answers leaves room for the others.
 const RECHECKS_AT_ONCE_PER_SERVER: usize = 2;
