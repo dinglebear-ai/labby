@@ -34,54 +34,60 @@ pub(super) fn takes_labby_proofs(algorithms: Option<&serde_json::Value>) -> bool
 }
 
 /// Whether the server at `upstream_url` says that it takes bound tokens, in its
-/// metadata or with a `DPoP` challenge. An answer that cannot be had is a no.
-pub(super) async fn resource_takes_dpop(upstream_url: &str) -> bool {
-    let Ok(upstream) = url::Url::parse(upstream_url) else {
-        return false;
-    };
-    let Ok(client) = TrustedOriginOAuthHttpClient::new(upstream_url) else {
-        return false;
-    };
+/// metadata or with a `DPoP` challenge. `None` when a lookup failed and no other
+/// answered.
+pub(super) async fn resource_takes_dpop(upstream_url: &str) -> Option<bool> {
+    let upstream = url::Url::parse(upstream_url).ok()?;
+    let client = TrustedOriginOAuthHttpClient::new(upstream_url).ok()?;
     let look = async {
+        let mut failure = None;
         for candidate in protected_resource_metadata_candidates(&upstream) {
-            if let Some(answer) = advertises_dpop(&client, candidate).await {
-                return answer;
+            if let Some(answer) = advertises_dpop(&client, candidate, &mut failure).await {
+                return Some(answer);
             }
         }
         // Without an answer there, ask for its challenge. That may point to
         // the metadata as well.
-        let Ok(response) = client.get(upstream.clone()).await else {
-            return false;
-        };
-        if response.status() != oauth2::http::StatusCode::UNAUTHORIZED {
-            return false;
+        let response = client
+            .unauthenticated_discover(upstream.clone())
+            .await
+            .ok()?;
+        if response.status().is_server_error() {
+            return None;
         }
-        let challenges: Vec<&str> = response
-            .headers()
-            .get_all(oauth2::http::header::WWW_AUTHENTICATE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .filter_map(scope_upgrade::authentication_challenges)
-            .flatten()
-            .collect();
+        let challenges: Vec<&str> = if response.status() == oauth2::http::StatusCode::UNAUTHORIZED {
+            response
+                .headers()
+                .get_all(oauth2::http::header::WWW_AUTHENTICATE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .filter_map(scope_upgrade::authentication_challenges)
+                .flatten()
+                .collect()
+        } else {
+            Vec::new()
+        };
         if challenges
             .iter()
             .any(|challenge| challenge_takes_labby_proofs(challenge))
         {
-            return true;
+            return Some(true);
         }
         let named = challenges.iter().find_map(|challenge| {
             let (_, rest) = challenge.split_once("resource_metadata=\"")?;
             url::Url::parse(rest.split_once('"')?.0).ok()
         });
-        match named {
-            Some(named) => advertises_dpop(&client, named).await.unwrap_or(false),
-            None => false,
+        if let Some(named) = named
+            && let Some(answer) = advertises_dpop(&client, named, &mut failure).await
+        {
+            return Some(answer);
         }
+        failure.is_none().then_some(false)
     };
     tokio::time::timeout(OAUTH_METADATA_DISCOVERY_TIMEOUT, look)
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
 }
 
 /// Whether one challenge is a `DPoP` one that names no algorithms or Labby's.
@@ -103,17 +109,20 @@ pub(super) fn challenge_takes_labby_proofs(challenge: &str) -> bool {
 }
 
 /// What the metadata document at `address` says; `None` when there is none or
-/// it does not mention DPoP.
-async fn advertises_dpop(client: &TrustedOriginOAuthHttpClient, address: url::Url) -> Option<bool> {
-    let metadata = fetch_metadata::<ProtectedResourceMetadata>(
-        client,
-        address,
-        "protected-resource",
-        &mut None,
-    )
-    .await
-    .ok()??;
-    metadata
+/// it does not mention DPoP. A failed lookup is left in `failure`.
+async fn advertises_dpop(
+    client: &TrustedOriginOAuthHttpClient,
+    address: url::Url,
+    failure: &mut Option<OauthError>,
+) -> Option<bool> {
+    let found =
+        fetch_metadata::<ProtectedResourceMetadata>(client, address, "protected-resource", failure)
+            .await
+            .unwrap_or_else(|error| {
+                remember_metadata_error(failure, error);
+                None
+            });
+    found?
         .dpop_signing_alg_values_supported
         .map(|algorithms| takes_labby_proofs(Some(&algorithms)))
 }

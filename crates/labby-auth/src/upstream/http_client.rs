@@ -369,7 +369,47 @@ impl TrustedOriginOAuthHttpClient {
     }
 
     pub(crate) async fn get(&self, url: Url) -> Result<oauth2::HttpResponse, OauthError> {
-        let request = reqwest::Request::new(reqwest::Method::GET, url);
+        self.look_up(reqwest::Request::new(reqwest::Method::GET, url))
+            .await
+    }
+
+    /// Ask the MCP server at `url` who it is, without credentials, to see the
+    /// challenge it answers with. A POST, because many servers take nothing else.
+    pub(crate) async fn unauthenticated_discover(
+        &self,
+        url: Url,
+    ) -> Result<oauth2::HttpResponse, OauthError> {
+        const VERSION: &str = "2026-07-28";
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": {"_meta": {
+                "io.modelcontextprotocol/protocolVersion": VERSION,
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "labby",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }},
+        });
+        let mut request = reqwest::Request::new(reqwest::Method::POST, url);
+        for (name, value) in [
+            ("content-type", "application/json"),
+            ("accept", "application/json, text/event-stream"),
+            ("mcp-protocol-version", VERSION),
+            ("mcp-method", "server/discover"),
+        ] {
+            request.headers_mut().insert(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        *request.body_mut() = Some(body.to_string().into());
+        self.look_up(request).await
+    }
+
+    async fn look_up(&self, request: reqwest::Request) -> Result<oauth2::HttpResponse, OauthError> {
         self.execute_reqwest(
             request,
             OAuthHttpRedirectPolicy::Stop,

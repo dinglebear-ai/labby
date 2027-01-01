@@ -118,6 +118,10 @@ pub(crate) fn remember(
                 .map(|(token, _)| *token);
             if let Some(oldest) = oldest {
                 bound.keys.remove(&oldest);
+                tracing::warn!(
+                    limit = MAX_BOUND_TOKENS,
+                    "upstream oauth: more bound tokens than Labby remembers, forgot the oldest"
+                );
             }
         }
         bound.keys.insert(token, (key, clock));

@@ -45,6 +45,7 @@ use tracing::info;
 use crate::dpop::ProofKey;
 use crate::google::GoogleProvider;
 use crate::sqlite::SqliteStore;
+use crate::sqlite::dpop::DpopBoundStep;
 use crate::types::UpstreamOauthCredentialRow;
 use crate::upstream::encryption::EncryptionKey;
 use crate::upstream::google_store::GoogleProviderCredentialStore;
@@ -53,7 +54,7 @@ use crate::upstream::http_client::{
     authorization_manager_with_client,
 };
 use crate::upstream::refresh::{RefreshFailureCache, RefreshLocks};
-use crate::upstream::store::{SqliteCredentialStore, SqliteStateStore};
+use crate::upstream::store::{STATE_TTL_SECS, SqliteCredentialStore, SqliteStateStore};
 mod callback_store;
 mod discovery;
 pub use callback_store::{CredentialSaveFence, CredentialSaveValidation};
@@ -139,10 +140,6 @@ pub struct UpstreamOauthManager {
     refresh_rejection_handler: Option<OauthRefreshRejectionHandler>,
     grant_publication_policy: Option<GrantPublicationPolicy>,
     scope_challenges: Arc<scope_upgrade::ScopeUpgradeChallenges>,
-    /// Whether the last look at the server found that it and its authorization
-    /// server both take DPoP. A sign-in asks at its start and again at its end,
-    /// and both must come to the same answer.
-    takes_dpop: Arc<std::sync::Mutex<Option<bool>>>,
 }
 
 fn verify_team_metadata(
@@ -201,7 +198,6 @@ impl UpstreamOauthManager {
             refresh_rejection_handler: None,
             grant_publication_policy: None,
             scope_challenges: Arc::new(scope_upgrade::ScopeUpgradeChallenges::default()),
-            takes_dpop: Arc::default(),
         }
     }
 
@@ -467,7 +463,7 @@ impl UpstreamOauthManager {
                 "upstream oauth: S256 PKCE verification failed"
             );
         })?;
-        let grant_key = Box::pin(self.new_grant_key(&metadata, subject, true)).await;
+        let grant_key = Box::pin(self.new_grant_key(&metadata, subject)).await;
         manager.set_metadata(metadata);
         if select_initial_scopes {
             scopes_owned = manager.select_initial_scopes(&[]).await;
@@ -514,7 +510,7 @@ impl UpstreamOauthManager {
             None => authorization_url,
         };
 
-        let _csrf = extract_state_param(&authorization_url).ok_or_else(|| {
+        let csrf = extract_state_param(&authorization_url).ok_or_else(|| {
             tracing::warn!(
                 upstream = %self.upstream.name,
                 subject_id = %crate::util::fingerprint(subject),
@@ -523,6 +519,17 @@ impl UpstreamOauthManager {
             );
             OauthError::Internal("authorization url missing required state parameter".to_string())
         })?;
+        if let Some(key) = &grant_key {
+            // The callback follows this, not a second look at the server.
+            self.sqlite
+                .bind_dpop_step(
+                    DpopBoundStep::Upstream(&csrf),
+                    &key.thumbprint(),
+                    now_unix()?.saturating_add(STATE_TTL_SECS),
+                )
+                .await
+                .map_err(OauthError::Storage)?;
+        }
 
         info!(
             upstream = %self.upstream.name,
@@ -575,7 +582,8 @@ impl UpstreamOauthManager {
             .configured_authorization_manager(
                 subject,
                 DynamicClientRegistrationUse::CompleteAuthorization,
-            None,
+                None,
+                Some(csrf_token),
             )
             .await
             .map_err(|e| {
@@ -786,6 +794,7 @@ impl UpstreamOauthManager {
                 subject,
                 DynamicClientRegistrationUse::StoredCredentials,
                 expected_issuer,
+                None,
             )
             .await
             .inspect_err(|e| {
@@ -1098,6 +1107,7 @@ impl UpstreamOauthManager {
                 subject,
                 DynamicClientRegistrationUse::StoredCredentials,
                 expected_issuer,
+                None,
             )
             .await
             .inspect_err(|e| {
@@ -1284,6 +1294,7 @@ impl UpstreamOauthManager {
         subject: &str,
         dynamic_registration_use: DynamicClientRegistrationUse,
         expected_issuer: Option<&url::Url>,
+        pending_sign_in: Option<&str>,
     ) -> Result<(AuthorizationManager, Option<GoogleProviderCredentialStore>), OauthError> {
         let upstream_url = self.upstream_url()?;
         let scopes_owned = self.effective_scopes()?;
@@ -1317,8 +1328,15 @@ impl UpstreamOauthManager {
             verify_team_metadata(expected, &metadata)?;
         }
         Self::verify_s256(&metadata.code_challenge_methods_supported)?;
-        if dynamic_registration_use == DynamicClientRegistrationUse::CompleteAuthorization
-            && let Some(key) = Box::pin(self.new_grant_key(&metadata, subject, false)).await
+        if let Some(csrf_token) = pending_sign_in
+            && self
+                .sqlite
+                .dpop_step_key(DpopBoundStep::Upstream(csrf_token))
+                .await
+                .map_err(OauthError::Storage)?
+                .is_some()
+            && let Some(key) =
+                crate::upstream::dpop::key_for(&self.key, &self.upstream.name, subject)
         {
             client.bind_grants_to(key);
         }
@@ -1559,7 +1577,6 @@ impl UpstreamOauthManager {
         &self,
         metadata: &AuthorizationMetadata,
         subject: &str,
-        look_again: bool,
     ) -> Option<Arc<ProofKey>> {
         if !crate::dpop::enabled()
             || self.oauth_config().ok()?.credential.is_google_provider()
@@ -1571,20 +1588,20 @@ impl UpstreamOauthManager {
         {
             return None;
         }
-        let known = *self
-            .takes_dpop
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let takes_dpop = match known.filter(|_| !look_again) {
-            Some(known) => known,
+        let takes_dpop = match discovery::resource_takes_dpop(self.upstream_url().ok()?.as_str())
+            .await
+        {
+            Some(answer) => answer,
             None => {
-                let found =
-                    discovery::resource_takes_dpop(self.upstream_url().ok()?.as_str()).await;
-                *self
-                    .takes_dpop
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(found);
-                found
+                // A failed lookup must not turn a bound sign-in into a bearer one.
+                let bound = self.stored_grant_is_bound(subject).await;
+                tracing::warn!(
+                    upstream = %self.upstream.name,
+                    subject_id = %crate::util::fingerprint(subject),
+                    bound,
+                    "upstream oauth: could not find out if the server takes DPoP, keeping the last sign-in's kind"
+                );
+                bound
             }
         };
         if !takes_dpop {
@@ -1596,6 +1613,25 @@ impl UpstreamOauthManager {
             "upstream oauth: server takes DPoP, asking for a token tied to Labby's key"
         );
         crate::upstream::dpop::key_for(&self.key, &self.upstream.name, subject)
+    }
+
+    async fn stored_grant_is_bound(&self, subject: &str) -> bool {
+        let store = SqliteCredentialStore::new(
+            self.sqlite.clone(),
+            self.key.clone(),
+            &self.upstream.name,
+            subject,
+        );
+        rmcp::transport::auth::CredentialStore::load(&store)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|stored| stored.token_response)
+            .is_some_and(|token| {
+                oauth2::TokenResponse::token_type(&token)
+                    .as_ref()
+                    .eq_ignore_ascii_case("dpop")
+            })
     }
 
     fn oauth_config(

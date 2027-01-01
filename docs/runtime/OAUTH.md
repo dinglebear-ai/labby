@@ -1337,8 +1337,9 @@ While it is on:
 - Both metadata documents carry `dpop_signing_alg_values_supported: ["ES256"]`,
   and a 401 that carries a `Bearer` challenge has a second `DPoP` one.
 - A client that sends a `DPoP` proof to `/token` gets a token with `cnf.jkt` and
-  `token_type: DPoP`, and its refresh token needs the same key from then on.
-  `dpop_jkt` on `/authorize` ties the code as well.
+  `token_type: DPoP`. A public client's refresh token needs the same key from
+  then on; a client that signs in with its own key (`private_key_jwt`) is tied by
+  that one. `dpop_jkt` on `/authorize` ties the code as well.
 - A client that sends no proof gets the same bearer tokens as before. Labby never
   sets `dpop_bound_access_tokens_required`. A client registered with
   `dpop_bound_access_tokens: true` gets no bearer tokens.
@@ -1348,8 +1349,9 @@ A bound token is accepted only with `Authorization: DPoP <token>` and one
 most five minutes old, and was not used before. As a bearer it gets a 401 with
 `invalid_token`; a bad proof gets a 401 with `invalid_dpop_proof`.
 
-Turning the setting off stops the advertising and new bindings. Tokens and
-grants that are already bound keep needing their proof, so turning it off never
+Turning the setting off stops the advertising and new bindings, except for
+clients registered with `dpop_bound_access_tokens: true`, which never get a
+bearer token. Tokens and grants that are already bound keep needing their proof, so turning it off never
 makes one a bearer token.
 
 Limits:
@@ -1358,8 +1360,9 @@ Limits:
   browser sessions and stdio, which have no token to tie.
 - A proof is for one hop. Labby cannot pass a caller's proof on to a connected
   server; it uses its own sign-in there.
-- Used proofs are remembered in memory, per process. Labby does not ask for
-  nonces.
+- Used proofs are remembered in memory, per process: the latest 65,536 of them.
+  After a restart, or above that number in five minutes, an older proof is
+  limited by its age alone. Labby does not ask for nonces.
 - The session-message bridge takes its token outside the `Authorization`
   header, and an agent host connection checks a machine client again with the
   headers it opened with. Neither can carry a new proof, so a bound token is
@@ -2096,7 +2099,7 @@ SELECT 'browser_sessions', identity_issuer, provider_generation, COUNT(*)
 FROM browser_sessions GROUP BY identity_issuer, provider_generation;
 ```
 
-The expected final `user_version` is `18`: provider metadata and identity
+The expected final `user_version` is `24`: provider metadata and identity
 backfill are installed by v15, v16 adds expiry-leading cleanup indexes, v17
 adds two desktop sign-in tables that nothing uses since the desktop app was
 removed, and v18 constrains allowed-user roles to

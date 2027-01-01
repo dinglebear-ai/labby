@@ -353,12 +353,33 @@ The fork is stock 3.16.0 plus two transport patches and one
 fails `auth/wif-jwt-bearer` like stock does. Labby builds workload JWT-bearer
 grants itself in `machine_jwt_bearer.rs`. Labby also does DPoP itself, for both
 directions, in `labby-auth`'s `dpop.rs` and `upstream/dpop.rs`, so the SDK client
-keeps failing `auth/dpop` and `auth/dpop-nonce`. Those scenarios test the SDK,
-not Labby; see [DPoP](../runtime/OAUTH.md#tokens-tied-to-the-client-dpop).
+keeps failing `auth/dpop` and `auth/dpop-nonce`. There they
+test the SDK; `scripts/ci/mcp_dpop_conformance.py` runs them against Labby. See
+[DPoP conformance](#dpop-conformance).
 Labby exposes workload grants through its existing unattended, caller-scoped
 credential lifecycle. Labby's gateway OAuth client is a bearer client unless the experimental DPoP
 setting is on. These outbound
 fixtures do not qualify Labby's inbound authorization server.
+
+### DPoP conformance
+
+`scripts/ci/mcp_dpop_conformance.py --labby <binary> --output <dir>` grades a
+production `labby serve` with `[mcp.extensions.dpop]` on. Every check must pass.
+
+| Scenario | What it grades |
+| --- | --- |
+| `auth/dpop`, `auth/dpop-nonce` | Labby signs in to the runner's server and calls its tool from Code Mode, with and without nonces |
+| `auth/dpop-server-validation` | How `/mcp` checks bound tokens and proofs. Labby asks for no nonce, so that check is skipped |
+
+The runner is conformance pull request 395, pinned in `extensions/pins.json`
+with `extensions/dpop-runner.patch`. The patch puts the runner's authorization
+server on the address of its MCP server, because Labby refuses one on another
+loopback address, and gives the tokens it mints the claims Labby requires. The
+runner signs them with the key of the Labby under test, which the script made.
+
+The runner's authorization-server scenario needs a person to sign in with a real
+login provider, so CI does not run it. `labby-auth`'s `dpop/server_tests.rs`
+covers what it checks.
 
 ### Authorization requirement denominator
 

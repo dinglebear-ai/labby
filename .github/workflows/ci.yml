@@ -1430,6 +1430,13 @@ jobs:
             --bins \
             --example mcp_multihop_conformance
           python3 scripts/ci/mcp_extension_conformance.py --labby target/debug/labby --output target/mcp-extension-conformance
+      # Official DPoP scenarios in both directions, with the setting on. Uses
+      # the binary built above; every check must pass.
+      - name: Run MCP DPoP conformance
+        if: ${{ !cancelled() && matrix.lane == 'protocol' }}
+        run: |
+          python3 -m unittest scripts/ci/test_mcp_dpop_conformance.py
+          python3 scripts/ci/mcp_dpop_conformance.py --labby target/debug/labby --output target/mcp-extension-conformance/dpop
       - name: Upload extension conformance reports
         if: ${{ always() && matrix.lane == 'protocol' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

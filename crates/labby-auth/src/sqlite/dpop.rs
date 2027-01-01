@@ -13,6 +13,8 @@ pub enum DpopBoundStep<'a> {
     Request(&'a str),
     /// An authorization code that was not redeemed yet.
     Code(&'a str),
+    /// Labby's own pending sign-in to a connected server, by its state.
+    Upstream(&'a str),
 }
 
 impl DpopBoundStep<'_> {
@@ -20,6 +22,7 @@ impl DpopBoundStep<'_> {
         match self {
             Self::Request(state) => format!("request:{}", hash_token(state)),
             Self::Code(code) => format!("code:{}", hash_token(code)),
+            Self::Upstream(state) => format!("upstream:{}", hash_token(state)),
         }
     }
 }

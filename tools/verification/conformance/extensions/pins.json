@@ -16,6 +16,13 @@
       "pull_request": 635,
       "commit": "1d668d2d40dee2d8592f876de0914dcbb1e3f0b0",
       "spec": "SEP-3635 File Uploads (experimental-ext-file-uploads draft)"
+    },
+    "dpop": {
+      "pull_request": 395,
+      "commit": "c041e0aacccc2231633f940d5145230fef6de424",
+      "spec": "SEP-1932 DPoP (ext-auth draft)",
+      "patch": "dpop-runner.patch",
+      "driver": "scripts/ci/mcp_dpop_conformance.py"
     }
   },
   "scenarios": [

@@ -550,7 +550,8 @@ server says so in the same field of its protected-resource metadata or with a
 `DPoP` challenge.
 Anywhere else, and if the authorization server answers with a bearer token after
 all, the sign-in is a bearer one as before. An existing sign-in keeps its kind
-until the next sign-in.
+until the next sign-in. If Labby cannot find out whether the server takes DPoP,
+it logs a warning and the new sign-in keeps the kind of the last one.
 
 - Each upstream and subject has its own key, derived from
   `LABBY_OAUTH_ENCRYPTION_KEY`. Nothing more is stored. Changing that
@@ -559,8 +560,10 @@ until the next sign-in.
   calls, file transfers, OpenAPI operations with `oauth_upstream`, protected
   routes, linked Labbys and the signed-in CLI. It never sends one as a bearer.
 - A server may ask for its nonce; Labby then sends the refused request once
-  more. An upload or a WebSocket handshake cannot be sent again, so it uses the
-  last nonce that server gave and fails if the server wants a newer one. The
+  more. A streamed upload cannot be sent again, so it fails once if the server
+  wants a newer nonce. A WebSocket handshake uses the last nonce that MCP calls
+  to that server got. With `private_key_jwt`, the repeated token request carries
+  the same assertion, which a strict server may refuse; the next try works. The
   CLI's MCP connection and the sign-in identity lookup do not answer nonce
   requests.
 - It works with interactive sign-in and with `client_credentials`. Central

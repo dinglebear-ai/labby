@@ -33,6 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use futures::{Stream, StreamExt, TryStreamExt};
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName,
@@ -732,15 +733,12 @@ pub async fn upload(
         headers.insert(CONTENT_TYPE, content_type);
     }
     headers.insert(CONTENT_LENGTH, HeaderValue::from(total));
-    if let Some(token) = target.bearer.as_deref() {
-        headers.extend(credential_headers(token, &target.method, &target.url)?);
-    }
-    let response = client
+    let request = client
         .request(target.method.clone(), target.url.clone())
         .headers(headers)
         .body(body)
-        .timeout(UPLOAD_TIMEOUT)
-        .send()
+        .timeout(UPLOAD_TIMEOUT);
+    let response = send(request, target)?
         .await
         .map_err(|_| TransferError::Unreachable)?;
     let status = response.status();
@@ -779,17 +777,20 @@ const PASSED_DOWNLOAD_HEADERS: &[HeaderName] = &[
     reqwest::header::LAST_MODIFIED,
 ];
 
-/// The upstream's token for one transfer request. A token tied to Labby's key
-/// (DPoP) comes with a proof for this address. A transfer follows no redirect
-/// and is not sent again, so a server that asks for a new nonce refuses it.
-fn credential_headers(
-    token: &str,
-    method: &Method,
-    url: &url::Url,
-) -> Result<HeaderMap, TransferError> {
-    labby_auth::upstream::dpop::credential_headers(token, method.as_str(), url).ok_or(
-        TransferError::Refused("Labby's upstream credential is not a valid header"),
-    )
+/// Send a transfer request with the upstream's token, if it has one. A token
+/// tied to Labby's key (DPoP) comes with a proof. When the server asks for a
+/// new nonce the request is sent again, unless its body is a stream.
+fn send(
+    request: reqwest::RequestBuilder,
+    target: &ResolvedTarget,
+) -> Result<BoxFuture<'_, reqwest::Result<reqwest::Response>>, TransferError> {
+    match target.bearer.as_deref() {
+        Some(token) if HeaderValue::from_str(token).is_err() => Err(TransferError::Refused(
+            "Labby's upstream credential is not a valid header",
+        )),
+        Some(token) => Ok(labby_auth::upstream::dpop::send(request, token)),
+        None => Ok(Box::pin(request.send())),
+    }
 }
 
 /// Start a `GET` to a download target. `range` passes a caller's `Range`
@@ -813,13 +814,7 @@ pub async fn open_download(
     if let Some(range) = range {
         headers.insert(RANGE, range.clone());
     }
-    if let Some(token) = target.bearer.as_deref() {
-        headers.extend(credential_headers(token, &Method::GET, &target.url)?);
-    }
-    let response = client
-        .get(target.url.clone())
-        .headers(headers)
-        .send()
+    let response = send(client.get(target.url.clone()).headers(headers), target)?
         .await
         .map_err(|_| TransferError::Unreachable)?;
     let status = response.status();

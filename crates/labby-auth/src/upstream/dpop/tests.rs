@@ -21,12 +21,14 @@ use crate::upstream::store::SqliteCredentialStore;
 /// What the server does, and what it has seen.
 #[derive(Default)]
 struct Seen {
+    /// Its metadata cannot be had for now.
+    broken: AtomicBool,
     base: String,
     resource_silent: bool,
     challenges: bool,
     bearer_only_answer: bool,
     wants_nonce: bool,
-    binds: std::sync::Mutex<Option<String>>,
+    binds: Mutex<Option<String>>,
     token_proofs: AtomicUsize,
     token_requests: AtomicUsize,
     mcp_requests: AtomicUsize,
@@ -196,14 +198,21 @@ async fn fixture(mut seen: Seen) -> Fixture {
     let app = Router::new()
         .route(
             "/.well-known/oauth-protected-resource/mcp",
-            get(move || async move { Json(resource) }),
+            get(move |State(seen): State<Arc<Seen>>| async move {
+                if seen.broken.load(Ordering::SeqCst) {
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                } else {
+                    Json(resource).into_response()
+                }
+            }),
         )
         .route(
             "/.well-known/oauth-authorization-server",
             get(move || async move { Json(server) }),
         )
         .route("/token", post(token))
-        .route("/mcp", any(mcp))
+        // Like many servers, this one takes only POST.
+        .route("/mcp", post(mcp))
         .route("/old", any(|| async { Redirect::temporary("/mcp") }))
         .with_state(Arc::clone(&seen));
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -384,6 +393,67 @@ async fn a_server_may_say_it_takes_dpop_only_in_its_challenge() {
     let url = fixture.sign_in("alice").await;
     assert!(query(&url, "dpop_jkt").is_some());
     assert_eq!(fixture.proofs(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_lookup_changes_no_sign_in() {
+    let switch = Switched::to(true).await;
+    let fixture = fixture(Seen::default()).await;
+    let begun = fixture.manager.begin_authorization("alice").await.unwrap();
+    let url = Url::parse(&begun.authorization_url).unwrap();
+
+    // Meanwhile the lookup fails for someone else, and the setting goes off.
+    fixture.seen.broken.store(true, Ordering::SeqCst);
+    let other = fixture.manager.begin_authorization("bob").await.unwrap();
+    assert!(!other.authorization_url.contains("dpop_jkt"));
+    let off = set(false);
+    fixture
+        .manager
+        .complete_authorization_callback("alice", "code", &query(&url, "state").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fixture.proofs(), 1);
+
+    // The next sign-in keeps the kind of the last one.
+    drop(off);
+    let _on = set(true);
+    let again = fixture.sign_in("alice").await;
+    assert!(query(&again, "dpop_jkt").is_some());
+    assert_eq!(fixture.proofs(), 2);
+    drop(switch);
+}
+
+#[tokio::test]
+async fn the_stock_client_gets_a_proof_in_place_of_the_bearer() {
+    let _switch = Switched::to(true).await;
+    let fixture = fixture(Seen::default()).await;
+    fixture.sign_in("alice").await;
+    let token = fixture
+        .manager
+        .access_token_for_subject("alice")
+        .await
+        .unwrap();
+    let address = format!("{}/mcp", fixture.seen.base);
+    for method in ["POST", "GET", "DELETE"] {
+        let mut headers = HashMap::new();
+        let bearer =
+            ProofHttpClient::prove(Some(token.clone()), method, &address, &mut headers).unwrap();
+        assert_eq!(bearer, None);
+        assert_eq!(headers[&AUTHORIZATION], format!("DPoP {token}").as_str());
+        let proof = verify_proof(
+            headers[&PROOF_HEADER].to_str().unwrap(),
+            ProofTarget {
+                method,
+                uris: std::slice::from_ref(&address),
+                access_token: Some(&token),
+            },
+        );
+        assert!(proof.is_ok(), "{method}");
+    }
+    let mut headers = HashMap::new();
+    let plain = ProofHttpClient::prove(Some("plain".into()), "POST", &address, &mut headers);
+    assert_eq!(plain.unwrap().as_deref(), Some("plain"));
+    assert!(headers.is_empty());
 }
 
 #[tokio::test]

@@ -770,7 +770,7 @@ async fn authenticate(
                 }
                 Err(error) => {
                     refusal = error;
-                    // `jwt.rs` already emits one WARN naming the reason this
+                    // `validate_request_token` emits one WARN naming the reason this
                     // token was refused. Repeating it here would triple the
                     // log volume of a single unauthenticated request — and
                     // this path runs *before* authn with no rate limiter, so

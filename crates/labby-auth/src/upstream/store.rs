@@ -425,7 +425,7 @@ impl SqliteStateStore {
 }
 
 /// TTL for pending authorization state (5 minutes).
-const STATE_TTL_SECS: i64 = 300;
+pub(super) const STATE_TTL_SECS: i64 = 300;
 
 impl StateStore for SqliteStateStore {
     fn save<'life0, 'life1, 'async_trait>(

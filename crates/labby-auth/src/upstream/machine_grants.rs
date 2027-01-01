@@ -423,7 +423,7 @@ impl UpstreamOauthManager {
         manager.set_metadata(metadata.clone());
         match &oauth.mode {
             UpstreamOauthMode::ClientCredentials { authentication } => {
-                if let Some(key) = Box::pin(self.new_grant_key(&metadata, subject, true)).await {
+                if let Some(key) = Box::pin(self.new_grant_key(&metadata, subject)).await {
                     http.inner.bind_grants_to(key);
                 }
                 let config = match authentication {

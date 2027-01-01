@@ -89,6 +89,11 @@ impl AuthState {
             };
         };
         if !presented.with_proof {
+            tracing::warn!(
+                kind = "auth_failed",
+                reason = "dpop_bound_token_as_bearer",
+                "access token rejected"
+            );
             return Err(TokenRefusal::BoundAsBearer);
         }
         let proof = proof_of(
@@ -109,7 +114,13 @@ impl AuthState {
         })
         .and_then(|proof| self.request_proofs.consume(&proof));
         proof.map_err(|error| {
-            tracing::debug!(reason = %error, "access token rejected: DPoP proof refused");
+            // Only the holder of a valid token gets here, so this cannot be
+            // used to flood the log without one.
+            tracing::warn!(
+                kind = "auth_failed",
+                reason = %error,
+                "access token rejected: DPoP proof refused"
+            );
             TokenRefusal::Proof(error)
         })?;
         Ok(claims)
