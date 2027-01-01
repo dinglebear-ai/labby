@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::render;
-use crate::output::{ColorPolicy, OutputFormat, RenderEnv};
+use crate::{ColorPolicy, OutputFormat, RenderEnv};
 
 #[test]
 fn a_log_event_shows_the_details_that_have_no_column() {

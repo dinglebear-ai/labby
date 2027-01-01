@@ -78,6 +78,13 @@ needs more stays in `crates/labby/src/access`, next to the re-exports that the
 product uses: the gateway's action rules, project loadout
 contexts, and the offline migration command.
 
+### `crates/labby-output`
+
+`labby-output` is how the command line writes to a terminal: results, the
+Aurora colors, symbols, tables, and progress. It depends on no other workspace
+crate. Labby re-exports it as `labby::output` and passes in the symbols that
+the configuration asks for.
+
 ### `crates/labby-browser`
 
 `labby-browser` owns the surface-neutral browser bridge runtime and persistence. Product registration and HTTP/MCP adapters remain in `labby`.

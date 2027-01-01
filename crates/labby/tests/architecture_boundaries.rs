@@ -156,6 +156,19 @@ fn extracted_crates_do_not_depend_on_product_surfaces() {
                 "labby-codemode",
             ],
         ),
+        (
+            "labby-output",
+            &[
+                "axum",
+                "rmcp",
+                "utoipa",
+                "labby",
+                "labby-access",
+                "labby-auth",
+                "labby-gateway",
+                "labby-runtime",
+            ],
+        ),
         ("labby-codemode", &["axum", "clap", "rmcp", "utoipa"]),
         (
             "labby-runtime",
