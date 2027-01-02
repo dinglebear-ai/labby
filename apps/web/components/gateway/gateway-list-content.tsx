@@ -53,7 +53,7 @@ import { CodeModeHeaderToggle } from './code-mode-toggle'
 import { isEditableTarget, isInsideOverlay } from '@/components/console/orbit-shortcuts'
 import { gatewayBatchActions } from './gateway-batch-actions'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
-import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
+import { describeGatewayOperationalState, showsAsConnected } from '@/lib/gateway-operational-state'
 
 // The lens behind the "All" chip, so the first view shows every server that chip counts.
 const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'configured'
@@ -234,7 +234,7 @@ export function GatewayListContent() {
   const summary = useMemo(() => {
     const enabled = items.filter((gateway) => gateway.enabled ?? true).length
     const operationalStates = items.map((gateway) => describeGatewayOperationalState(gateway))
-    const healthy = operationalStates.filter((state) => state.kind === 'healthy').length
+    const healthy = operationalStates.filter(showsAsConnected).length
     const disconnected = operationalStates.filter((state) => state.kind === 'disconnected').length
     const capabilities = Object.fromEntries(CAPABILITY_KINDS.map(kind => [kind, summarizeCapabilities(items.map(gateway => gateway.status), kind)]))
     const enabledStatuses = items.filter((gateway) => gateway.enabled ?? true).map((gateway) => gateway.status)

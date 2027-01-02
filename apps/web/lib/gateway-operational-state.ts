@@ -236,3 +236,11 @@ export function gatewayRecoverySummary(state: GatewayOperationalState, server: G
   }
   return 'Something is wrong with this server. Check its settings and the details below.'
 }
+
+/**
+ * True for every server labelled "Connected", also while Labby still reads its
+ * tools, so that filters and counts match the labels on the page.
+ */
+export function showsAsConnected(state: Pick<GatewayOperationalState, 'kind'>): boolean {
+  return state.kind === 'healthy' || state.kind === 'discovering'
+}

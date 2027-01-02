@@ -195,7 +195,18 @@ test('attention lens includes enabled unhealthy, warning, and stale-runtime serv
   )
   assert.equal(matchesGatewayStatusFacet(warning, ['healthy']), false)
   assert.equal(matchesGatewayStatusFacet(staleRuntime, ['healthy']), false)
-  assert.equal(matchesGatewayStatusFacet(warming, ['healthy']), false)
+})
+
+test('the Connected filter and tab include a server whose tools are still being read', () => {
+  const warming = buildGateway({ id: 'warming', status: { ...configuredHealthyGateway.status, catalog_warming: true } })
+  const warning = buildGateway({ id: 'warning', warnings: [{ code: 'prompts_unavailable', message: 'Prompt discovery failed', timestamp: '2026-09-13T00:00:00Z' }] })
+  assert.equal(matchesGatewayStatusFacet(warming, ['healthy']), true)
+  assert.deepEqual(
+    filterGateways([warming, warning, disconnectedGateway, disabledGateway], {
+      primaryLens: 'healthy', search: '', status: [], transport: [],
+    }).map((gateway) => gateway.id),
+    ['warming'],
+  )
 })
 
 test('servers and their tools are found by every name the console shows for the server', () => {
