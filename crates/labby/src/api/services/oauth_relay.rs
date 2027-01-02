@@ -24,8 +24,7 @@ use crate::oauth::public_relay::forward::oauth_callback_query_presence;
 use crate::oauth::public_relay::{
     ForwardRequest, ImportReport, MachineId, MutationReport, PUBLIC_QUERY_LIMIT_BYTES,
     PUBLIC_REQUEST_BODY_LIMIT_BYTES, PublicRelayEntry, PublicRelayError, PublicRelayHealth,
-    PublicRelayRegistryManager, PublicRelayRegistryStore, RegistryWriteOutcome,
-    suffix_after_machine,
+    PublicRelayRegistryManager, RegistryWriteOutcome, suffix_after_machine,
 };
 
 pub fn public_routes(_state: AppState) -> crate::api::route_registry::RouteGroup {
@@ -940,7 +939,7 @@ fn require_manager(state: &AppState) -> Result<Arc<PublicRelayRegistryManager>, 
         sdk_kind: "relay_registry_unavailable".into(),
         message: format!(
             "public relay registry manager is not loaded at {}",
-            PublicRelayRegistryStore::default_path().display()
+            crate::oauth::public_relay_store().path().display()
         ),
     })
 }
@@ -1036,7 +1035,9 @@ mod tests {
 
     async fn test_state() -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().unwrap();
-        let store = PublicRelayRegistryStore::new(dir.path().join("registry.json"));
+        let store = crate::oauth::public_relay::PublicRelayRegistryStore::new(
+            dir.path().join("registry.json"),
+        );
         let manager = PublicRelayRegistryManager::load(store).await.unwrap();
         (
             dir,

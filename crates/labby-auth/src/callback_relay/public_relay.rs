@@ -14,6 +14,6 @@ pub use manager::{
 };
 pub use policy::*;
 pub use probe::{ProbeOutcome, probe_target};
-pub(crate) use store::MAX_REGISTRY_BACKUPS;
+pub use store::MAX_REGISTRY_BACKUPS;
 pub use store::PublicRelayRegistryStore;
 pub use types::*;

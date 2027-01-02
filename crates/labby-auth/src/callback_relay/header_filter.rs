@@ -1,7 +1,7 @@
 //! Shared hop-by-hop / allowlist header filtering.
 //!
-//! Used by both the local OAuth relay (`oauth/target.rs`) and the public
-//! callback relay (`oauth/public_relay/policy.rs`). The two relays forward
+//! Used by both the local OAuth relay (`callback_relay/target.rs`) and the public
+//! callback relay (`callback_relay/public_relay/policy.rs`). The two relays forward
 //! third-party OAuth callback traffic and share the same security-sensitive
 //! header policy (drop `Authorization`/`Cookie`/`Set-Cookie`, strip
 //! hop-by-hop headers, honor a caller-nominated `Connection:` header list).
@@ -22,7 +22,7 @@ pub const REQUEST_HEADER_ALLOWLIST: &[&str] = &[
 ];
 
 /// Response headers relayed to the public internet-facing callback surface
-/// (`oauth/public_relay/policy.rs`). `location` is deliberately excluded here
+/// (`callback_relay/public_relay/policy.rs`). `location` is deliberately excluded here
 /// even though the local relay allows it (see [`LOCAL_RESPONSE_HEADER_ALLOWLIST`]):
 /// the public relay's machine registry can be mutated by any admin-scoped
 /// caller and its callback path is reachable from the open internet, so
@@ -37,7 +37,7 @@ pub const RESPONSE_HEADER_ALLOWLIST: &[&str] = &[
 ];
 
 /// Response headers relayed to the loopback-only local OAuth relay
-/// (`oauth/target.rs`). Unlike [`RESPONSE_HEADER_ALLOWLIST`], this includes
+/// (`callback_relay/target.rs`). Unlike [`RESPONSE_HEADER_ALLOWLIST`], this includes
 /// `location`: the local relay only ever forwards to an operator-configured
 /// trusted target (`OauthMachineConfig::target_url` or an explicit CLI
 /// target), never to an admin-mutable registry reachable from the internet,
@@ -100,72 +100,4 @@ fn is_hop_by_hop_header(name: &HeaderName) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderValue;
-    use axum::http::header::{AUTHORIZATION, COOKIE, LOCATION, SET_COOKIE};
-
-    #[test]
-    fn request_filter_drops_auth_and_cookie() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-        headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer secret"));
-        headers.insert(COOKIE, HeaderValue::from_static("lab_session=secret"));
-
-        let filtered = filter_headers(&headers, REQUEST_HEADER_ALLOWLIST);
-
-        assert!(filtered.contains_key(header::CONTENT_TYPE));
-        assert!(!filtered.contains_key(AUTHORIZATION));
-        assert!(!filtered.contains_key(COOKIE));
-    }
-
-    #[test]
-    fn response_filter_strips_location_and_set_cookie() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-        headers.insert(
-            LOCATION,
-            HeaderValue::from_static("https://example.com/leak"),
-        );
-        headers.insert(SET_COOKIE, HeaderValue::from_static("secret=1"));
-
-        let filtered = filter_headers(&headers, RESPONSE_HEADER_ALLOWLIST);
-
-        assert!(filtered.contains_key(header::CONTENT_TYPE));
-        assert!(!filtered.contains_key(LOCATION));
-        assert!(!filtered.contains_key(SET_COOKIE));
-    }
-
-    #[test]
-    fn local_response_filter_preserves_location_but_strips_set_cookie() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-        headers.insert(
-            LOCATION,
-            HeaderValue::from_static("https://example.com/success"),
-        );
-        headers.insert(SET_COOKIE, HeaderValue::from_static("secret=1"));
-
-        let filtered = filter_headers(&headers, LOCAL_RESPONSE_HEADER_ALLOWLIST);
-
-        assert!(filtered.contains_key(header::CONTENT_TYPE));
-        assert!(filtered.contains_key(LOCATION));
-        assert!(!filtered.contains_key(SET_COOKIE));
-    }
-
-    #[test]
-    fn connection_nominated_headers_are_dropped() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-        headers.insert(header::CONNECTION, HeaderValue::from_static("origin"));
-        headers.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("https://x.example"),
-        );
-
-        let filtered = filter_headers(&headers, REQUEST_HEADER_ALLOWLIST);
-
-        assert!(filtered.contains_key(header::CONTENT_TYPE));
-        assert!(!filtered.contains_key(header::ORIGIN));
-    }
-}
+mod tests;
