@@ -392,7 +392,7 @@ for inside it, and `path` starts there. Labby keeps up to 128 sources.
 [subagents](../services/SKILL_SOURCES.md#subagents) that chats started by Labby
 get. An entry is a name, or `plugin:name`, in which `*` stands for any text. An
 empty list picks nothing. Skills that are not picked are
-[found through Code Mode](../services/SKILL_SOURCES.md#listed-or-found) and take
+[found through Code Mode](../services/SKILL_SOURCES.md#show-a-skill-in-every-chat-or-let-agents-find-it) and take
 no name or room from one that is.
 
 The daemon fetches each source with the host's `git` (shallow, no tags, no

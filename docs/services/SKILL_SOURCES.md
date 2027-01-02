@@ -1,30 +1,32 @@
 ---
-title: "Skill Sources Service"
+title: "Skills from Git repositories"
 created: "2026-12-11"
-updated: "2026-12-31"
+updated: "2027-01-02"
 ---
 
-# Skill Sources Service
+# Skills from Git repositories
 
-The `skill_sources` service manages the git repositories Labby ingests Agent
-Skills from and keeps in sync (`[[skills.sources]]` in `config.toml`). Every
-action except `help` and `schema` requires `lab:admin`: a source decides what
-Labby serves as its own first-party `skill://labby/...` skills.
+Labby can follow a Git repository that holds skills, and keep them up to date for your agents. Such a
+repository is called a source. In the web page, you manage them under **Gateway**, then **Skills** and
+**Plugins**. In `config.toml` each is a `[[skills.sources]]`.
 
-The generated [action catalog](../generated/action-catalog.md) is authoritative
-for the exact action schema. [Runtime Configuration](../runtime/CONFIG.md#git-skill-sources)
-owns the configuration keys, fetch behavior, precedence, and credential rules.
+You need admin access (`lab:admin`), because Labby gives these skills out as its own, as
+`skill://labby/...`. Add only repositories that you trust.
 
-| Action | Effect |
+These are the actions of the `skill_sources` service. The [action list](../generated/action-catalog.md) has the exact fields,
+and [Settings](../runtime/CONFIG.md#git-skill-sources) has the keys, how often Labby looks, what counts first, and the
+rules for passwords.
+
+| Action | What it does |
 | --- | --- |
-| `skill_sources.list` | Each source with its redacted url, ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, off, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
+| `skill_sources.list` | Each source with its address (without secrets), ref, path, interval, commit in use, last sync time and error (or why the whole source is refused), the folders that hold skills (or why one is left out), and every skill in the commit with its folder, description, `skill://` URI, skipped copies, and whether it is served, off, unlisted (only Code Mode finds it), shadowed by another source, or invalid (not served, with the reason). Also every [subagent](#subagents), with its plugin, file, tools, name in Codex, what Codex does not keep of it, and whether chats get it |
 | `skill_sources.read` | One skill's `SKILL.md` and file list, read from the source's served commit |
 | `skill_sources.sync` | Fetch one named source, or every source, now; a failed fetch is reported in the status and keeps the last commit live |
 | `skill_sources.add` | Add a source, or update the one with the same name, in `config.toml`, then start syncing it. What it exposes stays as it is unless `expose_skills`, `expose_agents` or `only_skills` is given. With `create`, a name that is taken is refused with `conflict` |
 | `skill_sources.expose` | Pick the skills and subagents of one source that are given out, as `skills` and `agents`; `null` goes back to the default. Each list replaces the one before it, so when two people change one source at the same time, the last one wins |
 | `skill_sources.keep_server` | Copy the plugin files that one [MCP server](#mcp-servers-of-plugins) runs; it starts nothing |
 | `skill_sources.set_agent_access` | Turn one skill (`name`, `skill`, `allowed`) on or off, and answer once clients can or cannot load it |
-| `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its cache is deleted (destructive) |
+| `skill_sources.remove` | Remove a source from `config.toml`; its skills stop being served and its copy is deleted. You can't undo this |
 
 `add`, `expose`, `set_agent_access` and `remove` edit `config.toml` under the host config lock with
 `toml_edit`, so comments and other sections are preserved, and validate the
@@ -72,12 +74,12 @@ all folders are main. The main folders of every source are read before any extra
 folder, in the order the sources are listed, so what a repository keeps outside
 `skills/` never replaces a skill from another source's main folders.
 
-## Listed or found
+## Show a skill in every chat, or let agents find it
 
 A skill that every client lists takes room in every chat. `expose_skills` picks
 the ones worth that. The rest of the source stays within reach: Code Mode's
 `codemode.search`, `codemode.listSkills` and `codemode.readSkill` cover every
-skill that is not [off](#turning-a-skill-off), listed or not, and an unlisted one can also be read by its URI.
+skill that is not [off](#turn-a-skill-off), listed or not, and an unlisted one can also be read by its URI.
 `skills/list`, `resources/list` and the `skills` service leave it out.
 
 Unlisted skills are loaded after all others. They never take a name or room from
@@ -87,7 +89,7 @@ break a [limit](#limits) are left out by themselves.
 In `skill_sources.list`, `exposed` says whether `expose_skills` picks a skill,
 also when another source has its name and it is not the one that is served.
 
-## Turning a skill off
+## Turn a skill off
 
 Every skill of a source starts on, also one that a later commit adds. While a
 skill is off, the source keeps syncing it but Labby does not serve it: it is not
@@ -96,7 +98,7 @@ the limits. `skill_sources.list` marks it `off` and `agent_access: false`. Its
 name is free meanwhile, so a later source that has the same skill serves its own
 copy; each source has its own switch. Off covers every folder of the source that
 has the skill, so no other copy of it there takes its place, and it wins over
-[what the source exposes](#listed-or-found): Code Mode does not find it either.
+[what the source exposes](#show-a-skill-in-every-chat-or-let-agents-find-it): Code Mode does not find it either.
 
 MCP callers do not see a skill that is off in `skill_sources.list`, and cannot
 read it or turn it on. The HTTP API shows it and switches it.
@@ -107,11 +109,11 @@ skill and one that brings it back. Removing the source forgets them. A Labby
 version from before this key refuses a `config.toml` that has it, so turn every
 skill on before going back to one.
 
-When a switch cannot be applied because the operator's own skills break a limit
+When a switch cannot be applied because your own skills break a limit
 (see below), the action answers `conflict` and the skill stays `served` in the
 list until they fit.
 
-## Using only some skills
+## Use only some skills
 
 A source with `only_skills` uses the skills it names and nothing else of the
 repository. The others do not exist for clients, Code Mode included, and
@@ -143,8 +145,7 @@ A plugin can bring MCP servers, in its `.mcp.json` or under `mcpServers` in its
 manifest. `skill_sources.list` names them under `servers`, and Labby starts or
 contacts none of them until you turn one on: in **Gateway, Plugins**, which shows
 first what it runs or connects to, or by passing its `spec` to `gateway.add`. When
-it has `files`, call `skill_sources.keep_server` with them first. From
-then on it is an upstream like any other, with the same checks, sharing rules and
+it has `files`, call `skill_sources.keep_server` with them first. From then on it is a server like any other of yours, with the same checks, sharing rules and
 [exposure](GATEWAY.md).
 
 - **`asks`** names the values that the plugin leaves to you, and where each goes:
@@ -156,13 +157,13 @@ then on it is an upstream like any other, with the same checks, sharing rules an
 - **`upstream`** is there once it was turned on, with the `target` that it runs or
   connects to now.
 - **`refusal`** says why Labby cannot run it. Labby refuses a server that asks for
-  a variable that Labby itself or the credential of another upstream uses, one
+  a variable that Labby itself uses, or that holds the key of another server, one
   that sets `cwd`, and one with an argument, variable or header that is not text.
 
 A server that runs a file of its plugin (`${CLAUDE_PLUGIN_ROOT}`) runs it from a
 copy in `$LABBY_HOME/plugin-files/`. Listing copies nothing: `skill_sources.keep_server`
 makes the copy, and refuses with `conflict` when the plugin has changed since it was
-listed. A copy that no upstream runs is removed after an hour, the next time a copy
+listed. A copy that no server runs is removed after an hour, the next time a copy
 is made or a source is removed. What such a server keeps under
 `${CLAUDE_PLUGIN_DATA}` is in `$LABBY_HOME/plugin-data/<source>/<plugin>/`.
 
@@ -171,7 +172,7 @@ is made or a source is removed. What such a server keeps under
 environment, header or file. The switch only turns on or off what you approved
 before. **Update** shows what the plugin holds now and asks for its values again.
 It replaces the command or address, the environment and the headers together.
-Credentials that are stored apart stay, unless the address now has another scheme,
+Keys that are stored apart stay, unless the address now has another scheme,
 host or port: then `upstream.asks` names them again, and `upstream.moved` is true.
 
 A server you turned on stays when its source is removed; remove it like any other.
@@ -223,9 +224,9 @@ ones the next time its agent starts. Labby removes old folders when it starts.
 
 ## Limits
 
-All sources share the [first-party limits](./SKILLS.md#storage-and-recovery)
-with bundled Skills, `$LABBY_HOME/skills`, and active Artifact Skills. Sources
-are admitted after those, in configured order. A source that breaks a limit is
+All sources share the [limits](./SKILLS.md#storage-and-recovery)
+with the skills inside Labby, those in `$LABBY_HOME/skills` and the ones you turned on in the artifact
+library. Sources come after those, in the order of your settings. A source that breaks a limit is
 refused whole: every other source that fits is still served, and a later source
 may provide a name the refused one also has. An extra folder that breaks a limit
 is left out by itself, with the reason next to that folder in
@@ -253,6 +254,7 @@ says so. The next rescan or sync after the directory fits again publishes it.
 An Artifact activation that would exceed a limit is still refused; it does not
 displace a source that is being served.
 
-Surfaces: the `skill_sources` MCP tool and `POST /v1/skill_sources` (mounted
-when API authentication is configured). There is no dedicated CLI command;
-`labby` CLI users edit `[[skills.sources]]` directly.
+## Where you can use it
+
+There is the `skill_sources` MCP tool and `POST /v1/skill_sources`, which needs a sign-in to be set up for the web API. There
+is no command for it. On the command line, edit `[[skills.sources]]` in `config.toml`.
